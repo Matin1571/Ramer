@@ -22,8 +22,8 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
   const [rawUri, setRawUri] = useState<string>('');
   const [hardenerMode, setHardenerMode] = useState<HardenerOptions['mode']>('asymmetric-split');
   const [customSni, setCustomSni] = useState<string>('');
-  const [fragmentPackets, setFragmentPackets] = useState<boolean>(true);
-  const [randomizeSessionPath, setRandomizeSessionPath] = useState<boolean>(true);
+  const [fragmentPackets, setFragmentPackets] = useState<boolean>(false);
+  const [randomizeSessionPath, setRandomizeSessionPath] = useState<boolean>(false);
   const [domesticSplitTunnel, setDomesticSplitTunnel] = useState<boolean>(true);
   const [v2rayError, setV2rayError] = useState<string | null>(null);
   const [hardenedJson, setHardenedJson] = useState<string>('');

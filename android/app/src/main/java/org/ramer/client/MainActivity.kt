@@ -15,8 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -30,19 +30,27 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     companion object {
-        private const val PREFS_NAME = "ramer_android_prefs_v2"
+        private const val PREFS_NAME = "ramer_android_prefs_v3"
         private const val KEY_ACTIVE_PROFILE = "active_profile_json"
         private const val KEY_REGIME = "active_regime"
+        private const val KEY_PROTOCOL = "active_protocol"
+        private const val KEY_SAVED_WARP_EP = "last_working_warp_ep"
+        private const val KEY_SAVED_V2RAY_LIST = "saved_v2ray_uris"
+        private const val KEY_LAST_V2RAY_URI = "last_v2ray_uri"
     }
 
     private var isConnected = false
     private var activeTab = 0
-    private var currentRegime = "severe"
+    private var selectedProtocol = "warp" // "warp", "v2ray", "relay"
+    private var currentRegime = "standard" // "standard", "normal", "severe", "blackout"
+    private var savedWarpEndpoint = ""
+    private var savedV2rayUris = mutableListOf<String>()
     private var warpCreds: WarpCredentials? = null
     private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
     private var qpsPerResolver = 8
@@ -50,12 +58,18 @@ class MainActivity : AppCompatActivity() {
     private var guardrails = SafetyGuardrailsState()
     private var currentNativeProfileJson = ""
     private var warpAdvancedVisible = false
+    private var syncingInputs = false
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    // Top & Hero views
+    // Header & Protocol Bar
     private lateinit var headerBadgeText: TextView
     private lateinit var transportChipText: TextView
+    private lateinit var protoWarpBtn: Button
+    private lateinit var protoV2rayBtn: Button
+    private lateinit var protoRelayBtn: Button
+
+    // Hero Card
     private lateinit var heroCard: LinearLayout
     private lateinit var connectButton: LinearLayout
     private lateinit var connectIconText: TextView
@@ -65,7 +79,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var downTrafficText: TextView
     private lateinit var upTrafficText: TextView
 
-    // Tab containers & bottom nav buttons
+    // Tabs & Bottom Navigation
     private lateinit var tabWarp: LinearLayout
     private lateinit var tabHardener: LinearLayout
     private lateinit var tabBlackout: LinearLayout
@@ -75,11 +89,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navBlackout: Button
     private lateinit var navProfile: Button
 
-    // Tab 0: WARP
+    // Regime Buttons
     private lateinit var activeStrategyText: TextView
+    private lateinit var regimeStandardBtn: Button
     private lateinit var regimeNormalBtn: Button
     private lateinit var regimeSevereBtn: Button
     private lateinit var regimeBlackoutBtn: Button
+
+    // Home Dynamic Panels
+    private lateinit var homeWarpPanel: LinearLayout
+    private lateinit var homeV2rayPanel: LinearLayout
+    private lateinit var homeRelayPanel: LinearLayout
+
+    // Home WARP
+    private lateinit var savedWarpBox: LinearLayout
+    private lateinit var savedWarpIpText: TextView
+    private lateinit var btnClearSavedWarpIp: Button
     private lateinit var btnGenerateWarp: Button
     private lateinit var btnScanIps: Button
     private lateinit var scanResultsText: TextView
@@ -98,7 +123,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCopyWarpJson: Button
     private lateinit var btnApplyWarp: Button
 
-    // Tab 1: Hardener & Legacy
+    // Home Quick V2Ray
+    private lateinit var btnPasteQuickUri: Button
+    private lateinit var quickV2rayInput: EditText
+    private lateinit var v2raySummaryText: TextView
+    private lateinit var btnSaveQuickConfig: Button
+    private lateinit var btnConnectQuickV2ray: Button
+    private lateinit var savedConfigsContainer: LinearLayout
+
+    // Home Quick Relay
+    private lateinit var relaySummaryText: TextView
+    private lateinit var btnOpenLegacySetup: Button
+
+    // Tab 1: Advanced V2Ray & Legacy L2TP
     private lateinit var btnSubV2ray: Button
     private lateinit var btnSubLegacy: Button
     private lateinit var panelV2ray: LinearLayout
@@ -108,7 +145,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hardenerModeSpinner: Spinner
     private lateinit var customSniInput: EditText
     private lateinit var chkFragmentPackets: CheckBox
-    private lateinit var chkRandomizePath: CheckBox
     private lateinit var chkHardenerDomestic: CheckBox
     private lateinit var v2rayErrorText: TextView
     private lateinit var btnTransformV2ray: Button
@@ -154,7 +190,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCopyBlackoutJson: Button
     private lateinit var btnApplyBlackout: Button
 
-    // Tab 3: Profile
+    // Tab 3: Core & Profile
     private lateinit var coreVersionText: TextView
     private lateinit var profileInput: EditText
     private lateinit var btnSaveProfile: Button
@@ -164,8 +200,17 @@ class MainActivity : AppCompatActivity() {
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val running = intent?.getBooleanExtra(RamerVpnService.EXTRA_CONNECTED, false) ?: false
+            val errMsg = intent?.getStringExtra(RamerVpnService.EXTRA_ERROR)
             isConnected = running
-            updateHeroConnectionUI(running, if (running) null else "قطع شد")
+            if (!running) {
+                uiHandler.removeCallbacks(statsTicker)
+            }
+            if (!errMsg.isNullOrEmpty()) {
+                Toast.makeText(this@MainActivity, errMsg, Toast.LENGTH_LONG).show()
+                updateHeroConnectionUI(false, "خطا: $errMsg")
+            } else {
+                updateHeroConnectionUI(running, if (running) null else "قطع شد")
+            }
         }
     }
 
@@ -178,20 +223,40 @@ class MainActivity : AppCompatActivity() {
                     val upKb = obj.optLong("bytes_up", 0L) / 1024.0
                     val downKb = obj.optLong("bytes_down", 0L) / 1024.0
                     val warpOk = obj.optBoolean("warp_ready", false)
+                    val proxyOk = obj.optBoolean("proxy_ready", false)
+                    val activeEp = obj.optString("active_warp_endpoint", "")
                     val transport = obj.optString("transport", "TUN فعال")
+                    val lastErr = obj.optString("last_error", "")
+                    val xrayVer = obj.optString("xray_version", "")
+
                     upTrafficText.text = String.format(Locale.US, "%.1f KB", upKb)
                     downTrafficText.text = String.format(Locale.US, "%.1f KB", downKb)
-                    transportChipText.text = if (warpOk) "WARP تایید شد" else transport
-                    transportChipText.setTextColor(Color.parseColor(if (warpOk) "#34D399" else "#FBBF24"))
-                    statsSubText.text = transport
-                    if (warpOk) {
-                        statusText.text = "متصل و ایمن (WARP-Chaos)"
+                    if (xrayVer.isNotEmpty()) {
+                        coreVersionText.text = "هسته Go v${RamerNative.version()} · Xray-core v$xrayVer · arm64-v8a"
+                    }
+
+                    // Persist working WARP endpoint automatically so next connection tries it FIRST!
+                    if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
+                        saveWorkingWarpEndpoint(activeEp)
+                    }
+
+                    val ready = (selectedProtocol == "warp" && warpOk) || (selectedProtocol != "warp" && proxyOk)
+                    transportChipText.text = if (ready) "متصل" else transport
+                    transportChipText.setTextColor(Color.parseColor(if (ready) "#34D399" else "#FBBF24"))
+
+                    statsSubText.text = if (lastErr.isNotEmpty()) lastErr else transport
+                    if (ready) {
+                        statusText.text = when (selectedProtocol) {
+                            "v2ray" -> "متصل و ایمن (Xray-core)"
+                            "relay" -> "متصل و ایمن (Ramer Bridge)"
+                            else -> "متصل و ایمن (WARP)"
+                        }
                         connectButton.setBackgroundResource(R.drawable.bg_power_connected)
                         heroCard.setBackgroundResource(R.drawable.bg_card_accent)
                     }
                 } catch (_: Throwable) {
                 }
-                uiHandler.postDelayed(this, 1200)
+                uiHandler.postDelayed(this, 1100)
             }
         }
     }
@@ -213,8 +278,10 @@ class MainActivity : AppCompatActivity() {
 
         bindViews()
         restoreState()
+        setupProtocolBar()
         setupTabsAndNav()
         setupWarpTab()
+        setupQuickV2rayPanel()
         setupHardenerTab()
         setupBlackoutTab()
         setupProfileTab()
@@ -231,7 +298,10 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
         isConnected = RamerVpnService.isServiceRunning
+        updateProtocolUI()
         updateRegimeUI()
+        updateSavedWarpBanner()
+        renderSavedV2rayList()
         updateHeroConnectionUI(isConnected, null)
         refreshWarpJsonPreview()
         refreshBlackoutAndAudit()
@@ -259,6 +329,10 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         headerBadgeText = findViewById(R.id.headerBadgeText)
         transportChipText = findViewById(R.id.transportChipText)
+        protoWarpBtn = findViewById(R.id.protoWarpBtn)
+        protoV2rayBtn = findViewById(R.id.protoV2rayBtn)
+        protoRelayBtn = findViewById(R.id.protoRelayBtn)
+
         heroCard = findViewById(R.id.heroCard)
         connectButton = findViewById(R.id.connectButton)
         connectIconText = findViewById(R.id.connectIconText)
@@ -278,9 +352,18 @@ class MainActivity : AppCompatActivity() {
         navProfile = findViewById(R.id.navProfile)
 
         activeStrategyText = findViewById(R.id.activeStrategyText)
+        regimeStandardBtn = findViewById(R.id.regimeStandardBtn)
         regimeNormalBtn = findViewById(R.id.regimeNormalBtn)
         regimeSevereBtn = findViewById(R.id.regimeSevereBtn)
         regimeBlackoutBtn = findViewById(R.id.regimeBlackoutBtn)
+
+        homeWarpPanel = findViewById(R.id.homeWarpPanel)
+        homeV2rayPanel = findViewById(R.id.homeV2rayPanel)
+        homeRelayPanel = findViewById(R.id.homeRelayPanel)
+
+        savedWarpBox = findViewById(R.id.savedWarpBox)
+        savedWarpIpText = findViewById(R.id.savedWarpIpText)
+        btnClearSavedWarpIp = findViewById(R.id.btnClearSavedWarpIp)
         btnGenerateWarp = findViewById(R.id.btnGenerateWarp)
         btnScanIps = findViewById(R.id.btnScanIps)
         scanResultsText = findViewById(R.id.scanResultsText)
@@ -299,6 +382,16 @@ class MainActivity : AppCompatActivity() {
         btnCopyWarpJson = findViewById(R.id.btnCopyWarpJson)
         btnApplyWarp = findViewById(R.id.btnApplyWarp)
 
+        btnPasteQuickUri = findViewById(R.id.btnPasteQuickUri)
+        quickV2rayInput = findViewById(R.id.quickV2rayInput)
+        v2raySummaryText = findViewById(R.id.v2raySummaryText)
+        btnSaveQuickConfig = findViewById(R.id.btnSaveQuickConfig)
+        btnConnectQuickV2ray = findViewById(R.id.btnConnectQuickV2ray)
+        savedConfigsContainer = findViewById(R.id.savedConfigsContainer)
+
+        relaySummaryText = findViewById(R.id.relaySummaryText)
+        btnOpenLegacySetup = findViewById(R.id.btnOpenLegacySetup)
+
         btnSubV2ray = findViewById(R.id.btnSubV2ray)
         btnSubLegacy = findViewById(R.id.btnSubLegacy)
         panelV2ray = findViewById(R.id.panelV2ray)
@@ -308,7 +401,6 @@ class MainActivity : AppCompatActivity() {
         hardenerModeSpinner = findViewById(R.id.hardenerModeSpinner)
         customSniInput = findViewById(R.id.customSniInput)
         chkFragmentPackets = findViewById(R.id.chkFragmentPackets)
-        chkRandomizePath = findViewById(R.id.chkRandomizePath)
         chkHardenerDomestic = findViewById(R.id.chkHardenerDomestic)
         v2rayErrorText = findViewById(R.id.v2rayErrorText)
         btnTransformV2ray = findViewById(R.id.btnTransformV2ray)
@@ -362,22 +454,84 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreState() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        currentRegime = prefs.getString(KEY_REGIME, "blackout") ?: "blackout"
+        selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
+        currentRegime = prefs.getString(KEY_REGIME, "standard") ?: "standard"
+        savedWarpEndpoint = prefs.getString(KEY_SAVED_WARP_EP, "") ?: ""
+        val lastUri = prefs.getString(KEY_LAST_V2RAY_URI, "") ?: ""
+        if (lastUri.isNotEmpty()) {
+            quickV2rayInput.setText(lastUri)
+            proxyUriInput.setText(lastUri)
+        }
+        try {
+            val arr = JSONArray(prefs.getString(KEY_SAVED_V2RAY_LIST, "[]") ?: "[]")
+            savedV2rayUris.clear()
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "").trim()
+                if (u.isNotEmpty()) savedV2rayUris.add(u)
+            }
+        } catch (_: Throwable) {
+        }
+
+        if (savedWarpEndpoint.contains(":")) {
+            val parts = savedWarpEndpoint.split(":")
+            if (parts.size == 2) {
+                warpIpInput.setText(parts[0])
+                warpPortInput.setText(parts[1])
+            }
+        }
+
         val savedJson = prefs.getString(KEY_ACTIVE_PROFILE, null)
         currentNativeProfileJson = savedJson ?: RamerConfigEngine.buildNativeTunnelProfile(
             mode = "warp",
             regime = currentRegime,
-            endpoint = "162.159.192.1:2408",
+            endpoint = savedWarpEndpoint.ifEmpty { "162.159.192.1:2408" },
             sni = "",
             sharedSecret = "ramer-default-session-key",
-            fragmentSize = 5,
+            fragmentSize = 0,
             maxQps = 8,
             resolvers = resolversList,
             domesticSplit = true,
             enforceE2E = true,
-            antiAmp = true
+            antiAmp = true,
+            savedWarpEndpoint = savedWarpEndpoint,
+            warpJunkCount = 0
         )
         profileInput.setText(currentNativeProfileJson)
+    }
+
+    private fun saveWorkingWarpEndpoint(ep: String) {
+        savedWarpEndpoint = ep
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SAVED_WARP_EP, ep)
+            .apply()
+        if (ep.contains(":")) {
+            val parts = ep.split(":")
+            if (parts.size == 2) {
+                warpIpInput.setText(parts[0])
+                warpPortInput.setText(parts[1])
+            }
+        }
+        updateSavedWarpBanner()
+    }
+
+    private fun updateSavedWarpBanner() {
+        if (savedWarpEndpoint.isNotEmpty()) {
+            savedWarpBox.visibility = View.VISIBLE
+            savedWarpIpText.text = "⚡ آخرین IP موفق: $savedWarpEndpoint (اولویت اول تست)"
+        } else {
+            savedWarpBox.visibility = View.GONE
+        }
+    }
+
+    private fun saveV2rayUrisToPrefs() {
+        val arr = JSONArray()
+        savedV2rayUris.forEach { arr.put(it) }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SAVED_V2RAY_LIST, arr.toString())
+            .putString(KEY_LAST_V2RAY_URI, quickV2rayInput.text.toString().trim())
+            .apply()
     }
 
     private fun saveActiveProfile(json: String) {
@@ -387,7 +541,64 @@ class MainActivity : AppCompatActivity() {
             .edit()
             .putString(KEY_ACTIVE_PROFILE, json)
             .putString(KEY_REGIME, currentRegime)
+            .putString(KEY_PROTOCOL, selectedProtocol)
             .apply()
+    }
+
+    private fun setupProtocolBar() {
+        protoWarpBtn.setOnClickListener {
+            selectedProtocol = "warp"
+            updateProtocolUI()
+            savePrefsSelection()
+        }
+        protoV2rayBtn.setOnClickListener {
+            selectedProtocol = "v2ray"
+            updateProtocolUI()
+            savePrefsSelection()
+        }
+        protoRelayBtn.setOnClickListener {
+            selectedProtocol = "relay"
+            updateProtocolUI()
+            savePrefsSelection()
+        }
+    }
+
+    private fun savePrefsSelection() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PROTOCOL, selectedProtocol)
+            .putString(KEY_REGIME, currentRegime)
+            .apply()
+    }
+
+    private fun updateProtocolUI() {
+        val list = listOf(
+            "warp" to protoWarpBtn,
+            "v2ray" to protoV2rayBtn,
+            "relay" to protoRelayBtn
+        )
+        list.forEach { (key, btn) ->
+            val active = selectedProtocol == key
+            btn.backgroundTintList = ColorStateList.valueOf(
+                Color.parseColor(if (active) "#0D9488" else "#162238")
+            )
+            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
+        }
+
+        homeWarpPanel.visibility = if (selectedProtocol == "warp") View.VISIBLE else View.GONE
+        homeV2rayPanel.visibility = if (selectedProtocol == "v2ray") View.VISIBLE else View.GONE
+        homeRelayPanel.visibility = if (selectedProtocol == "relay") View.VISIBLE else View.GONE
+        if (selectedProtocol != "warp") {
+            warpAdvancedPanel.visibility = View.GONE
+        } else {
+            warpAdvancedPanel.visibility = if (warpAdvancedVisible) View.VISIBLE else View.GONE
+        }
+
+        headerBadgeText.text =
+            "پروتکل: ${RamerConfigEngine.protocolTitle(selectedProtocol)} · ${RamerConfigEngine.regimeTitle(currentRegime)}"
+        if (!isConnected) {
+            updateHeroConnectionUI(false, null)
+        }
     }
 
     private fun setupTabsAndNav() {
@@ -418,33 +629,48 @@ class MainActivity : AppCompatActivity() {
         val epLabels = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
             "${it.ip}:${it.port} · ${it.label}"
         }
+        var warpSpinnerPrimed = false
         warpEndpointSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, epLabels)
         warpEndpointSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (!warpSpinnerPrimed) {
+                    warpSpinnerPrimed = true
+                    if (savedWarpEndpoint.isNotEmpty()) return
+                }
                 val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[pos]
                 warpIpInput.setText(chosen.ip)
                 warpPortInput.setText(chosen.port.toString())
-                scanResultsText.text = "نقطه پایانی فعال: ${chosen.ip}:${chosen.port} (${chosen.label})"
+                scanResultsText.text = "نقطه پایانی انتخابی: ${chosen.ip}:${chosen.port}"
                 refreshWarpJsonPreview()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        regimeNormalBtn.setOnClickListener {
-            currentRegime = "normal"
+        val selectRegime = { key: String ->
+            currentRegime = key
             updateRegimeUI()
+            savePrefsSelection()
             refreshWarpJsonPreview()
+            if (isConnected) {
+                Toast.makeText(
+                    this,
+                    "در حال اعمال حالت ${RamerConfigEngine.regimeTitle(key)} و اتصال مجدد...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                connectWithHero()
+            }
         }
-        regimeSevereBtn.setOnClickListener {
-            currentRegime = "severe"
-            updateRegimeUI()
-            refreshWarpJsonPreview()
-        }
-        regimeBlackoutBtn.setOnClickListener {
-            currentRegime = "blackout"
-            updateRegimeUI()
-            refreshWarpJsonPreview()
+        regimeStandardBtn.setOnClickListener { selectRegime("standard") }
+        regimeNormalBtn.setOnClickListener { selectRegime("normal") }
+        regimeSevereBtn.setOnClickListener { selectRegime("severe") }
+        regimeBlackoutBtn.setOnClickListener { selectRegime("blackout") }
+
+        btnClearSavedWarpIp.setOnClickListener {
+            savedWarpEndpoint = ""
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+            updateSavedWarpBanner()
+            Toast.makeText(this, "IP ذخیره‌شده پاک شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnToggleAdvancedWarp.setOnClickListener {
@@ -463,7 +689,7 @@ class MainActivity : AppCompatActivity() {
 
         btnGenerateWarp.setOnClickListener {
             btnGenerateWarp.isEnabled = false
-            btnGenerateWarp.text = "در حال ثبت‌نام..."
+            btnGenerateWarp.text = "در حال دریافت..."
             Thread({
                 val creds = RamerConfigEngine.registerWarpCredentials()
                 runOnUiThread {
@@ -480,7 +706,7 @@ class MainActivity : AppCompatActivity() {
 
         btnScanIps.setOnClickListener {
             btnScanIps.isEnabled = false
-            scanResultsText.text = "در حال تست سرعت IPهای کلودفلر روی اپراتور فعلی..."
+            scanResultsText.text = "در حال تست سرعت IPهای کلودفلر..."
             Thread({
                 val results = RamerConfigEngine.scanCleanEndpoints()
                 val summary = results.take(3).joinToString(" | ") { r ->
@@ -490,17 +716,14 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     btnScanIps.isEnabled = true
                     if (best != null) {
+                        val bestEp = "${best.endpoint.ip}:${best.endpoint.port}"
                         warpIpInput.setText(best.endpoint.ip)
                         warpPortInput.setText(best.endpoint.port.toString())
-                        scanResultsText.text = "بهترین انتخاب: ${best.endpoint.ip}:${best.endpoint.port} (${best.latencyMs}ms)\n$summary"
+                        saveWorkingWarpEndpoint(bestEp)
+                        scanResultsText.text = "بهترین انتخاب: $bestEp (${best.latencyMs}ms)\n$summary"
                         refreshWarpJsonPreview()
-                        Toast.makeText(
-                            this,
-                            "تمیزترین IP انتخاب شد: ${best.endpoint.ip} (${best.latencyMs}ms)",
-                            Toast.LENGTH_SHORT
-                        ).show()
                     } else {
-                        scanResultsText.text = "نتیجه تست: همه پورت‌ها محدودند (چرخش خودکار و TLS-Desync هنگام اتصال فعال می‌شود)"
+                        scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش خودکار حین اتصال انجام می‌شود)"
                     }
                 }
             }, "ramer-ip-scan").start()
@@ -517,17 +740,183 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyWarp.setOnClickListener {
+            selectedProtocol = "warp"
+            updateProtocolUI()
             connectWithHero()
         }
     }
 
+    private fun setupQuickV2rayPanel() {
+        updateQuickV2raySummary(quickV2rayInput.text.toString())
+
+        quickV2rayInput.addTextChangedListener(simpleWatcher {
+            if (syncingInputs) return@simpleWatcher
+            val raw = quickV2rayInput.text.toString()
+            syncingInputs = true
+            proxyUriInput.setText(raw)
+            syncingInputs = false
+            updateQuickV2raySummary(raw)
+        })
+
+        btnPasteQuickUri.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            if (clipText.isEmpty()) {
+                Toast.makeText(this, "حافظه کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            quickV2rayInput.setText(clipText)
+            Toast.makeText(this, "کانفیگ با موفقیت جای‌گذاری شد.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnSaveQuickConfig.setOnClickListener {
+            val raw = quickV2rayInput.text.toString().trim()
+            val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
+            if (err != null || parsed == null) {
+                v2raySummaryText.text = err ?: "لینک معتبر نیست"
+                v2raySummaryText.setTextColor(Color.parseColor("#F87171"))
+                return@setOnClickListener
+            }
+            if (!savedV2rayUris.contains(raw)) {
+                savedV2rayUris.add(0, raw)
+            }
+            saveV2rayUrisToPrefs()
+            renderSavedV2rayList()
+            Toast.makeText(this, "کانفیگ «${parsed.tag}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnConnectQuickV2ray.setOnClickListener {
+            selectedProtocol = "v2ray"
+            updateProtocolUI()
+            connectV2rayFromUri(quickV2rayInput.text.toString())
+        }
+
+        btnOpenLegacySetup.setOnClickListener {
+            switchTab(1)
+            btnSubLegacy.performClick()
+        }
+    }
+
+    private fun updateQuickV2raySummary(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            v2raySummaryText.text = "لینک کانفیگ (VLESS / VMess / Trojan / SS) را اینجا وارد یا Paste کنید."
+            v2raySummaryText.setTextColor(Color.parseColor("#94A3B8"))
+            return
+        }
+        val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
+        if (err != null || parsed == null) {
+            v2raySummaryText.text = err ?: "خطا در تشخیص کانفیگ"
+            v2raySummaryText.setTextColor(Color.parseColor("#F87171"))
+            return
+        }
+        val proto = parsed.scheme.uppercase(Locale.US)
+        val sec = parsed.security.uppercase(Locale.US)
+        val net = parsed.network.uppercase(Locale.US)
+        v2raySummaryText.text = "✓ ${parsed.tag} | $proto · $net · $sec | ${parsed.host}:${parsed.port}"
+        v2raySummaryText.setTextColor(Color.parseColor("#34D399"))
+    }
+
+    private fun renderSavedV2rayList() {
+        savedConfigsContainer.removeAllViews()
+        if (savedV2rayUris.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "هنوز کانفیگی ذخیره نشده است؛ می‌توانید از دکمه «چسباندن» استفاده کنید."
+                textSize = 11f
+                setTextColor(Color.parseColor("#64748B"))
+                setPadding(4, 6, 4, 6)
+            }
+            savedConfigsContainer.addView(emptyTv)
+            return
+        }
+        savedV2rayUris.forEach { uriStr ->
+            val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val label = if (parsed != null) {
+                "${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
+            } else {
+                uriStr.take(42)
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_input)
+                setPadding(12, 8, 8, 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 6 }
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#E2E8F0"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    quickV2rayInput.setText(uriStr)
+                    saveV2rayUrisToPrefs()
+                    selectedProtocol = "v2ray"
+                    updateProtocolUI()
+                    connectV2rayFromUri(uriStr)
+                }
+            }
+            val del = Button(this).apply {
+                text = "✕"
+                textSize = 11f
+                backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
+                setTextColor(Color.parseColor("#F87171"))
+                setOnClickListener {
+                    savedV2rayUris.remove(uriStr)
+                    saveV2rayUrisToPrefs()
+                    renderSavedV2rayList()
+                }
+            }
+            row.addView(tv)
+            row.addView(del)
+            savedConfigsContainer.addView(row)
+        }
+    }
+
     private fun connectWithHero() {
+        when (selectedProtocol) {
+            "v2ray" -> {
+                val uri = quickV2rayInput.text.toString().trim().ifEmpty { proxyUriInput.text.toString().trim() }
+                connectV2rayFromUri(uri)
+            }
+            "relay" -> {
+                val bridgeHost = legacyBridgeDomainInput.text.toString().trim()
+                val bridgePort = legacyBridgePortInput.text.toString().toIntOrNull() ?: 443
+                if (bridgeHost.isEmpty()) {
+                    Toast.makeText(this, "لطفاً ابتدا دامنه پل TLS را در بخش «کانفیگ و پل» تنظیم کنید.", Toast.LENGTH_LONG).show()
+                    switchTab(1)
+                    btnSubLegacy.performClick()
+                    return
+                }
+                val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+                    mode = "ramer-relay",
+                    regime = currentRegime,
+                    endpoint = "$bridgeHost:$bridgePort",
+                    sni = bridgeHost,
+                    sharedSecret = legacyPskInput.text.toString().ifEmpty { "ramer-legacy-psk" },
+                    fragmentSize = if (currentRegime == "standard") 0 else 5,
+                    maxQps = qpsPerResolver,
+                    resolvers = resolversList,
+                    domesticSplit = true,
+                    enforceE2E = guardrails.enforceE2eEncryption,
+                    antiAmp = guardrails.antiAmplification
+                )
+                applyAndConnect(nativeJson)
+            }
+            else -> connectWarpHero()
+        }
+    }
+
+    private fun connectWarpHero() {
         val existing = warpCreds
         if (existing != null) {
             applyWarpProfileAndConnect(existing)
             return
         }
-        statusText.text = "در حال دریافت شناسه WARP کلودفلر..."
+        statusText.text = "در حال دریافت کلید WARP..."
         connectButtonLabel.text = "در حال اتصال"
         connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
         transportChipText.text = "ثبت‌نام WARP"
@@ -546,30 +935,85 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyWarpProfileAndConnect(creds: WarpCredentials) {
         refreshWarpJsonPreview()
-        val ip = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
-        val port = warpPortInput.text.toString().toIntOrNull() ?: 2408
+        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
+        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 2408
+        val primaryEp = if (savedWarpEndpoint.isNotEmpty()) savedWarpEndpoint else "$manualIp:$manualPort"
+        val junk = when (currentRegime) {
+            "standard" -> 0
+            "normal" -> if (chkCryptoSplit.isChecked) 3 else 1
+            else -> if (chkCryptoSplit.isChecked) 5 else 3
+        }
+        val frag = when {
+            currentRegime == "standard" -> 0
+            chkH2Fallback.isChecked -> 5
+            else -> 10
+        }
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "warp",
             regime = currentRegime,
-            endpoint = "$ip:$port",
+            endpoint = primaryEp,
             sni = "cloudflare-dns.com",
             sharedSecret = creds.privateKey,
-            fragmentSize = if (chkH2Fallback.isChecked) 5 else 10,
+            fragmentSize = frag,
             maxQps = qpsPerResolver,
             resolvers = resolversList,
             domesticSplit = chkWarpDomesticSplit.isChecked,
             enforceE2E = guardrails.enforceE2eEncryption,
             antiAmp = guardrails.antiAmplification,
             warpCreds = creds,
-            warpJunkCount = if (chkCryptoSplit.isChecked) 6 else 2
+            savedWarpEndpoint = savedWarpEndpoint,
+            warpJunkCount = junk
+        )
+        applyAndConnect(nativeJson)
+    }
+
+    private fun connectV2rayFromUri(rawUri: String) {
+        val (parsed, err) = RamerConfigEngine.parseProxyUri(rawUri)
+        if (err != null || parsed == null) {
+            Toast.makeText(this, err ?: "لطفاً یک کانفیگ معتبر وارد کنید.", Toast.LENGTH_LONG).show()
+            v2raySummaryText.text = err ?: "لینک نامعتبر"
+            v2raySummaryText.setTextColor(Color.parseColor("#F87171"))
+            return
+        }
+        if (!savedV2rayUris.contains(rawUri.trim())) {
+            savedV2rayUris.add(0, rawUri.trim())
+            if (savedV2rayUris.size > 15) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+        }
+        saveV2rayUrisToPrefs()
+        renderSavedV2rayList()
+
+        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+            parsed = parsed,
+            regime = currentRegime,
+            customSni = customSniInput.text.toString(),
+            enableFragment = chkFragmentPackets.isChecked || currentRegime != "standard",
+            domesticSplit = chkHardenerDomestic.isChecked,
+            resolvers = resolversList
+        )
+        v2rayOutputText.text = xrayJson
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = parsed.scheme,
+            regime = currentRegime,
+            endpoint = "${parsed.host}:${parsed.port}",
+            sni = customSniInput.text.toString().trim().ifEmpty { parsed.sni },
+            sharedSecret = parsed.idOrPassword,
+            fragmentSize = if (currentRegime == "standard") 0 else 5,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkHardenerDomestic.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            xrayConfigJson = xrayJson
         )
         applyAndConnect(nativeJson)
     }
 
     private fun updateRegimeUI() {
-        headerBadgeText.text = "رژیم فعال: ${RamerConfigEngine.regimeTitle(currentRegime)}"
+        headerBadgeText.text =
+            "پروتکل: ${RamerConfigEngine.protocolTitle(selectedProtocol)} · ${RamerConfigEngine.regimeTitle(currentRegime)}"
         activeStrategyText.text = RamerConfigEngine.regimeTitle(currentRegime)
         val map = listOf(
+            "standard" to regimeStandardBtn,
             "normal" to regimeNormalBtn,
             "severe" to regimeSevereBtn,
             "blackout" to regimeBlackoutBtn
@@ -584,22 +1028,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateHeroConnectionUI(connected: Boolean, overrideStatus: String?) {
+        val protoLabel = RamerConfigEngine.protocolTitle(selectedProtocol)
         if (connected) {
             connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
             heroCard.setBackgroundResource(R.drawable.bg_card_accent)
             connectIconText.setTextColor(Color.parseColor("#34D399"))
             connectButtonLabel.text = "قطع اتصال"
-            statusText.text = overrideStatus ?: "در حال برقراری هندشیک WARP-Chaos..."
-            statsSubText.text = "در حال تست پورت‌های امن کلودفلر..."
+            statusText.text = overrideStatus ?: "در حال برقراری $protoLabel..."
+            statsSubText.text = if (selectedProtocol == "warp") "در حال تست سریع IP اولویت..." else "در حال شروع هسته Xray..."
             transportChipText.text = "در حال اتصال"
             transportChipText.setTextColor(Color.parseColor("#FBBF24"))
         } else {
             connectButton.setBackgroundResource(R.drawable.bg_power_idle)
             heroCard.setBackgroundResource(R.drawable.bg_card)
             connectIconText.setTextColor(Color.parseColor("#CBD5E1"))
-            connectButtonLabel.text = "اتصال امن"
-            statusText.text = overrideStatus ?: "آماده اتصال با هسته WARP-Chaos"
-            statsSubText.text = "برای شروع، دکمه بالا را لمس کنید"
+            connectButtonLabel.text = "اتصال"
+            statusText.text = overrideStatus ?: "آماده اتصال ($protoLabel)"
+            statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
             transportChipText.text = "آماده"
             transportChipText.setTextColor(Color.parseColor("#94A3B8"))
             downTrafficText.text = "0.0 KB"
@@ -648,15 +1093,23 @@ class MainActivity : AppCompatActivity() {
         btnSubLegacy.setOnClickListener { setSubTab(false) }
 
         val hardenerModes = listOf(
-            "asymmetric-split" to "تونل نامتقارن + TLS Fragment",
-            "xhttp-reality" to "XHTTP / WebSocket + TLS Fragment",
-            "cdn-ech" to "CDN + Chrome Fingerprint"
+            "standard" to "عادی (استاندارد · بدون دستکاری لینک)",
+            "normal" to "فیلترینگ DPI + TLS Hello Fragment",
+            "severe" to "اختلال شدید + تقطیع فشرده Xray"
         )
         hardenerModeSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             hardenerModes.map { it.second }
         )
+
+        proxyUriInput.addTextChangedListener(simpleWatcher {
+            if (syncingInputs) return@simpleWatcher
+            syncingInputs = true
+            quickV2rayInput.setText(proxyUriInput.text.toString())
+            syncingInputs = false
+            updateQuickV2raySummary(proxyUriInput.text.toString())
+        })
 
         btnLoadSampleUri.setOnClickListener {
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
@@ -672,49 +1125,24 @@ class MainActivity : AppCompatActivity() {
             }
             v2rayErrorText.visibility = View.GONE
             val modeKey = hardenerModes[hardenerModeSpinner.selectedItemPosition.coerceIn(0, 2)].first
-            v2rayOutputText.text = RamerConfigEngine.buildHardenedProxyJson(
+            v2rayOutputText.text = RamerConfigEngine.buildXrayConfigJson(
                 parsed = parsed,
-                mode = modeKey,
+                regime = modeKey,
                 customSni = customSniInput.text.toString(),
-                fragmentPackets = chkFragmentPackets.isChecked,
-                randomizePath = chkRandomizePath.isChecked,
-                domesticSplit = chkHardenerDomestic.isChecked
+                enableFragment = chkFragmentPackets.isChecked,
+                domesticSplit = chkHardenerDomestic.isChecked,
+                resolvers = resolversList
             )
         }
 
         btnCopyV2rayJson.setOnClickListener {
-            copyToClipboard("Ramer V2Ray JSON", v2rayOutputText.text.toString())
+            copyToClipboard("Ramer Xray JSON", v2rayOutputText.text.toString())
         }
 
         btnApplyV2ray.setOnClickListener {
-            val (parsed, err) = RamerConfigEngine.parseProxyUri(proxyUriInput.text.toString())
-            if (err != null || parsed == null) {
-                v2rayErrorText.text = err ?: "ابتدا لینک معتبر وارد کنید."
-                v2rayErrorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            v2rayErrorText.visibility = View.GONE
-            val sni = customSniInput.text.toString().trim().ifEmpty { parsed.sni }
-            val outMode = if (parsed.scheme == "trojan") "trojan" else "vless"
-            val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-                mode = outMode,
-                regime = currentRegime,
-                endpoint = "${parsed.host}:${parsed.port}",
-                sni = sni,
-                sharedSecret = parsed.idOrPassword,
-                fragmentSize = if (chkFragmentPackets.isChecked) 5 else 16,
-                maxQps = qpsPerResolver,
-                resolvers = resolversList,
-                domesticSplit = chkHardenerDomestic.isChecked,
-                enforceE2E = guardrails.enforceE2eEncryption,
-                antiAmp = guardrails.antiAmplification,
-                proxyUuid = if (outMode == "vless") parsed.idOrPassword else "",
-                proxyPassword = if (outMode == "trojan") parsed.idOrPassword else "",
-                proxyNetwork = parsed.network,
-                proxyPath = parsed.path,
-                proxySecurity = parsed.security
-            )
-            applyAndConnect(nativeJson)
+            selectedProtocol = "v2ray"
+            updateProtocolUI()
+            connectV2rayFromUri(proxyUriInput.text.toString())
             switchTab(0)
         }
 
@@ -772,27 +1200,16 @@ class MainActivity : AppCompatActivity() {
         }
         btnApplyLegacy.setOnClickListener {
             val bridgeHost = legacyBridgeDomainInput.text.toString().trim()
-            val bridgePort = legacyBridgePortInput.text.toString().toIntOrNull() ?: 443
             if (bridgeHost.isEmpty()) {
                 legacyErrorText.text = "ابتدا دامنه پل TLS را وارد کنید."
                 legacyErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
             legacyErrorText.visibility = View.GONE
-            val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-                mode = "ramer-relay",
-                regime = currentRegime,
-                endpoint = "$bridgeHost:$bridgePort",
-                sni = bridgeHost,
-                sharedSecret = legacyPskInput.text.toString().ifEmpty { "ramer-legacy-psk" },
-                fragmentSize = 5,
-                maxQps = qpsPerResolver,
-                resolvers = resolversList,
-                domesticSplit = true,
-                enforceE2E = guardrails.enforceE2eEncryption,
-                antiAmp = guardrails.antiAmplification
-            )
-            applyAndConnect(nativeJson)
+            selectedProtocol = "relay"
+            relaySummaryText.text = "پل فعال: $bridgeHost:${legacyBridgePortInput.text}"
+            updateProtocolUI()
+            connectWithHero()
             switchTab(0)
         }
     }
@@ -958,7 +1375,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupProfileTab() {
         try {
-            coreVersionText.text = "هسته بومی Go (JNI): v${RamerNative.version()} · arm64-v8a"
+            coreVersionText.text = "هسته Go v${RamerNative.version()} · Xray-core + WARP-Chaos · arm64-v8a"
         } catch (_: Throwable) {
             coreVersionText.text = "هسته Go آماده بارگذاری"
         }
@@ -972,15 +1389,17 @@ class MainActivity : AppCompatActivity() {
             val def = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = "warp",
                 regime = currentRegime,
-                endpoint = "162.159.192.1:2408",
+                endpoint = savedWarpEndpoint.ifEmpty { "162.159.192.1:2408" },
                 sni = "",
                 sharedSecret = "ramer-default-session-key",
-                fragmentSize = 5,
+                fragmentSize = if (currentRegime == "standard") 0 else 5,
                 maxQps = 8,
                 resolvers = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS,
                 domesticSplit = true,
                 enforceE2E = true,
-                antiAmp = true
+                antiAmp = true,
+                savedWarpEndpoint = savedWarpEndpoint,
+                warpJunkCount = if (currentRegime == "standard") 0 else 5
             )
             saveActiveProfile(def)
             Toast.makeText(this, "پروفایل بازنشانی شد.", Toast.LENGTH_SHORT).show()

@@ -37,18 +37,25 @@ export const REGIME_PROFILES: Record<
     expectedThroughput: string;
   }
 > = {
+  standard: {
+    id: 'standard',
+    title: 'حالت عادی / مستقیم (بدون دستکاری)',
+    summary: 'مناسب اینترنت بدون محدودیت یا کانفیگ‌های V2Ray و WARP سالم که بدون هیچ تغییر و تقطیعی باید اجرا شوند.',
+    transportStrategy: 'اتصال استاندارد Xray / WireGuard-WARP بدون تقطیع اضافه',
+    expectedThroughput: 'حداکثر سرعت و کمترین پینگ',
+  },
   normal: {
     id: 'normal',
     title: 'فیلترینگ عادی DPI',
     summary: 'تشخیص هدر WireGuard و SNI ساده، اما UDP 443 و TLS عادی هنوز برقرار است.',
-    transportStrategy: 'MASQUE-Chaos (QUIC CRYPTO Split) + XHTTP/REALITY',
+    transportStrategy: 'WARP-Chaos (UDP Junk سبک) + TLS Fragment',
     expectedThroughput: 'سرعت کامل (مناسب استریم و دانلود)',
   },
   severe: {
     id: 'severe',
     title: 'اختلال شدید و بستن UDP',
     summary: 'بستن سراسری UDP 443، بازسازی جریان TCP توسط فایروال و تحلیل رفتاری ۵-تایی.',
-    transportStrategy: 'MASQUE-over-HTTP/2 + تونل نامتقارن Split-Plane',
+    transportStrategy: 'چرخش سریع ۱۰ پورت WARP + Xray REALITY / Fragment',
     expectedThroughput: 'پایدار و مقاوم در برابر تشخیص هوش مصنوعی DPI',
   },
   blackout: {

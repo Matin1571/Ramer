@@ -65,7 +65,7 @@ func Java_org_ramer_client_RamerNative_registerWarp(env *C.JNIEnv, cls C.jclass)
 
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) C.jstring {
-	verC := C.CString("2.0.0")
+	verC := C.CString("3.0.0")
 	defer C.free(unsafe.Pointer(verC))
 	return C.ramerCToJstr(env, verC)
 }

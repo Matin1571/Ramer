@@ -109,7 +109,7 @@ export function WarpStudio({
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="وضعیت شبکه">
           {(Object.keys(REGIME_PROFILES) as ThreatRegime[]).map((key) => {
             const item = REGIME_PROFILES[key];
             const selected = regime === key;

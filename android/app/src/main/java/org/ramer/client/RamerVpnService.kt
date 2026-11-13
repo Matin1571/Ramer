@@ -10,10 +10,11 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import org.json.JSONObject
 
 /**
  * RamerVpnService
- * Non-root Android VpnService bridging single-owner TUN FD to Go core (WARP-Chaos, VLESS/Trojan, DoH, TLS-Fragment).
+ * Non-root Android VpnService bridging single-owner TUN FD to Go core (Xray-core + WARP-Chaos + DoH).
  */
 class RamerVpnService : VpnService() {
     companion object {
@@ -22,6 +23,7 @@ class RamerVpnService : VpnService() {
         const val ACTION_STATE_CHANGED = "org.ramer.action.STATE_CHANGED"
         const val EXTRA_PROFILE_JSON = "profile_json"
         const val EXTRA_CONNECTED = "connected"
+        const val EXTRA_ERROR = "error"
         private const val CHANNEL_ID = "ramer_vpn_channel"
 
         @Volatile
@@ -32,14 +34,24 @@ class RamerVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
-            shutdownTunnelAndService()
+            shutdownTunnelAndService(null)
             return START_NOT_STICKY
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"severe","endpoint":"162.159.192.1:2408","fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"warp","regime":"standard","endpoint":"162.159.192.1:2408","fragment_size":0,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
-        startForegroundNotification()
+        val modeLabel = try {
+            when (JSONObject(profileJson).optString("mode", "warp")) {
+                "xray", "vless", "vmess", "trojan", "ss" -> "Xray / V2Ray"
+                "ramer-relay" -> "Ramer Bridge"
+                else -> "WARP-Chaos"
+            }
+        } catch (_: Throwable) {
+            "WARP-Chaos"
+        }
+
+        startForegroundNotification(modeLabel)
         stopActiveCore()
 
         val builder = Builder()
@@ -47,6 +59,7 @@ class RamerVpnService : VpnService() {
             .setMtu(1280)
             .addAddress("172.19.0.1", 30)
             .addDnsServer("1.1.1.1")
+            .addDnsServer("8.8.8.8")
             .addDisallowedApplication(packageName)
             .addRoute("0.0.0.0", 0)
 
@@ -57,36 +70,40 @@ class RamerVpnService : VpnService() {
 
         if (tunFd > 0) {
             isServiceRunning = true
-            notifyStateChanged(true)
+            notifyStateChanged(true, null)
             Thread({
                 try {
-                    RamerNative.startTunnel(tunFd, profileJson)
-                } catch (_: Throwable) {
+                    val err = RamerNative.startTunnel(tunFd, profileJson)
+                    if (err.isNotEmpty()) {
+                        shutdownTunnelAndService(err)
+                    }
+                } catch (t: Throwable) {
+                    shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره هسته")
                 }
             }, "ramer-tun-core").start()
         } else {
-            shutdownTunnelAndService()
+            shutdownTunnelAndService("ایجاد رابط TUN ناموفق بود")
         }
         return START_STICKY
     }
 
     override fun onRevoke() {
-        shutdownTunnelAndService()
+        shutdownTunnelAndService(null)
         super.onRevoke()
     }
 
     override fun onDestroy() {
         stopActiveCore()
         isServiceRunning = false
-        notifyStateChanged(false)
+        notifyStateChanged(false, null)
         super.onDestroy()
     }
 
-    private fun shutdownTunnelAndService() {
+    private fun shutdownTunnelAndService(errorMsg: String?) {
         isServiceRunning = false
         stopActiveCore()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        notifyStateChanged(false)
+        notifyStateChanged(false, errorMsg)
         stopSelf()
     }
 
@@ -102,15 +119,18 @@ class RamerVpnService : VpnService() {
         vpnInterface = null
     }
 
-    private fun notifyStateChanged(connected: Boolean) {
+    private fun notifyStateChanged(connected: Boolean, errorMsg: String?) {
         val b = Intent(ACTION_STATE_CHANGED).apply {
             setPackage(packageName)
             putExtra(EXTRA_CONNECTED, connected)
+            if (!errorMsg.isNullOrEmpty()) {
+                putExtra(EXTRA_ERROR, errorMsg)
+            }
         }
         sendBroadcast(b)
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(modeLabel: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(CHANNEL_ID, "Ramer VPN", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -131,8 +151,8 @@ class RamerVpnService : VpnService() {
         )
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Ramer متصل و ایمن است")
-            .setContentText("تونل WARP-Chaos و تقطیع TLS فعال است")
+            .setContentTitle("Ramer VPN · متصل ($modeLabel)")
+            .setContentText("تونل امن فعال است · برای قطع اتصال ضربه بزنید")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "قطع اتصال", disconnectIntent)

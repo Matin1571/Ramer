@@ -9,6 +9,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
@@ -51,7 +52,20 @@ data class ParsedProxy(
     val network: String,
     val security: String,
     val path: String,
-    val method: String? = null
+    val wsHost: String = "",
+    val fp: String = "",
+    val alpn: String = "",
+    val flow: String = "",
+    val pbk: String = "",
+    val sid: String = "",
+    val spx: String = "",
+    val serviceName: String = "",
+    val mode: String = "",
+    val headerType: String = "",
+    val allowInsecure: Boolean = false,
+    val aid: Int = 0,
+    val method: String? = null,
+    val rawXrayJson: String? = null
 )
 
 data class SafetyGuardrailsState(
@@ -86,7 +100,9 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.195.1", 4500, "WARP-UDP", "Cloudflare NAT-T Port 4500"),
         CleanEndpoint("188.114.96.12", 1701, "WARP-UDP", "Anycast Bypass Port 1701"),
         CleanEndpoint("162.159.192.8", 859, "WARP-UDP", "Cloudflare Clean Port 859"),
-        CleanEndpoint("188.114.98.224", 908, "WARP-UDP", "Anycast EU Clean Port 908")
+        CleanEndpoint("188.114.98.224", 908, "WARP-UDP", "Anycast EU Clean Port 908"),
+        CleanEndpoint("162.159.195.15", 2408, "WARP-UDP", "Cloudflare Pool 2408"),
+        CleanEndpoint("188.114.96.191", 880, "WARP-UDP", "Anycast Clean Port 880")
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -100,9 +116,16 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge"
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "normal" -> "فیلترینگ عادی · WARP-Chaos + Junk"
-        "severe" -> "اختلال شدید · چرخش پورت + TLS Desync"
-        else -> "قطعی سراسری ۱۸-۱۹ دی · Multi-DNS"
+        "standard" -> "عادی (استاندارد · بدون دستکاری)"
+        "normal" -> "فیلترینگ DPI ملایم"
+        "severe" -> "اختلال شدید · چرخش پورت + Fragment"
+        else -> "قطعی ۱۸-۱۹ دی · Multi-DNS"
+    }
+
+    fun protocolTitle(proto: String): String = when (proto) {
+        "v2ray" -> "کانفیگ V2Ray / Xray"
+        "relay" -> "پل Ramer / L2TP"
+        else -> "WARP رایگان کلودفلر"
     }
 
     fun registerWarpCredentials(): WarpCredentials {
@@ -166,9 +189,8 @@ object RamerConfigEngine {
             var ok = false
             val start = System.currentTimeMillis()
             try {
-                // Probe Anycast HTTPS reachability + UDP send readiness
                 Socket().use { sock ->
-                    sock.connect(InetSocketAddress(ep.ip, 443), 1300)
+                    sock.connect(InetSocketAddress(ep.ip, 443), 1200)
                     latency = max(1, (System.currentTimeMillis() - start).toInt())
                     ok = true
                 }
@@ -201,7 +223,11 @@ object RamerConfigEngine {
         h2Fallback: Boolean,
         domesticSplit: Boolean
     ): String {
-        val useH2 = regime == "severe" && h2Fallback
+        val junkCount = when (regime) {
+            "standard" -> 0
+            "normal" -> if (cryptoSplit) 3 else 1
+            else -> if (cryptoSplit) 5 else 3
+        }
         val root = JSONObject().apply {
             put("log", JSONObject().put("level", "warn"))
             put("outbounds", JSONArray().apply {
@@ -214,11 +240,12 @@ object RamerConfigEngine {
                     put("private_key", creds.privateKey)
                     put("peer_public_key", creds.peerPublicKey)
                     put("reserved", JSONArray(creds.reserved))
-                    put("transport_mode", if (useH2) "warp-chaos+tls-desync" else "warp-chaos-junk")
+                    put("transport_mode", if (regime == "standard") "wireguard-standard" else "warp-chaos")
                     put("ramer_obfuscation", JSONObject().apply {
-                        put("udp_junk_packets", if (cryptoSplit) 5 else 2)
+                        put("udp_junk_packets", junkCount)
                         put("padding_min_bytes", paddingMin)
                         put("padding_max_bytes", max(paddingMin, paddingMax))
+                        put("tls_desync_fallback", h2Fallback && regime != "standard")
                     })
                 })
                 put(JSONObject().put("type", "direct").put("tag", "direct"))
@@ -231,36 +258,94 @@ object RamerConfigEngine {
         return root.toString(2)
     }
 
+    private fun decodeBase64Flexible(input: String): String {
+        val norm = input.trim().replace('-', '+').replace('_', '/')
+        val padLen = (4 - (norm.length % 4)) % 4
+        val padded = norm + "=".repeat(padLen)
+        return String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+    }
+
+    private fun urlDecodeSafe(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        return try {
+            URLDecoder.decode(raw, "UTF-8")
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
     fun parseProxyUri(rawUri: String): Pair<ParsedProxy?, String?> {
         val trimmed = rawUri.trim()
         if (trimmed.isEmpty()) {
-            return Pair(null, "لطفاً ابتدا یک لینک VLESS، VMess، Trojan یا Shadowsocks وارد کنید.")
+            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks یا JSON وارد کنید.")
+        }
+
+        // Raw Xray JSON paste support
+        if (trimmed.startsWith("{")) {
+            return try {
+                val obj = JSONObject(trimmed)
+                if (!obj.has("outbounds")) {
+                    return Pair(null, "فایل JSON فاقد بخش outbounds معتبر Xray است.")
+                }
+                val firstOut = obj.optJSONArray("outbounds")?.optJSONObject(0)
+                val proto = firstOut?.optString("protocol", "xray") ?: "xray"
+                Pair(
+                    ParsedProxy(
+                        scheme = proto.lowercase(Locale.US),
+                        tag = "Xray-JSON ($proto)",
+                        host = "custom-xray",
+                        port = 443,
+                        idOrPassword = "json",
+                        sni = "",
+                        network = "xray",
+                        security = "custom",
+                        path = "/",
+                        rawXrayJson = obj.toString()
+                    ),
+                    null
+                )
+            } catch (_: Throwable) {
+                Pair(null, "فرمت JSON واردشده معتبر نیست.")
+            }
         }
 
         if (trimmed.startsWith("vmess://")) {
             val b64 = trimmed.removePrefix("vmess://").substringBefore("#").trim()
             if (b64.isEmpty()) return Pair(null, "ساختار لینک VMess ناقص است.")
             return try {
-                val norm = b64.replace('-', '+').replace('_', '/')
-                val jsonStr = String(Base64.decode(norm, Base64.DEFAULT), Charsets.UTF_8)
+                val jsonStr = decodeBase64Flexible(b64)
                 val obj = JSONObject(jsonStr)
                 val host = obj.optString("add", "").trim()
-                val port = obj.optInt("port", 443)
+                val port = obj.optString("port", "443").toIntOrNull() ?: obj.optInt("port", 443)
                 val id = obj.optString("id", "").trim()
                 if (host.isEmpty() || id.isEmpty() || port !in 1..65535) {
                     return Pair(null, "فیلدهای آدرس، پورت یا UUID در لینک VMess نامعتبر است.")
                 }
+                val tlsRaw = obj.optString("tls", "").trim()
+                val netRaw = obj.optString("net", "tcp").trim().ifEmpty { "tcp" }
+                val wsHost = obj.optString("host", "").trim()
+                val sni = obj.optString("sni", "").trim().ifEmpty { wsHost.ifEmpty { host } }
+                val allowInsec = obj.optString("allowInsecure", "") == "1" ||
+                    obj.optBoolean("allowInsecure", false) ||
+                    obj.optInt("allowInsecure", 0) == 1
                 Pair(
                     ParsedProxy(
                         scheme = "vmess",
-                        tag = obj.optString("ps", "ramer-vmess"),
+                        tag = obj.optString("ps", "").ifBlank { "VMess-$host" },
                         host = host,
                         port = port,
                         idOrPassword = id,
-                        sni = obj.optString("sni", obj.optString("host", host)).ifBlank { host },
-                        network = obj.optString("net", "ws"),
-                        security = obj.optString("tls", "tls"),
-                        path = obj.optString("path", "/")
+                        sni = sni,
+                        network = netRaw,
+                        security = if (tlsRaw.equals("tls", ignoreCase = true)) "tls" else "none",
+                        path = obj.optString("path", "/").ifEmpty { "/" },
+                        wsHost = wsHost,
+                        fp = obj.optString("fp", "").trim(),
+                        alpn = obj.optString("alpn", "").trim(),
+                        headerType = obj.optString("type", "").trim(),
+                        allowInsecure = allowInsec,
+                        aid = obj.optString("aid", "0").toIntOrNull() ?: obj.optInt("aid", 0),
+                        method = obj.optString("scy", "auto").ifEmpty { "auto" }
                     ),
                     null
                 )
@@ -269,39 +354,70 @@ object RamerConfigEngine {
             }
         }
 
+        if (trimmed.startsWith("ss://")) {
+            return parseShadowsocksUri(trimmed)
+        }
+
         val scheme = when {
             trimmed.startsWith("vless://") -> "vless"
             trimmed.startsWith("trojan://") -> "trojan"
-            trimmed.startsWith("ss://") -> "ss"
-            else -> return Pair(null, "فرمت لینک باید با vless:// ،vmess:// ،trojan:// یا ss:// شروع شود.")
+            else -> return Pair(null, "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// یا {JSON} شروع شود.")
         }
 
         return try {
             val uri = Uri.parse(trimmed)
             val host = uri.host ?: ""
             val port = if (uri.port > 0) uri.port else 443
-            val id = uri.userInfo ?: ""
+            val id = urlDecodeSafe(uri.userInfo)
             if (host.isEmpty() || port !in 1..65535) {
                 return Pair(null, "آدرس سرور یا شماره پورت در لینک نامعتبر است.")
             }
             if (id.isEmpty()) {
                 return Pair(null, "شناسه کاربری (UUID/Password) در لینک پیدا نشد.")
             }
-            val sni = uri.getQueryParameter("sni")
-                ?: uri.getQueryParameter("host")
-                ?: host
+            val wsHost = urlDecodeSafe(uri.getQueryParameter("host"))
+            val sni = urlDecodeSafe(uri.getQueryParameter("sni"))
+                .ifEmpty { wsHost }
+                .ifEmpty { host }
+            val sec = (uri.getQueryParameter("security") ?: "none").lowercase(Locale.US)
+            val net = (uri.getQueryParameter("type") ?: "tcp").lowercase(Locale.US)
+            val path = urlDecodeSafe(uri.getQueryParameter("path")).ifEmpty { "/" }
+            val serviceName = urlDecodeSafe(uri.getQueryParameter("serviceName"))
+            val mode = urlDecodeSafe(uri.getQueryParameter("mode"))
+            val flow = urlDecodeSafe(uri.getQueryParameter("flow"))
+            val fp = urlDecodeSafe(uri.getQueryParameter("fp"))
+            val alpn = urlDecodeSafe(uri.getQueryParameter("alpn"))
+            val pbk = urlDecodeSafe(uri.getQueryParameter("pbk"))
+            val sid = urlDecodeSafe(uri.getQueryParameter("sid"))
+            val spx = urlDecodeSafe(uri.getQueryParameter("spx"))
+            val headerType = urlDecodeSafe(uri.getQueryParameter("headerType"))
+            val enc = urlDecodeSafe(uri.getQueryParameter("encryption")).ifEmpty { "none" }
+            val allowInsecure = (uri.getQueryParameter("allowInsecure") ?: "0") in listOf("1", "true", "yes")
+            val tag = urlDecodeSafe(uri.fragment).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
+
             Pair(
                 ParsedProxy(
                     scheme = scheme,
-                    tag = uri.fragment ?: "ramer-$scheme",
+                    tag = tag,
                     host = host,
                     port = port,
                     idOrPassword = id,
                     sni = sni,
-                    network = uri.getQueryParameter("type") ?: "tcp",
-                    security = uri.getQueryParameter("security") ?: "tls",
-                    path = uri.getQueryParameter("path") ?: "/",
-                    method = if (scheme == "ss") "2022-blake3-aes-128-gcm" else null
+                    network = net,
+                    security = sec,
+                    path = path,
+                    wsHost = wsHost,
+                    fp = fp,
+                    alpn = alpn,
+                    flow = flow,
+                    pbk = pbk,
+                    sid = sid,
+                    spx = spx,
+                    serviceName = serviceName,
+                    mode = mode,
+                    headerType = headerType,
+                    allowInsecure = allowInsecure,
+                    method = enc
                 ),
                 null
             )
@@ -310,76 +426,272 @@ object RamerConfigEngine {
         }
     }
 
-    private fun deterministicPath(seed: String): String {
-        var hash = 0x811c9dc5.toInt()
-        for (ch in seed) {
-            hash = hash xor ch.code
-            hash *= 16777619
+    private fun parseShadowsocksUri(trimmed: String): Pair<ParsedProxy?, String?> {
+        return try {
+            val withoutScheme = trimmed.removePrefix("ss://")
+            val fragPart = withoutScheme.substringAfter("#", "")
+            val tag = urlDecodeSafe(fragPart).ifEmpty { "Shadowsocks" }
+            val beforeFrag = withoutScheme.substringBefore("#")
+            val mainPart = beforeFrag.substringBefore("?")
+
+            val methodPassHostPort = if (mainPart.contains("@")) {
+                val userPart = mainPart.substringBefore("@")
+                val hostPortPart = mainPart.substringAfter("@")
+                val decodedUser = if (userPart.contains(":")) userPart else decodeBase64Flexible(userPart)
+                "$decodedUser@$hostPortPart"
+            } else {
+                decodeBase64Flexible(mainPart)
+            }
+
+            val creds = methodPassHostPort.substringBefore("@")
+            val hostPort = methodPassHostPort.substringAfter("@")
+            val method = creds.substringBefore(":")
+            val password = creds.substringAfter(":")
+            val host = hostPort.substringBeforeLast(":").trim('[', ']')
+            val port = hostPort.substringAfterLast(":").toIntOrNull() ?: 8388
+
+            if (host.isEmpty() || method.isEmpty() || password.isEmpty()) {
+                return Pair(null, "پارامترهای لینک Shadowsocks ناقص است.")
+            }
+
+            Pair(
+                ParsedProxy(
+                    scheme = "ss",
+                    tag = tag,
+                    host = host,
+                    port = port,
+                    idOrPassword = password,
+                    sni = "",
+                    network = "tcp",
+                    security = "none",
+                    path = "/",
+                    method = method
+                ),
+                null
+            )
+        } catch (_: Throwable) {
+            Pair(null, "خطا در خواندن لینک Shadowsocks.")
         }
-        val slug = abs(hash).toString(36).take(6)
-        return "/api/v2/assets/$slug/chunk"
     }
 
-    fun buildHardenedProxyJson(
+    fun buildXrayConfigJson(
         parsed: ParsedProxy,
-        mode: String,
+        regime: String,
         customSni: String,
-        fragmentPackets: Boolean,
-        randomizePath: Boolean,
-        domesticSplit: Boolean
+        enableFragment: Boolean,
+        domesticSplit: Boolean,
+        resolvers: List<String>
     ): String {
-        val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
-        val sessionPath = if (randomizePath && parsed.path == "/") {
-            deterministicPath("${parsed.host}:${parsed.port}:$effSni")
-        } else {
-            parsed.path.ifEmpty { "/" }
+        // If user pasted raw Xray JSON, just ensure local socks inbound 10808 exists cleanly
+        if (!parsed.rawXrayJson.isNullOrBlank()) {
+            val root = JSONObject(parsed.rawXrayJson)
+            root.put("inbounds", JSONArray().put(buildLocalSocksInbound()))
+            return root.toString(2)
         }
 
+        val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
+        val effWsHost = parsed.wsHost.ifEmpty { effSni }
+        val useFragment = regime != "standard" && enableFragment && parsed.security != "none"
+
         val outbound = JSONObject().apply {
-            put("type", if (parsed.scheme == "ss") "shadowsocks" else parsed.scheme)
-            put("tag", "ramer-hardened-out")
-            put("server", parsed.host)
-            put("server_port", parsed.port)
+            put("tag", "proxy")
             when (parsed.scheme) {
                 "vless" -> {
-                    put("uuid", parsed.idOrPassword)
-                    put("flow", if (mode == "xhttp-reality") "xtls-rprx-vision" else "")
+                    put("protocol", "vless")
+                    put("settings", JSONObject().put("vnext", JSONArray().put(JSONObject().apply {
+                        put("address", parsed.host)
+                        put("port", parsed.port)
+                        put("users", JSONArray().put(JSONObject().apply {
+                            put("id", parsed.idOrPassword)
+                            put("encryption", parsed.method ?: "none")
+                            if (parsed.flow.isNotEmpty()) {
+                                put("flow", parsed.flow)
+                            }
+                        }))
+                    })))
                 }
                 "vmess" -> {
-                    put("uuid", parsed.idOrPassword)
-                    put("security", "auto")
+                    put("protocol", "vmess")
+                    put("settings", JSONObject().put("vnext", JSONArray().put(JSONObject().apply {
+                        put("address", parsed.host)
+                        put("port", parsed.port)
+                        put("users", JSONArray().put(JSONObject().apply {
+                            put("id", parsed.idOrPassword)
+                            put("alterId", parsed.aid)
+                            put("security", parsed.method ?: "auto")
+                        }))
+                    })))
                 }
-                "trojan" -> put("password", parsed.idOrPassword)
-                else -> {
-                    put("password", parsed.idOrPassword)
-                    put("method", parsed.method ?: "2022-blake3-aes-128-gcm")
+                "trojan" -> {
+                    put("protocol", "trojan")
+                    put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
+                        put("address", parsed.host)
+                        put("port", parsed.port)
+                        put("password", parsed.idOrPassword)
+                    })))
+                }
+                "ss" -> {
+                    put("protocol", "shadowsocks")
+                    put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
+                        put("address", parsed.host)
+                        put("port", parsed.port)
+                        put("method", parsed.method ?: "aes-256-gcm")
+                        put("password", parsed.idOrPassword)
+                    })))
                 }
             }
-            put("tls", JSONObject().apply {
-                put("enabled", parsed.security != "none")
-                put("server_name", effSni)
-                put("utls", JSONObject().put("enabled", true).put("fingerprint", "chrome"))
-                if (fragmentPackets) {
-                    put("fragment", true)
-                    put("fragment_fallback_delay", "25ms")
-                    put("record_fragment", true)
+
+            val normNet = when (parsed.network.lowercase(Locale.US)) {
+                "splithttp" -> "xhttp"
+                "h2", "http" -> "http"
+                else -> parsed.network.lowercase(Locale.US).ifEmpty { "tcp" }
+            }
+
+            val stream = JSONObject().apply {
+                put("network", normNet)
+                put("security", parsed.security.ifEmpty { "none" })
+
+                if (parsed.security == "tls") {
+                    put("tlsSettings", JSONObject().apply {
+                        put("serverName", effSni)
+                        put("allowInsecure", parsed.allowInsecure)
+                        if (parsed.fp.isNotEmpty()) {
+                            put("fingerprint", parsed.fp)
+                        } else if (regime != "standard") {
+                            put("fingerprint", "chrome")
+                        }
+                        if (parsed.alpn.isNotEmpty()) {
+                            val arr = JSONArray()
+                            parsed.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+                            put("alpn", arr)
+                        }
+                    })
+                } else if (parsed.security == "reality") {
+                    put("realitySettings", JSONObject().apply {
+                        put("serverName", effSni)
+                        put("fingerprint", parsed.fp.ifEmpty { "chrome" })
+                        put("publicKey", parsed.pbk)
+                        put("shortId", parsed.sid)
+                        put("spiderX", parsed.spx.ifEmpty { "/" })
+                    })
                 }
+
+                when (normNet) {
+                    "ws" -> put("wsSettings", JSONObject().apply {
+                        put("path", parsed.path.ifEmpty { "/" })
+                        if (effWsHost.isNotEmpty()) {
+                            put("headers", JSONObject().put("Host", effWsHost))
+                        }
+                    })
+                    "grpc" -> put("grpcSettings", JSONObject().apply {
+                        put("serviceName", parsed.serviceName.ifEmpty { parsed.path.trimStart('/') })
+                        put("multiMode", parsed.mode == "multi")
+                    })
+                    "xhttp" -> put("xhttpSettings", JSONObject().apply {
+                        put("path", parsed.path.ifEmpty { "/" })
+                        if (effWsHost.isNotEmpty()) put("host", effWsHost)
+                        if (parsed.mode.isNotEmpty()) put("mode", parsed.mode)
+                    })
+                    "httpupgrade" -> put("httpupgradeSettings", JSONObject().apply {
+                        put("path", parsed.path.ifEmpty { "/" })
+                        if (effWsHost.isNotEmpty()) put("host", effWsHost)
+                    })
+                    "tcp" -> {
+                        if (parsed.headerType == "http") {
+                            put("tcpSettings", JSONObject().put("header", JSONObject().apply {
+                                put("type", "http")
+                                put("request", JSONObject().apply {
+                                    put("path", JSONArray().put(parsed.path.ifEmpty { "/" }))
+                                    if (effWsHost.isNotEmpty()) {
+                                        put("headers", JSONObject().put("Host", JSONArray().put(effWsHost)))
+                                    }
+                                })
+                            }))
+                        }
+                    }
+                }
+
+                if (useFragment) {
+                    put("sockopt", JSONObject().apply {
+                        put("dialerProxy", "fragment")
+                        put("tcpNoDelay", true)
+                    })
+                }
+            }
+            put("streamSettings", stream)
+        }
+
+        val outbounds = JSONArray().apply {
+            put(outbound)
+            if (useFragment) {
+                put(JSONObject().apply {
+                    put("tag", "fragment")
+                    put("protocol", "freedom")
+                    put("settings", JSONObject().put("fragment", JSONObject().apply {
+                        put("packets", if (regime == "severe" || regime == "blackout") "1-3" else "tlshello")
+                        put("length", if (regime == "severe" || regime == "blackout") "10-30" else "40-80")
+                        put("interval", if (regime == "severe" || regime == "blackout") "5-15" else "2-8")
+                    }))
+                    put("streamSettings", JSONObject().put("sockopt", JSONObject().put("tcpNoDelay", true)))
+                })
+            }
+            put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
+            put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
+        }
+
+        // Pure domain & CIDR routing (NO geoip.dat / geosite.dat dependency so Xray starts cleanly!)
+        val rules = JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "field")
+                put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
+                put("outboundTag", "direct")
             })
-            put("transport", JSONObject().apply {
-                put("type", parsed.network)
-                put("path", sessionPath)
-                put("host", effSni)
-            })
+            if (domesticSplit) {
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("domain", JSONArray().put("domain:ir").put("domain:shaparak.ir").put("domain:gov.ir"))
+                    put("outboundTag", "direct")
+                })
+            }
+        }
+
+        val dnsServers = JSONArray().apply {
+            put("1.1.1.1")
+            put("8.8.8.8")
+            if (domesticSplit) {
+                val domIp = resolvers.firstOrNull { it != "1.1.1.1" } ?: "178.22.122.100"
+                put(JSONObject().apply {
+                    put("address", domIp)
+                    put("domains", JSONArray().put("domain:ir").put("domain:shaparak.ir").put("domain:gov.ir"))
+                })
+            }
         }
 
         return JSONObject().apply {
-            put("log", JSONObject().put("level", "warn"))
-            put("outbounds", JSONArray().put(outbound).put(JSONObject().put("type", "direct").put("tag", "direct")))
-            put("route", JSONObject().apply {
-                put("domestic_split_ir", domesticSplit)
-                put("final", "ramer-hardened-out")
+            put("log", JSONObject().put("loglevel", "warning"))
+            put("dns", JSONObject().put("servers", dnsServers))
+            put("inbounds", JSONArray().put(buildLocalSocksInbound()))
+            put("outbounds", outbounds)
+            put("routing", JSONObject().apply {
+                put("domainStrategy", "IPIfNonMatch")
+                put("rules", rules)
             })
         }.toString(2)
+    }
+
+    private fun buildLocalSocksInbound(): JSONObject = JSONObject().apply {
+        put("tag", "socks-in")
+        put("listen", "127.0.0.1")
+        put("port", 10808)
+        put("protocol", "socks")
+        put("settings", JSONObject().apply {
+            put("auth", "noauth")
+            put("udp", true)
+        })
+        put("sniffing", JSONObject().apply {
+            put("enabled", true)
+            put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+        })
     }
 
     fun buildLegacyWrapBundle(
@@ -481,7 +793,7 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
 
         checks.add(
             SafetyCheckItem(
-                title = "رمزنگاری سرتاسری (Noise-IK / ChaCha20)",
+                title = "رمزنگاری سرتاسری (Noise-IK / XTLS / ChaCha20)",
                 detail = if (guardrails.enforceE2eEncryption)
                     "تمامی بسته‌ها پیش از خروج از گوشی رمزنگاری می‌شوند."
                 else "خطر امنیتی: بدون رمزنگاری سرتاسری ترافیک قابل شنود است.",
@@ -582,7 +894,9 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
         enforceE2E: Boolean,
         antiAmp: Boolean,
         warpCreds: WarpCredentials? = null,
+        savedWarpEndpoint: String = "",
         warpJunkCount: Int = 5,
+        xrayConfigJson: String = "",
         proxyUuid: String = "",
         proxyPassword: String = "",
         proxyNetwork: String = "tcp",
@@ -596,23 +910,33 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
             suffixArr.put(".ir").put(".shaparak.ir").put(".gov.ir")
         }
         val fallbacksArr = JSONArray()
-        CLEAN_WARP_ENDPOINTS.forEach { fallbacksArr.put("${it.ip}:${it.port}") }
+        if (savedWarpEndpoint.isNotEmpty()) {
+            fallbacksArr.put(savedWarpEndpoint)
+        }
+        CLEAN_WARP_ENDPOINTS.forEach {
+            val ep = "${it.ip}:${it.port}"
+            if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
+        }
 
         return JSONObject().apply {
             put("mode", mode)
             put("regime", regime)
             put("endpoint", endpoint)
+            if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
             put("sni", sni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
-            put("fragment_size", fragmentSize.coerceIn(2, 64))
+            put("fragment_size", fragmentSize.coerceIn(0, 64))
             put("max_qps_per_resolver", maxQps.coerceIn(1, 15))
             put("resolvers", resolverArr)
             put("domestic_suffixes", suffixArr)
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
             put("local_socks_addr", "127.0.0.1:10808")
-            put("warp_junk_count", warpJunkCount.coerceIn(1, 12))
+            put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
             put("warp_fallbacks", fallbacksArr)
+            if (xrayConfigJson.isNotEmpty()) {
+                put("xray_config_json", xrayConfigJson)
+            }
             if (warpCreds != null) {
                 put("warp_private_key", warpCreds.privateKey)
                 put("warp_peer_public_key", warpCreds.peerPublicKey)

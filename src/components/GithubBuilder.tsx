@@ -196,8 +196,9 @@ git push -u origin main`;
               }
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
             >
-              <option value="normal">عادی · MASQUE-Chaos</option>
-              <option value="severe">شدید · H2 + Split-Plane</option>
+              <option value="standard">حالت عادی / مستقیم (بدون دستکاری)</option>
+              <option value="normal">فیلترینگ عادی · WARP-Chaos</option>
+              <option value="severe">شدید · چرخش پورت + Fragment</option>
               <option value="blackout">قطعی · Multi-DNS QUIC</option>
             </select>
           </div>

@@ -1,4 +1,4 @@
-export type ThreatRegime = 'normal' | 'severe' | 'blackout';
+export type ThreatRegime = 'standard' | 'normal' | 'severe' | 'blackout';
 
 export type WorkspaceTab = 'warp' | 'hardener' | 'blackout' | 'github';
 

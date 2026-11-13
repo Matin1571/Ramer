@@ -26,6 +26,9 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/xjasonlyu/tun2socks/v2/engine"
+	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
+	xraycore "github.com/xtls/xray-core/core"
+	_ "github.com/xtls/xray-core/main/distro/all"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/curve25519"
 	"golang.zx2c4.com/wireguard/conn"
@@ -38,6 +41,7 @@ type ClientProfile struct {
 	Mode              string   `json:"mode"`
 	Regime            string   `json:"regime"`
 	Endpoint          string   `json:"endpoint"`
+	SavedWarpEndpoint string   `json:"saved_warp_endpoint"`
 	Sni               string   `json:"sni"`
 	SharedSecret      string   `json:"shared_secret"`
 	MaxQPS            int      `json:"max_qps_per_resolver"`
@@ -53,6 +57,7 @@ type ClientProfile struct {
 	WarpReserved      []int    `json:"warp_reserved"`
 	WarpJunkCount     int      `json:"warp_junk_count"`
 	WarpFallbacks     []string `json:"warp_fallbacks"`
+	XrayConfigJSON    string   `json:"xray_config_json"`
 	ProxyUuid         string   `json:"proxy_uuid"`
 	ProxyPassword     string   `json:"proxy_password"`
 	ProxyNetwork      string   `json:"proxy_network"`
@@ -81,6 +86,9 @@ var defaultWarpFallbackEndpoints = []string{
 	"162.159.195.1:4500",
 	"188.114.96.12:1701",
 	"162.159.192.8:859",
+	"188.114.98.224:908",
+	"162.159.195.15:2408",
+	"188.114.96.191:880",
 }
 
 var (
@@ -88,19 +96,26 @@ var (
 	activeEngine *Engine
 )
 
-// Engine runs TUN packet processing (tun2socks), obfuscated WireGuard/WARP netstack, VLESS/Trojan, DoH DNS, and TLS fragmentation.
+// Engine orchestrates TUN packet capture (tun2socks), embedded Xray-core,
+// isolated-probe WARP WireGuard netstack, DoH DNS, and TLS fragmentation.
 type Engine struct {
 	running         atomic.Bool
 	tunFd           atomic.Int64
 	profile         ClientProfile
 	aead            cipher.AEAD
 	listener        net.Listener
+	xrayServer      *xraycore.Instance
 	httpClient      *http.Client
 	wgDevice        *device.Device
 	wgNet           *netstack.Net
 	warpReady       atomic.Bool
+	proxyReady      atomic.Bool
+	activeWarpEP    atomic.Value
 	activeTransport atomic.Value
+	lastError       atomic.Value
 	stopCh          chan struct{}
+	baseUp          int64
+	baseDown        int64
 	bytesUp         atomic.Int64
 	bytesDown       atomic.Int64
 	tunActive       bool
@@ -121,7 +136,7 @@ func GenerateX25519KeyPair() (string, string, error) {
 	return base64.StdEncoding.EncodeToString(priv[:]), base64.StdEncoding.EncodeToString(pub), nil
 }
 
-// RegisterWarpAccountJSON enrolls a free Cloudflare WARP WireGuard keypair using TLS-fragmented HTTP.
+// RegisterWarpAccountJSON enrolls a free Cloudflare WARP WireGuard keypair using clean direct + fragmented TLS fallbacks.
 func RegisterWarpAccountJSON() string {
 	acct := registerWarpAccount()
 	raw, err := json.Marshal(acct)
@@ -154,20 +169,24 @@ func registerWarpAccount() WarpAccountInfo {
 		"locale":        "fa_IR",
 	})
 
-	client := newCleanCloudflareHTTPClient(5)
-	endpoints := []string{
-		"https://api.cloudflareclient.com/v0a2158/reg",
-		"https://162.159.135.42/v0a2158/reg",
+	attempts := []struct {
+		url      string
+		fragSize int
+	}{
+		{"https://api.cloudflareclient.com/v0a2158/reg", 0},
+		{"https://162.159.135.42/v0a2158/reg", 5},
+		{"https://188.114.97.3/v0a2158/reg", 5},
+		{"https://162.159.198.1/v0a2158/reg", 5},
+		{"https://162.159.192.1/v0a2158/reg", 5},
 	}
 
-	for _, ep := range endpoints {
-		req, reqErr := http.NewRequest("POST", ep, bytes.NewReader(reqBody))
+	for _, att := range attempts {
+		client := newCleanCloudflareHTTPClient(att.fragSize)
+		req, reqErr := http.NewRequest("POST", att.url, bytes.NewReader(reqBody))
 		if reqErr != nil {
 			continue
 		}
-		if strings.Contains(ep, "162.159.135.42") {
-			req.Host = "api.cloudflareclient.com"
-		}
+		req.Host = "api.cloudflareclient.com"
 		req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 		req.Header.Set("User-Agent", "okhttp/3.12.1")
 
@@ -235,7 +254,7 @@ func registerWarpAccount() WarpAccountInfo {
 			IPv6:           v6,
 			Reserved:       reserved,
 			RegistrationOk: true,
-			StatusNote:     "ثبت‌نام زنده WARP (با Client-ID و کلید واقعی X25519) روی سرور کلودفلر انجام شد.",
+			StatusNote:     "ثبت‌نام زنده WARP با کلید X25519 و Client-ID کلودفلر انجام شد.",
 		}
 	}
 
@@ -248,7 +267,7 @@ func registerWarpAccount() WarpAccountInfo {
 		IPv6:           "2606:4700:110::2/128",
 		Reserved:       []int{0, 0, 0},
 		RegistrationOk: false,
-		StatusNote:     "API ثبت‌نام کلودفلر پاسخ نداد؛ کلید واقعی X25519 آفلاین ساخته شد و مسیر TLS-Desync آماده است.",
+		StatusNote:     "ثبت‌نام آنلاین کلودفلر در دسترس نبود؛ کلید آفلاین آماده است.",
 	}
 }
 
@@ -268,7 +287,7 @@ func UnsealPacket(aead cipher.AEAD, packet []byte) ([]byte, error) {
 	return aead.Open(nil, packet[:nonceSize], packet[nonceSize:], nil)
 }
 
-// fragmentingConn splits the initial TLS ClientHello TCP write into small slices with jitter to evade SNI DPI.
+// fragmentingConn splits the initial TLS ClientHello TCP write into small slices when fragSize > 0.
 type fragmentingConn struct {
 	net.Conn
 	fragSize int
@@ -299,7 +318,7 @@ func (c *fragmentingConn) Write(p []byte) (int, error) {
 				}
 				off = end
 				if off < len(p) {
-					time.Sleep(5 * time.Millisecond)
+					time.Sleep(4 * time.Millisecond)
 				}
 			}
 		}
@@ -311,33 +330,38 @@ func (c *fragmentingConn) Write(p []byte) (int, error) {
 }
 
 func newCleanCloudflareHTTPClient(fragSize int) *http.Client {
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
+			rawConn, err := dialer.DialContext(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
-			return &fragmentingConn{Conn: conn, fragSize: fragSize}, nil
+			if fragSize > 0 {
+				return &fragmentingConn{Conn: rawConn, fragSize: fragSize}, nil
+			}
+			return rawConn, nil
 		},
 		TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			ServerName:         "api.cloudflareclient.com",
-			InsecureSkipVerify: false,
+			MinVersion: tls.VersionTLS12,
+			ServerName: "api.cloudflareclient.com",
 		},
 	}
-	return &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 4 * time.Second}
 }
 
 func newFragmentedHTTPClient(fragSize int) *http.Client {
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
+			rawConn, err := dialer.DialContext(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}
-			return &fragmentingConn{Conn: conn, fragSize: fragSize}, nil
+			if fragSize > 0 {
+				return &fragmentingConn{Conn: rawConn, fragSize: fragSize}, nil
+			}
+			return rawConn, nil
 		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
@@ -347,8 +371,8 @@ func newFragmentedHTTPClient(fragSize int) *http.Client {
 	return &http.Client{Transport: tr, Timeout: 4 * time.Second}
 }
 
-// warpChaosBind wraps wireguard-go conn.Bind to inject anti-DPI UDP junk packets before handshakes
-// and populate Cloudflare WARP's 3-byte client_id reserved field inside WireGuard headers.
+// warpChaosBind wraps wireguard-go conn.Bind to inject optional UDP junk packets
+// before handshakes and populate Cloudflare WARP's 3-byte client_id reserved field.
 type warpChaosBind struct {
 	inner     conn.Bind
 	reserved  [3]byte
@@ -378,21 +402,10 @@ func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	return wrapped, actualPort, nil
 }
 
-func (b *warpChaosBind) Close() error {
-	return b.inner.Close()
-}
-
-func (b *warpChaosBind) SetMark(mark uint32) error {
-	return b.inner.SetMark(mark)
-}
-
-func (b *warpChaosBind) ParseEndpoint(s string) (conn.Endpoint, error) {
-	return b.inner.ParseEndpoint(s)
-}
-
-func (b *warpChaosBind) BatchSize() int {
-	return b.inner.BatchSize()
-}
+func (b *warpChaosBind) Close() error                       { return b.inner.Close() }
+func (b *warpChaosBind) SetMark(mark uint32) error          { return b.inner.SetMark(mark) }
+func (b *warpChaosBind) ParseEndpoint(s string) (conn.Endpoint, error) { return b.inner.ParseEndpoint(s) }
+func (b *warpChaosBind) BatchSize() int                     { return b.inner.BatchSize() }
 
 func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	if ep == nil || len(bufs) == 0 {
@@ -411,13 +424,12 @@ func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 		for k := 0; k < b.junkCount; k++ {
 			var szBuf [1]byte
 			_, _ = rand.Read(szBuf[:])
-			sz := 44 + int(szBuf[0]%72)
+			sz := 44 + int(szBuf[0]%80)
 			junk := make([]byte, sz)
 			_, _ = rand.Read(junk)
-			// Ensure first byte never mimics WG packet types 0x01..0x04
 			junk[0] = 0x42 + (junk[0] % 0x3b)
 			_ = b.inner.Send([][]byte{junk}, ep)
-			time.Sleep(2 * time.Millisecond)
+			time.Sleep(1500 * time.Microsecond)
 		}
 	}
 
@@ -465,14 +477,25 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if prof.SharedSecret == "" {
 		prof.SharedSecret = "ramer-default-session-key"
 	}
-	if prof.FragmentSize <= 0 || prof.FragmentSize > 64 {
-		prof.FragmentSize = 5
+	if prof.Regime == "" {
+		prof.Regime = "standard"
 	}
-	if prof.WarpJunkCount <= 0 || prof.WarpJunkCount > 12 {
-		prof.WarpJunkCount = 5
+	if prof.FragmentSize < 0 || prof.FragmentSize > 64 {
+		if prof.Regime == "standard" {
+			prof.FragmentSize = 0
+		} else {
+			prof.FragmentSize = 5
+		}
 	}
-	if len(prof.DomesticSuffixes) == 0 {
-		prof.DomesticSuffixes = []string{".ir", ".shaparak.ir", ".gov.ir"}
+	if prof.WarpJunkCount < 0 || prof.WarpJunkCount > 12 {
+		switch prof.Regime {
+		case "standard":
+			prof.WarpJunkCount = 0
+		case "normal":
+			prof.WarpJunkCount = 3
+		default:
+			prof.WarpJunkCount = 5
+		}
 	}
 	if prof.Mode == "" {
 		prof.Mode = "warp"
@@ -483,30 +506,65 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		return err
 	}
 
-	ln, err := net.Listen("tcp", prof.LocalSocksAddr)
-	if err != nil {
-		return fmt.Errorf("socks listener failed: %w", err)
-	}
-
+	snap := statistic.DefaultManager.Snapshot()
 	eng := &Engine{
 		profile:    prof,
 		aead:       aead,
-		listener:   ln,
 		httpClient: newFragmentedHTTPClient(prof.FragmentSize),
 		stopCh:     make(chan struct{}),
+		baseUp:     int64(snap.UploadTotal),
+		baseDown:   int64(snap.DownloadTotal),
 	}
 	eng.tunFd.Store(tunFd)
-	eng.activeTransport.Store("در حال برقراری...")
+	eng.activeWarpEP.Store("")
+	eng.lastError.Store("")
+	eng.activeTransport.Store("در حال راه‌اندازی...")
 	eng.running.Store(true)
-	activeEngine = eng
 
-	if prof.Mode == "warp" || prof.WarpPrivateKey != "" {
-		go eng.startWarpSession()
+	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss"
+	if isXrayMode && strings.TrimSpace(prof.XrayConfigJSON) != "" {
+		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(prof.XrayConfigJSON))
+		if loadErr != nil {
+			eng.lastError.Store("خطای پیکربندی Xray: " + loadErr.Error())
+			eng.activeTransport.Store("خطای پیکربندی Xray")
+			eng.running.Store(false)
+			return fmt.Errorf("xray config error: %w", loadErr)
+		}
+		xsrv, newErr := xraycore.New(xcfg)
+		if newErr != nil {
+			eng.lastError.Store("خطای ساخت هسته Xray: " + newErr.Error())
+			eng.activeTransport.Store("خطای ساخت هسته Xray")
+			eng.running.Store(false)
+			return fmt.Errorf("xray init error: %w", newErr)
+		}
+		if startErr := xsrv.Start(); startErr != nil {
+			_ = xsrv.Close()
+			eng.lastError.Store("خطای اجرای Xray: " + startErr.Error())
+			eng.activeTransport.Store("خطای اجرای Xray")
+			eng.running.Store(false)
+			return fmt.Errorf("xray start error: %w", startErr)
+		}
+		eng.xrayServer = xsrv
+		eng.proxyReady.Store(true)
+		eng.activeTransport.Store("Xray متصل (" + strings.ToUpper(prof.Mode) + ")")
 	} else {
-		eng.activeTransport.Store(strings.ToUpper(prof.Mode))
+		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
+		if lErr != nil {
+			eng.running.Store(false)
+			return fmt.Errorf("socks listener failed: %w", lErr)
+		}
+		eng.listener = ln
+		go eng.serveSocksLoop()
+
+		if prof.Mode == "warp" {
+			go eng.startWarpSession()
+		} else {
+			eng.proxyReady.Store(true)
+			eng.activeTransport.Store(strings.ToUpper(prof.Mode))
+		}
 	}
 
-	go eng.serveSocksLoop()
+	activeEngine = eng
 
 	if tunFd > 0 {
 		key := &engine.Key{
@@ -521,6 +579,86 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	}
 
 	return nil
+}
+
+type warpProbeWin struct {
+	ep  string
+	dev *device.Device
+	net *netstack.Net
+}
+
+func (e *Engine) probeWarpEndpoint(
+	ctx context.Context,
+	ep string,
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	junkCount int,
+) (*warpProbeWin, error) {
+	tunDev, tnet, err := netstack.CreateNetTUN(
+		[]netip.Addr{localAddr},
+		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
+		1280,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	bind := &warpChaosBind{
+		inner:     conn.NewDefaultBind(),
+		reserved:  reservedBytes,
+		junkCount: junkCount,
+	}
+	dev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelSilent, ""))
+
+	ipc := fmt.Sprintf(
+		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
+		privHex,
+		peerHex,
+		ep,
+	)
+	if err := dev.IpcSet(ipc); err != nil {
+		dev.Close()
+		return nil, err
+	}
+	if err := dev.Up(); err != nil {
+		dev.Close()
+		return nil, err
+	}
+
+	// Probe reachability inside the encrypted WireGuard tunnel (cancels cleanly when context ends)
+	probeDone := make(chan error, 1)
+	go func() {
+		targets := []string{"1.1.1.1:443", "1.0.0.1:443"}
+		var lastErr error
+		for _, tgt := range targets {
+			if ctx.Err() != nil {
+				probeDone <- ctx.Err()
+				return
+			}
+			c, dErr := tnet.DialContext(ctx, "tcp", tgt)
+			if dErr == nil {
+				_ = c.Close()
+				probeDone <- nil
+				return
+			}
+			lastErr = dErr
+		}
+		probeDone <- lastErr
+	}()
+
+	select {
+	case err := <-probeDone:
+		if err == nil {
+			return &warpProbeWin{ep: ep, dev: dev, net: tnet}, nil
+		}
+		dev.Close()
+		return nil, err
+	case <-ctx.Done():
+		dev.Close()
+		return nil, ctx.Err()
+	}
 }
 
 func (e *Engine) startWarpSession() {
@@ -542,7 +680,6 @@ func (e *Engine) startWarpSession() {
 		localIPStr = "172.16.0.2"
 	}
 
-	// Ensure valid Curve25519 private key & Cloudflare client_id registration if missing
 	if privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0 {
 		acct := registerWarpAccount()
 		if privB64 == "" && acct.PrivateKey != "" {
@@ -567,99 +704,132 @@ func (e *Engine) startWarpSession() {
 	peerRaw, err2 := base64.StdEncoding.DecodeString(peerPubB64)
 	localAddr, err3 := netip.ParseAddr(localIPStr)
 	if err1 != nil || len(privRaw) != 32 || err2 != nil || len(peerRaw) != 32 || err3 != nil {
-		e.activeTransport.Store("TLS-Desync (کلید نامعتبر · مسیر جایگزین)")
+		e.lastError.Store("کلید WARP نامعتبر است")
+		e.activeTransport.Store("TLS-Desync (کلید نامعتبر)")
 		return
-	}
-
-	tunDev, tnet, err := netstack.CreateNetTUN(
-		[]netip.Addr{localAddr},
-		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
-		1280,
-	)
-	if err != nil {
-		e.activeTransport.Store("TLS-Desync (خطای Netstack)")
-		return
-	}
-
-	bind := &warpChaosBind{
-		inner:     conn.NewDefaultBind(),
-		reserved:  reservedBytes,
-		junkCount: e.profile.WarpJunkCount,
-	}
-	dev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelSilent, ""))
-
-	candidates := make([]string, 0, len(defaultWarpFallbackEndpoints)+1)
-	if ep := normalizeWarpEndpoint(e.profile.Endpoint); ep != "" {
-		candidates = append(candidates, ep)
-	}
-	for _, fb := range e.profile.WarpFallbacks {
-		if nep := normalizeWarpEndpoint(fb); nep != "" {
-			candidates = append(candidates, nep)
-		}
-	}
-	for _, def := range defaultWarpFallbackEndpoints {
-		candidates = append(candidates, def)
 	}
 
 	privHex := hex.EncodeToString(privRaw)
 	peerHex := hex.EncodeToString(peerRaw)
 
-	firstEp := candidates[0]
-	ipc := fmt.Sprintf(
-		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=25\n",
-		privHex,
-		peerHex,
-		firstEp,
-	)
-	if err := dev.IpcSet(ipc); err != nil {
-		dev.Close()
-		e.activeTransport.Store("TLS-Desync (خطای IPC)")
-		return
-	}
-	if err := dev.Up(); err != nil {
-		dev.Close()
-		e.activeTransport.Store("TLS-Desync (مسیر جایگزین)")
-		return
-	}
-
-	activeMu.Lock()
-	if !e.running.Load() {
-		activeMu.Unlock()
-		dev.Close()
-		return
-	}
-	e.wgDevice = dev
-	e.wgNet = tnet
-	activeMu.Unlock()
-
-	// Probe & auto-rotate across clean WARP UDP ports until Handshake succeeds
+	// Build prioritized deduplicated candidate list: saved working IP FIRST!
+	candidates := make([]string, 0, len(defaultWarpFallbackEndpoints)+3)
 	seen := map[string]bool{}
-	for _, ep := range candidates {
+	addCand := func(raw string) {
+		nep := normalizeWarpEndpoint(raw)
+		if nep != "" && !seen[nep] {
+			seen[nep] = true
+			candidates = append(candidates, nep)
+		}
+	}
+
+	addCand(e.profile.SavedWarpEndpoint)
+	addCand(e.profile.Endpoint)
+	for _, fb := range e.profile.WarpFallbacks {
+		addCand(fb)
+	}
+	for _, def := range defaultWarpFallbackEndpoints {
+		addCand(def)
+	}
+
+	junkCount := e.profile.WarpJunkCount
+	if e.profile.Regime == "standard" {
+		junkCount = 0
+	} else if junkCount == 0 && (e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+		junkCount = 5
+	}
+
+	// Step 1: Fast-path test on the prioritized/saved endpoint FIRST
+	if len(candidates) > 0 && e.running.Load() {
+		firstEp := candidates[0]
+		e.activeTransport.Store("تست سریع IP اولویت: " + firstEp)
+		ctx, cancel := context.WithTimeout(context.Background(), 2600*time.Millisecond)
+		win, pErr := e.probeWarpEndpoint(ctx, firstEp, privHex, peerHex, localAddr, reservedBytes, junkCount)
+		cancel()
+		if pErr == nil && win != nil {
+			e.activateWarpWinner(win)
+			return
+		}
+	}
+
+	// Step 2: Isolated parallel batches of 3 so WireGuard RekeyTimeout never stalls fallbacks!
+	rest := candidates
+	if len(candidates) > 1 {
+		rest = candidates[1:]
+	}
+	for i := 0; i < len(rest); i += 3 {
 		if !e.running.Load() {
 			return
 		}
-		if seen[ep] {
-			continue
+		end := i + 3
+		if end > len(rest) {
+			end = len(rest)
 		}
-		seen[ep] = true
+		batch := rest[i:end]
+		e.activeTransport.Store(fmt.Sprintf("جستجوی موازی WARP (%s...)", batch[0]))
 
-		_ = dev.IpcSet(fmt.Sprintf("public_key=%s\nendpoint=%s\n", peerHex, ep))
-		e.activeTransport.Store("تست هندشیک WARP روی " + ep)
+		batchCtx, batchCancel := context.WithTimeout(context.Background(), 3200*time.Millisecond)
+		winCh := make(chan *warpProbeWin, len(batch))
+		var wg sync.WaitGroup
+		for _, ep := range batch {
+			wg.Add(1)
+			go func(candidate string) {
+				defer wg.Done()
+				// In severe/blackout, vary junk count subtly if first failed
+				jk := junkCount
+				w, err := e.probeWarpEndpoint(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, jk)
+				if err == nil && w != nil {
+					select {
+					case winCh <- w:
+					default:
+						w.dev.Close()
+					}
+				}
+			}(ep)
+		}
+		go func() {
+			wg.Wait()
+			close(winCh)
+		}()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 2400*time.Millisecond)
-		probeConn, probeErr := tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
-		cancel()
-		if probeErr == nil {
-			_ = probeConn.Close()
-			e.warpReady.Store(true)
-			e.activeTransport.Store("WARP-Chaos متصل (" + ep + ")")
+		winner := <-winCh
+		batchCancel()
+		if winner != nil {
+			// Close any extra winners that raced in simultaneously
+			go func() {
+				for extra := range winCh {
+					if extra != nil && extra.dev != nil {
+						extra.dev.Close()
+					}
+				}
+			}()
+			e.activateWarpWinner(winner)
 			return
 		}
 	}
 
-	// If carrier blocked 100% of UDP ports, fall back cleanly to TLS-Fragment + Clean Cloudflare DoH
+	// If carrier blocked 100% of tested WARP UDP endpoints, engage TLS-Desync + report honest state
 	e.warpReady.Store(false)
-	e.activeTransport.Store("TLS-Desync (UDP بسته · تقطیع TLS فعال)")
+	e.lastError.Store("پورت‌های UDP وارپ روی این شبکه بسته بود؛ مسیر جایگزین TLS-Desync فعال شد")
+	e.activeTransport.Store("TLS-Desync (UDP بسته · تقطیع TLS)")
+}
+
+func (e *Engine) activateWarpWinner(win *warpProbeWin) {
+	activeMu.Lock()
+	if !e.running.Load() {
+		activeMu.Unlock()
+		win.dev.Close()
+		return
+	}
+	e.wgDevice = win.dev
+	e.wgNet = win.net
+	activeMu.Unlock()
+
+	e.activeWarpEP.Store(win.ep)
+	e.warpReady.Store(true)
+	e.proxyReady.Store(true)
+	e.lastError.Store("")
+	e.activeTransport.Store("WARP متصل (" + win.ep + ")")
 }
 
 func normalizeWarpEndpoint(raw string) string {
@@ -667,7 +837,6 @@ func normalizeWarpEndpoint(raw string) string {
 	if ep == "" {
 		return ""
 	}
-	// Replace MASQUE-only :443 endpoints with WireGuard-capable WARP port 894/2408
 	if strings.HasSuffix(ep, ":443") {
 		host := strings.TrimSuffix(ep, ":443")
 		if host == "162.159.198.1" || host == "162.159.198.2" {
@@ -692,19 +861,41 @@ func GetStatsJSON() string {
 	eng := activeEngine
 	activeMu.Unlock()
 	if eng == nil {
-		return `{"running":false,"tun_active":false,"warp_ready":false,"transport":"قطع","bytes_up":0,"bytes_down":0}`
+		return fmt.Sprintf(`{"running":false,"tun_active":false,"warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}`, xraycore.Version())
 	}
 	tr, _ := eng.activeTransport.Load().(string)
+	ep, _ := eng.activeWarpEP.Load().(string)
+	lerr, _ := eng.lastError.Load().(string)
+
+	snap := statistic.DefaultManager.Snapshot()
+	up := int64(snap.UploadTotal) - eng.baseUp
+	if up < 0 {
+		up = 0
+	}
+	down := int64(snap.DownloadTotal) - eng.baseDown
+	if down < 0 {
+		down = 0
+	}
+	if manualUp := eng.bytesUp.Load(); manualUp > up {
+		up = manualUp
+	}
+	if manualDown := eng.bytesDown.Load(); manualDown > down {
+		down = manualDown
+	}
+
 	return fmt.Sprintf(
-		`{"running":%t,"tun_active":%t,"warp_ready":%t,"transport":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"max_qps":%d}`,
+		`{"running":%t,"tun_active":%t,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}`,
 		eng.running.Load(),
 		eng.tunActive,
 		eng.warpReady.Load(),
+		eng.proxyReady.Load(),
+		ep,
 		tr,
+		lerr,
 		eng.profile.Regime,
-		eng.bytesUp.Load(),
-		eng.bytesDown.Load(),
-		eng.profile.MaxQPS,
+		up,
+		down,
+		xraycore.Version(),
 	)
 }
 
@@ -713,12 +904,18 @@ func (e *Engine) Stop() {
 		return
 	}
 	e.warpReady.Store(false)
+	e.proxyReady.Store(false)
 	close(e.stopCh)
 	if e.tunActive {
 		engine.Stop()
 	}
+	if e.xrayServer != nil {
+		_ = e.xrayServer.Close()
+		e.xrayServer = nil
+	}
 	if e.wgDevice != nil {
 		e.wgDevice.Close()
+		e.wgDevice = nil
 	}
 	if e.listener != nil {
 		_ = e.listener.Close()
@@ -814,7 +1011,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 	}
 
-	// 1) Preferred: Active Obfuscated WARP WireGuard Tunnel
+	// 1) Active WARP WireGuard Tunnel
 	if e.wgNet != nil && e.warpReady.Load() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		wgConn, err := e.wgNet.DialContext(ctx, "tcp", targetAddr)
@@ -827,7 +1024,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		}
 	}
 
-	// 2) Imported VLESS / Trojan over TLS-Fragment
+	// 2) Fallback raw VLESS/Trojan if Xray JSON wasn't attached
 	if e.profile.Endpoint != "" && (e.profile.Mode == "vless" || e.profile.Mode == "trojan") {
 		remote, err := e.dialProxyOutbound(targetHost, port)
 		if err == nil {
@@ -838,7 +1035,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		}
 	}
 
-	// 3) Legacy Bridge / Encrypted Ramer Relay
+	// 3) Encrypted Ramer Bridge Relay
 	if e.profile.Endpoint != "" && e.profile.Mode == "ramer-relay" {
 		remote, err := e.dialHardenedTransport(targetAddr)
 		if err != nil {
@@ -851,7 +1048,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 	}
 
-	// 4) Fallback Direct DPI-bypass: TLS ClientHello fragmentation
+	// 4) Direct DPI-bypass TLS ClientHello fragmentation
 	upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
 	if err != nil {
 		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -859,7 +1056,11 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 	}
 	defer upstream.Close()
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	fragConn := &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
+	fragSize := e.profile.FragmentSize
+	if fragSize <= 0 {
+		fragSize = 5
+	}
+	fragConn := &fragmentingConn{Conn: upstream, fragSize: fragSize}
 	e.pipeBidirectional(conn, fragConn)
 }
 
@@ -955,7 +1156,6 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
-	// If WARP is connected, forward ALL UDP (including DNS 53!) inside the WireGuard tunnel
 	if e.wgNet != nil && e.warpReady.Load() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		wgUDP, err := e.wgNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
@@ -1090,11 +1290,14 @@ func (e *Engine) dialProxyOutbound(targetHost string, targetPort int) (net.Conn,
 		if err != nil {
 			return nil, err
 		}
-		frag := &fragmentingConn{Conn: raw, fragSize: e.profile.FragmentSize}
-		if e.profile.ProxySecurity == "none" {
-			return frag, nil
+		var base net.Conn = raw
+		if e.profile.FragmentSize > 0 {
+			base = &fragmentingConn{Conn: raw, fragSize: e.profile.FragmentSize}
 		}
-		tConn := tls.Client(frag, &tls.Config{
+		if e.profile.ProxySecurity == "none" {
+			return base, nil
+		}
+		tConn := tls.Client(base, &tls.Config{
 			ServerName: sni,
 			MinVersion: tls.VersionTLS12,
 			NextProtos: []string{"http/1.1"},
@@ -1164,7 +1367,6 @@ func (e *Engine) dialProxyOutbound(targetHost string, targetPort int) (net.Conn,
 		return transportConn, nil
 	}
 
-	// VLESS v0 handshake
 	uuidHex := strings.ReplaceAll(strings.TrimSpace(e.profile.ProxyUuid), "-", "")
 	if uuidHex == "" {
 		uuidHex = strings.ReplaceAll(strings.TrimSpace(e.profile.SharedSecret), "-", "")
@@ -1178,8 +1380,8 @@ func (e *Engine) dialProxyOutbound(targetHost string, targetPort int) (net.Conn,
 	var pkt bytes.Buffer
 	pkt.WriteByte(0x00)
 	pkt.Write(uuidBytes)
-	pkt.WriteByte(0x00) // addons length = 0
-	pkt.WriteByte(0x01) // TCP
+	pkt.WriteByte(0x00)
+	pkt.WriteByte(0x01)
 	_ = binary.Write(&pkt, binary.BigEndian, uint16(targetPort))
 	writeVlessAddr(&pkt, targetHost)
 
@@ -1313,13 +1515,16 @@ func (e *Engine) dialHardenedTransport(targetAddr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	fragRaw := &fragmentingConn{Conn: rawConn, fragSize: e.profile.FragmentSize}
+	var base net.Conn = rawConn
+	if e.profile.FragmentSize > 0 {
+		base = &fragmentingConn{Conn: rawConn, fragSize: e.profile.FragmentSize}
+	}
 	conf := &tls.Config{
 		ServerName: e.profile.Sni,
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"h2", "http/1.1"},
 	}
-	conn := tls.Client(fragRaw, conf)
+	conn := tls.Client(base, conf)
 	if err := conn.Handshake(); err != nil {
 		_ = rawConn.Close()
 		return nil, err
