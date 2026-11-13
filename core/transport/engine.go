@@ -472,21 +472,33 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 }
 
 func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
-	req, err := http.NewRequest("POST", "https://1.1.1.1/dns-query", bytes.NewReader(query))
-	if err != nil {
-		return nil, err
+	endpoints := []string{
+		"https://1.1.1.1/dns-query",
+		"https://1.0.0.1/dns-query",
+		"https://9.9.9.9/dns-query",
 	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
-	resp, err := e.httpClient.Do(req)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for _, endpoint := range endpoints {
+		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(query))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Content-Type", "application/dns-message")
+		req.Header.Set("Accept", "application/dns-message")
+		resp, err := e.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && readErr == nil && len(body) > 0 {
+			return body, nil
+		}
+		lastErr = fmt.Errorf("doh %s status %d", endpoint, resp.StatusCode)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("doh status %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return nil, lastErr
 }
 
 func isDomesticDomain(host string, suffixes []string) bool {

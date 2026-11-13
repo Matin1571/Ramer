@@ -42,8 +42,7 @@ export function GithubBuilder({
   const gitPushCommands = `git init && git add . && git commit -m "init ${buildConfig.appName}"
 git branch -M main
 git remote add origin https://github.com/${owner}/${repo}.git
-git push -u origin main
-git tag v${buildConfig.version} && git push origin v${buildConfig.version}`;
+git push -u origin main`;
 
   const handleCheckGithubActions = async () => {
     const cleanOwner = buildConfig.githubOwner.trim();

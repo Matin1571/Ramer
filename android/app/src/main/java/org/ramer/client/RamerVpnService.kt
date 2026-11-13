@@ -52,10 +52,12 @@ class RamerVpnService : VpnService() {
         vpnInterface = builder.establish()
         val dupFd = vpnInterface?.let { ParcelFileDescriptor.dup(it.fileDescriptor).detachFd() } ?: -1
         if (dupFd > 0) {
-            try {
-                RamerNative.startTunnel(dupFd, profileJson)
-            } catch (_: Throwable) {
-            }
+            Thread({
+                try {
+                    RamerNative.startTunnel(dupFd, profileJson)
+                } catch (_: Throwable) {
+                }
+            }, "ramer-tun-core").start()
         }
         return START_STICKY
     }

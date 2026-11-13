@@ -18,16 +18,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
     `on:`,
     `  push:`,
     `    branches: [ '**' ]`,
-    `    tags: [ 'v*' ]`,
     `  workflow_dispatch:`,
-    `    inputs:`,
-    `      release_channel:`,
-    `        description: 'Build channel (stable / nightly)'`,
-    `        required: false`,
-    `        default: 'stable'`,
-    ``,
-    `permissions:`,
-    `  contents: write`,
     ``,
     `jobs:`,
   ];
@@ -35,31 +26,31 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
   if (cfg.includeAndroidApk) {
     workflowLines.push(
       `  build-android-apk:`,
+      `    name: Build Android APK`,
       `    runs-on: ubuntu-latest`,
       `    steps:`,
       `      - name: Checkout repository`,
       `        uses: actions/checkout@v4`,
       ``,
-      `      - name: Set up Go 1.21`,
+      `      - name: Set up Go 1.24`,
       `        uses: actions/setup-go@v5`,
       `        with:`,
-      `          go-version: '1.21.13'`,
+      `          go-version: '1.24.4'`,
       `          cache: false`,
       ``,
       `      - name: Set up Java 17`,
-      `        uses: actions/setup-java@v4`,
+      `        uses: actions/setup-java@v5`,
       `        with:`,
       `          distribution: 'temurin'`,
       `          java-version: '17'`,
       ``,
-      `      - name: Set up Android SDK`,
-      `        uses: android-actions/setup-android@v3`,
-      ``,
       `      - name: Resolve Go Core Dependencies`,
       `        working-directory: core`,
-      `        run: go mod tidy`,
+      `        run: |`,
+      `          go mod tidy`,
+      `          go mod download`,
       ``,
-      `      - name: Build Go Ramer Core (.so via NDK Clang)`,
+      `      - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)`,
       `        working-directory: core`,
       `        run: |`,
       `          set -euo pipefail`,
@@ -68,72 +59,50 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)`,
       `          fi`,
       `          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then`,
-      `            sdkmanager "ndk;26.1.10909125"`,
-      `            NDK_DIR="$ANDROID_HOME/ndk/26.1.10909125"`,
+      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true`,
+      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"`,
+      `            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"`,
       `          fi`,
       `          echo "Using Android NDK: $NDK_DIR"`,
       `          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"`,
-      `          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a ../android/app/src/main/jniLibs/armeabi-v7a`,
-      `          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$TOOLCHAIN/aarch64-linux-android24-clang" \\`,
-      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w" \\`,
+      `          CLANG="$TOOLCHAIN/aarch64-linux-android24-clang"`,
+      `          ls -l "$CLANG"`,
+      `          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a`,
+      `          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CLANG" \\`,
+      `            go build -v -buildmode=c-shared -trimpath -ldflags="-s -w -checklinkname=0" \\`,
       `            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .`,
-      `          CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang" \\`,
-      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w" \\`,
-      `            -o ../android/app/src/main/jniLibs/armeabi-v7a/libramercore.so .`,
-      `          rm -f ../android/app/src/main/jniLibs/*/*.h`,
+      `          rm -f ../android/app/src/main/jniLibs/arm64-v8a/*.h`,
       ``,
       `      - name: Set up Gradle`,
       `        uses: gradle/actions/setup-gradle@v4`,
       `        with:`,
       `          gradle-version: '8.9'`,
       ``,
-      `      - name: Generate Android Release Signing Keystore`,
-      `        working-directory: android/app`,
-      `        run: |`,
-      `          rm -f ramer-release.jks`,
-      `          keytool -genkeypair -v -keystore ramer-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ramer -storepass ramer123456 -keypass ramer123456 -dname "CN=${safeName}, O=RamerProject, C=IR"`,
-      ``,
-      `      - name: Build Signed Android Client APK`,
+      `      - name: Build Android Debug APK`,
       `        working-directory: android`,
-      `        run: gradle assembleRelease --no-daemon`,
+      `        run: gradle assembleDebug --no-daemon`,
       ``,
       `      - name: Generate SHA-256 Checksum`,
-      `        run: sha256sum android/app/build/outputs/apk/release/*.apk > ramer-android.sha256`,
+      `        run: sha256sum android/app/build/outputs/apk/debug/*.apk > ramer-android.sha256`,
       ``,
-      `      - name: Upload Android Client APK to Actions Artifacts`,
+      `      - name: Upload Android APK Artifact`,
       `        uses: actions/upload-artifact@v4`,
       `        with:`,
-      `          name: ${safeName.toLowerCase()}-android-client-apk`,
+      `          name: ${safeName}-Android-Debug`,
       `          path: |`,
-      `            android/app/build/outputs/apk/release/*.apk`,
+      `            android/app/build/outputs/apk/debug/*.apk`,
       `            ramer-android.sha256`,
-      ``,
-      `  publish-github-release:`,
-      `    needs: [build-android-apk]`,
-      `    if: startsWith(github.ref, 'refs/tags/v')`,
-      `    runs-on: ubuntu-latest`,
-      `    steps:`,
-      `      - name: Download Android APK artifacts`,
-      `        uses: actions/download-artifact@v4`,
-      `        with:`,
-      `          path: release-artifacts`,
-      ``,
-      `      - name: Create GitHub Release with Android APK`,
-      `        env:`,
-      `          GH_TOKEN: \${{ github.token }}`,
-      `        run: |`,
-      `          find release-artifacts -type f -print0 | xargs -0 gh release create "\${{ github.ref_name }}" --title "${safeName} \${{ github.ref_name }}" --notes "Automated Android APK build via GitHub Actions with SHA-256 verification."`,
       ``
     );
   }
 
   const goMod = `module github.com/ramer-net/ramer-core
 
-go 1.21
+go 1.22
 
 require (
-\tgithub.com/xjasonlyu/tun2socks/v2 v2.5.2
-\tgolang.org/x/crypto v0.21.0
+\tgithub.com/xjasonlyu/tun2socks/v2 v2.6.0
+\tgolang.org/x/crypto v0.38.0
 )
 `;
 
@@ -679,21 +648,33 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 }
 
 func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
-\treq, err := http.NewRequest("POST", "https://1.1.1.1/dns-query", bytes.NewReader(query))
-\tif err != nil {
-\t\treturn nil, err
+\tendpoints := []string{
+\t\t"https://1.1.1.1/dns-query",
+\t\t"https://1.0.0.1/dns-query",
+\t\t"https://9.9.9.9/dns-query",
 \t}
-\treq.Header.Set("Content-Type", "application/dns-message")
-\treq.Header.Set("Accept", "application/dns-message")
-\tresp, err := e.httpClient.Do(req)
-\tif err != nil {
-\t\treturn nil, err
+\tvar lastErr error
+\tfor _, endpoint := range endpoints {
+\t\treq, err := http.NewRequest("POST", endpoint, bytes.NewReader(query))
+\t\tif err != nil {
+\t\t\tlastErr = err
+\t\t\tcontinue
+\t\t}
+\t\treq.Header.Set("Content-Type", "application/dns-message")
+\t\treq.Header.Set("Accept", "application/dns-message")
+\t\tresp, err := e.httpClient.Do(req)
+\t\tif err != nil {
+\t\t\tlastErr = err
+\t\t\tcontinue
+\t\t}
+\t\tbody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+\t\t_ = resp.Body.Close()
+\t\tif resp.StatusCode == http.StatusOK && readErr == nil && len(body) > 0 {
+\t\t\treturn body, nil
+\t\t}
+\t\tlastErr = fmt.Errorf("doh %s status %d", endpoint, resp.StatusCode)
 \t}
-\tdefer resp.Body.Close()
-\tif resp.StatusCode != http.StatusOK {
-\t\treturn nil, fmt.Errorf("doh status %d", resp.StatusCode)
-\t}
-\treturn io.ReadAll(io.LimitReader(resp.Body, 4096))
+\treturn nil, lastErr
 }
 
 func isDomesticDomain(host string, suffixes []string) bool {
@@ -793,20 +774,16 @@ android {
         targetSdk 34
         versionCode 1
         versionName '${safeVersion}'
-    }
-
-    signingConfigs {
-        release {
-            storeFile file('ramer-release.jks')
-            storePassword 'ramer123456'
-            keyAlias 'ramer'
-            keyPassword 'ramer123456'
+        ndk {
+            abiFilters 'arm64-v8a'
         }
     }
 
     buildTypes {
+        debug {
+            minifyEnabled false
+        }
         release {
-            signingConfig signingConfigs.release
             minifyEnabled false
         }
     }
@@ -1100,10 +1077,12 @@ class RamerVpnService : VpnService() {
         vpnInterface = builder.establish()
         val dupFd = vpnInterface?.let { ParcelFileDescriptor.dup(it.fileDescriptor).detachFd() } ?: -1
         if (dupFd > 0) {
-            try {
-                RamerNative.startTunnel(dupFd, profileJson)
-            } catch (_: Throwable) {
-            }
+            Thread({
+                try {
+                    RamerNative.startTunnel(dupFd, profileJson)
+                } catch (_: Throwable) {
+                }
+            }, "ramer-tun-core").start()
         }
         return START_STICKY
     }
@@ -1143,22 +1122,22 @@ class RamerVpnService : VpnService() {
 
 پروژه **${safeName}** یک کلاینت واقعی اندروید (بدون نیاز به روت) همراه با موتور شبکه به زبان **Go** (مبتنی بر \`tun2socks\`، تقطیع ClientHello در TLS و DoH) برای عبور از فیلترینگ است.
 
-## دانلود مستقیم اپلیکیشن اندروید از GitHub Actions و Releases
+## دانلود مستقیم اپلیکیشن اندروید از GitHub Actions
 - بخش **Actions**: [https://github.com/${safeOwner}/${safeRepo}/actions](https://github.com/${safeOwner}/${safeRepo}/actions)
-- بخش **Releases**: [https://github.com/${safeOwner}/${safeRepo}/releases](https://github.com/${safeOwner}/${safeRepo}/releases)
+- وارد آخرین اجرای سبز **Build Android APK** شوید و فایل **${safeName}-Android-Debug** را از بخش **Artifacts** دانلود کنید.
 `;
 
   return [
     {
       path: '.github/workflows/build-ramer.yml',
       language: 'yaml',
-      description: 'ورک‌فلو اختصاصی اندروید در GitHub Actions با کامپایل مستقیم NDK Clang (بدون gomobile و بدون ویندوز)',
+      description: 'ورک‌فلو تک‌مرحله‌ای اندروید (Build Android APK) با کامپایل arm64-v8a NDK و خروجی Debug APK قابل نصب',
       content: workflowLines.join('\n'),
     },
     {
       path: 'core/go.mod',
       language: 'go',
-      description: 'تعریف ماژول Go هسته اندروید شامل tun2socks/v2 و رمزنگاری x/crypto',
+      description: 'تعریف ماژول Go هسته اندروید شامل tun2socks/v2 (v2.6.0) و رمزنگاری x/crypto',
       content: goMod,
     },
     {
@@ -1170,7 +1149,7 @@ class RamerVpnService : VpnService() {
     {
       path: 'core/transport/engine.go',
       language: 'go',
-      description: 'موتور واقعی Go: پردازش پکت‌های TUN با tun2socks، تقطیع TLS ClientHello، DoH و تفکیک دامنه‌های .ir',
+      description: 'موتور واقعی Go: پردازش پکت‌های TUN با tun2socks، تقطیع TLS ClientHello، DoH چندمسیره و تفکیک دامنه‌های .ir',
       content: goTransportEngine,
     },
     ...(cfg.includeAndroidApk
@@ -1196,7 +1175,7 @@ class RamerVpnService : VpnService() {
           {
             path: 'android/app/build.gradle',
             language: 'groovy',
-            description: 'تنظیمات بیلد اپ اندروید همراه با امضای خودکار Release APK و بارگذاری libramercore.so',
+            description: 'تنظیمات بیلد اپ اندروید (arm64-v8a) و بارگذاری خودکار libramercore.so',
             content: androidGradle,
           },
           {

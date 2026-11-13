@@ -204,9 +204,15 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   });
   const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
   assert.ok(workflow);
+  assert.match(workflow.content, /name: Build Android APK/);
+  assert.match(workflow.content, /actions\/setup-java@v5/);
+  assert.match(workflow.content, /go-version: '1\.24\.4'/);
   assert.match(workflow.content, /buildmode=c-shared/);
   assert.match(workflow.content, /libramercore\.so/);
-  assert.match(workflow.content, /publish-github-release/);
+  assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
+  assert.match(workflow.content, /name: Ramer-Android-Debug/);
+  assert.doesNotMatch(workflow.content, /publish-github-release/);
+  assert.doesNotMatch(workflow.content, /GOARCH=arm GOARM=7/);
   assert.doesNotMatch(workflow.content, /gomobile/);
   assert.doesNotMatch(workflow.content, /GOOS=windows/);
   assert.doesNotMatch(workflow.content, /build-desktop-and-bridge/);
