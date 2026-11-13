@@ -1,0 +1,121 @@
+name: Build Ramer Android Client & Multi-Platform Binaries
+
+on:
+  push:
+    branches: [ '**' ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      release_channel:
+        description: 'Build channel (stable / nightly)'
+        required: false
+        default: 'stable'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 26 & Build Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Bind Ramer Core AAR via gomobile
+        working-directory: core
+        run: |
+          go get golang.org/x/mobile/bind@latest
+          go mod tidy
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          gomobile init
+          mkdir -p ../android/app/libs
+          gomobile bind -target=android/arm64,android/arm -androidapi 24 -o ../android/app/libs/ramer-core.aar .
+
+      - name: Generate Android Release Signing Keystore
+        working-directory: android/app
+        run: |
+          rm -f ramer-release.jks
+          keytool -genkeypair -v -keystore ramer-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ramer -storepass ramer123456 -keypass ramer123456 -dname "CN=Ramer, O=RamerProject, C=IR"
+
+      - name: Build Signed Android Client APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Generate SHA-256 Checksum
+        run: sha256sum android/app/build/outputs/apk/release/*.apk > ramer-android.sha256
+
+      - name: Upload Android Client APK to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ramer-android-client-apk
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            ramer-android.sha256
+
+  build-desktop-and-bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build Cross-Platform Client & Bridge Binaries
+        working-directory: core
+        run: |
+          go mod tidy
+          mkdir -p ../dist
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/ramer-windows-amd64.exe ./cmd/ramer
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/ramer-linux-amd64 ./cmd/ramer
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/ramer-bridge-linux-amd64 ./cmd/bridge
+          sha256sum ../dist/* > ../dist/checksums.sha256
+
+      - name: Upload Desktop & Server Artifacts to GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: ramer-binaries
+          path: dist/
+
+  publish-github-release:
+    needs: [build-android-apk, build-desktop-and-bridge]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Create GitHub Release with APK & Binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          find release-artifacts -type f -print0 | xargs -0 gh release create "${{ github.ref_name }}" --title "Ramer ${{ github.ref_name }}" --notes "Automated GitHub Actions build with SHA-256 verification."

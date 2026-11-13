@@ -210,7 +210,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid workflow and PKZI
   assert.match(workflow.content, /ANDROID_NDK_HOME/);
   assert.match(workflow.content, /publish-github-release/);
   assert.ok(files.some((f) => f.path === 'core/ramer_engine.go'));
-  assert.ok(files.some((f) => f.path === 'core/tunnel_transports.go'));
+  assert.ok(files.some((f) => f.path === 'core/transport/engine.go'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/AndroidManifest.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt'));

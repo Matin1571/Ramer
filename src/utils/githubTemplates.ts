@@ -13,7 +13,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
     ``,
     `on:`,
     `  push:`,
-    `    branches: [ main ]`,
+    `    branches: [ '**' ]`,
     `    tags: [ 'v*' ]`,
     `  workflow_dispatch:`,
     `    inputs:`,
@@ -47,7 +47,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          distribution: 'temurin'`,
       `          java-version: '17'`,
       ``,
-      `      - name: Set up Android SDK & NDK for gomobile`,
+      `      - name: Set up Android SDK`,
       `        uses: android-actions/setup-android@v3`,
       ``,
       `      - name: Install Android NDK 26 & Build Tools`,
@@ -61,9 +61,10 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `        with:`,
       `          gradle-version: '8.10.2'`,
       ``,
-      `      - name: Tidy Go dependencies & bind Ramer Core AAR via gomobile`,
+      `      - name: Bind Ramer Core AAR via gomobile`,
       `        working-directory: core`,
       `        run: |`,
+      `          go get golang.org/x/mobile/bind@latest`,
       `          go mod tidy`,
       `          go install golang.org/x/mobile/cmd/gomobile@latest`,
       `          gomobile init`,
@@ -73,6 +74,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `      - name: Generate Android Release Signing Keystore`,
       `        working-directory: android/app`,
       `        run: |`,
+      `          rm -f ramer-release.jks`,
       `          keytool -genkeypair -v -keystore ramer-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ramer -storepass ramer123456 -keypass ramer123456 -dname "CN=${safeName}, O=RamerProject, C=IR"`,
       ``,
       `      - name: Build Signed Android Client APK`,
@@ -157,12 +159,42 @@ go 1.23
 require golang.org/x/crypto v0.31.0
 `;
 
-  const goEngine = `package ramer
+  // Pure gomobile-compatible top-level facade (only int, string, error exported!)
+  const goFacade = `package ramer
+
+import (
+\t"github.com/ramer-net/ramer-core/transport"
+)
+
+// StartTunnel is exported to Android Kotlin via gomobile to launch the client VPN engine.
+func StartTunnel(tunFd int, profileJSON string) error {
+\treturn transport.StartTunnel(tunFd, profileJSON)
+}
+
+// StopTunnel cleanly stops the active Ramer client engine.
+func StopTunnel() {
+\ttransport.StopTunnel()
+}
+
+// GetStatsJSON returns tabular byte counters and active regime for the Android UI.
+func GetStatsJSON() string {
+\treturn transport.GetStatsJSON()
+}
+
+// Version returns the Ramer Go core version string.
+func Version() string {
+\treturn "${safeVersion}"
+}
+`;
+
+  const goTransportEngine = `package transport
 
 import (
 \t"crypto/cipher"
 \t"crypto/rand"
 \t"crypto/sha256"
+\t"crypto/tls"
+\t"encoding/binary"
 \t"encoding/json"
 \t"errors"
 \t"fmt"
@@ -195,7 +227,7 @@ var (
 \tactiveEngine *Engine
 )
 
-// Engine runs the actual encrypted packet transport inside Go and binds to Android VpnService via gomobile.
+// Engine runs the encrypted packet transport inside Go.
 type Engine struct {
 \trunning   atomic.Bool
 \tprofile   ClientProfile
@@ -212,20 +244,16 @@ func DeriveAEAD(secret string) (cipher.AEAD, error) {
 \treturn chacha20poly1305.New(sum[:])
 }
 
-// UnsealPacket verifies and decrypts a framed ChaCha20-Poly1305 packet (without trailing padding).
-func UnsealPacket(aead cipher.AEAD, packet []byte, plainMaxLen int) ([]byte, error) {
+// UnsealPacket verifies and decrypts a framed ChaCha20-Poly1305 packet.
+func UnsealPacket(aead cipher.AEAD, packet []byte) ([]byte, error) {
 \tnonceSize := aead.NonceSize()
 \tminLen := nonceSize + aead.Overhead()
 \tif len(packet) < minLen {
 \t\treturn nil, errors.New("packet too short")
 \t}
-\tif plainMaxLen > 0 && len(packet) > plainMaxLen {
-\t\tpacket = packet[:plainMaxLen]
-\t}
 \treturn aead.Open(nil, packet[:nonceSize], packet[nonceSize:], nil)
 }
 
-// StartTunnel is exported to Android Kotlin (via gomobile) to launch the client VPN engine.
 func StartTunnel(tunFd int, profileJSON string) error {
 \tactiveMu.Lock()
 \tdefer activeMu.Unlock()
@@ -273,7 +301,6 @@ func StartTunnel(tunFd int, profileJSON string) error {
 \treturn nil
 }
 
-// StopTunnel cleanly stops the active Ramer client engine.
 func StopTunnel() {
 \tactiveMu.Lock()
 \tdefer activeMu.Unlock()
@@ -283,7 +310,6 @@ func StopTunnel() {
 \t}
 }
 
-// GetStatsJSON returns tabular byte counters and active regime for the Android UI.
 func GetStatsJSON() string {
 \tactiveMu.Lock()
 \tdefer activeMu.Unlock()
@@ -408,47 +434,14 @@ func isDomesticDomain(host string, suffixes []string) bool {
 \treturn false
 }
 
-// SealPacket encrypts payload with ChaCha20-Poly1305 and appends bounded length-prefixed header.
-func (e *Engine) SealPacket(plain []byte, padBytes int) ([]byte, error) {
+func (e *Engine) SealPacket(plain []byte) ([]byte, error) {
 \tnonce := make([]byte, e.aead.NonceSize())
 \tif _, err := rand.Read(nonce); err != nil {
 \t\treturn nil, err
 \t}
-\tciphertext := e.aead.Seal(nonce, nonce, plain, nil)
-\tif padBytes > 0 {
-\t\tpad := make([]byte, padBytes)
-\t\t_, _ = rand.Read(pad)
-\t\tciphertext = append(ciphertext, pad...)
-\t}
-\treturn ciphertext, nil
+\treturn e.aead.Seal(nonce, nonce, plain, nil), nil
 }
 
-// SplitQuicInitial fragments initial handshake bytes across multiple chunks to evade shallow DPI.
-func SplitQuicInitial(initial []byte, minPad int) ([][]byte, error) {
-\tif len(initial) < 4 {
-\t\treturn nil, errors.New("initial packet too short")
-\t}
-\tmid := len(initial) / 2
-\tpad := make([]byte, minPad)
-\t_, _ = rand.Read(pad)
-\tpart1 := append([]byte{}, initial[:mid]...)
-\tpart1 = append(part1, pad...)
-\tpart2 := append([]byte{}, initial[mid:]...)
-\treturn [][]byte{part1, part2}, nil
-}
-`;
-
-  const goTransports = `package ramer
-
-import (
-\t"crypto/tls"
-\t"encoding/binary"
-\t"fmt"
-\t"net"
-\t"time"
-)
-
-// dialHardenedTransport establishes an E2E-encrypted TLS 1.3 stream to the Ramer relay.
 func (e *Engine) dialHardenedTransport(targetAddr string) (net.Conn, error) {
 \tconf := &tls.Config{
 \t\tServerName: e.profile.Sni,
@@ -461,7 +454,7 @@ func (e *Engine) dialHardenedTransport(targetAddr string) (net.Conn, error) {
 \t\treturn nil, err
 \t}
 
-\tsealed, err := e.SealPacket([]byte(targetAddr), 0)
+\tsealed, err := e.SealPacket([]byte(targetAddr))
 \tif err != nil {
 \t\t_ = conn.Close()
 \t\treturn nil, err
@@ -529,7 +522,7 @@ import (
 \t"syscall"
 \t"time"
 
-\t"github.com/ramer-net/ramer-core"
+\t"github.com/ramer-net/ramer-core/transport"
 )
 
 func isBlockedLocalIP(host string) bool {
@@ -562,7 +555,7 @@ func handleRelayConn(conn net.Conn, aead cipher.AEAD) {
 \t}
 \t_ = conn.SetReadDeadline(time.Time{})
 
-\ttargetBytes, err := ramer.UnsealPacket(aead, frame, 0)
+\ttargetBytes, err := transport.UnsealPacket(aead, frame)
 \tif err != nil {
 \t\treturn
 \t}
@@ -587,7 +580,7 @@ func main() {
 \tsecret := flag.String("secret", "ramer-default-session-key", "Shared E2E secret")
 \tflag.Parse()
 
-\taead, err := ramer.DeriveAEAD(*secret)
+\taead, err := transport.DeriveAEAD(*secret)
 \tif err != nil {
 \t\tfmt.Fprintln(os.Stderr, err)
 \t\tos.Exit(1)
@@ -791,6 +784,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
     private var isConnected = false
@@ -841,7 +835,7 @@ class MainActivity : AppCompatActivity() {
             action = RamerVpnService.ACTION_CONNECT
             putExtra(RamerVpnService.EXTRA_PROFILE_JSON, profileInput.text.toString())
         }
-        startForegroundService(intent)
+        ContextCompat.startForegroundService(this, intent)
         isConnected = true
         connectButton.text = "قطع اتصال (Disconnect)"
         statusText.text = "وضعیت: متصل از طریق هسته Go (Ramer Core)"
@@ -858,6 +852,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import ramer.Ramer
 
 /**
@@ -879,7 +874,7 @@ class RamerVpnService : VpnService() {
             Ramer.stopTunnel()
             vpnInterface?.close()
             vpnInterface = null
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -951,22 +946,8 @@ echo "[3/3] Ready. Start ramer-bridge-linux-amd64 with your shared E2E secret."
 پروژه **${safeName}** یک کلاینت واقعی اندروید و دسکتاپ همراه با موتور شبکه به زبان **Go** برای عبور از فیلترینگ و بقای قطعی اینترنت است.
 
 ## دانلود مستقیم برنامه از GitHub Actions و Releases
-به جای دانلود فایل از سایت‌های متفرقه، بیلد رسمی برنامه مستقیماً روی سرورهای GitHub ساخته و با **SHA-256** منتشر می‌شود:
 - بخش **Actions**: [https://github.com/${safeOwner}/${safeRepo}/actions](https://github.com/${safeOwner}/${safeRepo}/actions)
 - بخش **Releases**: [https://github.com/${safeOwner}/${safeRepo}/releases](https://github.com/${safeOwner}/${safeRepo}/releases)
-
-## نحوه راه‌اندازی اولیه برای سازنده مخزن
-1. این کدها را در مخزن \`${safeOwner}/${safeRepo}\` روی GitHub پوش کنید:
-   \`\`\`bash
-   git init && git add . && git commit -m "init ramer"
-   git branch -M main
-   git remote add origin https://github.com/${safeOwner}/${safeRepo}.git
-   git push -u origin main
-   \`\`\`
-2. برای انتشار در بخش **Releases** علاوه بر **Actions**، یک تگ بزنید:
-   \`\`\`bash
-   git tag v${safeVersion} && git push origin v${safeVersion}
-   \`\`\`
 `;
 
   return [
@@ -985,14 +966,14 @@ echo "[3/3] Ready. Start ramer-bridge-linux-amd64 with your shared E2E secret."
     {
       path: 'core/ramer_engine.go',
       language: 'go',
-      description: 'هسته واقعی Go (SOCKS5 + ChaCha20-Poly1305 + تفکیک .ir + اتصال gomobile به اندروید)',
-      content: goEngine,
+      description: 'رابط سازگار با gomobile برای اتصال کلاینت اندروید به هسته Go',
+      content: goFacade,
     },
     {
-      path: 'core/tunnel_transports.go',
+      path: 'core/transport/engine.go',
       language: 'go',
-      description: 'لایه‌های حمل‌ونقل مقاوم (TLS 1.3 + بسته‌بندی هدف رمزنگاری‌شده)',
-      content: goTransports,
+      description: 'موتور شبکه واقعی Go (SOCKS5 + TLS 1.3 + ChaCha20-Poly1305 + تفکیک دامنه‌های .ir)',
+      content: goTransportEngine,
     },
     {
       path: 'core/cmd/ramer/main.go',

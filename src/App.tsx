@@ -12,7 +12,7 @@ import type {
   WorkspaceTab,
 } from './types/ramer';
 
-const STORAGE_KEY = 'ramer_workbench_state_v2';
+const STORAGE_KEY = 'ramer_workbench_state_v3';
 
 interface PersistedState {
   regime: ThreatRegime;
@@ -32,8 +32,8 @@ const DEFAULT_GUARDRAILS: SafetyGuardrails = {
 };
 
 const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
-  githubOwner: 'your-username',
-  githubRepo: 'ramer',
+  githubOwner: 'Matin1571',
+  githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
   version: '1.0.0',
