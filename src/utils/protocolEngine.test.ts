@@ -205,6 +205,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid workflow and PKZI
   });
   assert.ok(files.some((f) => f.path === '.github/workflows/build-ramer.yml'));
   assert.ok(files.some((f) => f.path === 'core/ramer_engine.go'));
+  assert.ok(files.some((f) => f.path === 'core/tunnel_transports.go'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/AndroidManifest.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt'));
 
   const zipBytes = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
