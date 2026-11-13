@@ -446,6 +446,12 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 			_, _ = udpConn.WriteToUDP(out, clientAddr)
 			return
 		}
+		if resp, err := e.resolveViaUDPResolvers(payload); err == nil && len(resp) > 0 {
+			e.bytesDown.Add(int64(len(resp)))
+			out := append(append([]byte(nil), hdr...), resp...)
+			_, _ = udpConn.WriteToUDP(out, clientAddr)
+			return
+		}
 	}
 
 	dstAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, fmt.Sprintf("%d", port)))
@@ -469,6 +475,40 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	e.bytesDown.Add(int64(rn))
 	out := append(append([]byte(nil), hdr...), rbuf[:rn]...)
 	_, _ = udpConn.WriteToUDP(out, clientAddr)
+}
+
+func (e *Engine) resolveViaUDPResolvers(query []byte) ([]byte, error) {
+	if len(e.profile.Resolvers) == 0 {
+		return nil, errors.New("no configured resolvers")
+	}
+	var lastErr error
+	for _, r := range e.profile.Resolvers {
+		addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(strings.TrimSpace(r), "53"))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		c, err := net.DialUDP("udp", nil, addr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+		_, err = c.Write(query)
+		if err != nil {
+			_ = c.Close()
+			lastErr = err
+			continue
+		}
+		rbuf := make([]byte, 4096)
+		rn, err := c.Read(rbuf)
+		_ = c.Close()
+		if err == nil && rn > 0 {
+			return rbuf[:rn], nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {

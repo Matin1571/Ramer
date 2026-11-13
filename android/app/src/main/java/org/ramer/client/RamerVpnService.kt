@@ -41,6 +41,13 @@ class RamerVpnService : VpnService() {
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
             ?: """{"mode":"tls-fragment","regime":"blackout","fragment_size":6,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
+        try {
+            RamerNative.stopTunnel()
+        } catch (_: Throwable) {
+        }
+        vpnInterface?.close()
+        vpnInterface = null
+
         val builder = Builder()
             .setSession("Ramer")
             .setMtu(1280)
