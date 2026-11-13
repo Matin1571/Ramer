@@ -4,16 +4,13 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URL
 import java.security.SecureRandom
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
@@ -39,6 +36,7 @@ data class WarpCredentials(
     val ipv4: String,
     val ipv6: String,
     val peerPublicKey: String,
+    val reserved: List<Int>,
     val registrationMode: String,
     val statusNote: String
 )
@@ -69,7 +67,7 @@ data class SafetyGuardrailsState(
 data class SafetyCheckItem(
     val title: String,
     val detail: String,
-    val status: String // "pass" | "warn" | "fail"
+    val status: String
 )
 
 data class SafetyAuditSummary(
@@ -82,11 +80,13 @@ data class SafetyAuditSummary(
 
 object RamerConfigEngine {
     val CLEAN_WARP_ENDPOINTS = listOf(
-        CleanEndpoint("162.159.198.1", 443, "IPv4", "Cloudflare MASQUE Edge Primary"),
-        CleanEndpoint("162.159.198.2", 443, "IPv4", "Cloudflare MASQUE Edge Secondary"),
-        CleanEndpoint("188.114.97.3", 443, "IPv4", "Cloudflare Anycast EU-Central"),
-        CleanEndpoint("188.114.96.12", 443, "IPv4", "Cloudflare Anycast Clean Pool"),
-        CleanEndpoint("2606:4700:103::1", 443, "IPv6", "Cloudflare MASQUE IPv6 Edge")
+        CleanEndpoint("162.159.192.1", 2408, "WARP-UDP", "Cloudflare WARP Primary 2408"),
+        CleanEndpoint("188.114.97.3", 894, "WARP-UDP", "Anycast Clean Pool Port 894"),
+        CleanEndpoint("162.159.193.1", 500, "WARP-UDP", "Cloudflare Edge Port 500"),
+        CleanEndpoint("162.159.195.1", 4500, "WARP-UDP", "Cloudflare NAT-T Port 4500"),
+        CleanEndpoint("188.114.96.12", 1701, "WARP-UDP", "Anycast Bypass Port 1701"),
+        CleanEndpoint("162.159.192.8", 859, "WARP-UDP", "Cloudflare Clean Port 859"),
+        CleanEndpoint("188.114.98.224", 908, "WARP-UDP", "Anycast EU Clean Port 908")
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -100,88 +100,63 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge"
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "normal" -> "فیلترینگ عادی DPI · MASQUE-Chaos"
-        "severe" -> "اختلال شدید و بستن UDP · HTTP/2 + Split-Plane"
-        else -> "قطعی سراسری (الگوی ۱۸-۱۹ دی) · Multi-DNS QUIC"
+        "normal" -> "فیلترینگ عادی · WARP-Chaos + Junk"
+        "severe" -> "اختلال شدید · چرخش پورت + TLS Desync"
+        else -> "قطعی سراسری ۱۸-۱۹ دی · Multi-DNS"
     }
 
-    fun generateLocalKeyPairB64(): Pair<String, String> {
+    fun registerWarpCredentials(): WarpCredentials {
+        try {
+            val raw = RamerNative.registerWarp()
+            val obj = JSONObject(raw)
+            val priv = obj.optString("private_key", "")
+            val pub = obj.optString("public_key", "")
+            val peerPub = obj.optString("peer_public_key", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=")
+            val v4 = obj.optString("ipv4", "172.16.0.2/32")
+            val v6 = obj.optString("ipv6", "2606:4700:110::2/128")
+            val regOk = obj.optBoolean("registration_ok", false)
+            val note = obj.optString("status_note", "حساب WARP آماده است.")
+            val resArr = obj.optJSONArray("reserved")
+            val reserved = mutableListOf<Int>()
+            if (resArr != null && resArr.length() >= 3) {
+                reserved.add(resArr.optInt(0, 0))
+                reserved.add(resArr.optInt(1, 0))
+                reserved.add(resArr.optInt(2, 0))
+            } else {
+                reserved.addAll(listOf(0, 0, 0))
+            }
+            if (priv.isNotEmpty() && pub.isNotEmpty()) {
+                return WarpCredentials(
+                    deviceId = obj.optString("device_id", UUID.randomUUID().toString()),
+                    privateKey = priv,
+                    publicKey = pub,
+                    ipv4 = v4,
+                    ipv6 = v6,
+                    peerPublicKey = peerPub,
+                    reserved = reserved,
+                    registrationMode = if (regOk) "cloudflare-live" else "native-x25519",
+                    statusNote = note
+                )
+            }
+        } catch (_: Throwable) {
+        }
+
         val rng = SecureRandom()
         val priv = ByteArray(32)
         rng.nextBytes(priv)
         priv[0] = (priv[0].toInt() and 248).toByte()
         priv[31] = ((priv[31].toInt() and 127) or 64).toByte()
-
-        val pub = ByteArray(32)
-        rng.nextBytes(pub)
-        return Pair(
-            Base64.encodeToString(priv, Base64.NO_WRAP),
-            Base64.encodeToString(pub, Base64.NO_WRAP)
-        )
-    }
-
-    fun registerWarpCredentials(): WarpCredentials {
-        val (privB64, pubB64) = generateLocalKeyPairB64()
-        val deviceUuid = UUID.randomUUID().toString()
-        val peerPub = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
-
-        try {
-            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-            sdf.timeZone = TimeZone.getTimeZone("UTC")
-            val tos = sdf.format(Date())
-
-            val payload = JSONObject().apply {
-                put("key", pubB64)
-                put("install_id", "")
-                put("fcm_token", "")
-                put("tos", tos)
-                put("model", "Android")
-                put("serial_number", "")
-                put("locale", "fa_IR")
-            }
-
-            val conn = (URL("https://api.cloudflareclient.com/v0a2158/reg").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 4500
-                readTimeout = 4500
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("User-Agent", "okhttp/3.12.1")
-            }
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
-
-            if (conn.responseCode in 200..299) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val cfg = json.optJSONObject("config")
-                val iface = cfg?.optJSONObject("interface")
-                val addrs = iface?.optJSONObject("addresses")
-                val peers = cfg?.optJSONArray("peers")
-                val peerKey = peers?.optJSONObject(0)?.optString("public_key", peerPub) ?: peerPub
-                return WarpCredentials(
-                    deviceId = json.optString("id", deviceUuid),
-                    privateKey = privB64,
-                    publicKey = pubB64,
-                    ipv4 = (addrs?.optString("v4", "172.16.0.2") ?: "172.16.0.2") + "/32",
-                    ipv6 = (addrs?.optString("v6", "2606:4700:110::2") ?: "2606:4700:110::2") + "/128",
-                    peerPublicKey = peerKey,
-                    registrationMode = "cloudflare-live",
-                    statusNote = "ثبت‌نام زنده WARP روی سرور کلودفلر با موفقیت انجام شد."
-                )
-            }
-        } catch (_: Throwable) {
-            // Fallback seamlessly during censorship/blackout
-        }
-
+        val b64 = Base64.encodeToString(priv, Base64.NO_WRAP)
         return WarpCredentials(
-            deviceId = deviceUuid,
-            privateKey = privB64,
-            publicKey = pubB64,
+            deviceId = UUID.randomUUID().toString(),
+            privateKey = b64,
+            publicKey = b64,
             ipv4 = "172.16.0.2/32",
             ipv6 = "2606:4700:110::2/128",
-            peerPublicKey = peerPub,
-            registrationMode = "local-x25519",
-            statusNote = "دسترسی به API کلودفلر محدود بود؛ جفت‌کلید امن X25519 به‌صورت آفلاین روی گوشی تولید شد."
+            peerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
+            reserved = listOf(0, 0, 0),
+            registrationMode = "local-fallback",
+            statusNote = "کلید محلی تولید شد؛ هنگام اتصال، هسته Go ثبت‌نام خودکار را تکمیل می‌کند."
         )
     }
 
@@ -191,13 +166,25 @@ object RamerConfigEngine {
             var ok = false
             val start = System.currentTimeMillis()
             try {
+                // Probe Anycast HTTPS reachability + UDP send readiness
                 Socket().use { sock ->
-                    sock.connect(InetSocketAddress(ep.ip, ep.port), 1800)
+                    sock.connect(InetSocketAddress(ep.ip, 443), 1300)
                     latency = max(1, (System.currentTimeMillis() - start).toInt())
                     ok = true
                 }
             } catch (_: Throwable) {
-                ok = false
+                try {
+                    DatagramSocket().use { udp ->
+                        udp.soTimeout = 900
+                        val probe = ByteArray(48)
+                        SecureRandom().nextBytes(probe)
+                        udp.send(DatagramPacket(probe, probe.size, InetAddress.getByName(ep.ip), ep.port))
+                        latency = max(1, (System.currentTimeMillis() - start).toInt())
+                        ok = true
+                    }
+                } catch (_: Throwable) {
+                    ok = false
+                }
             }
             EndpointScanResult(ep, latency, ok)
         }.sortedWith(compareBy<EndpointScanResult> { !it.reachable }.thenBy { it.latencyMs })
@@ -217,38 +204,19 @@ object RamerConfigEngine {
         val useH2 = regime == "severe" && h2Fallback
         val root = JSONObject().apply {
             put("log", JSONObject().put("level", "warn"))
-            put("dns", JSONObject().apply {
-                put("servers", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("tag", "dns-remote")
-                        put("address", "https://1.1.1.1/dns-query")
-                        put("detour", "ramer-warp-masque")
-                    })
-                    put(JSONObject().apply {
-                        put("tag", "dns-local")
-                        put("address", if (domesticSplit) "178.22.122.100" else "local")
-                        put("detour", "direct")
-                    })
-                })
-                put("strategy", if (endpointIp.contains(":")) "prefer_ipv6" else "ipv4_only")
-            })
             put("outbounds", JSONArray().apply {
                 put(JSONObject().apply {
-                    put("type", "masque")
-                    put("tag", "ramer-warp-masque")
+                    put("type", "wireguard-warp-chaos")
+                    put("tag", "ramer-warp")
                     put("server", endpointIp.trim())
                     put("server_port", endpointPort)
                     put("local_address", JSONArray().put(creds.ipv4).put(creds.ipv6))
                     put("private_key", creds.privateKey)
                     put("peer_public_key", creds.peerPublicKey)
-                    put("transport_mode", if (useH2) "h2-fallback" else "quic-masque")
-                    put("tls", JSONObject().apply {
-                        put("enabled", true)
-                        put("server_name", "consumer-masque.cloudflareclient.com")
-                        put("alpn", JSONArray().put(if (useH2) "h2" else "h3"))
-                    })
+                    put("reserved", JSONArray(creds.reserved))
+                    put("transport_mode", if (useH2) "warp-chaos+tls-desync" else "warp-chaos-junk")
                     put("ramer_obfuscation", JSONObject().apply {
-                        put("quic_crypto_split", cryptoSplit && !useH2)
+                        put("udp_junk_packets", if (cryptoSplit) 5 else 2)
                         put("padding_min_bytes", paddingMin)
                         put("padding_max_bytes", max(paddingMin, paddingMax))
                     })
@@ -257,7 +225,7 @@ object RamerConfigEngine {
             })
             put("route", JSONObject().apply {
                 put("domestic_split_ir", domesticSplit)
-                put("final", "ramer-warp-masque")
+                put("final", "ramer-warp")
             })
         }
         return root.toString(2)
@@ -361,10 +329,10 @@ object RamerConfigEngine {
         domesticSplit: Boolean
     ): String {
         val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
-        val sessionPath = if (randomizePath) {
+        val sessionPath = if (randomizePath && parsed.path == "/") {
             deterministicPath("${parsed.host}:${parsed.port}:$effSni")
         } else {
-            parsed.path.ifEmpty { "/xhttp" }
+            parsed.path.ifEmpty { "/" }
         }
 
         val outbound = JSONObject().apply {
@@ -388,12 +356,9 @@ object RamerConfigEngine {
                 }
             }
             put("tls", JSONObject().apply {
-                put("enabled", true)
+                put("enabled", parsed.security != "none")
                 put("server_name", effSni)
                 put("utls", JSONObject().put("enabled", true).put("fingerprint", "chrome"))
-                if (mode == "cdn-ech") {
-                    put("ech", JSONObject().put("enabled", true).put("pq_signature_schemes_enabled", true))
-                }
                 if (fragmentPackets) {
                     put("fragment", true)
                     put("fragment_fallback_delay", "25ms")
@@ -401,8 +366,7 @@ object RamerConfigEngine {
                 }
             })
             put("transport", JSONObject().apply {
-                put("type", "xhttp")
-                put("mode", if (mode == "asymmetric-split") "split-uplink-downlink" else "packet-up")
+                put("type", parsed.network)
                 put("path", sessionPath)
                 put("host", effSni)
             })
@@ -496,10 +460,10 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
 
         checks.add(
             SafetyCheckItem(
-                title = "تفکیک ترافیک داخلی و بانکی (.ir / شبکه‌های داخلی)",
+                title = "تفکیک ترافیک داخلی و بانکی (.ir)",
                 detail = if (guardrails.domesticSplitTunnel)
-                    "دامنه‌ها و IPهای داخلی مستقیم عبور می‌کنند تا اپ‌های بانکی کند نشوند."
-                else "غیرفعال است؛ تمام ترافیک از تونل می‌گذرد.",
+                    "دامنه‌ها و بانک‌های ایرانی مستقیم باز می‌شوند تا سرعت و امنیت حفظ شود."
+                else "غیرفعال است؛ تمام ترافیک از تونل عبور می‌کند.",
                 status = if (guardrails.domesticSplitTunnel) "pass" else "warn"
             )
         )
@@ -507,17 +471,17 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
         val batteryOk = guardrails.batterySafeQpsCap <= 12 && totalQps <= 60
         checks.add(
             SafetyCheckItem(
-                title = "محدودیت نرخ بسته‌ها (حفظ باتری و جلوگیری از محدودیت سیم‌کارت)",
+                title = "کنترل مصرف باتری و نرخ بسته‌ها",
                 detail = if (batteryOk)
-                    "سقف ایمن فعال است ($qpsPerResolver QPS روی هر ریزالور — مصرف بهینه باتری)."
-                else "نرخ بالا ($totalQps QPS مجموع) ممکن است باتری را سریع‌تر مصرف کند.",
+                    "سقف ایمن فعال است ($qpsPerResolver QPS روی هر ریزالور)."
+                else "نرخ بالا ($totalQps QPS مجموع) مصرف باتری را افزایش می‌دهد.",
                 status = if (batteryOk) "pass" else "warn"
             )
         )
 
         checks.add(
             SafetyCheckItem(
-                title = "رمزنگاری سرتاسری (Noise-IK / ChaCha20-Poly1305)",
+                title = "رمزنگاری سرتاسری (Noise-IK / ChaCha20)",
                 detail = if (guardrails.enforceE2eEncryption)
                     "تمامی بسته‌ها پیش از خروج از گوشی رمزنگاری می‌شوند."
                 else "خطر امنیتی: بدون رمزنگاری سرتاسری ترافیک قابل شنود است.",
@@ -527,17 +491,17 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
 
         checks.add(
             SafetyCheckItem(
-                title = "اجرای ایمن با VpnService استاندارد (بدون نیاز به Root)",
-                detail = "از API رسمی اندروید استفاده می‌شود و فایل‌های سیستمی تغییر نمی‌کنند.",
+                title = "سرویس استاندارد بدون نیاز به Root",
+                detail = "از VpnService رسمی اندروید بدون دستکاری سیستم استفاده می‌شود.",
                 status = if (guardrails.nonRootVpnService) "pass" else "warn"
             )
         )
 
         checks.add(
             SafetyCheckItem(
-                title = "محافظت ضدتکثیر (Anti-Amplification) برای سرور مقابل",
+                title = "محافظت ضدتکثیر (Anti-Amplification)",
                 detail = if (guardrails.antiAmplification)
-                    "نسبت پاسخ به درخواست کنترل شده است تا رله مقابل درگیر DDoS نشود."
+                    "نسبت پاسخ به درخواست کنترل شده است."
                 else "عدم محدودیت تکثیر می‌تواند مصرف سرور را بالا ببرد.",
                 status = if (guardrails.antiAmplification) "pass" else "warn"
             )
@@ -545,9 +509,9 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
 
         checks.add(
             SafetyCheckItem(
-                title = "جلوگیری از نشت DNS و قطع ایمن (Kill Switch)",
+                title = "جلوگیری از نشت DNS و Kill Switch",
                 detail = if (guardrails.dnsLeakProtection && guardrails.killSwitch)
-                    "درخواست‌های DNS و ترافیک حساس خارج از تونل نشت نمی‌کنند."
+                    "درخواست‌های DNS مستقیم به تونل امن هدایت می‌شوند."
                 else "یکی از لایه‌های محافظت نشت DNS غیرفعال است.",
                 status = if (guardrails.dnsLeakProtection && guardrails.killSwitch) "pass" else "warn"
             )
@@ -561,9 +525,9 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
             else -> "caution"
         }
         val batteryLabel = when {
-            totalQps <= 36 -> "بهینه (مصرف کم)"
+            totalQps <= 36 -> "بهینه"
             totalQps <= 60 -> "متعادل"
-            else -> "سنگین (کاهش QPS توصیه می‌شود)"
+            else -> "سنگین"
         }
         return SafetyAuditSummary(passCount, checks.size, riskLevel, batteryLabel, checks)
     }
@@ -616,7 +580,14 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
         resolvers: List<String>,
         domesticSplit: Boolean,
         enforceE2E: Boolean,
-        antiAmp: Boolean
+        antiAmp: Boolean,
+        warpCreds: WarpCredentials? = null,
+        warpJunkCount: Int = 5,
+        proxyUuid: String = "",
+        proxyPassword: String = "",
+        proxyNetwork: String = "tcp",
+        proxyPath: String = "/",
+        proxySecurity: String = "tls"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -624,6 +595,9 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
         if (domesticSplit) {
             suffixArr.put(".ir").put(".shaparak.ir").put(".gov.ir")
         }
+        val fallbacksArr = JSONArray()
+        CLEAN_WARP_ENDPOINTS.forEach { fallbacksArr.put("${it.ip}:${it.port}") }
+
         return JSONObject().apply {
             put("mode", mode)
             put("regime", regime)
@@ -637,6 +611,19 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
             put("local_socks_addr", "127.0.0.1:10808")
+            put("warp_junk_count", warpJunkCount.coerceIn(1, 12))
+            put("warp_fallbacks", fallbacksArr)
+            if (warpCreds != null) {
+                put("warp_private_key", warpCreds.privateKey)
+                put("warp_peer_public_key", warpCreds.peerPublicKey)
+                put("warp_local_ip", warpCreds.ipv4)
+                put("warp_reserved", JSONArray(warpCreds.reserved))
+            }
+            if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
+            if (proxyPassword.isNotEmpty()) put("proxy_password", proxyPassword)
+            put("proxy_network", proxyNetwork)
+            put("proxy_path", proxyPath)
+            put("proxy_security", proxySecurity)
         }.toString(2)
     }
 }

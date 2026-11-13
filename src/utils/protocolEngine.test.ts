@@ -221,24 +221,44 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   const jniGo = files.find((f) => f.path === 'core/ramer_jni.go');
   assert.ok(jniGo);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
+  assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_registerWarp/);
   assert.doesNotMatch(jniGo.content, /func Java_.*(?:\(\s*_|,\s*_)\s/);
+
+  const goMod = files.find((f) => f.path === 'core/go.mod');
+  assert.ok(goMod);
+  assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard/);
+  assert.match(goMod.content, /tun2socks\/v2 v2\.6\.0/);
+
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go');
   assert.ok(transportGo);
   assert.match(transportGo.content, /tun2socks\/v2\/engine/);
-  assert.match(transportGo.content, /fragmentingConn/);
+  assert.match(transportGo.content, /warpChaosBind/);
+  assert.match(transportGo.content, /netstack\.CreateNetTUN/);
+  assert.match(transportGo.content, /dialProxyOutbound/);
   assert.match(transportGo.content, /resolveViaDoH/);
   assert.match(transportGo.content, /resolveViaUDPResolvers/);
 
-  assert.equal(files.length, 19);
+  assert.equal(files.length, 25);
   assert.ok(files.some((f) => f.path === 'android/app/src/main/AndroidManifest.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/ic_launcher.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_app_gradient.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_card.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_card_accent.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_input.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_code_box.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_idle.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_connecting.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_connected.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_pill_badge.xml'));
+
+  const vpnServiceKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt');
+  assert.ok(vpnServiceKt);
+  assert.match(vpnServiceKt.content, /detachFd\(\)/);
+  assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
+
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
+  assert.ok(mainActivityKt);
+  assert.match(mainActivityKt.content, /startService\(Intent\(this, RamerVpnService::class\.java\)\.setAction\(RamerVpnService\.ACTION_DISCONNECT\)\)/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
   assert.ok(layoutXml);
@@ -246,26 +266,24 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   assert.match(layoutXml.content, /id\/tabHardener/);
   assert.match(layoutXml.content, /id\/tabBlackout/);
   assert.match(layoutXml.content, /id\/tabProfile/);
-  // Enforce API 24 compatibility: SeekBar must not use android:min (API 26+)
+  assert.match(layoutXml.content, /id\/heroCard/);
   assert.doesNotMatch(layoutXml.content, /<SeekBar[^>]*android:min=/);
-  // Enforce valid XML entity escaping
   assert.doesNotMatch(layoutXml.content, /&(?!amp;|lt;|gt;|quot;|apos;|#)/);
 
   // Byte-for-byte parity between repository disk files and template generator output
+  assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
   assert.equal(layoutXml.content, fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8'));
+  assert.equal(
+    files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')?.content,
+    fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerNative.kt', 'utf8')
+  );
   assert.equal(
     files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')?.content,
     fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8')
   );
-  assert.equal(
-    files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')?.content,
-    fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8')
-  );
-  assert.equal(
-    files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt')?.content,
-    fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8')
-  );
+  assert.equal(mainActivityKt.content, fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8'));
+  assert.equal(vpnServiceKt.content, fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8'));
 
   const zipBytes = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
   // ZIP local file header magic: PK\x03\x04

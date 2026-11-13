@@ -56,9 +56,16 @@ func Java_org_ramer_client_RamerNative_getStatsJson(env *C.JNIEnv, cls C.jclass)
 	return C.ramerCToJstr(env, statsC)
 }
 
+//export Java_org_ramer_client_RamerNative_registerWarp
+func Java_org_ramer_client_RamerNative_registerWarp(env *C.JNIEnv, cls C.jclass) C.jstring {
+	resC := C.CString(transport.RegisterWarpAccountJSON())
+	defer C.free(unsafe.Pointer(resC))
+	return C.ramerCToJstr(env, resC)
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) C.jstring {
-	verC := C.CString("1.0.0")
+	verC := C.CString("2.0.0")
 	defer C.free(unsafe.Pointer(verC))
 	return C.ramerCToJstr(env, verC)
 }

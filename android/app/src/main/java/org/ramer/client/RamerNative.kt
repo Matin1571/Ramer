@@ -7,10 +7,16 @@ object RamerNative {
 
     @JvmStatic
     external fun startTunnel(tunFd: Int, profileJson: String): String
+
     @JvmStatic
     external fun stopTunnel()
+
     @JvmStatic
     external fun getStatsJson(): String
+
+    @JvmStatic
+    external fun registerWarp(): String
+
     @JvmStatic
     external fun version(): String
 }
