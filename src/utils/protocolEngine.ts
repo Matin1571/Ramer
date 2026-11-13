@@ -1,0 +1,508 @@
+import type {
+  BlackoutDnsConfig,
+  HardenerOptions,
+  LegacyServerInput,
+  ParsedProxyUri,
+  SafetyAuditResult,
+  SafetyGuardrails,
+  ThreatRegime,
+  WarpAccountCredentials,
+  WarpProfileRequest,
+} from '../types/ramer';
+
+export const CLEAN_WARP_ENDPOINTS = [
+  { ip: '162.159.198.1', port: 443, family: 'IPv4', label: 'Cloudflare MASQUE Edge Primary' },
+  { ip: '162.159.198.2', port: 443, family: 'IPv4', label: 'Cloudflare MASQUE Edge Secondary' },
+  { ip: '188.114.97.3', port: 443, family: 'IPv4', label: 'Cloudflare Anycast EU-Central' },
+  { ip: '188.114.96.12', port: 443, family: 'IPv4', label: 'Cloudflare Anycast Clean Pool' },
+  { ip: '2606:4700:103::1', port: 443, family: 'IPv6', label: 'Cloudflare MASQUE IPv6 Edge' },
+] as const;
+
+export const DEFAULT_DOMESTIC_RESOLVERS = [
+  '178.22.122.100',
+  '185.51.200.2',
+  '10.202.10.202',
+  '1.1.1.1',
+  '8.8.8.8',
+  '9.9.9.9',
+];
+
+export const REGIME_PROFILES: Record<
+  ThreatRegime,
+  {
+    id: ThreatRegime;
+    title: string;
+    summary: string;
+    transportStrategy: string;
+    expectedThroughput: string;
+  }
+> = {
+  normal: {
+    id: 'normal',
+    title: 'فیلترینگ عادی DPI',
+    summary: 'تشخیص هدر WireGuard و SNI ساده، اما UDP 443 و TLS عادی هنوز برقرار است.',
+    transportStrategy: 'MASQUE-Chaos (QUIC CRYPTO Split) + XHTTP/REALITY',
+    expectedThroughput: 'سرعت کامل (مناسب استریم و دانلود)',
+  },
+  severe: {
+    id: 'severe',
+    title: 'اختلال شدید و بستن UDP',
+    summary: 'بستن سراسری UDP 443، بازسازی جریان TCP توسط فایروال و تحلیل رفتاری ۵-تایی.',
+    transportStrategy: 'MASQUE-over-HTTP/2 + تونل نامتقارن Split-Plane',
+    expectedThroughput: 'پایدار و مقاوم در برابر تشخیص هوش مصنوعی DPI',
+  },
+  blackout: {
+    id: 'blackout',
+    title: 'قطعی سراسری / Whitelist (الگوی ۱۸-۱۹ دی)',
+    summary: 'بسته شدن مسیر مستقیم بین‌الملل و باز ماندن محدود ریزالورهای DNS داخلی یا رله‌های مجاز.',
+    transportStrategy: 'Multipath DNS-over-QUIC روی چند ریزالور + ایمنی باتری',
+    expectedThroughput: 'متوسط/سبک (مناسب پیام‌رسان، خبر و وب سبک)',
+  },
+};
+
+export function generateDeterministicPath(seedText: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < seedText.length; i++) {
+    hash ^= seedText.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const slug = Math.abs(hash).toString(36).slice(0, 6);
+  return `/api/v2/assets/${slug}/chunk`;
+}
+
+export function buildWarpMasqueConfig(
+  creds: WarpAccountCredentials,
+  req: WarpProfileRequest
+): Record<string, unknown> {
+  const useTcpH2 = req.regime === 'severe' && req.enableH2Fallback;
+  const routeRules: Array<Record<string, unknown>> = [
+    { protocol: 'dns', action: 'hijack-dns' },
+    { ip_is_private: true, outbound: 'direct' },
+  ];
+
+  if (req.domesticSplitTunnel) {
+    routeRules.push({
+      domain_suffix: ['.ir', '.bankmellat.ir', '.shaparak.ir', '.gov.ir'],
+      outbound: 'direct',
+    });
+  }
+
+  return {
+    log: { level: 'warn' },
+    dns: {
+      servers: [
+        {
+          tag: 'dns-remote',
+          address: 'https://1.1.1.1/dns-query',
+          detour: 'ramer-warp-masque',
+        },
+        {
+          tag: 'dns-local',
+          address: req.domesticSplitTunnel ? '178.22.122.100' : 'local',
+          detour: 'direct',
+        },
+      ],
+      rules: req.domesticSplitTunnel
+        ? [{ domain_suffix: ['.ir'], server: 'dns-local' }]
+        : [],
+      strategy: req.preferIpv6 ? 'prefer_ipv6' : 'ipv4_only',
+    },
+    inbounds: [
+      {
+        type: 'tun',
+        tag: 'tun-in',
+        interface_name: 'ramer0',
+        address: [creds.ipv4, creds.ipv6],
+        mtu: 1280,
+        auto_route: true,
+        strict_route: true,
+      },
+    ],
+    outbounds: [
+      {
+        type: 'masque',
+        tag: 'ramer-warp-masque',
+        server: req.endpointIp.trim(),
+        server_port: req.endpointPort,
+        local_address: [creds.ipv4, creds.ipv6],
+        private_key: creds.privateKey,
+        peer_public_key: creds.peerPublicKey,
+        transport_mode: useTcpH2 ? 'h2-fallback' : 'quic-masque',
+        tls: {
+          enabled: true,
+          server_name: 'consumer-masque.cloudflareclient.com',
+          alpn: useTcpH2 ? ['h2'] : ['h3'],
+        },
+        ramer_obfuscation: {
+          quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
+          padding_min_bytes: req.paddingRange[0],
+          padding_max_bytes: req.paddingRange[1],
+          keepalive_interval_sec: req.regime === 'blackout' ? 25 : 45,
+        },
+      },
+      { type: 'direct', tag: 'direct' },
+    ],
+    route: {
+      rules: routeRules,
+      final: 'ramer-warp-masque',
+      auto_detect_interface: true,
+    },
+  };
+}
+
+export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
+  const trimmed = rawUri.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan یا Shadowsocks وارد کنید.' };
+  }
+
+  if (trimmed.startsWith('vmess://')) {
+    const b64 = trimmed.slice('vmess://'.length).split('#')[0].trim();
+    if (!b64) {
+      return { ok: false, error: 'ساختار لینک VMess ناقص است.' };
+    }
+    try {
+      const normalized = b64.replace(/-/g, '+').replace(/_/g, '/');
+      const jsonStr =
+        typeof atob === 'function'
+          ? decodeURIComponent(escape(atob(normalized)))
+          : Buffer.from(normalized, 'base64').toString('utf8');
+      const data = JSON.parse(jsonStr) as Record<string, unknown>;
+      const host = String(data.add || '').trim();
+      const port = Number(data.port || 443);
+      const id = String(data.id || '').trim();
+      if (!host || !id || !Number.isFinite(port) || port < 1 || port > 65535) {
+        return { ok: false, error: 'فیلدهای آدرس، پورت یا UUID در لینک VMess نامعتبر است.' };
+      }
+      return {
+        ok: true,
+        parsed: {
+          scheme: 'vmess',
+          tag: String(data.ps || 'ramer-vmess'),
+          host,
+          port,
+          idOrPassword: id,
+          sni: String(data.sni || data.host || host),
+          network: String(data.net || 'ws'),
+          security: String(data.tls || 'tls'),
+          path: String(data.path || '/'),
+        },
+      };
+    } catch {
+      return { ok: false, error: 'کدگذاری Base64 یا JSON لینک VMess قابل خواندن نیست.' };
+    }
+  }
+
+  const supportedPrefixes = ['vless://', 'trojan://', 'ss://'] as const;
+  const matchedPrefix = supportedPrefixes.find((p) => trimmed.startsWith(p));
+  if (!matchedPrefix) {
+    return {
+      ok: false,
+      error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// یا ss:// شروع شود.',
+    };
+  }
+
+  try {
+    const scheme = matchedPrefix.slice(0, -3) as 'vless' | 'trojan' | 'ss';
+    const url = new URL(trimmed);
+    const host = url.hostname;
+    const port = url.port ? Number(url.port) : 443;
+    const idOrPassword = decodeURIComponent(url.username || '');
+    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+      return { ok: false, error: 'آدرس سرور یا شماره پورت در لینک نامعتبر است.' };
+    }
+    if (!idOrPassword) {
+      return { ok: false, error: 'شناسه کاربری (UUID/Password) در لینک پیدا نشد.' };
+    }
+
+    const params = url.searchParams;
+    return {
+      ok: true,
+      parsed: {
+        scheme,
+        tag: decodeURIComponent(url.hash.replace(/^#/, '')) || `ramer-${scheme}`,
+        host,
+        port,
+        idOrPassword,
+        sni: params.get('sni') || params.get('host') || host,
+        network: params.get('type') || 'tcp',
+        security: params.get('security') || 'tls',
+        path: params.get('path') || '/',
+        method: scheme === 'ss' ? '2022-blake3-aes-128-gcm' : undefined,
+      },
+    };
+  } catch {
+    return { ok: false, error: 'ساختار URL لینک ورودی نامعتبر است.' };
+  }
+}
+
+export function buildHardenedProxyConfig(
+  parsed: ParsedProxyUri,
+  options: HardenerOptions
+): Record<string, unknown> {
+  const effectiveSni = options.customSni.trim() || parsed.sni || parsed.host;
+  const sessionPath = options.randomizeSessionPath
+    ? generateDeterministicPath(`${parsed.host}:${parsed.port}:${effectiveSni}`)
+    : parsed.path || '/xhttp';
+
+  const baseOutbound: Record<string, unknown> = {
+    type: parsed.scheme === 'ss' ? 'shadowsocks' : parsed.scheme,
+    tag: 'ramer-hardened-out',
+    server: parsed.host,
+    server_port: parsed.port,
+  };
+
+  if (parsed.scheme === 'vless') {
+    baseOutbound.uuid = parsed.idOrPassword;
+    baseOutbound.flow = options.mode === 'xhttp-reality' ? 'xtls-rprx-vision' : '';
+  } else if (parsed.scheme === 'vmess') {
+    baseOutbound.uuid = parsed.idOrPassword;
+    baseOutbound.security = 'auto';
+  } else if (parsed.scheme === 'trojan') {
+    baseOutbound.password = parsed.idOrPassword;
+  } else {
+    baseOutbound.password = parsed.idOrPassword;
+    baseOutbound.method = parsed.method || '2022-blake3-aes-128-gcm';
+  }
+
+  baseOutbound.tls = {
+    enabled: true,
+    server_name: effectiveSni,
+    utls: { enabled: true, fingerprint: 'chrome' },
+    ...(options.mode === 'cdn-ech'
+      ? { ech: { enabled: true, pq_signature_schemes_enabled: true } }
+      : {}),
+    ...(options.fragmentPackets
+      ? {
+          fragment: true,
+          fragment_fallback_delay: '25ms',
+          record_fragment: true,
+        }
+      : {}),
+  };
+
+  if (options.mode === 'asymmetric-split') {
+    baseOutbound.transport = {
+      type: 'xhttp',
+      mode: 'split-uplink-downlink',
+      path: sessionPath,
+      host: effectiveSni,
+      uplink_channel: {
+        strategy: 'short-doh-burst',
+        max_payload_bytes: 1200,
+        jitter_ms: [15, 65],
+      },
+      downlink_channel: {
+        strategy: 'chunked-http2-stream',
+        mimic_content_type: 'application/octet-stream',
+      },
+    };
+  } else {
+    baseOutbound.transport = {
+      type: 'xhttp',
+      mode: 'packet-up',
+      path: sessionPath,
+      host: effectiveSni,
+      sc_max_each_post_bytes: 1000000,
+      sc_min_posts_interval_ms: 30,
+      x_padding_bytes: '128-960',
+    };
+  }
+
+  return {
+    log: { level: 'warn' },
+    inbounds: [
+      {
+        type: 'tun',
+        tag: 'tun-in',
+        address: ['172.19.0.1/30'],
+        auto_route: true,
+      },
+    ],
+    outbounds: [baseOutbound, { type: 'direct', tag: 'direct' }],
+    route: {
+      rules: options.domesticSplitTunnel
+        ? [
+            { ip_is_private: true, outbound: 'direct' },
+            { domain_suffix: ['.ir', '.shaparak.ir'], outbound: 'direct' },
+          ]
+        : [{ ip_is_private: true, outbound: 'direct' }],
+      final: 'ramer-hardened-out',
+    },
+  };
+}
+
+export function validateLegacyServerInput(input: LegacyServerInput): string | null {
+  if (!input.host.trim()) {
+    return 'آدرس IP یا دامنه سرور قدیمی (L2TP / IKEv2) را وارد کنید.';
+  }
+  if (!Number.isFinite(input.port) || input.port < 1 || input.port > 65535) {
+    return 'پورت سرور قدیمی باید بین ۱ تا ۶۵۵۳۵ باشد.';
+  }
+  if (!input.username.trim() || !input.psk.trim()) {
+    return 'نام کاربری و کلید PSK / رمز عبور برای ایمن‌سازی اتصال الزامی است.';
+  }
+  if (!input.bridgeDomain.trim()) {
+    return 'دامنه یا IP پوشش‌دهنده (Bridge) برای عبور از DPI الزامی است.';
+  }
+  return null;
+}
+
+export function buildLegacyWrapBundle(input: LegacyServerInput): {
+  serverScript: string;
+  clientBridgeConfig: Record<string, unknown>;
+} {
+  const targetPorts = input.protocol === 'ikev2' ? '500,4500' : '1701';
+  const primaryPort = input.port || (input.protocol === 'ikev2' ? 4500 : 1701);
+
+  const serverScript = `#!/usr/bin/env bash
+set -euo pipefail
+# Ramer Legacy-Wrap Server Bridge (${input.protocol.toUpperCase()} over TLS-XHTTP/KCP)
+# No kernel modifications required; binds unprivileged user-space bridge on port ${input.bridgePort}
+
+mkdir -p /opt/ramer-bridge && cd /opt/ramer-bridge
+
+cat <<'EOF' > bridge.json
+{
+  "listen": "0.0.0.0:${input.bridgePort}",
+  "protocol": "xhttp-udp-wrap",
+  "target_legacy_host": "127.0.0.1",
+  "target_legacy_ports": [${targetPorts}],
+  "primary_port": ${primaryPort},
+  "tls_sni": "${input.bridgeDomain}",
+  "padding_bytes": "64-320",
+  "anti_amplification_ratio": 1.0,
+  "max_udp_pps_per_client": 250
+}
+EOF
+
+echo "Ramer Legacy-Wrap config written to /opt/ramer-bridge/bridge.json"
+echo "Forwarding ${input.protocol.toUpperCase()} (${targetPorts}) safely inside TLS port ${input.bridgePort}."
+`;
+
+  const clientBridgeConfig = {
+    ramer_mode: 'legacy-wrap',
+    legacy_protocol: input.protocol,
+    local_loopback_forward: {
+      listen_host: '127.0.0.1',
+      listen_port: primaryPort,
+      remote_legacy_target: `${input.host}:${primaryPort}`,
+      username: input.username,
+      psk_protected: true,
+    },
+    outer_camouflage_tunnel: {
+      transport: 'xhttp-tls-fragment',
+      bridge_host: input.bridgeDomain,
+      bridge_port: input.bridgePort,
+      alpn: ['h2', 'http/1.1'],
+      padding_range: [64, 320],
+      domestic_split_tunnel: true,
+    },
+  };
+
+  return { serverScript, clientBridgeConfig };
+}
+
+export function evaluateSafetyGuardrails(
+  guardrails: SafetyGuardrails,
+  qpsPerResolver: number,
+  resolverCount: number
+): SafetyAuditResult {
+  const totalQps = qpsPerResolver * Math.max(1, resolverCount);
+  const checks: SafetyAuditResult['checks'] = [];
+
+  checks.push({
+    id: 'split-tunnel',
+    title: 'تفکیک ترافیک داخلی و بانکی (.ir / شبکه‌های داخلی)',
+    detail: guardrails.domesticSplitTunnel
+      ? 'دامنه‌ها و IPهای داخلی مستقیم عبور می‌کنند تا اپ‌های بانکی و پیام‌رسان‌های داخلی دچار اختلال نشوند.'
+      : 'غیرفعال است؛ تمام ترافیک از تونل می‌گذرد که ممکن است سرعت بانک‌ها را کم کند.',
+    status: guardrails.domesticSplitTunnel ? 'pass' : 'warn',
+  });
+
+  const batteryOk = guardrails.batterySafeQpsCap <= 12 && totalQps <= 60;
+  checks.push({
+    id: 'battery-qps',
+    title: 'محدودیت نرخ بسته‌ها برای حفظ باتری گوشی و جلوگیری از مسدودسازی سیم‌کارت',
+    detail: batteryOk
+      ? `سقف ایمن فعال است (${qpsPerResolver} کوئری بر ثانیه روی هر ریزالور — مصرف بهینه باتری).`
+      : `نرخ بالا (${totalQps} QPS مجموع) می‌تواند باتری گوشی را سریع خالی کرده و سیستم ضدحمله اپراتور را تحریک کند.`,
+    status: batteryOk ? 'pass' : 'warn',
+  });
+
+  checks.push({
+    id: 'e2e-crypto',
+    title: 'رمزنگاری سرتاسری (Noise / TLS 1.3) روی ریزالورها و رله‌ها',
+    detail: guardrails.enforceE2eEncryption
+      ? 'تمامی بسته‌های DNS/HTTP پیش از خروج از گوشی رمزنگاری می‌شوند؛ سرور واسط محتوا را نمی‌بیند.'
+      : 'خطر امنیتی: بدون رمزنگاری سرتاسری ترافیک می‌تواند توسط ریزالور میانی شنود شود.',
+    status: guardrails.enforceE2eEncryption ? 'pass' : 'fail',
+  });
+
+  checks.push({
+    id: 'non-root',
+    title: 'اجرای ایمن با VpnService استاندارد (بدون نیاز به Root)',
+    detail: guardrails.nonRootVpnService
+      ? 'از API رسمی سیستم‌عامل استفاده می‌شود و هیچ تغییری در فایل‌های سیستمی گوشی ایجاد نمی‌شود.'
+      : 'حالت غیر استاندارد فعال است که ریسک ناسازگاری روی برخی گوشی‌ها دارد.',
+    status: guardrails.nonRootVpnService ? 'pass' : 'warn',
+  });
+
+  checks.push({
+    id: 'anti-amp',
+    title: 'محافظت ضدتکثیر (Anti-Amplification) برای سرور/طرف مقابل',
+    detail: guardrails.antiAmplification
+      ? 'نسبت پاسخ به درخواست کنترل شده است تا رله مقابل درگیر حملات بازتابی DDoS نشود.'
+      : 'عدم محدودیت تکثیر می‌تواند مصرف پهنای باند سرور میزبان را ناگهانی بالا ببرد.',
+    status: guardrails.antiAmplification ? 'pass' : 'warn',
+  });
+
+  checks.push({
+    id: 'dns-leak',
+    title: 'جلوگیری از نشت DNS و قطع ایمن (Kill Switch)',
+    detail:
+      guardrails.dnsLeakProtection && guardrails.killSwitch
+        ? 'در صورت قطع ناگهانی تونل، درخواست‌های حساس خارج از تونل نشت نمی‌کنند.'
+        : 'یکی از لایه‌های Kill Switch یا محافظت نشت DNS غیرفعال است.',
+    status: guardrails.dnsLeakProtection && guardrails.killSwitch ? 'pass' : 'warn',
+  });
+
+  const failCount = checks.filter((c) => c.status === 'fail').length;
+  const passCount = checks.filter((c) => c.status === 'pass').length;
+  const riskLevel = failCount > 0 ? 'unsafe' : passCount === checks.length ? 'safe' : 'caution';
+  const batteryImpactLabel = totalQps <= 36 ? 'بهینه (مصرف کم)' : totalQps <= 60 ? 'متعادل' : 'سنگین (نیاز به کاهش QPS)';
+
+  return {
+    passedCount: passCount,
+    totalChecks: checks.length,
+    riskLevel,
+    batteryImpactLabel,
+    checks,
+  };
+}
+
+export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, unknown> {
+  const cleanResolvers = cfg.resolvers.map((r) => r.trim()).filter(Boolean);
+  return {
+    ramer_profile: 'blackout-multipath-dns-quic',
+    tunnel_domain: cfg.tunnelDomain.trim() || 't.example-relay.org',
+    multipath_scheduler: {
+      strategy: 'adaptive-rtt-weighted',
+      max_concurrent_resolvers: Math.min(cfg.maxConcurrentPaths, cleanResolvers.length || 1),
+      qps_cap_per_resolver: Math.min(cfg.qpsPerResolver, cfg.guardrails.batterySafeQpsCap),
+      resolvers: cleanResolvers.length > 0 ? cleanResolvers : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+    },
+    transport: {
+      outer: 'dns-over-quic-udp53',
+      fallback_relay: cfg.fallbackTurnRelay.trim() || 'turn:stun.ramer-relay.org:3478',
+      encryption: cfg.guardrails.enforceE2eEncryption ? 'noise-ik-chacha20poly1305' : 'none',
+      anti_amplification: cfg.guardrails.antiAmplification,
+    },
+    device_safety: {
+      android_vpn_service_non_root: cfg.guardrails.nonRootVpnService,
+      domestic_split_tunnel_ir: cfg.guardrails.domesticSplitTunnel,
+      kill_switch: cfg.guardrails.killSwitch,
+      dns_leak_guard: cfg.guardrails.dnsLeakProtection,
+    },
+  };
+}

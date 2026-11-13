@@ -1,0 +1,6 @@
+{
+  "name": "Ramer",
+  "description": "Ramer Anti-Censorship & Resilient Tunneling Workbench — Adaptive WARP MASQUE-Chaos, Asymmetric Split-Plane, Legacy L2TP/IKEv2 Wrapper, Blackout Multi-DNS, and GitHub Actions APK/Binary Builder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

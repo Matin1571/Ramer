@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildBlackoutDnsBundle,
+  buildHardenedProxyConfig,
+  buildLegacyWrapBundle,
+  buildWarpMasqueConfig,
+  evaluateSafetyGuardrails,
+  parseProxyUri,
+  validateLegacyServerInput,
+} from './protocolEngine';
+import { generateGithubRepoFiles } from './githubTemplates';
+import { buildZipArchive, crc32 } from './zipBuilder';
+
+test('parseProxyUri rejects empty and malformed inputs with clear Persian errors', () => {
+  const empty = parseProxyUri('   ');
+  assert.equal(empty.ok, false);
+
+  const unsupported = parseProxyUri('http://example.com:8080');
+  assert.equal(unsupported.ok, false);
+
+  const missingId = parseProxyUri('vless://example.com:443?type=ws#node1');
+  assert.equal(missingId.ok, false);
+});
+
+test('parseProxyUri parses VLESS and VMess URIs accurately', () => {
+  const vless = parseProxyUri(
+    'vless://11111111-2222-3333-4444-555555555555@cdn.example.net:443?security=tls&sni=edge.example.net&type=ws&path=%2Fws#RamerNode'
+  );
+  assert.equal(vless.ok, true);
+  if (vless.ok) {
+    assert.equal(vless.parsed.scheme, 'vless');
+    assert.equal(vless.parsed.host, 'cdn.example.net');
+    assert.equal(vless.parsed.port, 443);
+    assert.equal(vless.parsed.sni, 'edge.example.net');
+    assert.equal(vless.parsed.tag, 'RamerNode');
+  }
+
+  const vmessPayload = Buffer.from(
+    JSON.stringify({
+      v: '2',
+      ps: 'TehranEdge',
+      add: '185.10.20.30',
+      port: 8443,
+      id: 'aaaa-bbbb-cccc',
+      net: 'xhttp',
+      tls: 'tls',
+      sni: 'static.example.org',
+      path: '/assets',
+    }),
+    'utf8'
+  ).toString('base64');
+  const vmess = parseProxyUri(`vmess://${vmessPayload}`);
+  assert.equal(vmess.ok, true);
+  if (vmess.ok) {
+    assert.equal(vmess.parsed.scheme, 'vmess');
+    assert.equal(vmess.parsed.port, 8443);
+    assert.equal(vmess.parsed.tag, 'TehranEdge');
+  }
+});
+
+test('buildWarpMasqueConfig switches to h2-fallback on severe UDP blockage', () => {
+  const config = buildWarpMasqueConfig(
+    {
+      deviceId: 'dev-123',
+      privateKey: 'priv-abc',
+      publicKey: 'pub-abc',
+      ipv4: '172.16.0.2/32',
+      ipv6: '2606:4700:110::2/128',
+      peerPublicKey: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+      registrationMode: 'local-x25519',
+      statusNote: 'test',
+    },
+    {
+      regime: 'severe',
+      endpointIp: '162.159.198.1',
+      endpointPort: 443,
+      preferIpv6: false,
+      enableCryptoSplit: true,
+      paddingRange: [64, 256],
+      enableH2Fallback: true,
+      domesticSplitTunnel: true,
+    }
+  );
+  const outbounds = config.outbounds as Array<Record<string, unknown>>;
+  assert.equal(outbounds[0].transport_mode, 'h2-fallback');
+  const tls = outbounds[0].tls as Record<string, unknown>;
+  assert.deepEqual(tls.alpn, ['h2']);
+});
+
+test('buildHardenedProxyConfig builds asymmetric split-plane transport with TLS fragment', () => {
+  const parsed = parseProxyUri(
+    'vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?security=tls&sni=cdn.example.com#Node'
+  );
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) {
+    const out = buildHardenedProxyConfig(parsed.parsed, {
+      regime: 'severe',
+      mode: 'asymmetric-split',
+      fragmentPackets: true,
+      randomizeSessionPath: true,
+      domesticSplitTunnel: true,
+      customSni: '',
+    });
+    const outbounds = out.outbounds as Array<Record<string, unknown>>;
+    const transport = outbounds[0].transport as Record<string, unknown>;
+    assert.equal(transport.type, 'xhttp');
+    assert.equal(transport.mode, 'split-uplink-downlink');
+    const tls = outbounds[0].tls as Record<string, unknown>;
+    assert.equal(tls.fragment, true);
+  }
+});
+
+test('validateLegacyServerInput and buildLegacyWrapBundle produce valid bridge config', () => {
+  const err = validateLegacyServerInput({
+    protocol: 'ikev2',
+    host: '',
+    port: 4500,
+    username: 'u',
+    psk: 'p',
+    bridgeDomain: 'b.com',
+    bridgePort: 443,
+  });
+  assert.ok(err !== null);
+
+  const validInput = {
+    protocol: 'ikev2' as const,
+    host: '203.0.113.5',
+    port: 4500,
+    username: 'matin',
+    psk: 'super-secret-psk',
+    bridgeDomain: 'bridge.example.org',
+    bridgePort: 443,
+  };
+  assert.equal(validateLegacyServerInput(validInput), null);
+  const bundle = buildLegacyWrapBundle(validInput);
+  assert.match(bundle.serverScript, /xhttp-udp-wrap/);
+  assert.match(bundle.serverScript, /500,4500/);
+  assert.equal(bundle.clientBridgeConfig.legacy_protocol, 'ikev2');
+});
+
+test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', () => {
+  const safe = evaluateSafetyGuardrails(
+    {
+      domesticSplitTunnel: true,
+      batterySafeQpsCap: 8,
+      enforceE2eEncryption: true,
+      nonRootVpnService: true,
+      killSwitch: true,
+      antiAmplification: true,
+      dnsLeakProtection: true,
+    },
+    6,
+    4
+  );
+  assert.equal(safe.riskLevel, 'safe');
+  assert.equal(safe.passedCount, 6);
+
+  const unsafe = evaluateSafetyGuardrails(
+    {
+      domesticSplitTunnel: false,
+      batterySafeQpsCap: 25,
+      enforceE2eEncryption: false,
+      nonRootVpnService: true,
+      killSwitch: false,
+      antiAmplification: false,
+      dnsLeakProtection: false,
+    },
+    20,
+    5
+  );
+  assert.equal(unsafe.riskLevel, 'unsafe');
+
+  const dnsBundle = buildBlackoutDnsBundle({
+    tunnelDomain: 't.example.org',
+    resolvers: ['178.22.122.100', '1.1.1.1'],
+    qpsPerResolver: 15,
+    maxConcurrentPaths: 4,
+    fallbackTurnRelay: '',
+    guardrails: {
+      domesticSplitTunnel: true,
+      batterySafeQpsCap: 8,
+      enforceE2eEncryption: true,
+      nonRootVpnService: true,
+      killSwitch: true,
+      antiAmplification: true,
+      dnsLeakProtection: true,
+    },
+  });
+  const scheduler = dnsBundle.multipath_scheduler as Record<string, unknown>;
+  // Cap must clamp QPS down to batterySafeQpsCap (8)
+  assert.equal(scheduler.qps_cap_per_resolver, 8);
+});
+
+test('generateGithubRepoFiles and buildZipArchive create valid workflow and PKZIP archive', () => {
+  const files = generateGithubRepoFiles({
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.0.0',
+    includeAndroidApk: true,
+    includeWindowsExe: true,
+    includeLinuxBin: true,
+    includeServerBridge: true,
+    defaultRegime: 'blackout',
+  });
+  assert.ok(files.some((f) => f.path === '.github/workflows/build-ramer.yml'));
+  assert.ok(files.some((f) => f.path === 'core/ramer_engine.go'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt'));
+
+  const zipBytes = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
+  // ZIP local file header magic: PK\x03\x04
+  assert.equal(zipBytes[0], 0x50);
+  assert.equal(zipBytes[1], 0x4b);
+  assert.equal(zipBytes[2], 0x03);
+  assert.equal(zipBytes[3], 0x04);
+  // End of central directory magic near end: PK\x05\x06
+  assert.equal(zipBytes[zipBytes.length - 22], 0x50);
+  assert.equal(zipBytes[zipBytes.length - 21], 0x4b);
+  assert.equal(zipBytes[zipBytes.length - 20], 0x05);
+  assert.equal(zipBytes[zipBytes.length - 19], 0x06);
+
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+});
