@@ -90,7 +90,7 @@ git tag v${buildConfig.version} && git push origin v${buildConfig.version}`;
             دریافت مستقیم برنامه از بخش GitHub Actions
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            نسخه نهایی APK اندروید (کلاینت متصل‌شونده با هسته Go)، ویندوز و لینوکس مستقیماً روی سرورهای امن GitHub در بخش <span className="font-mono">Actions</span> بیلد و منتشر می‌شوند.
+            نسخه نهایی اپلیکیشن اندروید (APK کلاینت کامل همراه با هسته Go و VpnService غیرروت) مستقیماً روی سرورهای امن GitHub در بخش <span className="font-mono">Actions</span> بیلد و منتشر می‌شود.
           </p>
         </div>
 
@@ -113,7 +113,7 @@ git tag v${buildConfig.version} && git push origin v${buildConfig.version}`;
               ۱. اتصال به مخزن گیت‌هاب و مشاهده بیلدهای Actions
             </h2>
             <p className="text-xs text-slate-500">
-              نام کاربری و مخزن گیت‌هاب خود را وارد کنید تا وضعیت آخرین بیلدهای APK/EXE و لینک دانلود مستقیم از گیت‌هاب نمایش داده شود.
+              نام کاربری و مخزن گیت‌هاب خود را وارد کنید تا وضعیت آخرین بیلدهای Android APK و لینک دانلود مستقیم از گیت‌هاب نمایش داده شود.
             </p>
           </div>
           <button
@@ -214,40 +214,7 @@ git tag v${buildConfig.version} && git push origin v${buildConfig.version}`;
               }
               className="h-4 w-4 accent-teal-700 rounded"
             />
-            <span>بیلد خودکار Android APK (gomobile + Gradle)</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={buildConfig.includeWindowsExe}
-              onChange={(e) =>
-                onChangeBuildConfig({ ...buildConfig, includeWindowsExe: e.target.checked })
-              }
-              className="h-4 w-4 accent-teal-700 rounded"
-            />
-            <span>بیلد Windows (amd64 .exe)</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={buildConfig.includeLinuxBin}
-              onChange={(e) =>
-                onChangeBuildConfig({ ...buildConfig, includeLinuxBin: e.target.checked })
-              }
-              className="h-4 w-4 accent-teal-700 rounded"
-            />
-            <span>بیلد Linux (amd64)</span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={buildConfig.includeServerBridge}
-              onChange={(e) =>
-                onChangeBuildConfig({ ...buildConfig, includeServerBridge: e.target.checked })
-              }
-              className="h-4 w-4 accent-teal-700 rounded"
-            />
-            <span>باینری پل سرور (Relay Bridge)</span>
+            <span>بیلد خودکار اپلیکیشن اندروید (Android APK · gomobile + Gradle، بدون نسخه ویندوز)</span>
           </label>
         </div>
 

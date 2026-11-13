@@ -5,7 +5,7 @@ import (
 )
 
 // StartTunnel is exported to Android Kotlin via gomobile to launch the client VPN engine.
-func StartTunnel(tunFd int, profileJSON string) error {
+func StartTunnel(tunFd int64, profileJSON string) error {
 	return transport.StartTunnel(tunFd, profileJSON)
 }
 

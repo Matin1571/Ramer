@@ -12,7 +12,7 @@ import type {
   WorkspaceTab,
 } from './types/ramer';
 
-const STORAGE_KEY = 'ramer_workbench_state_v3';
+const STORAGE_KEY = 'ramer_workbench_state_v4';
 
 interface PersistedState {
   regime: ThreatRegime;
@@ -38,9 +38,6 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   packageId: 'org.ramer.client',
   version: '1.0.0',
   includeAndroidApk: true,
-  includeWindowsExe: true,
-  includeLinuxBin: true,
-  includeServerBridge: true,
   defaultRegime: 'blackout',
 };
 

@@ -95,9 +95,6 @@ export interface GithubBuildConfig {
   packageId: string;
   version: string;
   includeAndroidApk: boolean;
-  includeWindowsExe: boolean;
-  includeLinuxBin: boolean;
-  includeServerBridge: boolean;
   defaultRegime: ThreatRegime;
 }
 

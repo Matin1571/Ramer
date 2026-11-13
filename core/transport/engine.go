@@ -65,7 +65,7 @@ func UnsealPacket(aead cipher.AEAD, packet []byte) ([]byte, error) {
 	return aead.Open(nil, packet[:nonceSize], packet[nonceSize:], nil)
 }
 
-func StartTunnel(tunFd int, profileJSON string) error {
+func StartTunnel(tunFd int64, profileJSON string) error {
 	activeMu.Lock()
 	defer activeMu.Unlock()
 

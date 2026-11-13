@@ -1,4 +1,4 @@
-name: Build Ramer Android Client & Multi-Platform Binaries
+name: Build Ramer Android APK
 
 on:
   push:
@@ -25,6 +25,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
+          cache: false
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -35,11 +36,18 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android NDK 26 & Build Tools
+      - name: Set up Android NDK r25c
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: 'r25c'
+          add-to-path: false
+
+      - name: Install Android Platform 34 & Build Tools
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+          if command -v sdkmanager >/dev/null 2>&1; then
+            sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -48,13 +56,17 @@ jobs:
 
       - name: Bind Ramer Core AAR via gomobile
         working-directory: core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           go get golang.org/x/mobile/bind@latest
           go mod tidy
           go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$PATH:$(go env GOPATH)/bin"
           gomobile init
           mkdir -p ../android/app/libs
-          gomobile bind -target=android/arm64,android/arm -androidapi 24 -o ../android/app/libs/ramer-core.aar .
+          gomobile bind -v -target=android/arm64,android/arm -androidapi 24 -o ../android/app/libs/ramer-core.aar .
 
       - name: Generate Android Release Signing Keystore
         working-directory: android/app
@@ -77,45 +89,18 @@ jobs:
             android/app/build/outputs/apk/release/*.apk
             ramer-android.sha256
 
-  build-desktop-and-bridge:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go 1.23
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-
-      - name: Build Cross-Platform Client & Bridge Binaries
-        working-directory: core
-        run: |
-          go mod tidy
-          mkdir -p ../dist
-          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/ramer-windows-amd64.exe ./cmd/ramer
-          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/ramer-linux-amd64 ./cmd/ramer
-          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/ramer-bridge-linux-amd64 ./cmd/bridge
-          sha256sum ../dist/* > ../dist/checksums.sha256
-
-      - name: Upload Desktop & Server Artifacts to GitHub Actions
-        uses: actions/upload-artifact@v4
-        with:
-          name: ramer-binaries
-          path: dist/
-
   publish-github-release:
-    needs: [build-android-apk, build-desktop-and-bridge]
+    needs: [build-android-apk]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all build artifacts
+      - name: Download Android APK artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-artifacts
 
-      - name: Create GitHub Release with APK & Binaries
+      - name: Create GitHub Release with Android APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          find release-artifacts -type f -print0 | xargs -0 gh release create "${{ github.ref_name }}" --title "Ramer ${{ github.ref_name }}" --notes "Automated GitHub Actions build with SHA-256 verification."
+          find release-artifacts -type f -print0 | xargs -0 gh release create "${{ github.ref_name }}" --title "Ramer ${{ github.ref_name }}" --notes "Automated Android APK build via GitHub Actions with SHA-256 verification."

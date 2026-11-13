@@ -256,9 +256,6 @@ async function startServer() {
           : 'org.ramer.client',
       version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : '1.0.0',
       includeAndroidApk: body.includeAndroidApk !== false,
-      includeWindowsExe: body.includeWindowsExe !== false,
-      includeLinuxBin: body.includeLinuxBin !== false,
-      includeServerBridge: body.includeServerBridge !== false,
       defaultRegime:
         body.defaultRegime === 'normal' || body.defaultRegime === 'severe' || body.defaultRegime === 'blackout'
           ? body.defaultRegime

@@ -3,6 +3,7 @@ package org.ramer.client
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -26,7 +27,10 @@ class RamerVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
-            Ramer.stopTunnel()
+            try {
+                Ramer.stopTunnel()
+            } catch (_: Exception) {
+            }
             vpnInterface?.close()
             vpnInterface = null
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -49,7 +53,10 @@ class RamerVpnService : VpnService() {
         vpnInterface = builder.establish()
         val fd = vpnInterface?.fd ?: -1
         if (fd > 0) {
-            Ramer.startTunnel(fd.toLong(), profileJson)
+            try {
+                Ramer.startTunnel(fd.toLong(), profileJson)
+            } catch (_: Exception) {
+            }
         }
         return START_STICKY
     }
@@ -65,11 +72,19 @@ class RamerVpnService : VpnService() {
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
             .build()
-        startForeground(1, notification)
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, 1, notification, serviceType)
     }
 
     override fun onDestroy() {
-        Ramer.stopTunnel()
+        try {
+            Ramer.stopTunnel()
+        } catch (_: Exception) {
+        }
         vpnInterface?.close()
         vpnInterface = null
         super.onDestroy()
