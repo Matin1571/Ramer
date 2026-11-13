@@ -220,6 +220,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   const jniGo = files.find((f) => f.path === 'core/ramer_jni.go');
   assert.ok(jniGo);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
+  assert.doesNotMatch(jniGo.content, /func Java_.*(?:\(\s*_|,\s*_)\s/);
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go');
   assert.ok(transportGo);
   assert.match(transportGo.content, /tun2socks\/v2\/engine/);

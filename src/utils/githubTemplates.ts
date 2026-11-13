@@ -135,7 +135,7 @@ import (
 )
 
 //export Java_${jniPkg}_RamerNative_startTunnel
-func Java_${jniPkg}_RamerNative_startTunnel(env *C.JNIEnv, _ C.jclass, tunFd C.jint, profileJ C.jstring) C.jstring {
+func Java_${jniPkg}_RamerNative_startTunnel(env *C.JNIEnv, cls C.jclass, tunFd C.jint, profileJ C.jstring) C.jstring {
 \tcStr := C.ramerJstrToC(env, profileJ)
 \tprofileJSON := ""
 \tif cStr != nil {
@@ -153,19 +153,19 @@ func Java_${jniPkg}_RamerNative_startTunnel(env *C.JNIEnv, _ C.jclass, tunFd C.j
 }
 
 //export Java_${jniPkg}_RamerNative_stopTunnel
-func Java_${jniPkg}_RamerNative_stopTunnel(_ *C.JNIEnv, _ C.jclass) {
+func Java_${jniPkg}_RamerNative_stopTunnel(env *C.JNIEnv, cls C.jclass) {
 \ttransport.StopTunnel()
 }
 
 //export Java_${jniPkg}_RamerNative_getStatsJson
-func Java_${jniPkg}_RamerNative_getStatsJson(env *C.JNIEnv, _ C.jclass) C.jstring {
+func Java_${jniPkg}_RamerNative_getStatsJson(env *C.JNIEnv, cls C.jclass) C.jstring {
 \tstatsC := C.CString(transport.GetStatsJSON())
 \tdefer C.free(unsafe.Pointer(statsC))
 \treturn C.ramerCToJstr(env, statsC)
 }
 
 //export Java_${jniPkg}_RamerNative_version
-func Java_${jniPkg}_RamerNative_version(env *C.JNIEnv, _ C.jclass) C.jstring {
+func Java_${jniPkg}_RamerNative_version(env *C.JNIEnv, cls C.jclass) C.jstring {
 \tverC := C.CString("${safeVersion}")
 \tdefer C.free(unsafe.Pointer(verC))
 \treturn C.ramerCToJstr(env, verC)

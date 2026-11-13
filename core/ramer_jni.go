@@ -27,7 +27,7 @@ import (
 )
 
 //export Java_org_ramer_client_RamerNative_startTunnel
-func Java_org_ramer_client_RamerNative_startTunnel(env *C.JNIEnv, _ C.jclass, tunFd C.jint, profileJ C.jstring) C.jstring {
+func Java_org_ramer_client_RamerNative_startTunnel(env *C.JNIEnv, cls C.jclass, tunFd C.jint, profileJ C.jstring) C.jstring {
 	cStr := C.ramerJstrToC(env, profileJ)
 	profileJSON := ""
 	if cStr != nil {
@@ -45,19 +45,19 @@ func Java_org_ramer_client_RamerNative_startTunnel(env *C.JNIEnv, _ C.jclass, tu
 }
 
 //export Java_org_ramer_client_RamerNative_stopTunnel
-func Java_org_ramer_client_RamerNative_stopTunnel(_ *C.JNIEnv, _ C.jclass) {
+func Java_org_ramer_client_RamerNative_stopTunnel(env *C.JNIEnv, cls C.jclass) {
 	transport.StopTunnel()
 }
 
 //export Java_org_ramer_client_RamerNative_getStatsJson
-func Java_org_ramer_client_RamerNative_getStatsJson(env *C.JNIEnv, _ C.jclass) C.jstring {
+func Java_org_ramer_client_RamerNative_getStatsJson(env *C.JNIEnv, cls C.jclass) C.jstring {
 	statsC := C.CString(transport.GetStatsJSON())
 	defer C.free(unsafe.Pointer(statsC))
 	return C.ramerCToJstr(env, statsC)
 }
 
 //export Java_org_ramer_client_RamerNative_version
-func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, _ C.jclass) C.jstring {
+func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) C.jstring {
 	verC := C.CString("1.0.0")
 	defer C.free(unsafe.Pointer(verC))
 	return C.ramerCToJstr(env, verC)
