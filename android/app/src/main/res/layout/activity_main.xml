@@ -19,7 +19,7 @@
         android:id="@+id/statusText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="وضعیت: آماده اتصال ایمن"
+        android:text="وضعیت: آماده اتصال ایمن (TUN + TLS Fragment + DoH)"
         android:textSize="14sp"
         android:textColor="#475569"
         android:paddingBottom="16dp" />

@@ -214,7 +214,7 @@ git tag v${buildConfig.version} && git push origin v${buildConfig.version}`;
               }
               className="h-4 w-4 accent-teal-700 rounded"
             />
-            <span>بیلد خودکار اپلیکیشن اندروید (Android APK · gomobile + Gradle، بدون نسخه ویندوز)</span>
+            <span>بیلد خودکار اپلیکیشن اندروید (Android APK · NDK JNI + Gradle، بدون نسخه ویندوز)</span>
           </label>
         </div>
 

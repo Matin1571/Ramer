@@ -9,11 +9,10 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import ramer.Ramer
 
 /**
  * RamerVpnService
- * Complete non-root Android VPN client service bridging Android TUN directly to Go Ramer Core.
+ * Non-root Android VpnService bridging ParcelFileDescriptor to Go tun2socks + TLS Fragment + DoH core via JNI.
  */
 class RamerVpnService : VpnService() {
     companion object {
@@ -28,8 +27,8 @@ class RamerVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
             try {
-                Ramer.stopTunnel()
-            } catch (_: Exception) {
+                RamerNative.stopTunnel()
+            } catch (_: Throwable) {
             }
             vpnInterface?.close()
             vpnInterface = null
@@ -40,7 +39,7 @@ class RamerVpnService : VpnService() {
 
         startForegroundNotification()
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"masque-chaos","regime":"blackout","max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"tls-fragment","regime":"blackout","fragment_size":6,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         val builder = Builder()
             .setSession("Ramer")
@@ -51,11 +50,11 @@ class RamerVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
 
         vpnInterface = builder.establish()
-        val fd = vpnInterface?.fd ?: -1
-        if (fd > 0) {
+        val dupFd = vpnInterface?.let { ParcelFileDescriptor.dup(it.fileDescriptor).detachFd() } ?: -1
+        if (dupFd > 0) {
             try {
-                Ramer.startTunnel(fd.toLong(), profileJson)
-            } catch (_: Exception) {
+                RamerNative.startTunnel(dupFd, profileJson)
+            } catch (_: Throwable) {
             }
         }
         return START_STICKY
@@ -68,7 +67,7 @@ class RamerVpnService : VpnService() {
         }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Ramer متصل است")
-            .setContentText("تونل ایمن و رمزنگاری‌شده فعال است")
+            .setContentText("تونل ایمن با تقطیع TLS و DoH فعال است")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
             .build()
@@ -82,8 +81,8 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         try {
-            Ramer.stopTunnel()
-        } catch (_: Exception) {
+            RamerNative.stopTunnel()
+        } catch (_: Throwable) {
         }
         vpnInterface?.close()
         vpnInterface = null

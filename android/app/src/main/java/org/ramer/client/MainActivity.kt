@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -16,6 +18,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var profileInput: EditText
     private lateinit var connectButton: Button
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private val statsTicker = object : Runnable {
+        override fun run() {
+            if (isConnected) {
+                try {
+                    val stats = RamerNative.getStatsJson()
+                    statusText.text = "متصل · $stats"
+                } catch (_: Throwable) {
+                }
+                uiHandler.postDelayed(this, 1500)
+            }
+        }
+    }
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -34,7 +50,7 @@ class MainActivity : AppCompatActivity() {
 
         if (profileInput.text.isNullOrBlank()) {
             profileInput.setText(
-                """{"mode":"masque-chaos","regime":"blackout","max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true,"anti_amplification_lock":true,"local_socks_addr":"127.0.0.1:10808"}"""
+                """{"mode":"tls-fragment","regime":"blackout","fragment_size":6,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true,"anti_amplification_lock":true,"local_socks_addr":"127.0.0.1:10808"}"""
             )
         }
 
@@ -42,6 +58,7 @@ class MainActivity : AppCompatActivity() {
             if (isConnected) {
                 stopService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
                 isConnected = false
+                uiHandler.removeCallbacks(statsTicker)
                 connectButton.text = "اتصال (Connect)"
                 statusText.text = "وضعیت: قطع شد"
             } else {
@@ -55,6 +72,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        uiHandler.removeCallbacks(statsTicker)
+        super.onDestroy()
+    }
+
     private fun launchVpnService() {
         val intent = Intent(this, RamerVpnService::class.java).apply {
             action = RamerVpnService.ACTION_CONNECT
@@ -63,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
         isConnected = true
         connectButton.text = "قطع اتصال (Disconnect)"
-        statusText.text = "وضعیت: متصل از طریق هسته Go (Ramer Core)"
+        statusText.text = "وضعیت: در حال راه‌اندازی تونل Go (tun2socks + TLS Fragment)..."
+        uiHandler.postDelayed(statsTicker, 1000)
     }
 }

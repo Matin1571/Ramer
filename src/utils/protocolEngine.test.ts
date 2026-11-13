@@ -204,20 +204,24 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   });
   const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
   assert.ok(workflow);
-  assert.match(workflow.content, /ANDROID_NDK_HOME/);
-  assert.match(workflow.content, /nttld\/setup-ndk@v1/);
-  assert.match(workflow.content, /gobind@latest/);
+  assert.match(workflow.content, /buildmode=c-shared/);
+  assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /publish-github-release/);
+  assert.doesNotMatch(workflow.content, /gomobile/);
   assert.doesNotMatch(workflow.content, /GOOS=windows/);
   assert.doesNotMatch(workflow.content, /build-desktop-and-bridge/);
 
-  const engineGo = files.find((f) => f.path === 'core/ramer_engine.go');
-  assert.ok(engineGo);
-  assert.match(engineGo.content, /StartTunnel\(tunFd int64/);
-  assert.ok(files.some((f) => f.path === 'core/tools.go'));
-  assert.ok(files.some((f) => f.path === 'core/transport/engine.go'));
+  const jniGo = files.find((f) => f.path === 'core/ramer_jni.go');
+  assert.ok(jniGo);
+  assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go');
+  assert.ok(transportGo);
+  assert.match(transportGo.content, /tun2socks\/v2\/engine/);
+  assert.match(transportGo.content, /fragmentingConn/);
+  assert.match(transportGo.content, /resolveViaDoH/);
   assert.ok(files.some((f) => f.path === 'android/app/src/main/AndroidManifest.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/ic_launcher.xml'));
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt'));
 

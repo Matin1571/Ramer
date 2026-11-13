@@ -7,6 +7,10 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
+  const jniPkg = safePkg
+    .split('.')
+    .map((seg) => seg.replace(/_/g, '_1'))
+    .join('_');
 
   const workflowLines = [
     `name: Build ${safeName} Android APK`,
@@ -51,37 +55,34 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `      - name: Set up Android SDK`,
       `        uses: android-actions/setup-android@v3`,
       ``,
-      `      - name: Set up Android NDK r25c`,
-      `        id: setup-ndk`,
-      `        uses: nttld/setup-ndk@v1`,
-      `        with:`,
-      `          ndk-version: 'r25c'`,
-      `          add-to-path: false`,
-      ``,
-      `      - name: Install Android Platform 34 & Build Tools`,
+      `      - name: Build Go Ramer Core (.so via NDK Clang)`,
+      `        working-directory: core`,
       `        run: |`,
-      `          if command -v sdkmanager >/dev/null 2>&1; then`,
-      `            sdkmanager "platforms;android-34" "build-tools;34.0.0"`,
+      `          set -euo pipefail`,
+      `          NDK_DIR="\${ANDROID_NDK_LATEST_HOME:-\${ANDROID_NDK_HOME:-}}"`,
+      `          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then`,
+      `            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)`,
       `          fi`,
+      `          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then`,
+      `            sdkmanager "ndk;26.1.10909125"`,
+      `            NDK_DIR="$ANDROID_HOME/ndk/26.1.10909125"`,
+      `          fi`,
+      `          echo "Using Android NDK: $NDK_DIR"`,
+      `          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"`,
+      `          go mod tidy`,
+      `          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a ../android/app/src/main/jniLibs/armeabi-v7a`,
+      `          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$TOOLCHAIN/aarch64-linux-android24-clang" \\`,
+      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w -checklinkname=0" \\`,
+      `            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .`,
+      `          CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang" \\`,
+      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w -checklinkname=0" \\`,
+      `            -o ../android/app/src/main/jniLibs/armeabi-v7a/libramercore.so .`,
+      `          rm -f ../android/app/src/main/jniLibs/*/*.h`,
       ``,
       `      - name: Set up Gradle`,
       `        uses: gradle/actions/setup-gradle@v4`,
       `        with:`,
       `          gradle-version: '8.10.2'`,
-      ``,
-      `      - name: Bind Ramer Core AAR via gomobile`,
-      `        working-directory: core`,
-      `        env:`,
-      `          ANDROID_NDK_HOME: \${{ steps.setup-ndk.outputs.ndk-path }}`,
-      `        run: |`,
-      `          go get golang.org/x/mobile/bind@latest`,
-      `          go mod tidy`,
-      `          go install golang.org/x/mobile/cmd/gomobile@latest`,
-      `          go install golang.org/x/mobile/cmd/gobind@latest`,
-      `          export PATH="$PATH:$(go env GOPATH)/bin"`,
-      `          gomobile init`,
-      `          mkdir -p ../android/app/libs`,
-      `          gomobile bind -v -target=android/arm64,android/arm -androidapi 24 -o ../android/app/libs/ramer-core.aar .`,
       ``,
       `      - name: Generate Android Release Signing Keystore`,
       `        working-directory: android/app`,
@@ -127,49 +128,85 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
 
 go 1.23
 
-require golang.org/x/crypto v0.31.0
-`;
-
-  const goTools = `//go:build tools
-
-package ramer
-
-import (
-\t_ "golang.org/x/mobile/bind"
+require (
+\tgithub.com/xjasonlyu/tun2socks/v2 v2.5.2
+\tgolang.org/x/crypto v0.31.0
 )
 `;
 
-  // Pure gomobile-compatible top-level facade (only int64, string, error exported!)
-  const goFacade = `package ramer
+  const goJniMain = `package main
 
+/*
+#include <jni.h>
+#include <stdlib.h>
+
+static const char* ramerJstrToC(JNIEnv* env, jstring s) {
+    if (s == NULL) return NULL;
+    return (*env)->GetStringUTFChars(env, s, NULL);
+}
+
+static void ramerReleaseJstr(JNIEnv* env, jstring s, const char* c) {
+    if (s != NULL && c != NULL) {
+        (*env)->ReleaseStringUTFChars(env, s, c);
+    }
+}
+
+static jstring ramerCToJstr(JNIEnv* env, const char* c) {
+    return (*env)->NewStringUTF(env, c != NULL ? c : "");
+}
+*/
+import "C"
 import (
+\t"unsafe"
+
 \t"github.com/ramer-net/ramer-core/transport"
 )
 
-// StartTunnel is exported to Android Kotlin via gomobile to launch the client VPN engine.
-func StartTunnel(tunFd int64, profileJSON string) error {
-\treturn transport.StartTunnel(tunFd, profileJSON)
+//export Java_${jniPkg}_RamerNative_startTunnel
+func Java_${jniPkg}_RamerNative_startTunnel(env *C.JNIEnv, _ C.jclass, tunFd C.jint, profileJ C.jstring) C.jstring {
+\tcStr := C.ramerJstrToC(env, profileJ)
+\tprofileJSON := ""
+\tif cStr != nil {
+\t\tprofileJSON = C.GoString(cStr)
+\t\tC.ramerReleaseJstr(env, profileJ, cStr)
+\t}
+\tif err := transport.StartTunnel(int64(tunFd), profileJSON); err != nil {
+\t\terrC := C.CString(err.Error())
+\t\tdefer C.free(unsafe.Pointer(errC))
+\t\treturn C.ramerCToJstr(env, errC)
+\t}
+\tempty := C.CString("")
+\tdefer C.free(unsafe.Pointer(empty))
+\treturn C.ramerCToJstr(env, empty)
 }
 
-// StopTunnel cleanly stops the active Ramer client engine.
-func StopTunnel() {
+//export Java_${jniPkg}_RamerNative_stopTunnel
+func Java_${jniPkg}_RamerNative_stopTunnel(_ *C.JNIEnv, _ C.jclass) {
 \ttransport.StopTunnel()
 }
 
-// GetStatsJSON returns tabular byte counters and active regime for the Android UI.
-func GetStatsJSON() string {
-\treturn transport.GetStatsJSON()
+//export Java_${jniPkg}_RamerNative_getStatsJson
+func Java_${jniPkg}_RamerNative_getStatsJson(env *C.JNIEnv, _ C.jclass) C.jstring {
+\tstatsC := C.CString(transport.GetStatsJSON())
+\tdefer C.free(unsafe.Pointer(statsC))
+\treturn C.ramerCToJstr(env, statsC)
 }
 
-// Version returns the Ramer Go core version string.
-func Version() string {
-\treturn "${safeVersion}"
+//export Java_${jniPkg}_RamerNative_version
+func Java_${jniPkg}_RamerNative_version(env *C.JNIEnv, _ C.jclass) C.jstring {
+\tverC := C.CString("${safeVersion}")
+\tdefer C.free(unsafe.Pointer(verC))
+\treturn C.ramerCToJstr(env, verC)
 }
+
+func main() {}
 `;
 
   const goTransportEngine = `package transport
 
 import (
+\t"bytes"
+\t"context"
 \t"crypto/cipher"
 \t"crypto/rand"
 \t"crypto/sha256"
@@ -180,10 +217,13 @@ import (
 \t"fmt"
 \t"io"
 \t"net"
+\t"net/http"
+\t"strings"
 \t"sync"
 \t"sync/atomic"
 \t"time"
 
+\t"github.com/xjasonlyu/tun2socks/v2/engine"
 \t"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -200,6 +240,7 @@ type ClientProfile struct {
 \tEnforceE2E       bool     \`json:"enforce_e2e_encryption"\`
 \tAntiAmpLock      bool     \`json:"anti_amplification_lock"\`
 \tLocalSocksAddr   string   \`json:"local_socks_addr"\`
+\tFragmentSize     int      \`json:"fragment_size"\`
 }
 
 var (
@@ -207,15 +248,17 @@ var (
 \tactiveEngine *Engine
 )
 
-// Engine runs the encrypted packet transport inside Go.
+// Engine runs TUN packet processing (tun2socks), DoH DNS, TLS ClientHello fragmentation, and ChaCha20 relay.
 type Engine struct {
-\trunning   atomic.Bool
-\tprofile   ClientProfile
-\taead      cipher.AEAD
-\tlistener  net.Listener
-\tstopCh    chan struct{}
-\tbytesUp   atomic.Int64
-\tbytesDown atomic.Int64
+\trunning    atomic.Bool
+\tprofile    ClientProfile
+\taead       cipher.AEAD
+\tlistener   net.Listener
+\thttpClient *http.Client
+\tstopCh     chan struct{}
+\tbytesUp    atomic.Int64
+\tbytesDown  atomic.Int64
+\ttunActive  bool
 }
 
 // DeriveAEAD derives a shared ChaCha20-Poly1305 AEAD cipher from the session secret.
@@ -234,6 +277,63 @@ func UnsealPacket(aead cipher.AEAD, packet []byte) ([]byte, error) {
 \treturn aead.Open(nil, packet[:nonceSize], packet[nonceSize:], nil)
 }
 
+// fragmentingConn splits the initial TLS ClientHello TCP write into small slices to evade SNI DPI.
+type fragmentingConn struct {
+\tnet.Conn
+\tfragSize int
+\tdoneOnce sync.Once
+}
+
+func (c *fragmentingConn) Write(p []byte) (int, error) {
+\tdidFrag := false
+\tvar fragErr error
+\tvar fragWritten int
+
+\tc.doneOnce.Do(func() {
+\t\tif len(p) > c.fragSize && len(p) >= 3 && p[0] == 0x16 && p[1] == 0x03 {
+\t\t\tdidFrag = true
+\t\t\tif tcpConn, ok := c.Conn.(*net.TCPConn); ok {
+\t\t\t\t_ = tcpConn.SetNoDelay(true)
+\t\t\t}
+\t\t\tfor off := 0; off < len(p); {
+\t\t\t\tend := off + c.fragSize
+\t\t\t\tif end > len(p) {
+\t\t\t\t\tend = len(p)
+\t\t\t\t}
+\t\t\t\tn, err := c.Conn.Write(p[off:end])
+\t\t\t\tfragWritten += n
+\t\t\t\tif err != nil {
+\t\t\t\t\tfragErr = err
+\t\t\t\t\treturn
+\t\t\t\t}
+\t\t\t\toff = end
+\t\t\t\tif off < len(p) {
+\t\t\t\t\ttime.Sleep(6 * time.Millisecond)
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t})
+\tif didFrag {
+\t\treturn fragWritten, fragErr
+\t}
+\treturn c.Conn.Write(p)
+}
+
+func newFragmentedHTTPClient(fragSize int) *http.Client {
+\tdialer := &net.Dialer{Timeout: 6 * time.Second}
+\ttr := &http.Transport{
+\t\tDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+\t\t\tconn, err := dialer.DialContext(ctx, network, addr)
+\t\t\tif err != nil {
+\t\t\t\treturn nil, err
+\t\t\t}
+\t\t\treturn &fragmentingConn{Conn: conn, fragSize: fragSize}, nil
+\t\t},
+\t\tTLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+\t}
+\treturn &http.Client{Transport: tr, Timeout: 6 * time.Second}
+}
+
 func StartTunnel(tunFd int64, profileJSON string) error {
 \tactiveMu.Lock()
 \tdefer activeMu.Unlock()
@@ -244,17 +344,25 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 \t}
 
 \tvar prof ClientProfile
-\tif err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
-\t\treturn fmt.Errorf("invalid profile json: %w", err)
+\tif strings.TrimSpace(profileJSON) != "" {
+\t\tif err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+\t\t\treturn fmt.Errorf("invalid profile json: %w", err)
+\t\t}
 \t}
 \tif prof.MaxQPS <= 0 || prof.MaxQPS > 15 {
-\t\tprof.MaxQPS = 8 // Battery & SIM anti-flood protection
+\t\tprof.MaxQPS = 8
 \t}
 \tif prof.LocalSocksAddr == "" {
 \t\tprof.LocalSocksAddr = "127.0.0.1:10808"
 \t}
 \tif prof.SharedSecret == "" {
 \t\tprof.SharedSecret = "ramer-default-session-key"
+\t}
+\tif prof.FragmentSize <= 0 || prof.FragmentSize > 64 {
+\t\tprof.FragmentSize = 6
+\t}
+\tif len(prof.DomesticSuffixes) == 0 {
+\t\tprof.DomesticSuffixes = []string{".ir"}
 \t}
 
 \taead, err := DeriveAEAD(prof.SharedSecret)
@@ -268,16 +376,29 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 \t}
 
 \teng := &Engine{
-\t\tprofile:  prof,
-\t\taead:     aead,
-\t\tlistener: ln,
-\t\tstopCh:   make(chan struct{}),
+\t\tprofile:    prof,
+\t\taead:       aead,
+\t\tlistener:   ln,
+\t\thttpClient: newFragmentedHTTPClient(prof.FragmentSize),
+\t\tstopCh:     make(chan struct{}),
 \t}
 \teng.running.Store(true)
 \tactiveEngine = eng
 
 \tgo eng.serveSocksLoop()
-\t_ = tunFd
+
+\tif tunFd > 0 {
+\t\tkey := &engine.Key{
+\t\t\tDevice:   fmt.Sprintf("fd://%d", tunFd),
+\t\t\tProxy:    "socks5://" + prof.LocalSocksAddr,
+\t\t\tMTU:      1280,
+\t\t\tLogLevel: "warn",
+\t\t}
+\t\tengine.Insert(key)
+\t\tengine.Start()
+\t\teng.tunActive = true
+\t}
+
 \treturn nil
 }
 
@@ -297,8 +418,9 @@ func GetStatsJSON() string {
 \t\treturn \`{"running":false,"bytes_up":0,"bytes_down":0}\`
 \t}
 \treturn fmt.Sprintf(
-\t\t\`{"running":%t,"regime":%q,"bytes_up":%d,"bytes_down":%d,"max_qps":%d}\`,
+\t\t\`{"running":%t,"tun_active":%t,"regime":%q,"bytes_up":%d,"bytes_down":%d,"max_qps":%d}\`,
 \t\tactiveEngine.running.Load(),
+\t\tactiveEngine.tunActive,
 \t\tactiveEngine.profile.Regime,
 \t\tactiveEngine.bytesUp.Load(),
 \t\tactiveEngine.bytesDown.Load(),
@@ -311,6 +433,9 @@ func (e *Engine) Stop() {
 \t\treturn
 \t}
 \tclose(e.stopCh)
+\tif e.tunActive {
+\t\tengine.Stop()
+\t}
 \tif e.listener != nil {
 \t\t_ = e.listener.Close()
 \t}
@@ -324,7 +449,7 @@ func (e *Engine) serveSocksLoop() {
 \t\t\tcase <-e.stopCh:
 \t\t\t\treturn
 \t\t\tdefault:
-\t\t\t\ttime.Sleep(50 * time.Millisecond)
+\t\t\t\ttime.Sleep(40 * time.Millisecond)
 \t\t\t\tcontinue
 \t\t\t}
 \t\t}
@@ -334,7 +459,7 @@ func (e *Engine) serveSocksLoop() {
 
 func (e *Engine) handleClientConn(conn net.Conn) {
 \tdefer conn.Close()
-\tbuf := make([]byte, 258)
+\tbuf := make([]byte, 512)
 \tif _, err := io.ReadFull(conn, buf[:2]); err != nil || buf[0] != 0x05 {
 \t\treturn
 \t}
@@ -347,8 +472,11 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 \tif _, err := io.ReadFull(conn, buf[:4]); err != nil {
 \t\treturn
 \t}
+\tcmd := buf[1]
+\tatyp := buf[3]
+
 \tvar targetHost string
-\tswitch buf[3] {
+\tswitch atyp {
 \tcase 0x01:
 \t\tif _, err := io.ReadFull(conn, buf[:4]); err != nil {
 \t\t\treturn
@@ -363,6 +491,11 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 \t\t\treturn
 \t\t}
 \t\ttargetHost = string(buf[:dLen])
+\tcase 0x04:
+\t\tif _, err := io.ReadFull(conn, buf[:16]); err != nil {
+\t\t\treturn
+\t\t}
+\t\ttargetHost = net.IP(buf[:16]).String()
 \tdefault:
 \t\treturn
 \t}
@@ -370,9 +503,19 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 \t\treturn
 \t}
 \tport := int(buf[0])<<8 | int(buf[1])
-\ttargetAddr := fmt.Sprintf("%s:%d", targetHost, port)
 
-\tif isDomesticDomain(targetHost, e.profile.DomesticSuffixes) || e.profile.Endpoint == "" {
+\tif cmd == 0x03 {
+\t\te.handleUDPAssociate(conn)
+\t\treturn
+\t}
+\tif cmd != 0x01 {
+\t\t_, _ = conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+\t\treturn
+\t}
+
+\ttargetAddr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", port))
+
+\tif isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
 \t\tupstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
 \t\tif err != nil {
 \t\t\t_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -380,34 +523,181 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 \t\t}
 \t\tdefer upstream.Close()
 \t\t_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-\t\tgo func() {
-\t\t\tn, _ := io.Copy(upstream, conn)
-\t\t\te.bytesUp.Add(n)
-\t\t}()
-\t\tn, _ := io.Copy(conn, upstream)
-\t\te.bytesDown.Add(n)
+\t\te.pipeBidirectional(conn, upstream)
 \t\treturn
 \t}
 
-\tremote, err := e.dialHardenedTransport(targetAddr)
+\tif e.profile.Endpoint != "" && e.profile.Mode == "ramer-relay" {
+\t\tremote, err := e.dialHardenedTransport(targetAddr)
+\t\tif err != nil {
+\t\t\t_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+\t\t\treturn
+\t\t}
+\t\tdefer remote.Close()
+\t\t_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+\t\te.pipeBidirectional(conn, remote)
+\t\treturn
+\t}
+
+\t// Direct DPI-bypass path: TLS ClientHello fragmentation on port 443 / TLS streams
+\tupstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
 \tif err != nil {
 \t\t_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 \t\treturn
 \t}
-\tdefer remote.Close()
+\tdefer upstream.Close()
 \t_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+\tfragConn := &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
+\te.pipeBidirectional(conn, fragConn)
+}
 
+func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
+\tvar wg sync.WaitGroup
+\twg.Add(2)
 \tgo func() {
-\t\tn, _ := io.Copy(remote, conn)
+\t\tdefer wg.Done()
+\t\tn, _ := io.Copy(remote, client)
 \t\te.bytesUp.Add(n)
 \t}()
-\tn, _ := io.Copy(conn, remote)
-\te.bytesDown.Add(n)
+\tgo func() {
+\t\tdefer wg.Done()
+\t\tn, _ := io.Copy(client, remote)
+\t\te.bytesDown.Add(n)
+\t}()
+\twg.Wait()
+}
+
+func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
+\tudpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+\tif err != nil {
+\t\t_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+\t\treturn
+\t}
+\tdefer udpConn.Close()
+
+\tlocalAddr := udpConn.LocalAddr().(*net.UDPAddr)
+\treply := []byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(localAddr.Port >> 8), byte(localAddr.Port & 0xff)}
+\tif _, err := ctrlConn.Write(reply); err != nil {
+\t\treturn
+\t}
+
+\tdone := make(chan struct{})
+\tgo func() {
+\t\tdefer close(done)
+\t\t_, _ = io.Copy(io.Discard, ctrlConn)
+\t}()
+
+\tgo func() {
+\t\t<-done
+\t\t_ = udpConn.Close()
+\t}()
+
+\tbuf := make([]byte, 4096)
+\tfor {
+\t\tn, clientAddr, err := udpConn.ReadFromUDP(buf)
+\t\tif err != nil {
+\t\t\treturn
+\t\t}
+\t\tif n < 10 || buf[2] != 0x00 {
+\t\t\tcontinue
+\t\t}
+\t\tpacketCopy := append([]byte(nil), buf[:n]...)
+\t\tgo e.processUDPPacket(udpConn, clientAddr, packetCopy)
+\t}
+}
+
+func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr, pkt []byte) {
+\tatyp := pkt[3]
+\toffset := 4
+\tvar host string
+\tswitch atyp {
+\tcase 0x01:
+\t\tif len(pkt) < offset+4+2 {
+\t\t\treturn
+\t\t}
+\t\thost = net.IP(pkt[offset : offset+4]).String()
+\t\toffset += 4
+\tcase 0x03:
+\t\tif len(pkt) < offset+1 {
+\t\t\treturn
+\t\t}
+\t\tdLen := int(pkt[offset])
+\t\toffset++
+\t\tif len(pkt) < offset+dLen+2 {
+\t\t\treturn
+\t\t}
+\t\thost = string(pkt[offset : offset+dLen])
+\t\toffset += dLen
+\tcase 0x04:
+\t\tif len(pkt) < offset+16+2 {
+\t\t\treturn
+\t\t}
+\t\thost = net.IP(pkt[offset : offset+16]).String()
+\t\toffset += 16
+\tdefault:
+\t\treturn
+\t}
+\tport := int(pkt[offset])<<8 | int(pkt[offset+1])
+\toffset += 2
+\thdr := pkt[:offset]
+\tpayload := pkt[offset:]
+\te.bytesUp.Add(int64(len(payload)))
+
+\tif port == 53 {
+\t\tif resp, err := e.resolveViaDoH(payload); err == nil && len(resp) > 0 {
+\t\t\te.bytesDown.Add(int64(len(resp)))
+\t\t\tout := append(append([]byte(nil), hdr...), resp...)
+\t\t\t_, _ = udpConn.WriteToUDP(out, clientAddr)
+\t\t\treturn
+\t\t}
+\t}
+
+\tdstAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, fmt.Sprintf("%d", port)))
+\tif err != nil {
+\t\treturn
+\t}
+\tremote, err := net.DialUDP("udp", nil, dstAddr)
+\tif err != nil {
+\t\treturn
+\t}
+\tdefer remote.Close()
+\t_ = remote.SetDeadline(time.Now().Add(6 * time.Second))
+\tif _, err := remote.Write(payload); err != nil {
+\t\treturn
+\t}
+\trbuf := make([]byte, 4096)
+\trn, err := remote.Read(rbuf)
+\tif err != nil || rn <= 0 {
+\t\treturn
+\t}
+\te.bytesDown.Add(int64(rn))
+\tout := append(append([]byte(nil), hdr...), rbuf[:rn]...)
+\t_, _ = udpConn.WriteToUDP(out, clientAddr)
+}
+
+func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
+\treq, err := http.NewRequest("POST", "https://1.1.1.1/dns-query", bytes.NewReader(query))
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\treq.Header.Set("Content-Type", "application/dns-message")
+\treq.Header.Set("Accept", "application/dns-message")
+\tresp, err := e.httpClient.Do(req)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tdefer resp.Body.Close()
+\tif resp.StatusCode != http.StatusOK {
+\t\treturn nil, fmt.Errorf("doh status %d", resp.StatusCode)
+\t}
+\treturn io.ReadAll(io.LimitReader(resp.Body, 4096))
 }
 
 func isDomesticDomain(host string, suffixes []string) bool {
+\tlower := strings.ToLower(host)
 \tfor _, s := range suffixes {
-\t\tif len(host) >= len(s) && host[len(host)-len(s):] == s {
+\t\tsLower := strings.ToLower(s)
+\t\tif len(lower) >= len(sLower) && lower[len(lower)-len(sLower):] == sLower {
 \t\t\treturn true
 \t\t}
 \t}
@@ -423,14 +713,20 @@ func (e *Engine) SealPacket(plain []byte) ([]byte, error) {
 }
 
 func (e *Engine) dialHardenedTransport(targetAddr string) (net.Conn, error) {
+\tdialer := &net.Dialer{Timeout: 8 * time.Second}
+\trawConn, err := dialer.Dial("tcp", e.profile.Endpoint)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tfragRaw := &fragmentingConn{Conn: rawConn, fragSize: e.profile.FragmentSize}
 \tconf := &tls.Config{
 \t\tServerName: e.profile.Sni,
 \t\tMinVersion: tls.VersionTLS13,
 \t\tNextProtos: []string{"h2", "http/1.1"},
 \t}
-\tdialer := &net.Dialer{Timeout: 8 * time.Second}
-\tconn, err := tls.DialWithDialer(dialer, "tcp", e.profile.Endpoint, conf)
-\tif err != nil {
+\tconn := tls.Client(fragRaw, conf)
+\tif err := conn.Handshake(); err != nil {
+\t\t_ = rawConn.Close()
 \t\treturn nil, err
 \t}
 
@@ -527,7 +823,6 @@ android {
 }
 
 dependencies {
-    implementation files('libs/ramer-core.aar')
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.activity:activity-ktx:1.9.3'
     implementation 'androidx.appcompat:appcompat:1.7.0'
@@ -609,7 +904,7 @@ dependencies {
         android:id="@+id/statusText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="وضعیت: آماده اتصال ایمن"
+        android:text="وضعیت: آماده اتصال ایمن (TUN + TLS Fragment + DoH)"
         android:textSize="14sp"
         android:textColor="#475569"
         android:paddingBottom="16dp" />
@@ -637,12 +932,28 @@ dependencies {
 </LinearLayout>
 `;
 
+  const ramerNativeKt = `package ${safePkg}
+
+object RamerNative {
+    init {
+        System.loadLibrary("ramercore")
+    }
+
+    external fun startTunnel(tunFd: Int, profileJson: String): String
+    external fun stopTunnel()
+    external fun getStatsJson(): String
+    external fun version(): String
+}
+`;
+
   const mainActivity = `package ${safePkg}
 
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -655,6 +966,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var profileInput: EditText
     private lateinit var connectButton: Button
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private val statsTicker = object : Runnable {
+        override fun run() {
+            if (isConnected) {
+                try {
+                    val stats = RamerNative.getStatsJson()
+                    statusText.text = "متصل · $stats"
+                } catch (_: Throwable) {
+                }
+                uiHandler.postDelayed(this, 1500)
+            }
+        }
+    }
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -673,7 +998,7 @@ class MainActivity : AppCompatActivity() {
 
         if (profileInput.text.isNullOrBlank()) {
             profileInput.setText(
-                """{"mode":"masque-chaos","regime":"${cfg.defaultRegime}","max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true,"anti_amplification_lock":true,"local_socks_addr":"127.0.0.1:10808"}"""
+                """{"mode":"tls-fragment","regime":"${cfg.defaultRegime}","fragment_size":6,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true,"anti_amplification_lock":true,"local_socks_addr":"127.0.0.1:10808"}"""
             )
         }
 
@@ -681,6 +1006,7 @@ class MainActivity : AppCompatActivity() {
             if (isConnected) {
                 stopService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
                 isConnected = false
+                uiHandler.removeCallbacks(statsTicker)
                 connectButton.text = "اتصال (Connect)"
                 statusText.text = "وضعیت: قطع شد"
             } else {
@@ -694,6 +1020,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        uiHandler.removeCallbacks(statsTicker)
+        super.onDestroy()
+    }
+
     private fun launchVpnService() {
         val intent = Intent(this, RamerVpnService::class.java).apply {
             action = RamerVpnService.ACTION_CONNECT
@@ -702,7 +1033,8 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
         isConnected = true
         connectButton.text = "قطع اتصال (Disconnect)"
-        statusText.text = "وضعیت: متصل از طریق هسته Go (Ramer Core)"
+        statusText.text = "وضعیت: در حال راه‌اندازی تونل Go (tun2socks + TLS Fragment)..."
+        uiHandler.postDelayed(statsTicker, 1000)
     }
 }
 `;
@@ -718,11 +1050,10 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import ramer.Ramer
 
 /**
  * RamerVpnService
- * Complete non-root Android VPN client service bridging Android TUN directly to Go Ramer Core.
+ * Non-root Android VpnService bridging ParcelFileDescriptor to Go tun2socks + TLS Fragment + DoH core via JNI.
  */
 class RamerVpnService : VpnService() {
     companion object {
@@ -737,8 +1068,8 @@ class RamerVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
             try {
-                Ramer.stopTunnel()
-            } catch (_: Exception) {
+                RamerNative.stopTunnel()
+            } catch (_: Throwable) {
             }
             vpnInterface?.close()
             vpnInterface = null
@@ -749,7 +1080,7 @@ class RamerVpnService : VpnService() {
 
         startForegroundNotification()
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"masque-chaos","regime":"${cfg.defaultRegime}","max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"tls-fragment","regime":"${cfg.defaultRegime}","fragment_size":6,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         val builder = Builder()
             .setSession("${safeName}")
@@ -760,11 +1091,11 @@ class RamerVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
 
         vpnInterface = builder.establish()
-        val fd = vpnInterface?.fd ?: -1
-        if (fd > 0) {
+        val dupFd = vpnInterface?.let { ParcelFileDescriptor.dup(it.fileDescriptor).detachFd() } ?: -1
+        if (dupFd > 0) {
             try {
-                Ramer.startTunnel(fd.toLong(), profileJson)
-            } catch (_: Exception) {
+                RamerNative.startTunnel(dupFd, profileJson)
+            } catch (_: Throwable) {
             }
         }
         return START_STICKY
@@ -777,7 +1108,7 @@ class RamerVpnService : VpnService() {
         }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("${safeName} متصل است")
-            .setContentText("تونل ایمن و رمزنگاری‌شده فعال است")
+            .setContentText("تونل ایمن با تقطیع TLS و DoH فعال است")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
             .build()
@@ -791,8 +1122,8 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         try {
-            Ramer.stopTunnel()
-        } catch (_: Exception) {
+            RamerNative.stopTunnel()
+        } catch (_: Throwable) {
         }
         vpnInterface?.close()
         vpnInterface = null
@@ -803,7 +1134,7 @@ class RamerVpnService : VpnService() {
 
   const readme = `# ${safeName} (v${safeVersion})
 
-پروژه **${safeName}** یک کلاینت واقعی اندروید (بدون نیاز به روت) همراه با موتور شبکه به زبان **Go** برای عبور از فیلترینگ و بقای قطعی اینترنت است.
+پروژه **${safeName}** یک کلاینت واقعی اندروید (بدون نیاز به روت) همراه با موتور شبکه به زبان **Go** (مبتنی بر \`tun2socks\`، تقطیع ClientHello در TLS و DoH) برای عبور از فیلترینگ است.
 
 ## دانلود مستقیم اپلیکیشن اندروید از GitHub Actions و Releases
 - بخش **Actions**: [https://github.com/${safeOwner}/${safeRepo}/actions](https://github.com/${safeOwner}/${safeRepo}/actions)
@@ -814,31 +1145,25 @@ class RamerVpnService : VpnService() {
     {
       path: '.github/workflows/build-ramer.yml',
       language: 'yaml',
-      description: 'ورک‌فلو اختصاصی اندروید در GitHub Actions شامل NDK r25c، gomobile AAR، امضای APK و انتشار Release (بدون بیلد ویندوز)',
+      description: 'ورک‌فلو اختصاصی اندروید در GitHub Actions با کامپایل مستقیم NDK Clang (بدون gomobile و بدون ویندوز)',
       content: workflowLines.join('\n'),
     },
     {
       path: 'core/go.mod',
       language: 'go',
-      description: 'تعریف ماژول Go هسته اندروید Ramer و وابستگی رمزنگاری x/crypto',
+      description: 'تعریف ماژول Go هسته اندروید شامل tun2socks/v2 و رمزنگاری x/crypto',
       content: goMod,
     },
     {
-      path: 'core/tools.go',
+      path: 'core/ramer_jni.go',
       language: 'go',
-      description: 'نگهداری وابستگی golang.org/x/mobile/bind در go.mod هنگام اجرای go mod tidy',
-      content: goTools,
-    },
-    {
-      path: 'core/ramer_engine.go',
-      language: 'go',
-      description: 'رابط سازگار با gomobile (با نوع int64 برای TUN FD) جهت اتصال کلاینت اندروید به هسته Go',
-      content: goFacade,
+      description: 'رابط مستقیم C-shared JNI بین کلاینت اندروید و هسته Go (بدون نیاز به gomobile)',
+      content: goJniMain,
     },
     {
       path: 'core/transport/engine.go',
       language: 'go',
-      description: 'موتور شبکه واقعی Go (SOCKS5 + TLS 1.3 + ChaCha20-Poly1305 + تفکیک دامنه‌های .ir)',
+      description: 'موتور واقعی Go: پردازش پکت‌های TUN با tun2socks، تقطیع TLS ClientHello، DoH و تفکیک دامنه‌های .ir',
       content: goTransportEngine,
     },
     ...(cfg.includeAndroidApk
@@ -864,7 +1189,7 @@ class RamerVpnService : VpnService() {
           {
             path: 'android/app/build.gradle',
             language: 'groovy',
-            description: 'تنظیمات بیلد اپ اندروید همراه با امضای خودکار Release APK و اتصال به ramer-core.aar',
+            description: 'تنظیمات بیلد اپ اندروید همراه با امضای خودکار Release APK و بارگذاری libramercore.so',
             content: androidGradle,
           },
           {
@@ -886,15 +1211,21 @@ class RamerVpnService : VpnService() {
             content: mainLayoutXml,
           },
           {
+            path: `android/app/src/main/java/${pkgPath}/RamerNative.kt`,
+            language: 'kotlin',
+            description: 'کلاس JNI Kotlin برای فراخوانی مستقیم libramercore.so',
+            content: ramerNativeKt,
+          },
+          {
             path: `android/app/src/main/java/${pkgPath}/MainActivity.kt`,
             language: 'kotlin',
-            description: 'اکتیویتی اصلی کلاینت اندروید برای دریافت پروفایل و دکمه اتصال/قطع اتصال',
+            description: 'اکتیویتی اصلی کلاینت اندروید برای دریافت پروفایل، نمایش آمار و اتصال/قطع اتصال',
             content: mainActivity,
           },
           {
             path: `android/app/src/main/java/${pkgPath}/RamerVpnService.kt`,
             language: 'kotlin',
-            description: 'سرویس VpnService غیرروت اندروید متصل به موتور Go (Ramer.startTunnel)',
+            description: 'سرویس VpnService غیرروت اندروید متصل به موتور Go (tun2socks + TLS Fragment)',
             content: androidService,
           },
         ]
