@@ -5,8 +5,12 @@ object RamerNative {
         System.loadLibrary("ramercore")
     }
 
+    @JvmStatic
     external fun startTunnel(tunFd: Int, profileJson: String): String
+    @JvmStatic
     external fun stopTunnel()
+    @JvmStatic
     external fun getStatsJson(): String
+    @JvmStatic
     external fun version(): String
 }

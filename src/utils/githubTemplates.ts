@@ -40,10 +40,10 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `      - name: Checkout repository`,
       `        uses: actions/checkout@v4`,
       ``,
-      `      - name: Set up Go 1.23`,
+      `      - name: Set up Go 1.21`,
       `        uses: actions/setup-go@v5`,
       `        with:`,
-      `          go-version: '1.23'`,
+      `          go-version: '1.21.13'`,
       `          cache: false`,
       ``,
       `      - name: Set up Java 17`,
@@ -54,6 +54,10 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       ``,
       `      - name: Set up Android SDK`,
       `        uses: android-actions/setup-android@v3`,
+      ``,
+      `      - name: Resolve Go Core Dependencies`,
+      `        working-directory: core`,
+      `        run: go mod tidy`,
       ``,
       `      - name: Build Go Ramer Core (.so via NDK Clang)`,
       `        working-directory: core`,
@@ -69,20 +73,19 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          fi`,
       `          echo "Using Android NDK: $NDK_DIR"`,
       `          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"`,
-      `          go mod tidy`,
       `          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a ../android/app/src/main/jniLibs/armeabi-v7a`,
       `          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$TOOLCHAIN/aarch64-linux-android24-clang" \\`,
-      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w -checklinkname=0" \\`,
+      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w" \\`,
       `            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .`,
       `          CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang" \\`,
-      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w -checklinkname=0" \\`,
+      `            go build -buildmode=c-shared -trimpath -ldflags="-s -w" \\`,
       `            -o ../android/app/src/main/jniLibs/armeabi-v7a/libramercore.so .`,
       `          rm -f ../android/app/src/main/jniLibs/*/*.h`,
       ``,
       `      - name: Set up Gradle`,
       `        uses: gradle/actions/setup-gradle@v4`,
       `        with:`,
-      `          gradle-version: '8.10.2'`,
+      `          gradle-version: '8.9'`,
       ``,
       `      - name: Generate Android Release Signing Keystore`,
       `        working-directory: android/app`,
@@ -126,11 +129,11 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
 
   const goMod = `module github.com/ramer-net/ramer-core
 
-go 1.23
+go 1.21
 
 require (
 \tgithub.com/xjasonlyu/tun2socks/v2 v2.5.2
-\tgolang.org/x/crypto v0.31.0
+\tgolang.org/x/crypto v0.21.0
 )
 `;
 
@@ -939,9 +942,13 @@ object RamerNative {
         System.loadLibrary("ramercore")
     }
 
+    @JvmStatic
     external fun startTunnel(tunFd: Int, profileJson: String): String
+    @JvmStatic
     external fun stopTunnel()
+    @JvmStatic
     external fun getStatsJson(): String
+    @JvmStatic
     external fun version(): String
 }
 `;
