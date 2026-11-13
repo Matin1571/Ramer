@@ -89,6 +89,8 @@ export interface BlackoutDnsConfig {
 }
 
 export interface GithubBuildConfig {
+  githubOwner: string;
+  githubRepo: string;
   appName: string;
   packageId: string;
   version: string;
@@ -97,6 +99,37 @@ export interface GithubBuildConfig {
   includeLinuxBin: boolean;
   includeServerBridge: boolean;
   defaultRegime: ThreatRegime;
+}
+
+export interface GithubWorkflowRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  htmlUrl: string;
+  branch: string;
+  shortSha: string;
+  createdAt: string;
+}
+
+export interface GithubReleaseAsset {
+  name: string;
+  sizeBytes: number;
+  downloadUrl: string;
+}
+
+export interface GithubActionsStatus {
+  repoFullName: string;
+  actionsUrl: string;
+  releasesUrl: string;
+  runs: GithubWorkflowRun[];
+  latestRelease: {
+    tagName: string;
+    name: string;
+    htmlUrl: string;
+    assets: GithubReleaseAsset[];
+  } | null;
+  note: string;
 }
 
 export interface RepoFileEntry {

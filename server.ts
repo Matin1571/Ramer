@@ -3,18 +3,22 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
-import type { GithubBuildConfig, WarpAccountCredentials } from './src/types/ramer';
+import type {
+  GithubActionsStatus,
+  GithubBuildConfig,
+  WarpAccountCredentials,
+} from './src/types/ramer';
 import { generateGithubRepoFiles } from './src/utils/githubTemplates';
 import { buildZipArchive } from './src/utils/zipBuilder';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLOUDFLARE_WARP_PEER_PUB = 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=';
+const GITHUB_SLUG_RE = /^[a-zA-Z0-9._-]{1,100}$/;
 
 function generateX25519Keypair(): { privateKey: string; publicKey: string } {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');
   const pubDer = publicKey.export({ format: 'der', type: 'spki' });
   const privDer = privateKey.export({ format: 'der', type: 'pkcs8' });
-  // Raw 32-byte keys are the trailing 32 bytes of SPKI/PKCS8 DER structures for X25519
   const rawPub = pubDer.subarray(pubDer.length - 32);
   const rawPriv = privDer.subarray(privDer.length - 32);
   return {
@@ -74,7 +78,7 @@ async function registerWarpAccount(): Promise<WarpAccountCredentials> {
       }
     }
   } catch {
-    // Graceful transparent fallback when sandbox/network blocks outbound registration
+    // Transparent local fallback
   } finally {
     clearTimeout(timeout);
   }
@@ -88,8 +92,118 @@ async function registerWarpAccount(): Promise<WarpAccountCredentials> {
     peerPublicKey: CLOUDFLARE_WARP_PEER_PUB,
     registrationMode: 'local-x25519',
     statusNote:
-      'جفت‌کلید واقعی X25519 به صورت محلی ساخته شد (در صورت عدم دسترسی مستقیم به API کلودفلر، هنگام اتصال با Usque/Sing-box قابل ثبت است).',
+      'جفت‌کلید واقعی X25519 به صورت محلی ساخته شد (در صورت عدم دسترسی مستقیم به API کلودفلر، هنگام اتصال قابل ثبت است).',
   };
+}
+
+async function fetchGithubActionsStatus(owner: string, repo: string): Promise<GithubActionsStatus> {
+  const repoFullName = `${owner}/${repo}`;
+  const actionsUrl = `https://github.com/${repoFullName}/actions`;
+  const releasesUrl = `https://github.com/${repoFullName}/releases`;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Ramer-Workbench',
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+
+  try {
+    const [runsRes, relRes] = await Promise.all([
+      fetch(`https://api.github.com/repos/${repoFullName}/actions/runs?per_page=5`, {
+        headers,
+        signal: controller.signal,
+      }),
+      fetch(`https://api.github.com/repos/${repoFullName}/releases/latest`, {
+        headers,
+        signal: controller.signal,
+      }),
+    ]);
+
+    if (runsRes.status === 404) {
+      return {
+        repoFullName,
+        actionsUrl,
+        releasesUrl,
+        runs: [],
+        latestRelease: null,
+        note: `مخزن ${repoFullName} هنوز در گیت‌هاب ساخته نشده یا خصوصی (Private) است. پس از Push کدها، بیلدها اینجا نمایش داده می‌شوند.`,
+      };
+    }
+
+    const runsJson = runsRes.ok
+      ? ((await runsRes.json()) as {
+          workflow_runs?: Array<{
+            id: number;
+            name?: string;
+            status?: string;
+            conclusion?: string | null;
+            html_url?: string;
+            head_branch?: string;
+            head_sha?: string;
+            created_at?: string;
+          }>;
+        })
+      : { workflow_runs: [] };
+
+    const runs = (runsJson.workflow_runs || []).map((r) => ({
+      id: r.id,
+      name: r.name || 'Workflow',
+      status: r.status || 'unknown',
+      conclusion: r.conclusion ?? null,
+      htmlUrl: r.html_url || actionsUrl,
+      branch: r.head_branch || 'main',
+      shortSha: (r.head_sha || '').slice(0, 7),
+      createdAt: r.created_at || '',
+    }));
+
+    let latestRelease: GithubActionsStatus['latestRelease'] = null;
+    if (relRes.ok) {
+      const relJson = (await relRes.json()) as {
+        tag_name?: string;
+        name?: string;
+        html_url?: string;
+        assets?: Array<{
+          name?: string;
+          size?: number;
+          browser_download_url?: string;
+        }>;
+      };
+      latestRelease = {
+        tagName: relJson.tag_name || '',
+        name: relJson.name || relJson.tag_name || 'Release',
+        htmlUrl: relJson.html_url || releasesUrl,
+        assets: (relJson.assets || []).map((a) => ({
+          name: a.name || 'artifact',
+          sizeBytes: a.size || 0,
+          downloadUrl: a.browser_download_url || releasesUrl,
+        })),
+      };
+    }
+
+    return {
+      repoFullName,
+      actionsUrl,
+      releasesUrl,
+      runs,
+      latestRelease,
+      note:
+        runs.length > 0
+          ? 'وضعیت زنده بیلدهای GitHub Actions دریافت شد. برای دانلود فایل‌های خروجی روی لینک بیلد کلیک کنید.'
+          : 'مخزن پیدا شد ولی هنوز هیچ بیلد Actions در آن اجرا نشده است.',
+    };
+  } catch {
+    return {
+      repoFullName,
+      actionsUrl,
+      releasesUrl,
+      runs: [],
+      latestRelease: null,
+      note: 'ارتباط با API عمومی گیت‌هاب برقرار نشد؛ می‌توانید مستقیماً صفحه Actions مخزن را در گیت‌هاب باز کنید.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function startServer() {
@@ -111,9 +225,30 @@ async function startServer() {
     }
   });
 
+  app.get('/api/github/actions', async (req, res) => {
+    const owner = String(req.query.owner || '').trim();
+    const repo = String(req.query.repo || '').trim();
+    if (!GITHUB_SLUG_RE.test(owner) || !GITHUB_SLUG_RE.test(repo)) {
+      res.status(400).json({
+        error: 'نام کاربری (Owner) یا نام مخزن (Repo) گیت‌هاب معتبر نیست.',
+      });
+      return;
+    }
+    const status = await fetchGithubActionsStatus(owner, repo);
+    res.json(status);
+  });
+
   app.post('/api/export-repo', (req, res) => {
     const body = (req.body || {}) as Partial<GithubBuildConfig>;
     const config: GithubBuildConfig = {
+      githubOwner:
+        typeof body.githubOwner === 'string' && body.githubOwner.trim()
+          ? body.githubOwner.trim()
+          : 'your-username',
+      githubRepo:
+        typeof body.githubRepo === 'string' && body.githubRepo.trim()
+          ? body.githubRepo.trim()
+          : 'ramer',
       appName: typeof body.appName === 'string' && body.appName.trim() ? body.appName.trim() : 'Ramer',
       packageId:
         typeof body.packageId === 'string' && body.packageId.trim()
@@ -132,7 +267,7 @@ async function startServer() {
 
     const files = generateGithubRepoFiles(config);
     const zipBytes = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
-    const filename = `${config.appName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}-github-repo.zip`;
+    const filename = `${config.appName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}-source-template.zip`;
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

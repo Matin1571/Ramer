@@ -194,6 +194,8 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
 
 test('generateGithubRepoFiles and buildZipArchive create valid workflow and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
+    githubOwner: 'ramer-net',
+    githubRepo: 'ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
     version: '1.0.0',
@@ -203,7 +205,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid workflow and PKZI
     includeServerBridge: true,
     defaultRegime: 'blackout',
   });
-  assert.ok(files.some((f) => f.path === '.github/workflows/build-ramer.yml'));
+  const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
+  assert.ok(workflow);
+  assert.match(workflow.content, /ANDROID_NDK_HOME/);
+  assert.match(workflow.content, /publish-github-release/);
   assert.ok(files.some((f) => f.path === 'core/ramer_engine.go'));
   assert.ok(files.some((f) => f.path === 'core/tunnel_transports.go'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/AndroidManifest.xml'));

@@ -12,7 +12,7 @@ import type {
   WorkspaceTab,
 } from './types/ramer';
 
-const STORAGE_KEY = 'ramer_workbench_state_v1';
+const STORAGE_KEY = 'ramer_workbench_state_v2';
 
 interface PersistedState {
   regime: ThreatRegime;
@@ -32,6 +32,8 @@ const DEFAULT_GUARDRAILS: SafetyGuardrails = {
 };
 
 const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
+  githubOwner: 'your-username',
+  githubRepo: 'ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
   version: '1.0.0',
@@ -51,8 +53,8 @@ export default function App() {
 
   const [isGeneratingWarp, setIsGeneratingWarp] = useState<boolean>(false);
   const [warpError, setWarpError] = useState<string | null>(null);
-  const [isExportingRepo, setIsExportingRepo] = useState<boolean>(false);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [isExportingSource, setIsExportingSource] = useState<boolean>(false);
+  const [sourceNotice, setSourceNotice] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -62,7 +64,9 @@ export default function App() {
       if (parsed.regime) setRegime(parsed.regime);
       if (parsed.credentials) setCredentials(parsed.credentials);
       if (parsed.guardrails) setGuardrails(parsed.guardrails);
-      if (parsed.buildConfig) setBuildConfig(parsed.buildConfig);
+      if (parsed.buildConfig) {
+        setBuildConfig({ ...DEFAULT_BUILD_CONFIG, ...parsed.buildConfig });
+      }
     } catch {
       // Ignore corrupted local storage
     }
@@ -99,9 +103,9 @@ export default function App() {
     }
   };
 
-  const handleExportRepo = async () => {
-    setIsExportingRepo(true);
-    setExportNotice(null);
+  const handleExportSourceForGit = async () => {
+    setIsExportingSource(true);
+    setSourceNotice(null);
     try {
       const res = await fetch('/api/export-repo', {
         method: 'POST',
@@ -109,20 +113,20 @@ export default function App() {
         body: JSON.stringify(buildConfig),
       });
       if (!res.ok) {
-        throw new Error('ساخت فایل فشرده مخزن با خطا مواجه شد.');
+        throw new Error('آماده‌سازی سورس مخزن با خطا مواجه شد.');
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${buildConfig.appName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}-github-repo.zip`;
+      a.download = `${buildConfig.appName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}-source-template.zip`;
       a.click();
       URL.revokeObjectURL(url);
-      setExportNotice('پکیج کامل مخزن گیت‌هاب و ورک‌فلو GitHub Actions با موفقیت دانلود شد.');
+      setSourceNotice('فایل‌های اولیه مخزن و ورک‌فلو آماده Push به گیت‌هاب ذخیره شدند.');
     } catch (err) {
-      setExportNotice(err instanceof Error ? err.message : 'خطا در دانلود مخزن');
+      setSourceNotice(err instanceof Error ? err.message : 'خطا در خروجی سورس');
     } finally {
-      setIsExportingRepo(false);
+      setIsExportingSource(false);
     }
   };
 
@@ -131,20 +135,20 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        onExportRepo={handleExportRepo}
-        isExporting={isExportingRepo}
+        githubOwner={buildConfig.githubOwner}
+        githubRepo={buildConfig.githubRepo}
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 space-y-6">
-        {exportNotice && (
+        {sourceNotice && (
           <div
             role="status"
             className="flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-medium text-teal-900"
           >
-            <span>{exportNotice}</span>
+            <span>{sourceNotice}</span>
             <button
               type="button"
-              onClick={() => setExportNotice(null)}
+              onClick={() => setSourceNotice(null)}
               className="text-teal-700 hover:underline mr-4"
             >
               بستن
@@ -173,8 +177,8 @@ export default function App() {
           <GithubBuilder
             buildConfig={buildConfig}
             onChangeBuildConfig={setBuildConfig}
-            onExportRepo={handleExportRepo}
-            isExporting={isExportingRepo}
+            onExportSourceForGit={handleExportSourceForGit}
+            isExportingSource={isExportingSource}
           />
         )}
       </main>
@@ -182,7 +186,7 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <span>Ramer · مهندسی اتصال مقاوم، ایمن و بدون دسترسی Root</span>
-          <span>تمامی کلیدها و پروفایل‌ها به صورت محلی پردازش و رمزنگاری سرتاسری می‌شوند</span>
+          <span>بیلد رسمی اپلیکیشن از طریق GitHub Actions منتشر می‌شود</span>
         </div>
       </footer>
     </div>
