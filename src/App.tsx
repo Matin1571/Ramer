@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { TopBar } from './components/TopBar';
 import { WarpStudio } from './components/WarpStudio';
+import { PsiphonStudio } from './components/PsiphonStudio';
 import { ProtocolHardener } from './components/ProtocolHardener';
 import { BlackoutSafety } from './components/BlackoutSafety';
 import { GithubBuilder } from './components/GithubBuilder';
@@ -12,7 +13,7 @@ import type {
   WorkspaceTab,
 } from './types/ramer';
 
-const STORAGE_KEY = 'ramer_workbench_state_v4';
+const STORAGE_KEY = 'ramer_workbench_state_v5';
 
 interface PersistedState {
   regime: ThreatRegime;
@@ -38,12 +39,12 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   packageId: 'org.ramer.client',
   version: '1.0.0',
   includeAndroidApk: true,
-  defaultRegime: 'standard',
+  defaultRegime: 'normal',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('warp');
-  const [regime, setRegime] = useState<ThreatRegime>('standard');
+  const [regime, setRegime] = useState<ThreatRegime>('normal');
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
   const [buildConfig, setBuildConfig] = useState<GithubBuildConfig>(DEFAULT_BUILD_CONFIG);
@@ -162,6 +163,10 @@ export default function App() {
             isGenerating={isGeneratingWarp}
             generationError={warpError}
           />
+        )}
+
+        {activeTab === 'psiphon' && (
+          <PsiphonStudio regime={regime} onChangeRegime={setRegime} />
         )}
 
         {activeTab === 'hardener' && <ProtocolHardener regime={regime} />}

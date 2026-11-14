@@ -19,8 +19,8 @@
 
         <ImageView
             android:id="@+id/brandLogoImage"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_marginEnd="10dp"
             android:contentDescription="لوگوی RAM VPN"
             android:scaleType="centerCrop"
@@ -37,7 +37,7 @@
                 android:layout_height="wrap_content"
                 android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="19sp"
+                android:textSize="19.5sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -46,7 +46,8 @@
                 android:layout_height="wrap_content"
                 android:text="Matin Zero · WARP رایگان"
                 android:textColor="#38BDF8"
-                android:textSize="11.5sp" />
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <TextView
@@ -54,12 +55,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_badge"
-            android:paddingStart="12dp"
+            android:paddingStart="13dp"
             android:paddingTop="6dp"
-            android:paddingEnd="12dp"
+            android:paddingEnd="13dp"
             android:paddingBottom="6dp"
             android:text="آماده"
-            android:textColor="#94A3B8"
+            android:textColor="#38BDF8"
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -78,7 +79,7 @@
             android:paddingStart="16dp"
             android:paddingTop="4dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="18dp">
+            android:paddingBottom="20dp">
 
             <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
@@ -93,15 +94,15 @@
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
+                    android:background="@drawable/bg_card_indigo"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
                     android:padding="20dp">
 
                     <LinearLayout
                         android:id="@+id/connectButton"
-                        android:layout_width="146dp"
-                        android:layout_height="146dp"
+                        android:layout_width="152dp"
+                        android:layout_height="152dp"
                         android:background="@drawable/bg_power_idle"
                         android:clickable="true"
                         android:focusable="true"
@@ -113,8 +114,8 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="⏻"
-                            android:textColor="#E2E8F0"
-                            android:textSize="38sp"
+                            android:textColor="#7DD3FC"
+                            android:textSize="40sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -124,7 +125,7 @@
                             android:layout_marginTop="4dp"
                             android:text="اتصال"
                             android:textColor="#F8FAFC"
-                            android:textSize="15sp"
+                            android:textSize="15.5sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -136,19 +137,20 @@
                         android:gravity="center"
                         android:text="آماده اتصال"
                         android:textColor="#F1F5F9"
-                        android:textSize="15sp"
+                        android:textSize="15.5sp"
                         android:textStyle="bold" />
 
                     <TextView
                         android:id="@+id/connectionTimerText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
+                        android:layout_marginTop="4dp"
                         android:fontFamily="monospace"
                         android:text="00:00:00"
                         android:textColor="#34D399"
                         android:textDirection="ltr"
-                        android:textSize="13sp"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold"
                         android:visibility="gone" />
 
                     <TextView
@@ -157,11 +159,11 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:gravity="center"
-                        android:text="پروتکل دلخواه را انتخاب کرده و دکمه بالا را لمس کنید"
+                        android:text="پروتکل موردنظر را انتخاب کرده و دکمه بالا را لمس کنید"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
-                    <!-- Error / Timeout Alert Banner (Shown only when connection fails or times out) -->
+                    <!-- Error / Timeout Alert Banner -->
                     <LinearLayout
                         android:id="@+id/homeErrorBanner"
                         android:layout_width="match_parent"
@@ -193,7 +195,7 @@
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <!-- Clean Up / Down Metrics -->
+                    <!-- Clean Up / Down Metrics with Dynamic B / KB / MB / GB Units -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -214,18 +216,19 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="دانلود ↓"
-                                android:textColor="#64748B"
-                                android:textSize="11sp" />
+                                android:textColor="#6EE7B7"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/downTrafficText"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="0.0 KB"
+                                android:layout_marginTop="3dp"
+                                android:text="0 B"
                                 android:textColor="#34D399"
                                 android:textDirection="ltr"
-                                android:textSize="14sp"
+                                android:textSize="14.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -243,24 +246,25 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="آپلود ↑"
-                                android:textColor="#64748B"
-                                android:textSize="11sp" />
+                                android:textColor="#7DD3FC"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
 
                             <TextView
                                 android:id="@+id/upTrafficText"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="0.0 KB"
+                                android:layout_marginTop="3dp"
+                                android:text="0 B"
                                 android:textColor="#38BDF8"
                                 android:textDirection="ltr"
-                                android:textSize="14sp"
+                                android:textSize="14.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Clean Protocol Picker Card (Strictly isolated protocols) -->
+                <!-- Protocol Picker Card (5 Distinct Protocols) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -272,7 +276,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="انتخاب نوع اتصال (پروتکل)"
+                        android:text="انتخاب سرویس و پروتکل اتصال"
                         android:textColor="#F8FAFC"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
@@ -286,24 +290,26 @@
                         <Button
                             android:id="@+id/protoWarpBtn"
                             android:layout_width="0dp"
-                            android:layout_height="42dp"
+                            android:layout_height="44dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="WARP رایگان"
+                            android:text="⚡ WARP رایگان"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
 
                         <Button
-                            android:id="@+id/protoV2rayBtn"
+                            android:id="@+id/protoPsiphonBtn"
                             android:layout_width="0dp"
-                            android:layout_height="42dp"
+                            android:layout_height="44dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="کانفیگ V2Ray"
+                            android:text="🌐 Psiphon رایگان"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -313,29 +319,42 @@
                         android:orientation="horizontal">
 
                         <Button
-                            android:id="@+id/protoLegacyBtn"
+                            android:id="@+id/protoV2rayBtn"
                             android:layout_width="0dp"
-                            android:layout_height="42dp"
+                            android:layout_height="44dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="پل L2TP / IKEv2"
+                            android:text="🛡 کانفیگ V2Ray"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
 
                         <Button
-                            android:id="@+id/protoDnsBtn"
+                            android:id="@+id/protoLegacyBtn"
                             android:layout_width="0dp"
-                            android:layout_height="42dp"
+                            android:layout_height="44dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="تونل DNS اضطراری"
+                            android:text="🔐 پل IKEv2"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Clean 1-box summary of currently selected protocol ONLY -->
+                    <Button
+                        android:id="@+id/protoDnsBtn"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:stateListAnimator="@null"
+                        android:text="✈ تونل DNS (فقط تلگرام در زمان قطعی)"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <!-- Clean 1-box summary of currently selected protocol -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -368,7 +387,7 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Quick Network Mode Switcher -->
+                <!-- Dynamic Network Mode Switcher (Per-Protocol Rules) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -380,7 +399,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="حالت شبکه"
+                        android:text="حالت شبکه و دور زدن فیلترینگ"
                         android:textColor="#F8FAFC"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
@@ -389,8 +408,8 @@
                         android:id="@+id/homeRegimeHintText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="عادی / مستقیم: تمام کانفیگ‌ها بدون تغییر و دستکاری اجرا می‌شوند."
+                        android:layout_marginTop="3dp"
+                        android:text="حالت شبکه متناسب با وضعیت فعلی اینترنت"
                         android:textColor="#94A3B8"
                         android:textSize="11sp" />
 
@@ -403,7 +422,7 @@
                         <Button
                             android:id="@+id/regimeStandardBtn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
@@ -414,7 +433,7 @@
                         <Button
                             android:id="@+id/regimeNormalBtn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
@@ -432,7 +451,7 @@
                         <Button
                             android:id="@+id/regimeSevereBtn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
@@ -443,7 +462,7 @@
                         <Button
                             android:id="@+id/regimeBlackoutBtn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
@@ -462,13 +481,13 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <!-- Independent Protocol Config Selector -->
+                <!-- Independent 5-Protocol Config Selector -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_card"
                     android:orientation="horizontal"
-                    android:padding="6dp">
+                    android:padding="5dp">
 
                     <Button
                         android:id="@+id/subTabV2ray"
@@ -476,10 +495,12 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="V2Ray"
                         android:textAllCaps="false"
-                        android:textSize="11.5sp" />
+                        android:textSize="10.5sp" />
 
                     <Button
                         android:id="@+id/subTabWarp"
@@ -487,10 +508,25 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="WARP"
                         android:textAllCaps="false"
-                        android:textSize="11.5sp" />
+                        android:textSize="10.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabPsiphon"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1.15"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
+                        android:stateListAnimator="@null"
+                        android:text="Psiphon"
+                        android:textAllCaps="false"
+                        android:textSize="10.5sp" />
 
                     <Button
                         android:id="@+id/subTabLegacy"
@@ -498,21 +534,25 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
-                        android:text="L2TP"
+                        android:text="IKEv2"
                         android:textAllCaps="false"
-                        android:textSize="11.5sp" />
+                        android:textSize="10.5sp" />
 
                     <Button
                         android:id="@+id/subTabDns"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
-                        android:layout_weight="1"
+                        android:layout_weight="0.9"
+                        android:paddingStart="2dp"
+                        android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="DNS"
                         android:textAllCaps="false"
-                        android:textSize="11.5sp" />
+                        android:textSize="10.5sp" />
                 </LinearLayout>
 
                 <!-- Sub-panel A: V2Ray / Xray Configs -->
@@ -774,7 +814,7 @@
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:padding="10dp"
-                        android:text="هنگام اتصال، اگر IP ذخیره‌شده پاسخ دهد در کمتر از ۱ ثانیه وصل می‌شوید."
+                        android:text="در هر اتصال ابتدا IP ذخیره‌شده دست‌کم ۱۵ ثانیه تست می‌شود؛ در صورت عدم پاسخ به سایر پورت‌ها سوئیچ می‌کند."
                         android:textColor="#CBD5E1"
                         android:textSize="11.5sp" />
 
@@ -849,7 +889,237 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Sub-panel C: Legacy L2TP / IKEv2 Bridge -->
+                <!-- Sub-panel P: Free Multi-Transport Psiphon -->
+                <LinearLayout
+                    android:id="@+id/panelConfigPsiphon"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card_indigo"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="سایفون رایگان و چندحالته (Psiphon)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="اتصال رایگان چندپروتکلی با پشتیبانی از حالت Direct (SSH / OSSH / TLS-OSSH / MEEK / QUIC)، کاندویت و CDN Fronting"
+                        android:textColor="#A5B4FC"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="حالت تونل Psiphon:"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/psiphonModeAutoBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="خودکار (Auto)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
+
+                        <Button
+                            android:id="@+id/psiphonModeDirectBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="مستقیم (Direct)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/psiphonModeConduitBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="کاندویت (Conduit)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
+
+                        <Button
+                            android:id="@+id/psiphonModeCdnBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="CDN Fronting"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Direct Sub-Mode Selector (SSH / OSSH / TLS-OSSH / MEEK / QUIC-OBFS) -->
+                    <LinearLayout
+                        android:id="@+id/psiphonDirectSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="visible">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="زیرپروتکل Direct:"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Spinner
+                            android:id="@+id/psiphonDirectProtoSpinner"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="منطقه سرور:"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <Spinner
+                        android:id="@+id/psiphonRegionSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_input" />
+
+                    <EditText
+                        android:id="@+id/psiphonCdnHostInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="دامنه CDN Fronting (مثلاً cloudflare-dns.com)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="cloudflare-dns.com"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12.5sp" />
+
+                    <EditText
+                        android:id="@+id/psiphonSshEndpointInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="سرور اختیاری SSH/OSSH (خالی = هسته رایگان خودکار)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <EditText
+                            android:id="@+id/psiphonSshUserInput"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="نام کاربری SSH (اختیاری)"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/psiphonSshPassInput"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_input"
+                            android:hint="رمز SSH (اختیاری)"
+                            android:inputType="textPassword"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/psiphonSummaryText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:padding="10dp"
+                        android:text="آماده اتصال رایگان با حالت خودکار Psiphon (Auto)"
+                        android:textColor="#A5B4FC"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/btnApplyPsiphon"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="10dp"
+                        android:backgroundTint="#6366F1"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب و اتصال Psiphon رایگان"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Sub-panel C: IKEv2 Bridge (L2TP removed completely; Server Identity added) -->
                 <LinearLayout
                     android:id="@+id/panelConfigLegacy"
                     android:layout_width="match_parent"
@@ -870,7 +1140,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="پل رمزنگاری L2TP / IKEv2"
+                            android:text="پل رمزنگاری IKEv2 over TLS"
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -891,15 +1161,20 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
                         android:orientation="horizontal">
 
-                        <Spinner
-                            android:id="@+id/legacyProtoSpinner"
+                        <TextView
                             android:layout_width="0dp"
                             android:layout_height="42dp"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1.4"
-                            android:background="@drawable/bg_input" />
+                            android:background="@drawable/bg_input"
+                            android:gravity="center"
+                            android:text="IKEv2 · UDP 500/4500"
+                            android:textColor="#38BDF8"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
 
                         <EditText
                             android:id="@+id/legacyPortInput"
@@ -907,7 +1182,7 @@
                             android:layout_height="42dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
-                            android:hint="پورت"
+                            android:hint="پورت (4500)"
                             android:inputType="number"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
@@ -925,7 +1200,22 @@
                         android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
-                        android:hint="IP یا دامنه سرور قدیمی"
+                        android:hint="IP یا دامنه سرور IKEv2"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12.5sp" />
+
+                    <EditText
+                        android:id="@+id/ikev2ServerIdentityInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="Server Identity (مثلاً vpn.example.com - برای IKEv2)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
                         android:singleLine="true"
@@ -962,7 +1252,7 @@
                             android:layout_height="42dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
-                            android:hint="کلید PSK"
+                            android:hint="کلید PSK / رمز"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
                             android:singleLine="true"
@@ -1028,7 +1318,7 @@
                         android:layout_marginTop="8dp"
                         android:backgroundTint="#1E293B"
                         android:stateListAnimator="@null"
-                        android:text="ساخت اسکریپت سرور پل"
+                        android:text="ساخت اسکریپت سرور پل IKEv2"
                         android:textAllCaps="false"
                         android:textColor="#E2E8F0"
                         android:textSize="12sp" />
@@ -1042,7 +1332,7 @@
                         android:fontFamily="monospace"
                         android:maxLines="6"
                         android:padding="10dp"
-                        android:text="# اسکریپت سمت سرور"
+                        android:text="# اسکریپت سمت سرور IKEv2"
                         android:textColor="#34D399"
                         android:textDirection="ltr"
                         android:textSize="10.5sp" />
@@ -1054,14 +1344,14 @@
                         android:layout_marginTop="10dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال پل L2TP"
+                        android:text="انتخاب و اتصال پل IKEv2"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Sub-panel D: Blackout Multi-DNS Tunnel -->
+                <!-- Sub-panel D: Blackout Multi-DNS Tunnel (Telegram Only!) -->
                 <LinearLayout
                     android:id="@+id/panelConfigDns"
                     android:layout_width="match_parent"
@@ -1075,15 +1365,25 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="تونل DNS اضطراری و ریزالورها"
+                        android:text="تونل DNS اضطراری (فقط مخصوص تلگرام)"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
 
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@drawable/bg_card_accent"
+                        android:padding="10dp"
+                        android:text="این حالت برای باز کردن تلگرام در زمان قطعی شدید طراحی شده و فقط ترافیک تلگرام را از تونل عبور می‌دهد تا مصرف باتری و گرمای گوشی به حداقل برسد."
+                        android:textColor="#6EE7B7"
+                        android:textSize="11.5sp" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="10dp"
                         android:orientation="horizontal">
 
                         <TextView
@@ -1194,7 +1494,7 @@
                         android:layout_marginTop="12dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال تونل DNS"
+                        android:text="انتخاب و اتصال تونل DNS (تلگرام)"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"
@@ -1210,7 +1510,7 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <!-- Timeout Settings Card -->
+                <!-- Timeout Settings Card (30 / 60 / 90s for Iran's High Latency) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -1221,7 +1521,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="تایم‌اوت خودکار اتصال (جلوگیری از انتظار بی‌پایان)"
+                        android:text="حداکثر زمان صبر برای اتصال (مناسب اینترنت ایران)"
                         android:textColor="#F8FAFC"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -1230,7 +1530,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="اگر اتصال در این مدت برقرار نشود، تونل خودکار متوقف و خطای دقیق اعلام می‌شود."
+                        android:text="برای اختلال و کندی شبکه ایران، زمان ۶۰ ثانیه پیشنهاد می‌شود تا اتصال با حوصله برقرار شود."
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
@@ -1241,36 +1541,36 @@
                         android:orientation="horizontal">
 
                         <Button
-                            android:id="@+id/timeout10Btn"
+                            android:id="@+id/timeout30Btn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="۱۰ ثانیه"
+                            android:text="۳۰ ثانیه"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
 
                         <Button
-                            android:id="@+id/timeout18Btn"
+                            android:id="@+id/timeout60Btn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="2dp"
                             android:layout_marginEnd="2dp"
-                            android:layout_weight="1.15"
+                            android:layout_weight="1.2"
                             android:stateListAnimator="@null"
-                            android:text="۱۸ ثانیه (پیشنهادی)"
+                            android:text="۶۰ ثانیه (پیشنهادی)"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
 
                         <Button
-                            android:id="@+id/timeout30Btn"
+                            android:id="@+id/timeout90Btn"
                             android:layout_width="0dp"
-                            android:layout_height="38dp"
+                            android:layout_height="40dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="۳۰ ثانیه"
+                            android:text="۹۰ ثانیه"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -1336,7 +1636,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_card"
+                    android:background="@drawable/bg_card_indigo"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -1372,7 +1672,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="هسته بومی Go + Xray-core"
+                                android:text="هسته بومی Go + Xray-core + Psiphon"
                                 android:textColor="#34D399"
                                 android:textSize="11.5sp" />
                         </LinearLayout>
@@ -1438,7 +1738,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="62dp"
-        android:background="#090F1D"
+        android:background="#070E1D"
         android:gravity="center"
         android:orientation="horizontal"
         android:paddingStart="8dp"
@@ -1453,7 +1753,8 @@
             android:stateListAnimator="@null"
             android:text="اتصال"
             android:textAllCaps="false"
-            android:textSize="12.5sp" />
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/navConfigs"
@@ -1464,7 +1765,8 @@
             android:stateListAnimator="@null"
             android:text="کانفیگ‌ها"
             android:textAllCaps="false"
-            android:textSize="12.5sp" />
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/navSettings"
@@ -1475,6 +1777,7 @@
             android:stateListAnimator="@null"
             android:text="تنظیمات"
             android:textAllCaps="false"
-            android:textSize="12.5sp" />
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

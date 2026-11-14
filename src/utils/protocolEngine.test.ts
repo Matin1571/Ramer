@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  allowedRegimesForProtocol,
   buildBlackoutDnsBundle,
   buildHardenedProxyConfig,
   buildLegacyWrapBundle,
+  buildPsiphonProfile,
   buildWarpMasqueConfig,
   evaluateSafetyGuardrails,
+  normalizeRegimeForProtocol,
   parseProxyUri,
   validateLegacyServerInput,
 } from './protocolEngine';
@@ -112,11 +115,12 @@ test('buildHardenedProxyConfig builds asymmetric split-plane transport with TLS 
   }
 });
 
-test('validateLegacyServerInput and buildLegacyWrapBundle produce valid bridge config', () => {
+test('validateLegacyServerInput and buildLegacyWrapBundle produce valid IKEv2 bridge config with serverIdentity and no L2TP', () => {
   const err = validateLegacyServerInput({
     protocol: 'ikev2',
     host: '',
     port: 4500,
+    serverIdentity: 'vpn.example.org',
     username: 'u',
     psk: 'p',
     bridgeDomain: 'b.com',
@@ -128,6 +132,7 @@ test('validateLegacyServerInput and buildLegacyWrapBundle produce valid bridge c
     protocol: 'ikev2' as const,
     host: '203.0.113.5',
     port: 4500,
+    serverIdentity: 'id.example.org',
     username: 'matin',
     psk: 'super-secret-psk',
     bridgeDomain: 'bridge.example.org',
@@ -138,6 +143,39 @@ test('validateLegacyServerInput and buildLegacyWrapBundle produce valid bridge c
   assert.match(bundle.serverScript, /xhttp-udp-wrap/);
   assert.match(bundle.serverScript, /500,4500/);
   assert.equal(bundle.clientBridgeConfig.legacy_protocol, 'ikev2');
+  assert.equal(bundle.clientBridgeConfig.server_identity, 'id.example.org');
+  assert.doesNotMatch(JSON.stringify(bundle), /l2tp/i);
+});
+
+test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
+  assert.deepEqual(allowedRegimesForProtocol('warp'), ['normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['standard', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['standard', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['standard', 'normal', 'severe', 'blackout']);
+
+  assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'normal');
+  assert.equal(normalizeRegimeForProtocol('dns', 'normal'), 'severe');
+  assert.equal(normalizeRegimeForProtocol('v2ray', 'standard'), 'standard');
+
+  const psi = buildPsiphonProfile(
+    {
+      tunnelMode: 'cdn-fronting',
+      directProto: 'tls-ossh',
+      region: 'DE',
+      cdnHost: 'cdn.cloudflare.net',
+      sshEndpoint: '',
+      sshUser: '',
+      sshPass: '',
+      domesticSplitTunnel: true,
+    },
+    'severe'
+  );
+  assert.equal(psi.mode, 'psiphon');
+  assert.equal(psi.psiphon_mode, 'cdn-fronting');
+  assert.equal(psi.psiphon_region, 'DE');
+  assert.equal(psi.psiphon_cdn_host, 'cdn.cloudflare.net');
+  assert.equal(psi.connect_timeout_sec, 60);
 });
 
 test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', () => {
@@ -193,7 +231,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android repo, PNG assets, and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -201,7 +239,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android r
     packageId: 'org.ramer.client',
     version: '1.0.0',
     includeAndroidApk: true,
-    defaultRegime: 'standard',
+    defaultRegime: 'normal',
   });
   const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
   assert.ok(workflow);
@@ -212,6 +250,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android r
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
   assert.match(workflow.content, /name: Ramer-Android-Debug/);
+  assert.match(workflow.content, /path: Ramer-Android-Debug\.apk/);
   assert.doesNotMatch(workflow.content, /publish-github-release/);
   assert.doesNotMatch(workflow.content, /GOARCH=arm GOARM=7/);
   assert.doesNotMatch(workflow.content, /gomobile/);
@@ -243,24 +282,33 @@ test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android r
   assert.match(transportGo.content, /verifyRelaySession/);
   assert.match(transportGo.content, /verifyDnsSession/);
   assert.match(transportGo.content, /startWarpSession/);
+  assert.match(transportGo.content, /startPsiphonSession/);
   assert.match(transportGo.content, /connect_state/);
 
-  assert.equal(files.length, 36);
+  assert.equal(files.length, 37);
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
   assert.ok(manifestXml);
   assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
   assert.match(manifestXml.content, /android:label="RAM VPN"/);
 
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_error_box.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_app_gradient.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_card.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_card_accent.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_input.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_code_box.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_idle.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_connecting.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_connected.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_pill_badge.xml'));
+  const drawablePaths = [
+    'android/app/src/main/res/drawable/bg_error_box.xml',
+    'android/app/src/main/res/drawable/bg_app_gradient.xml',
+    'android/app/src/main/res/drawable/bg_card.xml',
+    'android/app/src/main/res/drawable/bg_card_accent.xml',
+    'android/app/src/main/res/drawable/bg_card_indigo.xml',
+    'android/app/src/main/res/drawable/bg_input.xml',
+    'android/app/src/main/res/drawable/bg_code_box.xml',
+    'android/app/src/main/res/drawable/bg_power_idle.xml',
+    'android/app/src/main/res/drawable/bg_power_connecting.xml',
+    'android/app/src/main/res/drawable/bg_power_connected.xml',
+    'android/app/src/main/res/drawable/bg_pill_badge.xml',
+  ];
+  for (const dp of drawablePaths) {
+    const entry = files.find((f) => f.path === dp);
+    assert.ok(entry, `Missing drawable entry: ${dp}`);
+    assert.equal(entry.content, fs.readFileSync(dp, 'utf8'), `Drawable parity mismatch: ${dp}`);
+  }
 
   const pngFiles = files.filter((f) => f.path.endsWith('.png'));
   assert.equal(pngFiles.length, 11);
@@ -276,11 +324,13 @@ test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android r
   assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
   assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
   assert.match(vpnServiceKt.content, /EXTRA_STATE/);
+  assert.match(vpnServiceKt.content, /addAllowedApplication/);
 
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
   assert.ok(mainActivityKt);
   assert.match(mainActivityKt.content, /ACTION_DISCONNECT/);
   assert.match(mainActivityKt.content, /KEY_SAVED_WARP_EP/);
+  assert.match(mainActivityKt.content, /formatTrafficBytes/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
   assert.ok(layoutXml);
@@ -289,22 +339,21 @@ test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android r
   assert.match(layoutXml.content, /id\/tabSettings/);
   assert.match(layoutXml.content, /id\/homeErrorBanner/);
   assert.match(layoutXml.content, /id\/protoWarpBtn/);
+  assert.match(layoutXml.content, /id\/protoPsiphonBtn/);
   assert.match(layoutXml.content, /id\/protoV2rayBtn/);
   assert.match(layoutXml.content, /id\/protoLegacyBtn/);
   assert.match(layoutXml.content, /id\/protoDnsBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
+  assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/heroCard/);
   assert.doesNotMatch(layoutXml.content, /<SeekBar[^>]*android:min=/);
   assert.doesNotMatch(layoutXml.content, /&(?!amp;|lt;|gt;|quot;|apos;|#)/);
 
   // Byte-for-byte parity between repository disk files and template generator output
+  assert.equal(workflow.content, fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8'));
   assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
   assert.equal(manifestXml.content, fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8'));
-  assert.equal(
-    files.find((f) => f.path === 'android/app/src/main/res/drawable/bg_error_box.xml')?.content,
-    fs.readFileSync('android/app/src/main/res/drawable/bg_error_box.xml', 'utf8')
-  );
   assert.equal(layoutXml.content, fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8'));
   assert.equal(
     files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')?.content,

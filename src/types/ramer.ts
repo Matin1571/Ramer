@@ -1,6 +1,6 @@
 export type ThreatRegime = 'standard' | 'normal' | 'severe' | 'blackout';
 
-export type WorkspaceTab = 'warp' | 'hardener' | 'blackout' | 'github';
+export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
 
 export interface WarpProfileRequest {
   regime: ThreatRegime;
@@ -24,6 +24,20 @@ export interface WarpAccountCredentials {
   statusNote: string;
 }
 
+export type PsiphonTunnelMode = 'auto' | 'direct' | 'conduit' | 'cdn-fronting';
+export type PsiphonDirectProto = 'auto' | 'ssh' | 'ossh' | 'tls-ossh' | 'meek' | 'quic-obfs';
+
+export interface PsiphonConfig {
+  tunnelMode: PsiphonTunnelMode;
+  directProto: PsiphonDirectProto;
+  region: string;
+  cdnHost: string;
+  sshEndpoint: string;
+  sshUser: string;
+  sshPass: string;
+  domesticSplitTunnel: boolean;
+}
+
 export interface ParsedProxyUri {
   scheme: 'vless' | 'vmess' | 'trojan' | 'ss';
   tag: string;
@@ -38,9 +52,10 @@ export interface ParsedProxyUri {
 }
 
 export interface LegacyServerInput {
-  protocol: 'l2tp' | 'ikev2';
+  protocol: 'ikev2';
   host: string;
   port: number;
+  serverIdentity: string;
   username: string;
   psk: string;
   bridgeDomain: string;

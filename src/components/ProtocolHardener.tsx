@@ -16,7 +16,7 @@ const SAMPLE_VLESS_URI =
   'vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge';
 
 export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
-  const [subMode, setSubMode] = useState<'v2ray' | 'legacy'>('v2ray');
+  const [subMode, setSubMode] = useState<'v2ray' | 'ikev2'>('v2ray');
 
   // V2Ray / Xray state
   const [rawUri, setRawUri] = useState<string>('');
@@ -28,11 +28,12 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
   const [v2rayError, setV2rayError] = useState<string | null>(null);
   const [hardenedJson, setHardenedJson] = useState<string>('');
 
-  // Legacy L2TP / IKEv2 state
+  // IKEv2 state (L2TP removed completely)
   const [legacyInput, setLegacyInput] = useState<LegacyServerInput>({
     protocol: 'ikev2',
     host: '',
     port: 4500,
+    serverIdentity: '',
     username: '',
     psk: '',
     bridgeDomain: 'cdn.ramer-bridge.org',
@@ -90,6 +91,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       protocol: 'ikev2',
       host: '198.51.100.42',
       port: 4500,
+      serverIdentity: 'vpn.ramer-bridge.org',
       username: 'ramer_user',
       psk: 'RamerStrongPSK#2026',
       bridgeDomain: 'assets.ramer-bridge.org',
@@ -109,10 +111,10 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="hardener-heading" className="text-2xl font-bold text-slate-900">
-            مبدل مقاوم‌سازی V2Ray و نجات سرورهای قدیمی (L2TP / IKEv2)
+            مبدل مقاوم‌سازی V2Ray و پل سرورهای IKEv2
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            لینک‌های عادی VLESS/VMess/Trojan را به کانال نامتقارن Split-Plane و XHTTP تبدیل کنید یا سرورهای قدیمی L2TP/IKEv2 را درون پوشش نامرئی TLS بسته‌بندی کنید.
+            لینک‌های عادی VLESS/VMess/Trojan را به کانال نامتقارن Split-Plane و XHTTP تبدیل کنید یا سرورهای IKEv2 را با Server Identity مشخص در پوشش نامرئی TLS بسته‌بندی کنید.
           </p>
         </div>
 
@@ -128,12 +130,12 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
           </button>
           <button
             type="button"
-            onClick={() => setSubMode('legacy')}
+            onClick={() => setSubMode('ikev2')}
             className={`rounded-md px-4 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              subMode === 'legacy' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              subMode === 'ikev2' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            سرور قدیمی L2TP / IKEv2
+            پل IKEv2
           </button>
         </div>
       </div>
@@ -248,7 +250,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">خروجی JSON مقاوم‌شده</h2>
-                <p className="text-xs text-slate-500">سازگار با هسته Ramer، Sing-box و کلاینت‌های XHTTP</p>
+                <p className="text-xs text-slate-500">سازگار با هسته Ramer، Xray-core و کلاینت‌های XHTTP</p>
               </div>
               {hardenedJson && (
                 <button
@@ -284,7 +286,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
           <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">مشخصات سرور L2TP / IKEv2</h2>
+              <h2 className="text-base font-semibold text-slate-900">مشخصات سرور IKEv2</h2>
               <button
                 type="button"
                 onClick={handleLoadSampleLegacy}
@@ -296,25 +298,10 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="legacy-proto" className="block text-xs font-medium text-slate-700 mb-1">
-                  پروتکل قدیمی
-                </label>
-                <select
-                  id="legacy-proto"
-                  value={legacyInput.protocol}
-                  onChange={(e) => {
-                    const p = e.target.value as 'l2tp' | 'ikev2';
-                    setLegacyInput((prev) => ({
-                      ...prev,
-                      protocol: p,
-                      port: p === 'ikev2' ? 4500 : 1701,
-                    }));
-                  }}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="ikev2">IKEv2 (UDP 500/4500)</option>
-                  <option value="l2tp">L2TP/IPsec (UDP 1701)</option>
-                </select>
+                <span className="block text-xs font-medium text-slate-700 mb-1">پروتکل</span>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-teal-800">
+                  IKEv2 (UDP 500/4500)
+                </div>
               </div>
               <div>
                 <label htmlFor="legacy-port" className="block text-xs font-medium text-slate-700 mb-1">
@@ -335,7 +322,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
 
             <div>
               <label htmlFor="legacy-host" className="block text-xs font-medium text-slate-700 mb-1">
-                آدرس IP سرور قدیمی
+                آدرس IP یا دامنه سرور IKEv2
               </label>
               <input
                 id="legacy-host"
@@ -344,6 +331,21 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
                 value={legacyInput.host}
                 onChange={(e) => setLegacyInput((prev) => ({ ...prev, host: e.target.value }))}
                 placeholder="198.51.100.42"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="ikev2-server-identity" className="block text-xs font-medium text-slate-700 mb-1">
+                Server Identity (شناسه سرور IKEv2)
+              </label>
+              <input
+                id="ikev2-server-identity"
+                type="text"
+                dir="ltr"
+                value={legacyInput.serverIdentity}
+                onChange={(e) => setLegacyInput((prev) => ({ ...prev, serverIdentity: e.target.value }))}
+                placeholder="vpn.example.com"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -419,21 +421,21 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               onClick={handleGenerateLegacyWrap}
               className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors"
             >
-              ساخت پل پوششی Legacy-Wrap
+              ساخت پل پوششی IKEv2-Wrap
             </button>
           </div>
 
           <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
             <div className="border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">خروجی اسکریپت سرور و کلاینت Legacy-Wrap</h2>
+              <h2 className="text-base font-semibold text-slate-900">خروجی اسکریپت سرور و کلاینت IKEv2-Wrap</h2>
               <p className="text-xs text-slate-500">
-                هدرهای L2TP/IKEv2 روی شبکه دیده نمی‌شوند و داخل XHTTP-TLS روی پورت ۴۴۳ منتقل می‌شوند.
+                هدرهای IKEv2 روی شبکه دیده نمی‌شوند و با Server Identity دلخواه داخل XHTTP-TLS روی پورت ۴۴۳ منتقل می‌شوند.
               </p>
             </div>
 
             {!legacyOutput ? (
               <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-14 text-center space-y-2">
-                <p className="text-sm font-medium text-slate-800">مشخصات سرور L2TP یا IKEv2 خود را وارد کنید</p>
+                <p className="text-sm font-medium text-slate-800">مشخصات سرور IKEv2 و Server Identity را وارد کنید</p>
                 <p className="text-xs text-slate-500">
                   این ماژول هم اسکریپت ایمن نصب پل روی سرور و هم فایل تنظیم کلاینت را بدون نیاز به تغییر کرنل تولید می‌کند.
                 </p>
@@ -442,7 +444,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">۱. اسکریپت پل سمت سرور (install-legacy-wrap.sh)</span>
+                    <span className="text-xs font-semibold text-slate-800">۱. اسکریپت پل سمت سرور (install-ikev2-wrap.sh)</span>
                     <button
                       type="button"
                       onClick={() => copyText('legacy-srv', legacyOutput.serverScript)}
@@ -458,7 +460,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">۲. تنظیمات کلاینت Ramer (legacy-client.json)</span>
+                    <span className="text-xs font-semibold text-slate-800">۲. تنظیمات کلاینت Ramer (ikev2-client.json)</span>
                     <button
                       type="button"
                       onClick={() => copyText('legacy-cli', legacyOutput.clientConfig)}

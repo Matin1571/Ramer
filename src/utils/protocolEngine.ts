@@ -3,6 +3,7 @@ import type {
   HardenerOptions,
   LegacyServerInput,
   ParsedProxyUri,
+  PsiphonConfig,
   SafetyAuditResult,
   SafetyGuardrails,
   ThreatRegime,
@@ -40,8 +41,8 @@ export const REGIME_PROFILES: Record<
   standard: {
     id: 'standard',
     title: 'حالت عادی / مستقیم (بدون دستکاری)',
-    summary: 'مناسب اینترنت بدون محدودیت یا کانفیگ‌های V2Ray و WARP سالم که بدون هیچ تغییر و تقطیعی باید اجرا شوند.',
-    transportStrategy: 'اتصال استاندارد Xray / WireGuard-WARP بدون تقطیع اضافه',
+    summary: 'مناسب اینترنت بدون محدودیت یا کانفیگ‌های V2Ray، Psiphon و IKEv2 که باید بدون تقطیع اضافه اجرا شوند.',
+    transportStrategy: 'اتصال استاندارد بدون تقطیع اضافه',
     expectedThroughput: 'حداکثر سرعت و کمترین پینگ',
   },
   normal: {
@@ -55,17 +56,40 @@ export const REGIME_PROFILES: Record<
     id: 'severe',
     title: 'اختلال شدید و بستن UDP',
     summary: 'بستن سراسری UDP 443، بازسازی جریان TCP توسط فایروال و تحلیل رفتاری ۵-تایی.',
-    transportStrategy: 'چرخش سریع ۱۰ پورت WARP + Xray REALITY / Fragment',
+    transportStrategy: 'چرخش سریع ۱۲ پورت WARP + Xray REALITY / Fragment',
     expectedThroughput: 'پایدار و مقاوم در برابر تشخیص هوش مصنوعی DPI',
   },
   blackout: {
     id: 'blackout',
     title: 'قطعی سراسری / Whitelist (الگوی ۱۸-۱۹ دی)',
-    summary: 'بسته شدن مسیر مستقیم بین‌الملل و باز ماندن محدود ریزالورهای DNS داخلی یا رله‌های مجاز.',
-    transportStrategy: 'Multipath DNS-over-QUIC روی چند ریزالور + ایمنی باتری',
-    expectedThroughput: 'متوسط/سبک (مناسب پیام‌رسان، خبر و وب سبک)',
+    summary: 'بسته شدن مسیر مستقیم بین‌الملل و باز ماندن محدود ریزالورهای DNS داخلی (تلگرام) یا رله‌های مجاز.',
+    transportStrategy: 'Multipath DNS-over-QUIC (مخصوص تلگرام) + ایمنی باتری',
+    expectedThroughput: 'متوسط/سبک (مناسب پیام‌رسان، تلگرام و وب سبک)',
   },
 };
+
+export function allowedRegimesForProtocol(
+  protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
+): ThreatRegime[] {
+  if (protocol === 'warp') {
+    return ['normal', 'severe', 'blackout'];
+  }
+  if (protocol === 'dns') {
+    return ['severe', 'blackout'];
+  }
+  return ['standard', 'normal', 'severe', 'blackout'];
+}
+
+export function normalizeRegimeForProtocol(
+  protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns',
+  current: ThreatRegime
+): ThreatRegime {
+  const allowed = allowedRegimesForProtocol(protocol);
+  if (allowed.includes(current)) return current;
+  if (protocol === 'warp') return 'normal';
+  if (protocol === 'dns') return 'severe';
+  return 'standard';
+}
 
 export function generateDeterministicPath(seedText: string): string {
   let hash = 2166136261;
@@ -81,7 +105,8 @@ export function buildWarpMasqueConfig(
   creds: WarpAccountCredentials,
   req: WarpProfileRequest
 ): Record<string, unknown> {
-  const useTcpH2 = req.regime === 'severe' && req.enableH2Fallback;
+  const safeRegime = normalizeRegimeForProtocol('warp', req.regime);
+  const useTcpH2 = safeRegime === 'severe' && req.enableH2Fallback;
   const routeRules: Array<Record<string, unknown>> = [
     { protocol: 'dns', action: 'hijack-dns' },
     { ip_is_private: true, outbound: 'direct' },
@@ -95,12 +120,12 @@ export function buildWarpMasqueConfig(
   }
 
   return {
-    log: { level: 'warn' },
+    log: { level: 'error' },
     dns: {
       servers: [
         {
           tag: 'dns-remote',
-          address: 'https://1.1.1.1/dns-query',
+          address: 'tcp://1.1.1.1',
           detour: 'ramer-warp-masque',
         },
         {
@@ -144,7 +169,7 @@ export function buildWarpMasqueConfig(
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
-          keepalive_interval_sec: req.regime === 'blackout' ? 25 : 45,
+          keepalive_interval_sec: safeRegime === 'blackout' ? 25 : 35,
         },
       },
       { type: 'direct', tag: 'direct' },
@@ -154,6 +179,26 @@ export function buildWarpMasqueConfig(
       final: 'ramer-warp-masque',
       auto_detect_interface: true,
     },
+  };
+}
+
+export function buildPsiphonProfile(
+  cfg: PsiphonConfig,
+  regime: ThreatRegime
+): Record<string, unknown> {
+  return {
+    mode: 'psiphon',
+    regime,
+    psiphon_mode: cfg.tunnelMode,
+    psiphon_direct_proto: cfg.directProto,
+    psiphon_region: cfg.region,
+    psiphon_cdn_host: cfg.cdnHost.trim() || 'cloudflare-dns.com',
+    endpoint: cfg.sshEndpoint.trim(),
+    psiphon_ssh_user: cfg.sshUser.trim(),
+    psiphon_ssh_pass: cfg.sshPass ? '***configured***' : '',
+    fragment_size: regime === 'standard' ? 0 : 5,
+    domestic_suffixes: cfg.domesticSplitTunnel ? ['.ir', '.shaparak.ir', '.gov.ir'] : [],
+    connect_timeout_sec: 60,
   };
 }
 
@@ -317,7 +362,11 @@ export function buildHardenedProxyConfig(
   }
 
   return {
-    log: { level: 'warn' },
+    log: { level: 'error' },
+    dns: {
+      queryStrategy: 'UseIPv4',
+      servers: ['tcp://1.1.1.1', 'tcp://8.8.8.8'],
+    },
     inbounds: [
       {
         type: 'tun',
@@ -341,10 +390,10 @@ export function buildHardenedProxyConfig(
 
 export function validateLegacyServerInput(input: LegacyServerInput): string | null {
   if (!input.host.trim()) {
-    return 'آدرس IP یا دامنه سرور قدیمی (L2TP / IKEv2) را وارد کنید.';
+    return 'آدرس IP یا دامنه سرور IKEv2 را وارد کنید.';
   }
   if (!Number.isFinite(input.port) || input.port < 1 || input.port > 65535) {
-    return 'پورت سرور قدیمی باید بین ۱ تا ۶۵۵۳۵ باشد.';
+    return 'پورت سرور IKEv2 باید بین ۱ تا ۶۵۵۳۵ باشد.';
   }
   if (!input.username.trim() || !input.psk.trim()) {
     return 'نام کاربری و کلید PSK / رمز عبور برای ایمن‌سازی اتصال الزامی است.';
@@ -359,12 +408,12 @@ export function buildLegacyWrapBundle(input: LegacyServerInput): {
   serverScript: string;
   clientBridgeConfig: Record<string, unknown>;
 } {
-  const targetPorts = input.protocol === 'ikev2' ? '500,4500' : '1701';
-  const primaryPort = input.port || (input.protocol === 'ikev2' ? 4500 : 1701);
+  const primaryPort = input.port || 4500;
+  const effIdentity = (input.serverIdentity || '').trim() || input.host.trim();
 
   const serverScript = `#!/usr/bin/env bash
 set -euo pipefail
-# Ramer Legacy-Wrap Server Bridge (${input.protocol.toUpperCase()} over TLS-XHTTP/KCP)
+# RAM VPN IKEv2-Wrap Server Bridge (IKEv2 over TLS-XHTTP/KCP)
 # No kernel modifications required; binds unprivileged user-space bridge on port ${input.bridgePort}
 
 mkdir -p /opt/ramer-bridge && cd /opt/ramer-bridge
@@ -373,9 +422,10 @@ cat <<'EOF' > bridge.json
 {
   "listen": "0.0.0.0:${input.bridgePort}",
   "protocol": "xhttp-udp-wrap",
-  "target_legacy_host": "127.0.0.1",
-  "target_legacy_ports": [${targetPorts}],
+  "target_ikev2_host": "127.0.0.1",
+  "target_ikev2_ports": [500,4500],
   "primary_port": ${primaryPort},
+  "server_identity": "${effIdentity}",
   "tls_sni": "${input.bridgeDomain}",
   "padding_bytes": "64-320",
   "anti_amplification_ratio": 1.0,
@@ -383,17 +433,18 @@ cat <<'EOF' > bridge.json
 }
 EOF
 
-echo "Ramer Legacy-Wrap config written to /opt/ramer-bridge/bridge.json"
-echo "Forwarding ${input.protocol.toUpperCase()} (${targetPorts}) safely inside TLS port ${input.bridgePort}."
+echo "Ramer IKEv2-Wrap config written to /opt/ramer-bridge/bridge.json"
+echo "Forwarding IKEv2 (500,4500 · Identity: ${effIdentity}) safely inside TLS port ${input.bridgePort}."
 `;
 
   const clientBridgeConfig = {
-    ramer_mode: 'legacy-wrap',
-    legacy_protocol: input.protocol,
+    ramer_mode: 'ikev2-wrap',
+    legacy_protocol: 'ikev2',
+    server_identity: effIdentity,
     local_loopback_forward: {
       listen_host: '127.0.0.1',
       listen_port: primaryPort,
-      remote_legacy_target: `${input.host}:${primaryPort}`,
+      remote_ikev2_target: `${input.host}:${primaryPort}`,
       username: input.username,
       psk_protected: true,
     },
@@ -430,10 +481,10 @@ export function evaluateSafetyGuardrails(
   const batteryOk = guardrails.batterySafeQpsCap <= 12 && totalQps <= 60;
   checks.push({
     id: 'battery-qps',
-    title: 'محدودیت نرخ بسته‌ها برای حفظ باتری گوشی و جلوگیری از مسدودسازی سیم‌کارت',
+    title: 'محدودیت نرخ بسته‌ها برای حفظ باتری گوشی و جلوگیری از گرمای بیش از حد',
     detail: batteryOk
       ? `سقف ایمن فعال است (${qpsPerResolver} کوئری بر ثانیه روی هر ریزالور — مصرف بهینه باتری).`
-      : `نرخ بالا (${totalQps} QPS مجموع) می‌تواند باتری گوشی را سریع خالی کرده و سیستم ضدحمله اپراتور را تحریک کند.`,
+      : `نرخ بالا (${totalQps} QPS مجموع) می‌تواند باتری گوشی را سریع خالی کرده و دستگاه را گرم کند.`,
     status: batteryOk ? 'pass' : 'warn',
   });
 
@@ -448,9 +499,9 @@ export function evaluateSafetyGuardrails(
 
   checks.push({
     id: 'non-root',
-    title: 'اجرای ایمن با VpnService استاندارد (بدون نیاز به Root)',
+    title: 'اجرای ایمن با VpnService استاندارد (فقط تلگرام در حالت DNS قطعی)',
     detail: guardrails.nonRootVpnService
-      ? 'از API رسمی سیستم‌عامل استفاده می‌شود و هیچ تغییری در فایل‌های سیستمی گوشی ایجاد نمی‌شود.'
+      ? 'از API رسمی اندروید استفاده می‌شود و در تونل DNS فقط تلگرام از VPN عبور می‌کند.'
       : 'حالت غیر استاندارد فعال است که ریسک ناسازگاری روی برخی گوشی‌ها دارد.',
     status: guardrails.nonRootVpnService ? 'pass' : 'warn',
   });
@@ -491,8 +542,10 @@ export function evaluateSafetyGuardrails(
 export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, unknown> {
   const cleanResolvers = cfg.resolvers.map((r) => r.trim()).filter(Boolean);
   return {
-    ramer_profile: 'blackout-multipath-dns-quic',
+    ramer_profile: 'blackout-multipath-dns-quic-telegram-only',
     tunnel_domain: cfg.tunnelDomain.trim() || 't.example-relay.org',
+    split_tunnel_scope: 'telegram-only',
+    allowed_regimes: allowedRegimesForProtocol('dns'),
     multipath_scheduler: {
       strategy: 'adaptive-rtt-weighted',
       max_concurrent_resolvers: Math.min(cfg.maxConcurrentPaths, cleanResolvers.length || 1),
@@ -507,6 +560,7 @@ export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, u
     },
     device_safety: {
       android_vpn_service_non_root: cfg.guardrails.nonRootVpnService,
+      telegram_only_allowed_apps: true,
       domestic_split_tunnel_ir: cfg.guardrails.domesticSplitTunnel,
       kill_switch: cfg.guardrails.killSwitch,
       dns_leak_guard: cfg.guardrails.dnsLeakProtection,

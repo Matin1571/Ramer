@@ -63,13 +63,13 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon
 
-      - name: Generate SHA-256 Checksum
-        run: sha256sum android/app/build/outputs/apk/debug/*.apk > ramer-android.sha256
+      - name: Prepare Flat Android APK & SHA-256 Checksum
+        run: |
+          cp android/app/build/outputs/apk/debug/*.apk "Ramer-Android-Debug.apk"
+          sha256sum "Ramer-Android-Debug.apk" | tee ramer-android.sha256
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Ramer-Android-Debug
-          path: |
-            android/app/build/outputs/apk/debug/*.apk
-            ramer-android.sha256
+          path: Ramer-Android-Debug.apk

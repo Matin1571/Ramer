@@ -2,8 +2,10 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, Download, KeyRound, ShieldCheck } from 'lucide-react';
 import type { ThreatRegime, WarpAccountCredentials, WarpProfileRequest } from '../types/ramer';
 import {
+  allowedRegimesForProtocol,
   buildWarpMasqueConfig,
   CLEAN_WARP_ENDPOINTS,
+  normalizeRegimeForProtocol,
   REGIME_PROFILES,
 } from '../utils/protocolEngine';
 
@@ -34,10 +36,13 @@ export function WarpStudio({
   const [paddingMax, setPaddingMax] = useState<number>(256);
   const [copied, setCopied] = useState<boolean>(false);
 
+  const warpRegimes = allowedRegimesForProtocol('warp');
+  const effectiveRegime = normalizeRegimeForProtocol('warp', regime);
+
   const warpConfigJson = useMemo(() => {
     if (!credentials) return '';
     const req: WarpProfileRequest = {
-      regime,
+      regime: effectiveRegime,
       endpointIp,
       endpointPort,
       preferIpv6,
@@ -49,7 +54,7 @@ export function WarpStudio({
     return JSON.stringify(buildWarpMasqueConfig(credentials, req), null, 2);
   }, [
     credentials,
-    regime,
+    effectiveRegime,
     endpointIp,
     endpointPort,
     preferIpv6,
@@ -73,12 +78,12 @@ export function WarpStudio({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ramer-warp-${regime}.json`;
+    a.download = `ramer-warp-${effectiveRegime}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const activeRegimeInfo = REGIME_PROFILES[regime];
+  const activeRegimeInfo = REGIME_PROFILES[effectiveRegime];
 
   return (
     <section aria-labelledby="warp-studio-heading" className="space-y-8">
@@ -88,7 +93,7 @@ export function WarpStudio({
             حالت شبکه و اتصال رایگان WARP MASQUE-Chaos
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            وضعیت فعلی اختلال اینترنت را انتخاب کنید تا ساختار بسته‌ها (QUIC CRYPTO Split، سوییچ HTTP/2 یا Multi-DNS) مطابق همان سطح فیلترینگ تنظیم شود.
+            برای WARP سه حالت ضد فیلتر (DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) در نظر گرفته شده و آخرین آی‌پی موفق در اتصال‌های بعدی دست‌کم ۱۵ ثانیه با حوصله تست می‌شود.
           </p>
         </div>
         <button
@@ -102,17 +107,17 @@ export function WarpStudio({
         </button>
       </div>
 
-      {/* Threat Regime Selector */}
+      {/* WARP Threat Regime Selector: Strictly 3 Modes (No Standard) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ و اختلال</h2>
+          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ WARP (۳ حالت)</h2>
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="وضعیت شبکه">
-          {(Object.keys(REGIME_PROFILES) as ThreatRegime[]).map((key) => {
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه WARP">
+          {warpRegimes.map((key) => {
             const item = REGIME_PROFILES[key];
-            const selected = regime === key;
+            const selected = effectiveRegime === key;
             return (
               <button
                 key={key}
