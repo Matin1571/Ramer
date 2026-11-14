@@ -38,12 +38,12 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   packageId: 'org.ramer.client',
   version: '1.0.0',
   includeAndroidApk: true,
-  defaultRegime: 'blackout',
+  defaultRegime: 'standard',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('warp');
-  const [regime, setRegime] = useState<ThreatRegime>('severe');
+  const [regime, setRegime] = useState<ThreatRegime>('standard');
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
   const [buildConfig, setBuildConfig] = useState<GithubBuildConfig>(DEFAULT_BUILD_CONFIG);

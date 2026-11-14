@@ -1,6 +1,19 @@
 export interface ZipInputFile {
   path: string;
   content: string;
+  isBase64?: boolean;
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
 }
 
 const CRC_TABLE = (() => {
@@ -32,7 +45,7 @@ export function buildZipArchive(files: ZipInputFile[]): Uint8Array {
   for (const file of files) {
     const cleanPath = file.path.replace(/^\/+/, '');
     const nameBytes = encoder.encode(cleanPath);
-    const dataBytes = encoder.encode(file.content);
+    const dataBytes = file.isBase64 ? decodeBase64Bytes(file.content) : encoder.encode(file.content);
     const checksum = crc32(dataBytes);
 
     // Local file header (30 bytes + filename)

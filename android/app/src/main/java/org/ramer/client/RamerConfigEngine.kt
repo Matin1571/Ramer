@@ -13,7 +13,6 @@ import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -102,7 +101,10 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.192.8", 859, "WARP-UDP", "Cloudflare Clean Port 859"),
         CleanEndpoint("188.114.98.224", 908, "WARP-UDP", "Anycast EU Clean Port 908"),
         CleanEndpoint("162.159.195.15", 2408, "WARP-UDP", "Cloudflare Pool 2408"),
-        CleanEndpoint("188.114.96.191", 880, "WARP-UDP", "Anycast Clean Port 880")
+        CleanEndpoint("188.114.96.191", 880, "WARP-UDP", "Anycast Clean Port 880"),
+        CleanEndpoint("188.114.99.5", 1018, "WARP-UDP", "Anycast Clean Port 1018"),
+        CleanEndpoint("162.159.193.5", 878, "WARP-UDP", "Cloudflare Clean Port 878"),
+        CleanEndpoint("188.114.97.14", 4177, "WARP-UDP", "Anycast Clean Port 4177")
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -113,19 +115,20 @@ object RamerConfigEngine {
     )
 
     const val SAMPLE_VLESS_URI =
-        "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge"
+        "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "standard" -> "عادی (استاندارد · بدون دستکاری)"
-        "normal" -> "فیلترینگ DPI ملایم"
-        "severe" -> "اختلال شدید · چرخش پورت + Fragment"
-        else -> "قطعی ۱۸-۱۹ دی · Multi-DNS"
+        "standard" -> "عادی / مستقیم (بدون دستکاری)"
+        "normal" -> "فیلترینگ عادی DPI"
+        "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
+        else -> "قطعی ۱۸-۱۹ دی (Multi-DNS + Chaos)"
     }
 
     fun protocolTitle(proto: String): String = when (proto) {
         "v2ray" -> "کانفیگ V2Ray / Xray"
-        "relay" -> "پل Ramer / L2TP"
-        else -> "WARP رایگان کلودفلر"
+        "relay" -> "پل L2TP / IKEv2"
+        "dns" -> "تونل DNS اضطراری"
+        else -> "WARP رایگان"
     }
 
     fun registerWarpCredentials(): WarpCredentials {
@@ -179,7 +182,7 @@ object RamerConfigEngine {
             peerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
             reserved = listOf(0, 0, 0),
             registrationMode = "local-fallback",
-            statusNote = "کلید محلی تولید شد؛ هنگام اتصال، هسته Go ثبت‌نام خودکار را تکمیل می‌کند."
+            statusNote = "کلید موقت ساخته شد؛ هنگام اتصال ثبت‌نام کلودفلر تکمیل می‌شود."
         )
     }
 
@@ -225,15 +228,15 @@ object RamerConfigEngine {
     ): String {
         val junkCount = when (regime) {
             "standard" -> 0
-            "normal" -> if (cryptoSplit) 3 else 1
-            else -> if (cryptoSplit) 5 else 3
+            "normal" -> if (cryptoSplit) 2 else 1
+            else -> if (cryptoSplit) 4 else 2
         }
         val root = JSONObject().apply {
             put("log", JSONObject().put("level", "warn"))
             put("outbounds", JSONArray().apply {
                 put(JSONObject().apply {
                     put("type", "wireguard-warp-chaos")
-                    put("tag", "ramer-warp")
+                    put("tag", "ramvpn-warp")
                     put("server", endpointIp.trim())
                     put("server_port", endpointPort)
                     put("local_address", JSONArray().put(creds.ipv4).put(creds.ipv6))
@@ -241,18 +244,18 @@ object RamerConfigEngine {
                     put("peer_public_key", creds.peerPublicKey)
                     put("reserved", JSONArray(creds.reserved))
                     put("transport_mode", if (regime == "standard") "wireguard-standard" else "warp-chaos")
-                    put("ramer_obfuscation", JSONObject().apply {
+                    put("obfuscation", JSONObject().apply {
                         put("udp_junk_packets", junkCount)
                         put("padding_min_bytes", paddingMin)
                         put("padding_max_bytes", max(paddingMin, paddingMax))
-                        put("tls_desync_fallback", h2Fallback && regime != "standard")
+                        put("tls_fragment_assisted", h2Fallback && regime != "standard")
                     })
                 })
                 put(JSONObject().put("type", "direct").put("tag", "direct"))
             })
             put("route", JSONObject().apply {
                 put("domestic_split_ir", domesticSplit)
-                put("final", "ramer-warp")
+                put("final", "ramvpn-warp")
             })
         }
         return root.toString(2)
@@ -280,7 +283,6 @@ object RamerConfigEngine {
             return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks یا JSON وارد کنید.")
         }
 
-        // Raw Xray JSON paste support
         if (trimmed.startsWith("{")) {
             return try {
                 val obj = JSONObject(trimmed)
@@ -315,7 +317,7 @@ object RamerConfigEngine {
             return try {
                 val jsonStr = decodeBase64Flexible(b64)
                 val obj = JSONObject(jsonStr)
-                val host = obj.optString("add", "").trim()
+                val host = obj.optString("add", "").trim().trim('[', ']')
                 val port = obj.optString("port", "443").toIntOrNull() ?: obj.optInt("port", 443)
                 val id = obj.optString("id", "").trim()
                 if (host.isEmpty() || id.isEmpty() || port !in 1..65535) {
@@ -366,7 +368,7 @@ object RamerConfigEngine {
 
         return try {
             val uri = Uri.parse(trimmed)
-            val host = uri.host ?: ""
+            val host = (uri.host ?: "").trim('[', ']')
             val port = if (uri.port > 0) uri.port else 443
             val id = urlDecodeSafe(uri.userInfo)
             if (host.isEmpty() || port !in 1..65535) {
@@ -379,7 +381,11 @@ object RamerConfigEngine {
             val sni = urlDecodeSafe(uri.getQueryParameter("sni"))
                 .ifEmpty { wsHost }
                 .ifEmpty { host }
-            val sec = (uri.getQueryParameter("security") ?: "none").lowercase(Locale.US)
+            val pbk = urlDecodeSafe(uri.getQueryParameter("pbk"))
+            var sec = (uri.getQueryParameter("security") ?: "").lowercase(Locale.US)
+            if (sec.isEmpty()) {
+                sec = if (pbk.isNotEmpty()) "reality" else "none"
+            }
             val net = (uri.getQueryParameter("type") ?: "tcp").lowercase(Locale.US)
             val path = urlDecodeSafe(uri.getQueryParameter("path")).ifEmpty { "/" }
             val serviceName = urlDecodeSafe(uri.getQueryParameter("serviceName"))
@@ -387,7 +393,6 @@ object RamerConfigEngine {
             val flow = urlDecodeSafe(uri.getQueryParameter("flow"))
             val fp = urlDecodeSafe(uri.getQueryParameter("fp"))
             val alpn = urlDecodeSafe(uri.getQueryParameter("alpn"))
-            val pbk = urlDecodeSafe(uri.getQueryParameter("pbk"))
             val sid = urlDecodeSafe(uri.getQueryParameter("sid"))
             val spx = urlDecodeSafe(uri.getQueryParameter("spx"))
             val headerType = urlDecodeSafe(uri.getQueryParameter("headerType"))
@@ -482,7 +487,6 @@ object RamerConfigEngine {
         domesticSplit: Boolean,
         resolvers: List<String>
     ): String {
-        // If user pasted raw Xray JSON, just ensure local socks inbound 10808 exists cleanly
         if (!parsed.rawXrayJson.isNullOrBlank()) {
             val root = JSONObject(parsed.rawXrayJson)
             root.put("inbounds", JSONArray().put(buildLocalSocksInbound()))
@@ -490,8 +494,9 @@ object RamerConfigEngine {
         }
 
         val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
-        val effWsHost = parsed.wsHost.ifEmpty { effSni }
-        val useFragment = regime != "standard" && enableFragment && parsed.security != "none"
+        val effWsHost = (parsed.wsHost.ifEmpty { effSni }).substringBefore(",").trim()
+        // Never touch REALITY or standard-mode configs with forced packet fragmentation
+        val useFragment = regime != "standard" && enableFragment && parsed.security == "tls"
 
         val outbound = JSONObject().apply {
             put("tag", "proxy")
@@ -557,8 +562,6 @@ object RamerConfigEngine {
                         put("allowInsecure", parsed.allowInsecure)
                         if (parsed.fp.isNotEmpty()) {
                             put("fingerprint", parsed.fp)
-                        } else if (regime != "standard") {
-                            put("fingerprint", "chrome")
                         }
                         if (parsed.alpn.isNotEmpty()) {
                             val arr = JSONArray()
@@ -635,12 +638,19 @@ object RamerConfigEngine {
                     put("streamSettings", JSONObject().put("sockopt", JSONObject().put("tcpNoDelay", true)))
                 })
             }
+            put(JSONObject().put("tag", "dns-out").put("protocol", "dns"))
             put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
             put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
         }
 
-        // Pure domain & CIDR routing (NO geoip.dat / geosite.dat dependency so Xray starts cleanly!)
+        // Route port 53 through Xray internal DNS engine so TCP-only WS/CDN nodes resolve DNS cleanly!
         val rules = JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "field")
+                put("inboundTag", JSONArray().put("socks-in"))
+                put("port", 53)
+                put("outboundTag", "dns-out")
+            })
             put(JSONObject().apply {
                 put("type", "field")
                 put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
@@ -656,8 +666,8 @@ object RamerConfigEngine {
         }
 
         val dnsServers = JSONArray().apply {
-            put("1.1.1.1")
-            put("8.8.8.8")
+            put("https://1.1.1.1/dns-query")
+            put("tcp://8.8.8.8")
             if (domesticSplit) {
                 val domIp = resolvers.firstOrNull { it != "1.1.1.1" } ?: "178.22.122.100"
                 put(JSONObject().apply {
@@ -721,7 +731,7 @@ object RamerConfigEngine {
 
         val serverScript = """#!/usr/bin/env bash
 set -euo pipefail
-# Ramer Legacy-Wrap Server Bridge (${protocol.uppercase(Locale.US)} over TLS-XHTTP/KCP)
+# RAM VPN Legacy-Wrap Server Bridge (${protocol.uppercase(Locale.US)} over TLS-XHTTP/KCP)
 mkdir -p /opt/ramer-bridge && cd /opt/ramer-bridge
 
 cat <<'EOF' > bridge.json
@@ -893,9 +903,10 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
         domesticSplit: Boolean,
         enforceE2E: Boolean,
         antiAmp: Boolean,
+        connectTimeoutSec: Int = 18,
         warpCreds: WarpCredentials? = null,
         savedWarpEndpoint: String = "",
-        warpJunkCount: Int = 5,
+        warpJunkCount: Int = 4,
         xrayConfigJson: String = "",
         proxyUuid: String = "",
         proxyPassword: String = "",
@@ -909,20 +920,12 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
         if (domesticSplit) {
             suffixArr.put(".ir").put(".shaparak.ir").put(".gov.ir")
         }
-        val fallbacksArr = JSONArray()
-        if (savedWarpEndpoint.isNotEmpty()) {
-            fallbacksArr.put(savedWarpEndpoint)
-        }
-        CLEAN_WARP_ENDPOINTS.forEach {
-            val ep = "${it.ip}:${it.port}"
-            if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
-        }
 
         return JSONObject().apply {
             put("mode", mode)
             put("regime", regime)
             put("endpoint", endpoint)
-            if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+            put("connect_timeout_sec", connectTimeoutSec.coerceIn(8, 45))
             put("sni", sni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
@@ -932,22 +935,40 @@ echo "Forwarding ${protocol.uppercase(Locale.US)} ($targetPorts) safely inside T
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
             put("local_socks_addr", "127.0.0.1:10808")
-            put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
-            put("warp_fallbacks", fallbacksArr)
-            if (xrayConfigJson.isNotEmpty()) {
-                put("xray_config_json", xrayConfigJson)
+
+            // Strictly attach ONLY fields relevant to the chosen protocol!
+            when (mode) {
+                "warp" -> {
+                    val fallbacksArr = JSONArray()
+                    if (savedWarpEndpoint.isNotEmpty()) {
+                        fallbacksArr.put(savedWarpEndpoint)
+                    }
+                    CLEAN_WARP_ENDPOINTS.forEach {
+                        val ep = "${it.ip}:${it.port}"
+                        if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
+                    }
+                    if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+                    put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
+                    put("warp_fallbacks", fallbacksArr)
+                    if (warpCreds != null) {
+                        put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
+                        put("warp_private_key", warpCreds.privateKey)
+                        put("warp_peer_public_key", warpCreds.peerPublicKey)
+                        put("warp_local_ip", warpCreds.ipv4)
+                        put("warp_reserved", JSONArray(warpCreds.reserved))
+                    }
+                }
+                "xray", "vless", "vmess", "trojan", "ss" -> {
+                    if (xrayConfigJson.isNotEmpty()) {
+                        put("xray_config_json", xrayConfigJson)
+                    }
+                    if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
+                    if (proxyPassword.isNotEmpty()) put("proxy_password", proxyPassword)
+                    put("proxy_network", proxyNetwork)
+                    put("proxy_path", proxyPath)
+                    put("proxy_security", proxySecurity)
+                }
             }
-            if (warpCreds != null) {
-                put("warp_private_key", warpCreds.privateKey)
-                put("warp_peer_public_key", warpCreds.peerPublicKey)
-                put("warp_local_ip", warpCreds.ipv4)
-                put("warp_reserved", JSONArray(warpCreds.reserved))
-            }
-            if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
-            if (proxyPassword.isNotEmpty()) put("proxy_password", proxyPassword)
-            put("proxy_network", proxyNetwork)
-            put("proxy_path", proxyPath)
-            put("proxy_security", proxySecurity)
         }.toString(2)
     }
 }

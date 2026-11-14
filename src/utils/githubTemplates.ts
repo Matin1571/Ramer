@@ -1,4 +1,5 @@
 import type { GithubBuildConfig, RepoFileEntry } from '../types/ramer';
+import { ANDROID_BRAND_PNG_BASE64 } from './androidBrandIcons';
 
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
@@ -101,6 +102,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
 go 1.24.0
 
 require (
+	github.com/gorilla/websocket v1.5.3
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0
 	github.com/xtls/xray-core v1.250608.0
 	golang.org/x/crypto v0.38.0
@@ -221,12 +223,14 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
-// ClientProfile represents a parsed Ramer JSON configuration exported from Android or the web workbench.
+// ClientProfile represents a parsed RAM VPN / Ramer JSON configuration exported from Android.
 type ClientProfile struct {
 	Mode              string   \`json:"mode"\`
 	Regime            string   \`json:"regime"\`
 	Endpoint          string   \`json:"endpoint"\`
 	SavedWarpEndpoint string   \`json:"saved_warp_endpoint"\`
+	WarpRegOk         bool     \`json:"warp_registration_ok"\`
+	ConnectTimeoutSec int      \`json:"connect_timeout_sec"\`
 	Sni               string   \`json:"sni"\`
 	SharedSecret      string   \`json:"shared_secret"\`
 	MaxQPS            int      \`json:"max_qps_per_resolver"\`
@@ -274,6 +278,9 @@ var defaultWarpFallbackEndpoints = []string{
 	"188.114.98.224:908",
 	"162.159.195.15:2408",
 	"188.114.96.191:880",
+	"188.114.99.5:1018",
+	"162.159.193.5:878",
+	"188.114.97.14:4177",
 }
 
 var (
@@ -281,12 +288,13 @@ var (
 	activeEngine *Engine
 )
 
-// Engine orchestrates TUN packet capture (tun2socks), embedded Xray-core,
-// isolated-probe WARP WireGuard netstack, DoH DNS, and TLS fragmentation.
+// Engine orchestrates strict protocol-isolated tunneling:
+// Xray-core (V2Ray), WARP WireGuard netstack, Ramer TLS Bridge, or Blackout DoH/UDP DNS.
 type Engine struct {
 	running         atomic.Bool
 	tunFd           atomic.Int64
 	profile         ClientProfile
+	timeoutSec      int
 	aead            cipher.AEAD
 	listener        net.Listener
 	xrayServer      *xraycore.Instance
@@ -295,6 +303,7 @@ type Engine struct {
 	wgNet           *netstack.Net
 	warpReady       atomic.Bool
 	proxyReady      atomic.Bool
+	connectState    atomic.Value // "connecting" | "connected" | "failed"
 	activeWarpEP    atomic.Value
 	activeTransport atomic.Value
 	lastError       atomic.Value
@@ -363,6 +372,8 @@ func registerWarpAccount() WarpAccountInfo {
 		{"https://188.114.97.3/v0a2158/reg", 5},
 		{"https://162.159.198.1/v0a2158/reg", 5},
 		{"https://162.159.192.1/v0a2158/reg", 5},
+		{"https://162.159.137.42/v0a2158/reg", 5},
+		{"https://104.16.123.96/v0a2158/reg", 5},
 	}
 
 	for _, att := range attempts {
@@ -452,7 +463,7 @@ func registerWarpAccount() WarpAccountInfo {
 		IPv6:           "2606:4700:110::2/128",
 		Reserved:       []int{0, 0, 0},
 		RegistrationOk: false,
-		StatusNote:     "ثبت‌نام آنلاین کلودفلر در دسترس نبود؛ کلید آفلاین آماده است.",
+		StatusNote:     "ارتباط با API ثبت‌نام کلودفلر برقرار نشد.",
 	}
 }
 
@@ -532,7 +543,7 @@ func newCleanCloudflareHTTPClient(fragSize int) *http.Client {
 			ServerName: "api.cloudflareclient.com",
 		},
 	}
-	return &http.Client{Transport: tr, Timeout: 4 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 3500 * time.Millisecond}
 }
 
 func newFragmentedHTTPClient(fragSize int) *http.Client {
@@ -609,12 +620,12 @@ func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 		for k := 0; k < b.junkCount; k++ {
 			var szBuf [1]byte
 			_, _ = rand.Read(szBuf[:])
-			sz := 44 + int(szBuf[0]%80)
+			sz := 44 + int(szBuf[0]%76)
 			junk := make([]byte, sz)
 			_, _ = rand.Read(junk)
 			junk[0] = 0x42 + (junk[0] % 0x3b)
 			_ = b.inner.Send([][]byte{junk}, ep)
-			time.Sleep(1500 * time.Microsecond)
+			time.Sleep(1200 * time.Microsecond)
 		}
 	}
 
@@ -665,6 +676,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if prof.Regime == "" {
 		prof.Regime = "standard"
 	}
+	if prof.ConnectTimeoutSec < 8 || prof.ConnectTimeoutSec > 45 {
+		prof.ConnectTimeoutSec = 18
+	}
 	if prof.FragmentSize < 0 || prof.FragmentSize > 64 {
 		if prof.Regime == "standard" {
 			prof.FragmentSize = 0
@@ -677,9 +691,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		case "standard":
 			prof.WarpJunkCount = 0
 		case "normal":
-			prof.WarpJunkCount = 3
+			prof.WarpJunkCount = 2
 		default:
-			prof.WarpJunkCount = 5
+			prof.WarpJunkCount = 4
 		}
 	}
 	if prof.Mode == "" {
@@ -694,6 +708,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	snap := statistic.DefaultManager.Snapshot()
 	eng := &Engine{
 		profile:    prof,
+		timeoutSec: prof.ConnectTimeoutSec,
 		aead:       aead,
 		httpClient: newFragmentedHTTPClient(prof.FragmentSize),
 		stopCh:     make(chan struct{}),
@@ -703,35 +718,35 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	eng.tunFd.Store(tunFd)
 	eng.activeWarpEP.Store("")
 	eng.lastError.Store("")
-	eng.activeTransport.Store("در حال راه‌اندازی...")
+	eng.connectState.Store("connecting")
+	eng.activeTransport.Store("در حال آماده‌سازی اتصال...")
 	eng.running.Store(true)
 
 	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss"
-	if isXrayMode && strings.TrimSpace(prof.XrayConfigJSON) != "" {
+	if isXrayMode {
+		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
+			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
+			return errors.New("empty xray config json")
+		}
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(prof.XrayConfigJSON))
 		if loadErr != nil {
-			eng.lastError.Store("خطای پیکربندی Xray: " + loadErr.Error())
-			eng.activeTransport.Store("خطای پیکربندی Xray")
-			eng.running.Store(false)
+			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی Xray")
 			return fmt.Errorf("xray config error: %w", loadErr)
 		}
 		xsrv, newErr := xraycore.New(xcfg)
 		if newErr != nil {
-			eng.lastError.Store("خطای ساخت هسته Xray: " + newErr.Error())
-			eng.activeTransport.Store("خطای ساخت هسته Xray")
-			eng.running.Store(false)
+			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
 			return fmt.Errorf("xray init error: %w", newErr)
 		}
 		if startErr := xsrv.Start(); startErr != nil {
 			_ = xsrv.Close()
-			eng.lastError.Store("خطای اجرای Xray: " + startErr.Error())
-			eng.activeTransport.Store("خطای اجرای Xray")
-			eng.running.Store(false)
+			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
 			return fmt.Errorf("xray start error: %w", startErr)
 		}
 		eng.xrayServer = xsrv
-		eng.proxyReady.Store(true)
-		eng.activeTransport.Store("Xray متصل (" + strings.ToUpper(prof.Mode) + ")")
+		eng.activeTransport.Store("در حال تست ارتباط با سرور V2Ray...")
+		// Verify proxy actually responds before turning the shield green
+		go eng.verifyXrayConnectivity()
 	} else {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
@@ -741,11 +756,15 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.listener = ln
 		go eng.serveSocksLoop()
 
-		if prof.Mode == "warp" {
+		switch prof.Mode {
+		case "warp":
 			go eng.startWarpSession()
-		} else {
-			eng.proxyReady.Store(true)
-			eng.activeTransport.Store(strings.ToUpper(prof.Mode))
+		case "ramer-relay":
+			go eng.verifyRelaySession()
+		case "blackout-dns":
+			go eng.verifyDnsSession()
+		default:
+			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
 	}
 
@@ -763,6 +782,162 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.tunActive = true
 	}
 
+	return nil
+}
+
+func (e *Engine) markFailed(errMsg, transportMsg string) {
+	e.warpReady.Store(false)
+	e.proxyReady.Store(false)
+	e.lastError.Store(errMsg)
+	e.activeTransport.Store(transportMsg)
+	e.connectState.Store("failed")
+}
+
+func (e *Engine) markConnected(transportMsg string, isWarp bool) {
+	if !e.running.Load() {
+		return
+	}
+	if isWarp {
+		e.warpReady.Store(true)
+	}
+	e.proxyReady.Store(true)
+	e.lastError.Store("")
+	e.activeTransport.Store(transportMsg)
+	e.connectState.Store("connected")
+}
+
+// verifyXrayConnectivity dials through local Xray SOCKS5 to confirm real traffic passes before reporting connected.
+func (e *Engine) verifyXrayConnectivity() {
+	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
+	targets := []struct {
+		host string
+		port uint16
+	}{
+		{"cp.cloudflare.com", 80},
+		{"www.gstatic.com", 80},
+		{"1.1.1.1", 443},
+	}
+
+	attempt := 0
+	for e.running.Load() && time.Now().Before(deadline) {
+		tgt := targets[attempt%len(targets)]
+		attempt++
+		start := time.Now()
+		stepTimeout := time.Until(deadline)
+		if stepTimeout > 4500*time.Millisecond {
+			stepTimeout = 4500 * time.Millisecond
+		}
+		if dialErr := probeSocks5Target(e.profile.LocalSocksAddr, tgt.host, tgt.port, stepTimeout); dialErr == nil {
+			ms := time.Since(start).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			e.markConnected(fmt.Sprintf("V2Ray متصل (%dms)", ms), false)
+			return
+		}
+		select {
+		case <-e.stopCh:
+			return
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+
+	if e.running.Load() {
+		e.markFailed(
+			fmt.Sprintf("اتصال برقرار نشد: سرور V2Ray تا %d ثانیه پاسخ نداد یا آدرس/فیلترینگ مانع عبور شد.", e.timeoutSec),
+			"اتصال V2Ray ناموفق",
+		)
+	}
+}
+
+func (e *Engine) verifyRelaySession() {
+	if strings.TrimSpace(e.profile.Endpoint) == "" {
+		e.markFailed("آدرس پل L2TP/IKEv2 تنظیم نشده است.", "خطای پل")
+		return
+	}
+	e.activeTransport.Store("در حال تست پل TLS (" + e.profile.Endpoint + ")...")
+	c, err := e.dialHardenedTransport("1.1.1.1:443")
+	if err != nil {
+		e.markFailed("سرور پل L2TP/TLS پاسخ نداد: "+err.Error(), "پل در دسترس نیست")
+		return
+	}
+	_ = c.Close()
+	e.markConnected("پل رمزنگاری‌شده TLS متصل ("+e.profile.Endpoint+")", false)
+}
+
+func (e *Engine) verifyDnsSession() {
+	e.activeTransport.Store("در حال تست ریزالورهای DoH و Multi-DNS...")
+	// Build minimal DNS A query for cloudflare.com
+	dnsQuery := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		10, 'c', 'l', 'o', 'u', 'd', 'f', 'l', 'a', 'r', 'e', 3, 'c', 'o', 'm', 0,
+		0x00, 0x01, 0x00, 0x01,
+	}
+	if _, err := e.resolveViaDoH(dnsQuery); err == nil {
+		e.markConnected("تونل Multi-DNS / DoH متصل", false)
+		return
+	}
+	if _, err := e.resolveViaUDPResolvers(dnsQuery); err == nil {
+		e.markConnected("تونل Multi-DNS (UDP 53) متصل", false)
+		return
+	}
+	e.markFailed("هیچ‌کدام از ریزالورهای DNS پاسخ ندادند؛ اینترنت یا ریزالور را بررسی کنید.", "DNS در دسترس نیست")
+}
+
+func probeSocks5Target(socksAddr, host string, port uint16, timeout time.Duration) error {
+	c, err := net.DialTimeout("tcp", socksAddr, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout))
+
+	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return err
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(c, authResp[:]); err != nil || authResp[0] != 0x05 || authResp[1] != 0x00 {
+		return errors.New("socks5 auth failed")
+	}
+
+	req := make([]byte, 0, 7+len(host))
+	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
+	req = append(req, host...)
+	req = append(req, byte(port>>8), byte(port&0xff))
+	if _, err := c.Write(req); err != nil {
+		return err
+	}
+
+	var connResp [4]byte
+	if _, err := io.ReadFull(c, connResp[:]); err != nil {
+		return err
+	}
+	if connResp[1] != 0x00 {
+		return fmt.Errorf("socks5 connect error code %d", connResp[1])
+	}
+	// Drain bound addr
+	switch connResp[3] {
+	case 0x01:
+		_, _ = io.CopyN(io.Discard, c, 6)
+	case 0x04:
+		_, _ = io.CopyN(io.Discard, c, 18)
+	case 0x03:
+		var l [1]byte
+		if _, err := io.ReadFull(c, l[:]); err == nil {
+			_, _ = io.CopyN(io.Discard, c, int64(l[0])+2)
+		}
+	}
+
+	if port == 80 {
+		httpReq := fmt.Sprintf("HEAD /generate_204 HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n", host)
+		if _, err := c.Write([]byte(httpReq)); err != nil {
+			return err
+		}
+		var first [12]byte
+		if _, err := io.ReadFull(c, first[:]); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -812,7 +987,6 @@ func (e *Engine) probeWarpEndpoint(
 		return nil, err
 	}
 
-	// Probe reachability inside the encrypted WireGuard tunnel (cancels cleanly when context ends)
 	probeDone := make(chan error, 1)
 	go func() {
 		targets := []string{"1.1.1.1:443", "1.0.0.1:443"}
@@ -847,6 +1021,7 @@ func (e *Engine) probeWarpEndpoint(
 }
 
 func (e *Engine) startWarpSession() {
+	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 	privB64 := strings.TrimSpace(e.profile.WarpPrivateKey)
 	peerPubB64 := strings.TrimSpace(e.profile.WarpPeerPublicKey)
 	if peerPubB64 == "" {
@@ -865,15 +1040,21 @@ func (e *Engine) startWarpSession() {
 		localIPStr = "172.16.0.2"
 	}
 
-	if privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0 {
+	needReg := privB64 == "" || (!e.profile.WarpRegOk && (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0)
+	if needReg {
+		e.activeTransport.Store("در حال ثبت کلید WARP در کلودفلر...")
 		acct := registerWarpAccount()
-		if privB64 == "" && acct.PrivateKey != "" {
+		if !acct.RegistrationOk && privB64 == "" {
+			e.markFailed("ثبت‌نام WARP با کلودفلر انجام نشد؛ اینترنت را بررسی کنید.", "خطای ثبت‌نام WARP")
+			return
+		}
+		if acct.PrivateKey != "" {
 			privB64 = acct.PrivateKey
 		}
-		if peerPubB64 == "" && acct.PeerPublicKey != "" {
+		if acct.PeerPublicKey != "" {
 			peerPubB64 = acct.PeerPublicKey
 		}
-		if len(acct.Reserved) >= 3 && (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0 {
+		if len(acct.Reserved) >= 3 {
 			reservedBytes = [3]byte{
 				byte(acct.Reserved[0] & 0xff),
 				byte(acct.Reserved[1] & 0xff),
@@ -889,15 +1070,14 @@ func (e *Engine) startWarpSession() {
 	peerRaw, err2 := base64.StdEncoding.DecodeString(peerPubB64)
 	localAddr, err3 := netip.ParseAddr(localIPStr)
 	if err1 != nil || len(privRaw) != 32 || err2 != nil || len(peerRaw) != 32 || err3 != nil {
-		e.lastError.Store("کلید WARP نامعتبر است")
-		e.activeTransport.Store("TLS-Desync (کلید نامعتبر)")
+		e.markFailed("کلید WARP نامعتبر است؛ یک‌بار کلید جدید WARP بسازید.", "کلید WARP نامعتبر")
 		return
 	}
 
 	privHex := hex.EncodeToString(privRaw)
 	peerHex := hex.EncodeToString(peerRaw)
 
-	// Build prioritized deduplicated candidate list: saved working IP FIRST!
+	// Build prioritized candidate list: saved working IP FIRST!
 	candidates := make([]string, 0, len(defaultWarpFallbackEndpoints)+3)
 	seen := map[string]bool{}
 	addCand := func(raw string) {
@@ -917,51 +1097,76 @@ func (e *Engine) startWarpSession() {
 		addCand(def)
 	}
 
-	junkCount := e.profile.WarpJunkCount
+	baseJunk := e.profile.WarpJunkCount
 	if e.profile.Regime == "standard" {
-		junkCount = 0
-	} else if junkCount == 0 && (e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
-		junkCount = 5
+		baseJunk = 0
+	} else if baseJunk == 0 && (e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+		baseJunk = 4
 	}
 
-	// Step 1: Fast-path test on the prioritized/saved endpoint FIRST
-	if len(candidates) > 0 && e.running.Load() {
+	// Step 1: Test saved/priority endpoint FIRST for fast reconnect (<1s when IP is saved!)
+	if len(candidates) > 0 && e.running.Load() && time.Now().Before(deadline) {
 		firstEp := candidates[0]
 		e.activeTransport.Store("تست سریع IP اولویت: " + firstEp)
-		ctx, cancel := context.WithTimeout(context.Background(), 2600*time.Millisecond)
-		win, pErr := e.probeWarpEndpoint(ctx, firstEp, privHex, peerHex, localAddr, reservedBytes, junkCount)
+		probeBudget := 2500 * time.Millisecond
+		if rem := time.Until(deadline); rem < probeBudget {
+			probeBudget = rem
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), probeBudget)
+		win, pErr := e.probeWarpEndpoint(ctx, firstEp, privHex, peerHex, localAddr, reservedBytes, baseJunk)
 		cancel()
 		if pErr == nil && win != nil {
 			e.activateWarpWinner(win)
 			return
 		}
+		// If severe/blackout failed with baseJunk on saved IP, immediately give clean 0-junk a quick 1.8s try on the saved IP!
+		if baseJunk > 0 && e.running.Load() && time.Now().Before(deadline) {
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+			win2, pErr2 := e.probeWarpEndpoint(ctx2, firstEp, privHex, peerHex, localAddr, reservedBytes, 0)
+			cancel2()
+			if pErr2 == nil && win2 != nil {
+				e.activateWarpWinner(win2)
+				return
+			}
+		}
 	}
 
-	// Step 2: Isolated parallel batches of 3 so WireGuard RekeyTimeout never stalls fallbacks!
+	// Step 2: Parallel batches of 3 with junk diversity across Severe/Blackout so whatever DPI allows wins!
 	rest := candidates
 	if len(candidates) > 1 {
 		rest = candidates[1:]
 	}
 	for i := 0; i < len(rest); i += 3 {
-		if !e.running.Load() {
-			return
+		if !e.running.Load() || !time.Now().Before(deadline) {
+			break
 		}
 		end := i + 3
 		if end > len(rest) {
 			end = len(rest)
 		}
 		batch := rest[i:end]
-		e.activeTransport.Store(fmt.Sprintf("جستجوی موازی WARP (%s...)", batch[0]))
+		e.activeTransport.Store(fmt.Sprintf("تست موازی پورت‌های WARP (%s...)", batch[0]))
 
-		batchCtx, batchCancel := context.WithTimeout(context.Background(), 3200*time.Millisecond)
+		stepBudget := 3000 * time.Millisecond
+		if rem := time.Until(deadline); rem < stepBudget {
+			stepBudget = rem
+		}
+		batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
 		winCh := make(chan *warpProbeWin, len(batch))
 		var wg sync.WaitGroup
-		for _, ep := range batch {
+		for idx, ep := range batch {
 			wg.Add(1)
-			go func(candidate string) {
+			go func(candidate string, slot int) {
 				defer wg.Done()
-				// In severe/blackout, vary junk count subtly if first failed
-				jk := junkCount
+				jk := baseJunk
+				if e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+					switch slot % 3 {
+					case 1:
+						jk = 2
+					case 2:
+						jk = 0
+					}
+				}
 				w, err := e.probeWarpEndpoint(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, jk)
 				if err == nil && w != nil {
 					select {
@@ -970,7 +1175,7 @@ func (e *Engine) startWarpSession() {
 						w.dev.Close()
 					}
 				}
-			}(ep)
+			}(ep, idx)
 		}
 		go func() {
 			wg.Wait()
@@ -980,7 +1185,6 @@ func (e *Engine) startWarpSession() {
 		winner := <-winCh
 		batchCancel()
 		if winner != nil {
-			// Close any extra winners that raced in simultaneously
 			go func() {
 				for extra := range winCh {
 					if extra != nil && extra.dev != nil {
@@ -993,10 +1197,13 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
-	// If carrier blocked 100% of tested WARP UDP endpoints, engage TLS-Desync + report honest state
-	e.warpReady.Store(false)
-	e.lastError.Store("پورت‌های UDP وارپ روی این شبکه بسته بود؛ مسیر جایگزین TLS-Desync فعال شد")
-	e.activeTransport.Store("TLS-Desync (UDP بسته · تقطیع TLS)")
+	// Time expired or all UDP endpoints blocked: report failure clearly & stop instead of hanging
+	if e.running.Load() {
+		e.markFailed(
+			fmt.Sprintf("اتصال WARP برقرار نشد (تایم‌اوت %d ثانیه). احتمالاً پورت‌های UDP وارپ روی این شبکه بسته است؛ لطفاً از کانفیگ V2Ray یا حالت شبکه دیگر استفاده کنید.", e.timeoutSec),
+			"اتصال WARP ناموفق",
+		)
+	}
 }
 
 func (e *Engine) activateWarpWinner(win *warpProbeWin) {
@@ -1011,10 +1218,7 @@ func (e *Engine) activateWarpWinner(win *warpProbeWin) {
 	activeMu.Unlock()
 
 	e.activeWarpEP.Store(win.ep)
-	e.warpReady.Store(true)
-	e.proxyReady.Store(true)
-	e.lastError.Store("")
-	e.activeTransport.Store("WARP متصل (" + win.ep + ")")
+	e.markConnected("WARP متصل ("+win.ep+")", true)
 }
 
 func normalizeWarpEndpoint(raw string) string {
@@ -1046,11 +1250,15 @@ func GetStatsJSON() string {
 	eng := activeEngine
 	activeMu.Unlock()
 	if eng == nil {
-		return fmt.Sprintf(\`{"running":false,"tun_active":false,"warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}\`, xraycore.Version())
+		return fmt.Sprintf(\`{"running":false,"tun_active":false,"connect_state":"idle","warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}\`, xraycore.Version())
 	}
 	tr, _ := eng.activeTransport.Load().(string)
 	ep, _ := eng.activeWarpEP.Load().(string)
 	lerr, _ := eng.lastError.Load().(string)
+	cstate, _ := eng.connectState.Load().(string)
+	if cstate == "" {
+		cstate = "connecting"
+	}
 
 	snap := statistic.DefaultManager.Snapshot()
 	up := int64(snap.UploadTotal) - eng.baseUp
@@ -1069,9 +1277,11 @@ func GetStatsJSON() string {
 	}
 
 	return fmt.Sprintf(
-		\`{"running":%t,"tun_active":%t,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}\`,
+		\`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}\`,
 		eng.running.Load(),
 		eng.tunActive,
+		cstate,
+		eng.timeoutSec,
 		eng.warpReady.Load(),
 		eng.proxyReady.Load(),
 		ep,
@@ -1196,32 +1406,25 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 	}
 
-	// 1) Active WARP WireGuard Tunnel
-	if e.wgNet != nil && e.warpReady.Load() {
+	switch e.profile.Mode {
+	case "warp":
+		if e.wgNet == nil || !e.warpReady.Load() {
+			_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		wgConn, err := e.wgNet.DialContext(ctx, "tcp", targetAddr)
 		cancel()
-		if err == nil {
-			defer wgConn.Close()
-			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, wgConn)
+		if err != nil {
+			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 			return
 		}
-	}
+		defer wgConn.Close()
+		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		e.pipeBidirectional(conn, wgConn)
+		return
 
-	// 2) Fallback raw VLESS/Trojan if Xray JSON wasn't attached
-	if e.profile.Endpoint != "" && (e.profile.Mode == "vless" || e.profile.Mode == "trojan") {
-		remote, err := e.dialProxyOutbound(targetHost, port)
-		if err == nil {
-			defer remote.Close()
-			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, remote)
-			return
-		}
-	}
-
-	// 3) Encrypted Ramer Bridge Relay
-	if e.profile.Endpoint != "" && e.profile.Mode == "ramer-relay" {
+	case "ramer-relay":
 		remote, err := e.dialHardenedTransport(targetAddr)
 		if err != nil {
 			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -1231,22 +1434,22 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		e.pipeBidirectional(conn, remote)
 		return
-	}
 
-	// 4) Direct DPI-bypass TLS ClientHello fragmentation
-	upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
-	if err != nil {
-		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
+	default:
+		// blackout-dns / direct TLS fragmentation fallback
+		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
+		if err != nil {
+			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		defer upstream.Close()
+		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		var dst net.Conn = upstream
+		if e.profile.FragmentSize > 0 {
+			dst = &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
+		}
+		e.pipeBidirectional(conn, dst)
 	}
-	defer upstream.Close()
-	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	fragSize := e.profile.FragmentSize
-	if fragSize <= 0 {
-		fragSize = 5
-	}
-	fragConn := &fragmentingConn{Conn: upstream, fragSize: fragSize}
-	e.pipeBidirectional(conn, fragConn)
 }
 
 func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
@@ -1341,7 +1544,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
-	if e.wgNet != nil && e.warpReady.Load() {
+	if e.profile.Mode == "warp" && e.wgNet != nil && e.warpReady.Load() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		wgUDP, err := e.wgNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
@@ -1810,6 +2013,7 @@ dependencies {
 }
 `;
 
+  const manifestLabel = safeName === 'Ramer' ? 'RAM VPN' : safeName;
   const androidManifest = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
@@ -1819,8 +2023,9 @@ dependencies {
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
-        android:label="${safeName}"
+        android:icon="@mipmap/ic_launcher"
+        android:label="${manifestLabel}"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
 
@@ -1849,19 +2054,12 @@ dependencies {
 </manifest>
 `;
 
-  const launcherIconXml = `<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#0F766E"
-        android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5l-9,-4z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M10.5,16.5l-3.5,-3.5 1.41,-1.41L10.5,13.67l5.09,-5.09L17,10l-6.5,6.5z" />
-</vector>
+  const bgErrorBoxXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#2A1215" />
+    <stroke android:width="1dp" android:color="#EF4444" />
+    <corners android:radius="14dp" />
+</shape>
 `;
 
   const bgAppGradientXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -1942,16 +2140,25 @@ dependencies {
     android:layoutDirection="rtl"
     android:orientation="vertical">
 
-    <!-- Sleek Dark Top Header -->
+    <!-- Branded Top Bar with RAM VPN Logo -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="18dp"
-        android:paddingTop="14dp"
-        android:paddingEnd="18dp"
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
         android:paddingBottom="10dp">
+
+        <ImageView
+            android:id="@+id/brandLogoImage"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="لوگوی RAM VPN"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_brand_logo" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -1962,18 +2169,17 @@ dependencies {
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Ramer VPN"
+                android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/headerBadgeText"
+                android:id="@+id/headerSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="پروتکل: WARP رایگان · حالت: عادی / مستقیم"
-                android:textColor="#34D399"
+                android:text="Matin Zero · WARP رایگان"
+                android:textColor="#38BDF8"
                 android:textSize="11.5sp" />
         </LinearLayout>
 
@@ -1992,7 +2198,7 @@ dependencies {
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Main Scrollable Workspace -->
+    <!-- Scrollable Screen Workspace -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -2004,19 +2210,19 @@ dependencies {
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="6dp"
+            android:paddingTop="4dp"
             android:paddingEnd="16dp"
             android:paddingBottom="18dp">
 
-            <!-- TAB 0: Hero Connection Dashboard + Protocol Picker + Network Mode -->
+            <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
-                android:id="@+id/tabWarp"
+                android:id="@+id/tabConnect"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:visibility="visible">
 
-                <!-- Hero Power Shield Card -->
+                <!-- Hero Power Toggle Card -->
                 <LinearLayout
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
@@ -2024,12 +2230,12 @@ dependencies {
                     android:background="@drawable/bg_card"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:padding="18dp">
+                    android:padding="20dp">
 
                     <LinearLayout
                         android:id="@+id/connectButton"
-                        android:layout_width="136dp"
-                        android:layout_height="136dp"
+                        android:layout_width="146dp"
+                        android:layout_height="146dp"
                         android:background="@drawable/bg_power_idle"
                         android:clickable="true"
                         android:focusable="true"
@@ -2042,7 +2248,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:text="⏻"
                             android:textColor="#E2E8F0"
-                            android:textSize="34sp"
+                            android:textSize="38sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -2050,9 +2256,9 @@ dependencies {
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="اتصال امن"
+                            android:text="اتصال"
                             android:textColor="#F8FAFC"
-                            android:textSize="14.5sp"
+                            android:textSize="15sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -2060,28 +2266,72 @@ dependencies {
                         android:id="@+id/statusText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="14dp"
                         android:gravity="center"
                         android:text="آماده اتصال"
                         android:textColor="#F1F5F9"
-                        android:textSize="14sp"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/connectionTimerText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:fontFamily="monospace"
+                        android:text="00:00:00"
+                        android:textColor="#34D399"
+                        android:textDirection="ltr"
+                        android:textSize="13sp"
+                        android:visibility="gone" />
 
                     <TextView
                         android:id="@+id/statsSubText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
+                        android:layout_marginTop="4dp"
                         android:gravity="center"
-                        android:text="پروتکل دلخواه را انتخاب و دکمه بالا را لمس کنید"
+                        android:text="پروتکل دلخواه را انتخاب کرده و دکمه بالا را لمس کنید"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
-                    <!-- Live Up / Down Metric Boxes -->
+                    <!-- Error / Timeout Alert Banner (Shown only when connection fails or times out) -->
+                    <LinearLayout
+                        android:id="@+id/homeErrorBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_error_box"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/homeErrorText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="اتصال برقرار نشد."
+                            android:textColor="#FCA5A5"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnDismissError"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginTop="6dp"
+                            android:backgroundTint="#7F1D1D"
+                            android:stateListAnimator="@null"
+                            android:text="متوجه شدم"
+                            android:textAllCaps="false"
+                            android:textColor="#FEE2E2"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Clean Up / Down Metrics -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
+                        android:layout_marginTop="16dp"
                         android:orientation="horizontal">
 
                         <LinearLayout
@@ -2092,7 +2342,7 @@ dependencies {
                             android:background="@drawable/bg_input"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="10dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
@@ -2109,7 +2359,7 @@ dependencies {
                                 android:text="0.0 KB"
                                 android:textColor="#34D399"
                                 android:textDirection="ltr"
-                                android:textSize="13.5sp"
+                                android:textSize="14sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -2121,7 +2371,7 @@ dependencies {
                             android:background="@drawable/bg_input"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="10dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
@@ -2138,13 +2388,13 @@ dependencies {
                                 android:text="0.0 KB"
                                 android:textColor="#38BDF8"
                                 android:textDirection="ltr"
-                                android:textSize="13.5sp"
+                                android:textSize="14sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Card 1: Clean Protocol Selection Card -->
+                <!-- Clean Protocol Picker Card (Strictly isolated protocols) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -2156,7 +2406,7 @@ dependencies {
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="۱. انتخاب پروتکل اتصال"
+                        android:text="انتخاب نوع اتصال (پروتکل)"
                         android:textColor="#F8FAFC"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
@@ -2170,7 +2420,7 @@ dependencies {
                         <Button
                             android:id="@+id/protoWarpBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
@@ -2181,179 +2431,78 @@ dependencies {
                         <Button
                             android:id="@+id/protoV2rayBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1.15"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="کانفیگ V2Ray"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/protoLegacyBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="0.9"
-                            android:stateListAnimator="@null"
-                            android:text="پل L2TP"
-                            android:textAllCaps="false"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <!-- Quick Panel A: WARP Free -->
-                    <LinearLayout
-                        android:id="@+id/quickWarpPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="visible">
-
-                        <TextView
-                            android:id="@+id/scanResultsText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_input"
-                            android:padding="10dp"
-                            android:text="مسیر فعال WARP: 162.159.192.1:2408 (چرخش خودکار ۱۰ پورت)"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btnGenerateWarp"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1.1"
-                                android:backgroundTint="#0D9488"
-                                android:stateListAnimator="@null"
-                                android:text="ساخت کلید WARP"
-                                android:textAllCaps="false"
-                                android:textColor="#FFFFFF"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnScanIps"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_weight="1"
-                                android:backgroundTint="#1E293B"
-                                android:stateListAnimator="@null"
-                                android:text="اسکن IP تمیز"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-
-                        <Button
-                            android:id="@+id/btnToggleAdvancedWarp"
-                            android:layout_width="match_parent"
-                            android:layout_height="36dp"
-                            android:layout_marginTop="8dp"
-                            android:backgroundTint="#162238"
-                            android:stateListAnimator="@null"
-                            android:text="تنظیمات پیشرفته WARP و خروجی JSON ▾"
-                            android:textAllCaps="false"
-                            android:textColor="#94A3B8"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <!-- Quick Panel B: Personal V2Ray / Xray Config -->
-                    <LinearLayout
-                        android:id="@+id/quickV2rayPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/homeV2raySummaryText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_input"
-                            android:padding="10dp"
-                            android:text="هنوز کانفیگی وارد نشده است — از کلیپ‌بورد بچسبانید یا وارد تب کانفیگ‌ها شوید."
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btnHomePasteV2ray"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1.15"
-                                android:backgroundTint="#0D9488"
-                                android:stateListAnimator="@null"
-                                android:text="چسباندن از کلیپ‌بورد"
-                                android:textAllCaps="false"
-                                android:textColor="#FFFFFF"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnHomeEditV2ray"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_weight="1"
-                                android:backgroundTint="#1E293B"
-                                android:stateListAnimator="@null"
-                                android:text="ویرایش کانفیگ"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Quick Panel C: Legacy Bridge -->
-                    <LinearLayout
-                        android:id="@+id/quickLegacyPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/homeLegacySummaryText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_input"
-                            android:padding="10dp"
-                            android:text="پل رمزنگاری‌شده TLS برای سرورهای L2TP / IKEv2 و حالت اضطراری."
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnHomeEditLegacy"
-                            android:layout_width="match_parent"
                             android:layout_height="42dp"
-                            android:layout_marginTop="10dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="پل L2TP / IKEv2"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/protoDnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="تونل DNS اضطراری"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <!-- Clean 1-box summary of currently selected protocol ONLY -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp">
+
+                        <TextView
+                            android:id="@+id/homeProtocolSummaryText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="آماده اتصال به کلودفلر WARP"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnHomeQuickAction"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
                             android:backgroundTint="#1E293B"
                             android:stateListAnimator="@null"
-                            android:text="پیکربندی پل L2TP / IKEv2"
+                            android:text="تنظیم"
                             android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
+                            android:textColor="#38BDF8"
+                            android:textSize="11sp" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Card 2: Network / Filtering Mode 2x2 Grid -->
+                <!-- Quick Network Mode Switcher -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -2365,17 +2514,17 @@ dependencies {
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="۲. وضعیت شبکه و سطح ضد فیلترینگ"
+                        android:text="حالت شبکه"
                         android:textColor="#F8FAFC"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/activeStrategyText"
+                        android:id="@+id/homeRegimeHintText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="حالت عادی: کانفیگ‌ها بدون تغییر و بدون تقطیع اجرا می‌شوند."
+                        android:layout_marginTop="2dp"
+                        android:text="عادی / مستقیم: تمام کانفیگ‌ها بدون تغییر و دستکاری اجرا می‌شوند."
                         android:textColor="#94A3B8"
                         android:textSize="11sp" />
 
@@ -2388,24 +2537,24 @@ dependencies {
                         <Button
                             android:id="@+id/regimeStandardBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="عادی / مستقیم"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
 
                         <Button
                             android:id="@+id/regimeNormalBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="فیلترینگ عادی DPI"
+                            android:text="DPI عادی"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -2417,57 +2566,363 @@ dependencies {
                         <Button
                             android:id="@+id/regimeSevereBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="اختلال شدید"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
 
                         <Button
                             android:id="@+id/regimeBlackoutBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="قطعی ۱۸-۱۹ دی"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
                     </LinearLayout>
                 </LinearLayout>
+            </LinearLayout>
 
-                <!-- Collapsible Advanced WARP Settings -->
+            <!-- ==================== TAB 1: CONFIGS AND PROTOCOL PROFILES ==================== -->
+            <LinearLayout
+                android:id="@+id/tabConfigs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- Independent Protocol Config Selector -->
                 <LinearLayout
-                    android:id="@+id/warpAdvancedPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card"
+                    android:orientation="horizontal"
+                    android:padding="6dp">
+
+                    <Button
+                        android:id="@+id/subTabV2ray"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="V2Ray"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabWarp"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="WARP"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabLegacy"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="L2TP"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabDns"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="DNS"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <!-- Sub-panel A: V2Ray / Xray Configs -->
+                <LinearLayout
+                    android:id="@+id/panelConfigV2ray"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
                     android:orientation="vertical"
-                    android:padding="15dp"
-                    android:visibility="gone">
+                    android:padding="16dp"
+                    android:visibility="visible">
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="انتخاب دستی سرور WARP و پارامترهای ضد DPI"
+                        android:text="مدیریت کانفیگ‌های V2Ray / Xray"
                         android:textColor="#F8FAFC"
-                        android:textSize="13.5sp"
+                        android:textSize="14.5sp"
                         android:textStyle="bold" />
 
-                    <Spinner
-                        android:id="@+id/warpEndpointSpinner"
+                    <TextView
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="پشتیبانی کامل از VLESS، REALITY، VMess، Trojan، Shadowsocks و JSON خام"
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnPasteV2rayUri"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1.2"
+                            android:backgroundTint="#0D9488"
+                            android:stateListAnimator="@null"
+                            android:text="چسباندن از کلیپ‌بورد"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnLoadSampleUri"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="0.8"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="نمونه"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnClearV2rayUri"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="0.7"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="پاک"
+                            android:textAllCaps="false"
+                            android:textColor="#F87171"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/proxyUriInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="top|start"
+                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا JSON"
+                        android:inputType="textMultiLine|textNoSuggestions"
+                        android:minLines="4"
+                        android:padding="12dp"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/parsedSummaryText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:padding="10dp"
+                        android:text="لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/customSniInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnSaveV2rayConfig"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="افزودن به لیست"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnApplyV2ray"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1.3"
+                            android:backgroundTint="#10B981"
+                            android:stateListAnimator="@null"
+                            android:text="انتخاب و اتصال V2Ray"
+                            android:textAllCaps="false"
+                            android:textColor="#042F2E"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="کانفیگ‌های ذخیره‌شده (ضربه = انتخاب و اتصال):"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/savedConfigsContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+
+                <!-- Sub-panel B: Free WARP Endpoints and Cached Fast IP -->
+                <LinearLayout
+                    android:id="@+id/panelConfigWarp"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="مدیریت WARP کلودفلر و آی‌پی سریع"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <!-- Saved Working IP Box -->
+                    <LinearLayout
+                        android:id="@+id/savedWarpBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_card_accent"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/savedWarpIpText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="⚡ آخرین IP موفق: -"
+                            android:textColor="#34D399"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnClearSavedWarpIp"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="پاک"
+                            android:textAllCaps="false"
+                            android:textColor="#F87171"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnGenerateWarp"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#0D9488"
+                            android:stateListAnimator="@null"
+                            android:text="ساخت کلید جدید"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnScanIps"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="اسکن و ذخیره IP تمیز"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/scanResultsText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:padding="10dp"
+                        android:text="هنگام اتصال، اگر IP ذخیره‌شده پاسخ دهد در کمتر از ۱ ثانیه وصل می‌شوید."
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp" />
+
+                    <Spinner
+                        android:id="@+id/warpEndpointSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
                         <EditText
@@ -2505,406 +2960,32 @@ dependencies {
                             android:textSize="13sp" />
                     </LinearLayout>
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/warpPadMinInput"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:hint="Min Pad"
-                            android:inputType="number"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:text="64"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <EditText
-                            android:id="@+id/warpPadMaxInput"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:hint="Max Pad"
-                            android:inputType="number"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:text="256"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <CheckBox
-                        android:id="@+id/chkCryptoSplit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:checked="true"
-                        android:text="ارسال پکت‌های گمراه‌کننده UDP Junk در حالت‌های DPI و شدید"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <CheckBox
-                        android:id="@+id/chkH2Fallback"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="تقطیع TLS ClientHello به عنوان مسیر جایگزین"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <CheckBox
-                        android:id="@+id/chkWarpDomesticSplit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="عبور مستقیم سایت‌ها و بانک‌های ایرانی (.ir)"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
                     <TextView
                         android:id="@+id/warpCredsInfoText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="هنگام اتصال، کلید X25519 و شناسه Client-ID کلودفلر خودکار دریافت می‌شود."
+                        android:layout_marginTop="8dp"
+                        android:text="حساب WARP هنگام اتصال خودکار ثبت و ذخیره می‌شود."
                         android:textColor="#34D399"
                         android:textSize="11.5sp" />
 
-                    <TextView
-                        android:id="@+id/warpOutputText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="10"
-                        android:padding="12dp"
-                        android:text="{}"
-                        android:textColor="#94A3B8"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnCopyWarpJson"
-                            android:layout_width="wrap_content"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="8dp"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی JSON"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnApplyWarp"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#10B981"
-                            android:stateListAnimator="@null"
-                            android:text="ذخیره و اتصال با این تنظیمات"
-                            android:textAllCaps="false"
-                            android:textColor="#042F2E"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- TAB 1: V2Ray / Xray Configs and Legacy L2TP/IKEv2 Rescue -->
-            <LinearLayout
-                android:id="@+id/tabHardener"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
-                    android:orientation="horizontal"
-                    android:padding="8dp">
-
                     <Button
-                        android:id="@+id/btnSubV2ray"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_marginEnd="4dp"
-                        android:layout_weight="1.1"
-                        android:stateListAnimator="@null"
-                        android:text="کانفیگ V2Ray / Xray"
-                        android:textAllCaps="false"
-                        android:textSize="12sp" />
-
-                    <Button
-                        android:id="@+id/btnSubLegacy"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_marginStart="4dp"
-                        android:layout_weight="0.9"
-                        android:stateListAnimator="@null"
-                        android:text="پل L2TP / IKEv2"
-                        android:textAllCaps="false"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <!-- Sub-panel A: Full Xray VLESS/REALITY/VMess/Trojan/SS Client -->
-                <LinearLayout
-                    android:id="@+id/panelV2ray"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="16dp"
-                    android:visibility="visible">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="کلاینت کامل VLESS · REALITY · VMess · Trojan · SS"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="مجهز به هسته واقعی Xray Core؛ لینک اشتراک یا JSON کامل را بدون تغییر وصل کنید."
-                        android:textColor="#94A3B8"
-                        android:textSize="11.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnPasteV2rayUri"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1.2"
-                            android:backgroundTint="#0D9488"
-                            android:stateListAnimator="@null"
-                            android:text="چسباندن از کلیپ‌بورد"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnLoadSampleUri"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="0.8"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="نمونه تست"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnClearV2rayUri"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="0.7"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="پاک"
-                            android:textAllCaps="false"
-                            android:textColor="#F87171"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <EditText
-                        android:id="@+id/proxyUriInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_input"
-                        android:gravity="top|start"
-                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا JSON Xray"
-                        android:inputType="textMultiLine|textNoSuggestions"
-                        android:minLines="4"
-                        android:padding="12dp"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/parsedSummaryText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:padding="10dp"
-                        android:text="لینک کانفیگ را وارد کنید تا مشخصات پروتکل خودکار تشخیص داده شود."
-                        android:textColor="#34D399"
-                        android:textSize="11.5sp" />
-
-                    <TextView
-                        android:id="@+id/v2rayErrorText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#F87171"
-                        android:textSize="12sp"
-                        android:visibility="gone" />
-
-                    <Button
-                        android:id="@+id/btnApplyV2ray"
+                        android:id="@+id/btnApplyWarp"
                         android:layout_width="match_parent"
                         android:layout_height="46dp"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="ذخیره و اتصال به این کانفیگ"
+                        android:text="انتخاب و اتصال WARP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"
                         android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/btnToggleV2rayAdvanced"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="10dp"
-                        android:backgroundTint="#162238"
-                        android:stateListAnimator="@null"
-                        android:text="تنظیمات اختیاری ضد DPI و پیش‌نمایش JSON ▾"
-                        android:textAllCaps="false"
-                        android:textColor="#94A3B8"
-                        android:textSize="11.5sp" />
-
-                    <LinearLayout
-                        android:id="@+id/v2rayAdvancedPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <Spinner
-                            android:id="@+id/hardenerModeSpinner"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:background="@drawable/bg_input" />
-
-                        <EditText
-                            android:id="@+id/customSniInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_input"
-                            android:hint="جایگزینی SNI دلخواه (خالی = SNI خود کانفیگ)"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <CheckBox
-                            android:id="@+id/chkFragmentPackets"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:checked="false"
-                            android:text="تقطیع TLS Hello (فقط در صورت فیلتر بودن SNI فعال کنید)"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-
-                        <CheckBox
-                            android:id="@+id/chkRandomizePath"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="false"
-                            android:text="تغییر مسیر پیش‌فرض در پیش‌نمایش XHTTP"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-
-                        <CheckBox
-                            android:id="@+id/chkHardenerDomestic"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="true"
-                            android:text="عبور مستقیم سایت‌های داخلی (.ir و شاپرک)"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnTransformV2ray"
-                            android:layout_width="match_parent"
-                            android:layout_height="40dp"
-                            android:layout_marginTop="8dp"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="نمایش خروجی JSON"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/v2rayOutputText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_code_box"
-                            android:fontFamily="monospace"
-                            android:maxLines="8"
-                            android:padding="12dp"
-                            android:text="{}"
-                            android:textColor="#94A3B8"
-                            android:textDirection="ltr"
-                            android:textSize="10.5sp" />
-
-                        <Button
-                            android:id="@+id/btnCopyV2rayJson"
-                            android:layout_width="wrap_content"
-                            android:layout_height="38dp"
-                            android:layout_marginTop="8dp"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی JSON"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
                 </LinearLayout>
 
-                <!-- Sub-panel B: Legacy L2TP / IKEv2 Rescue -->
+                <!-- Sub-panel C: Legacy L2TP / IKEv2 Bridge -->
                 <LinearLayout
-                    android:id="@+id/panelLegacy"
+                    android:id="@+id/panelConfigLegacy"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
@@ -2923,7 +3004,7 @@ dependencies {
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="نجات و استتار سرور L2TP / IKEv2"
+                            android:text="پل رمزنگاری L2TP / IKEv2"
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -2934,7 +3015,7 @@ dependencies {
                             android:layout_height="34dp"
                             android:backgroundTint="#1E293B"
                             android:stateListAnimator="@null"
-                            android:text="مقادیر نمونه"
+                            android:text="نمونه"
                             android:textAllCaps="false"
                             android:textColor="#CBD5E1"
                             android:textSize="11sp" />
@@ -3077,14 +3158,14 @@ dependencies {
                     <Button
                         android:id="@+id/btnGenerateLegacy"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:backgroundTint="#1E293B"
                         android:stateListAnimator="@null"
-                        android:text="ساخت اسکریپت سرور و تنظیمات کلاینت"
+                        android:text="ساخت اسکریپت سرور پل"
                         android:textAllCaps="false"
                         android:textColor="#E2E8F0"
-                        android:textSize="12.5sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/legacyScriptText"
@@ -3093,59 +3174,12 @@ dependencies {
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_code_box"
                         android:fontFamily="monospace"
-                        android:maxLines="8"
+                        android:maxLines="6"
                         android:padding="10dp"
-                        android:text="# اسکریپت پل سمت سرور"
+                        android:text="# اسکریپت سمت سرور"
                         android:textColor="#34D399"
                         android:textDirection="ltr"
                         android:textSize="10.5sp" />
-
-                    <TextView
-                        android:id="@+id/legacyClientText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="8"
-                        android:padding="10dp"
-                        android:text="{}"
-                        android:textColor="#94A3B8"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnCopyLegacyScript"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی اسکریپت"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnCopyLegacyClient"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی JSON کلاینت"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
 
                     <Button
                         android:id="@+id/btnApplyLegacy"
@@ -3154,33 +3188,28 @@ dependencies {
                         android:layout_marginTop="10dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="اتصال از طریق پل TLS"
+                        android:text="انتخاب و اتصال پل L2TP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"
                         android:textStyle="bold" />
                 </LinearLayout>
-            </LinearLayout>
 
-            <!-- TAB 2: Blackout DNS-QUIC and Safety Audit -->
-            <LinearLayout
-                android:id="@+id/tabBlackout"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
+                <!-- Sub-panel D: Blackout Multi-DNS Tunnel -->
                 <LinearLayout
+                    android:id="@+id/panelConfigDns"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
                     android:orientation="vertical"
-                    android:padding="16dp">
+                    android:padding="16dp"
+                    android:visibility="gone">
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="حالت بقای قطعی سراسری و ریزالورها"
+                        android:text="تونل DNS اضطراری و ریزالورها"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -3196,9 +3225,9 @@ dependencies {
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="وضعیت ایمنی: ۶ از ۶"
+                            android:text="ایمنی: ۶ از ۶"
                             android:textColor="#34D399"
-                            android:textSize="12.5sp"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -3213,7 +3242,7 @@ dependencies {
                     <EditText
                         android:id="@+id/tunnelDomainInput"
                         android:layout_width="match_parent"
-                        android:layout_height="42dp"
+                        android:layout_height="40dp"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:hint="دامنه NS تونل (t.ramer-dns.org)"
@@ -3224,23 +3253,7 @@ dependencies {
                         android:textColor="#F8FAFC"
                         android:textColorHint="#64748B"
                         android:textDirection="ltr"
-                        android:textSize="12.5sp" />
-
-                    <EditText
-                        android:id="@+id/turnRelayInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:hint="رله جایگزین TURN"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:text="turn:relay.ramer-net.org:3478"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12.5sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/qpsLabelText"
@@ -3258,22 +3271,6 @@ dependencies {
                         android:max="13"
                         android:progress="6" />
 
-                    <TextView
-                        android:id="@+id/pathsLabelText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="مسیرهای موازی (Multipath): 4"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/pathsSeekBar"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="5"
-                        android:progress="3" />
-
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -3283,7 +3280,7 @@ dependencies {
                         <EditText
                             android:id="@+id/newResolverInput"
                             android:layout_width="0dp"
-                            android:layout_height="42dp"
+                            android:layout_height="40dp"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
@@ -3294,12 +3291,12 @@ dependencies {
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textDirection="ltr"
-                            android:textSize="12.5sp" />
+                            android:textSize="12sp" />
 
                         <Button
                             android:id="@+id/btnAddResolver"
                             android:layout_width="wrap_content"
-                            android:layout_height="42dp"
+                            android:layout_height="40dp"
                             android:backgroundTint="#0D9488"
                             android:stateListAnimator="@null"
                             android:text="افزودن"
@@ -3314,7 +3311,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:textColor="#F87171"
-                        android:textSize="12sp"
+                        android:textSize="11.5sp"
                         android:visibility="gone" />
 
                     <LinearLayout
@@ -3324,31 +3321,137 @@ dependencies {
                         android:layout_marginTop="6dp"
                         android:orientation="vertical" />
 
+                    <Button
+                        android:id="@+id/btnApplyDns"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="12dp"
+                        android:backgroundTint="#10B981"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب و اتصال تونل DNS"
+                        android:textAllCaps="false"
+                        android:textColor="#042F2E"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- ==================== TAB 2: CLEAN APP AND NETWORK SETTINGS ==================== -->
+            <LinearLayout
+                android:id="@+id/tabSettings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- Timeout Settings Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="تایم‌اوت خودکار اتصال (جلوگیری از انتظار بی‌پایان)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="اگر اتصال در این مدت برقرار نشود، تونل خودکار متوقف و خطای دقیق اعلام می‌شود."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/timeout10Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="۱۰ ثانیه"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/timeout18Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1.15"
+                            android:stateListAnimator="@null"
+                            android:text="۱۸ ثانیه (پیشنهادی)"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/timeout30Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="۳۰ ثانیه"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Anti-DPI and Routing Toggles -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="تنظیمات ضد فیلترینگ و مسیریابی"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
                     <CheckBox
-                        android:id="@+id/chkE2eCrypto"
+                        android:id="@+id/chkV2rayFragment"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:checked="true"
-                        android:text="رمزنگاری سرتاسری Noise-IK / ChaCha20"
+                        android:checked="false"
+                        android:text="تقطیع TLS Hello برای V2Ray (فقط در حالت غیرعادی)"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
                     <CheckBox
-                        android:id="@+id/chkBlackoutDomestic"
+                        android:id="@+id/chkWarpJunk"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="تفکیک ترافیک داخلی و بانک‌ها (.ir)"
+                        android:text="پکت گمراه‌کننده هوشمند UDP برای WARP در حالت اختلال"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
                     <CheckBox
-                        android:id="@+id/chkAntiAmp"
+                        android:id="@+id/chkDomesticSplit"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="قفل ضدتکثیر (Anti-Amplification)"
+                        android:text="عبور مستقیم سایت‌ها و بانک‌های داخلی (.ir و شاپرک)"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
@@ -3360,160 +3463,107 @@ dependencies {
                         android:text="جلوگیری از نشت DNS و Kill Switch"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
+                </LinearLayout>
 
-                    <LinearLayout
-                        android:id="@+id/safetyChecksContainer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="vertical" />
-
-                    <TextView
-                        android:id="@+id/blackoutOutputText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="8"
-                        android:padding="10dp"
-                        android:text="{}"
-                        android:textColor="#94A3B8"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
+                <!-- Brand Identity and Core Diagnostics -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
                         android:orientation="horizontal">
 
+                        <ImageView
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:layout_marginEnd="12dp"
+                            android:contentDescription="لوگوی RAM VPN"
+                            android:src="@drawable/ic_brand_logo" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="RAM VPN — Matin Zero"
+                                android:textColor="#F8FAFC"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/coreVersionText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="هسته بومی Go + Xray-core"
+                                android:textColor="#34D399"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnToggleRawProfile"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="12dp"
+                        android:backgroundTint="#162238"
+                        android:stateListAnimator="@null"
+                        android:text="مشاهده پروفایل JSON فعال (پیشرفته) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:id="@+id/rawProfileBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <EditText
+                            android:id="@+id/profileInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_code_box"
+                            android:fontFamily="monospace"
+                            android:gravity="top|start"
+                            android:inputType="textMultiLine|textNoSuggestions"
+                            android:minLines="8"
+                            android:padding="12dp"
+                            android:textColor="#E2E8F0"
+                            android:textDirection="ltr"
+                            android:textSize="11sp" />
+
                         <Button
-                            android:id="@+id/btnCopyBlackoutJson"
+                            android:id="@+id/btnCopyRawProfile"
                             android:layout_width="wrap_content"
-                            android:layout_height="44dp"
-                            android:layout_marginEnd="8dp"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="8dp"
                             android:backgroundTint="#1E293B"
                             android:stateListAnimator="@null"
                             android:text="کپی JSON"
                             android:textAllCaps="false"
                             android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnApplyBlackout"
-                            android:layout_width="0dp"
-                            android:layout_height="44dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#10B981"
-                            android:stateListAnimator="@null"
-                            android:text="اعمال حالت قطعی و اتصال"
-                            android:textAllCaps="false"
-                            android:textColor="#042F2E"
-                            android:textSize="12.5sp"
-                            android:textStyle="bold" />
+                            android:textSize="11.5sp" />
                     </LinearLayout>
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- TAB 3: Direct Core Profile and Diagnostics -->
-            <LinearLayout
-                android:id="@+id/tabProfile"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="16dp">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="هسته بومی Go (Xray Core + WARP-Chaos + DoH)"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/coreVersionText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="هسته JNI Go: در حال بررسی..."
-                        android:textColor="#34D399"
-                        android:textSize="12sp" />
-
-                    <EditText
-                        android:id="@+id/profileInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:gravity="top|start"
-                        android:hint="پروفایل JSON هسته Ramer..."
-                        android:inputType="textMultiLine|textNoSuggestions"
-                        android:minLines="11"
-                        android:padding="12dp"
-                        android:textColor="#E2E8F0"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="11.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnSaveProfile"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="ذخیره پروفایل"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnResetProfile"
-                            android:layout_width="wrap_content"
-                            android:layout_height="42dp"
-                            android:backgroundTint="#334155"
-                            android:stateListAnimator="@null"
-                            android:text="بازنشانی"
-                            android:textAllCaps="false"
-                            android:textColor="#F8FAFC"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnConnectFromProfile"
-                        android:layout_width="match_parent"
-                        android:layout_height="46dp"
-                        android:layout_marginTop="8dp"
-                        android:backgroundTint="#10B981"
-                        android:stateListAnimator="@null"
-                        android:text="اتصال با همین پروفایل"
-                        android:textAllCaps="false"
-                        android:textColor="#042F2E"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
-    <!-- Dark Glass Bottom Navigation Bar -->
+    <!-- Sleek 3-Tab Bottom Navigation -->
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
@@ -3525,52 +3575,41 @@ dependencies {
         android:background="#090F1D"
         android:gravity="center"
         android:orientation="horizontal"
-        android:paddingStart="6dp"
-        android:paddingEnd="6dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
 
         <Button
-            android:id="@+id/navWarp"
+            android:id="@+id/navConnect"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_margin="4dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="اتصال"
             android:textAllCaps="false"
-            android:textSize="11.5sp" />
+            android:textSize="12.5sp" />
 
         <Button
-            android:id="@+id/navHardener"
+            android:id="@+id/navConfigs"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_margin="4dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="کانفیگ‌ها"
             android:textAllCaps="false"
-            android:textSize="11.5sp" />
+            android:textSize="12.5sp" />
 
         <Button
-            android:id="@+id/navBlackout"
+            android:id="@+id/navSettings"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_margin="4dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
-            android:text="DNS و قطعی"
+            android:text="تنظیمات"
             android:textAllCaps="false"
-            android:textSize="11.5sp" />
-
-        <Button
-            android:id="@+id/navProfile"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_margin="3dp"
-            android:layout_weight="1"
-            android:stateListAnimator="@null"
-            android:text="پروفایل"
-            android:textAllCaps="false"
-            android:textSize="11.5sp" />
+            android:textSize="12.5sp" />
     </LinearLayout>
 </LinearLayout>
 `;
@@ -3614,7 +3653,6 @@ import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -3703,7 +3741,10 @@ object RamerConfigEngine {
         CleanEndpoint("162.159.192.8", 859, "WARP-UDP", "Cloudflare Clean Port 859"),
         CleanEndpoint("188.114.98.224", 908, "WARP-UDP", "Anycast EU Clean Port 908"),
         CleanEndpoint("162.159.195.15", 2408, "WARP-UDP", "Cloudflare Pool 2408"),
-        CleanEndpoint("188.114.96.191", 880, "WARP-UDP", "Anycast Clean Port 880")
+        CleanEndpoint("188.114.96.191", 880, "WARP-UDP", "Anycast Clean Port 880"),
+        CleanEndpoint("188.114.99.5", 1018, "WARP-UDP", "Anycast Clean Port 1018"),
+        CleanEndpoint("162.159.193.5", 878, "WARP-UDP", "Cloudflare Clean Port 878"),
+        CleanEndpoint("188.114.97.14", 4177, "WARP-UDP", "Anycast Clean Port 4177")
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -3714,19 +3755,20 @@ object RamerConfigEngine {
     )
 
     const val SAMPLE_VLESS_URI =
-        "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge"
+        "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "standard" -> "عادی (استاندارد · بدون دستکاری)"
-        "normal" -> "فیلترینگ DPI ملایم"
-        "severe" -> "اختلال شدید · چرخش پورت + Fragment"
-        else -> "قطعی ۱۸-۱۹ دی · Multi-DNS"
+        "standard" -> "عادی / مستقیم (بدون دستکاری)"
+        "normal" -> "فیلترینگ عادی DPI"
+        "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
+        else -> "قطعی ۱۸-۱۹ دی (Multi-DNS + Chaos)"
     }
 
     fun protocolTitle(proto: String): String = when (proto) {
         "v2ray" -> "کانفیگ V2Ray / Xray"
-        "relay" -> "پل Ramer / L2TP"
-        else -> "WARP رایگان کلودفلر"
+        "relay" -> "پل L2TP / IKEv2"
+        "dns" -> "تونل DNS اضطراری"
+        else -> "WARP رایگان"
     }
 
     fun registerWarpCredentials(): WarpCredentials {
@@ -3780,7 +3822,7 @@ object RamerConfigEngine {
             peerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
             reserved = listOf(0, 0, 0),
             registrationMode = "local-fallback",
-            statusNote = "کلید محلی تولید شد؛ هنگام اتصال، هسته Go ثبت‌نام خودکار را تکمیل می‌کند."
+            statusNote = "کلید موقت ساخته شد؛ هنگام اتصال ثبت‌نام کلودفلر تکمیل می‌شود."
         )
     }
 
@@ -3826,15 +3868,15 @@ object RamerConfigEngine {
     ): String {
         val junkCount = when (regime) {
             "standard" -> 0
-            "normal" -> if (cryptoSplit) 3 else 1
-            else -> if (cryptoSplit) 5 else 3
+            "normal" -> if (cryptoSplit) 2 else 1
+            else -> if (cryptoSplit) 4 else 2
         }
         val root = JSONObject().apply {
             put("log", JSONObject().put("level", "warn"))
             put("outbounds", JSONArray().apply {
                 put(JSONObject().apply {
                     put("type", "wireguard-warp-chaos")
-                    put("tag", "ramer-warp")
+                    put("tag", "ramvpn-warp")
                     put("server", endpointIp.trim())
                     put("server_port", endpointPort)
                     put("local_address", JSONArray().put(creds.ipv4).put(creds.ipv6))
@@ -3842,18 +3884,18 @@ object RamerConfigEngine {
                     put("peer_public_key", creds.peerPublicKey)
                     put("reserved", JSONArray(creds.reserved))
                     put("transport_mode", if (regime == "standard") "wireguard-standard" else "warp-chaos")
-                    put("ramer_obfuscation", JSONObject().apply {
+                    put("obfuscation", JSONObject().apply {
                         put("udp_junk_packets", junkCount)
                         put("padding_min_bytes", paddingMin)
                         put("padding_max_bytes", max(paddingMin, paddingMax))
-                        put("tls_desync_fallback", h2Fallback && regime != "standard")
+                        put("tls_fragment_assisted", h2Fallback && regime != "standard")
                     })
                 })
                 put(JSONObject().put("type", "direct").put("tag", "direct"))
             })
             put("route", JSONObject().apply {
                 put("domestic_split_ir", domesticSplit)
-                put("final", "ramer-warp")
+                put("final", "ramvpn-warp")
             })
         }
         return root.toString(2)
@@ -3881,7 +3923,6 @@ object RamerConfigEngine {
             return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks یا JSON وارد کنید.")
         }
 
-        // Raw Xray JSON paste support
         if (trimmed.startsWith("{")) {
             return try {
                 val obj = JSONObject(trimmed)
@@ -3916,7 +3957,7 @@ object RamerConfigEngine {
             return try {
                 val jsonStr = decodeBase64Flexible(b64)
                 val obj = JSONObject(jsonStr)
-                val host = obj.optString("add", "").trim()
+                val host = obj.optString("add", "").trim().trim('[', ']')
                 val port = obj.optString("port", "443").toIntOrNull() ?: obj.optInt("port", 443)
                 val id = obj.optString("id", "").trim()
                 if (host.isEmpty() || id.isEmpty() || port !in 1..65535) {
@@ -3967,7 +4008,7 @@ object RamerConfigEngine {
 
         return try {
             val uri = Uri.parse(trimmed)
-            val host = uri.host ?: ""
+            val host = (uri.host ?: "").trim('[', ']')
             val port = if (uri.port > 0) uri.port else 443
             val id = urlDecodeSafe(uri.userInfo)
             if (host.isEmpty() || port !in 1..65535) {
@@ -3980,7 +4021,11 @@ object RamerConfigEngine {
             val sni = urlDecodeSafe(uri.getQueryParameter("sni"))
                 .ifEmpty { wsHost }
                 .ifEmpty { host }
-            val sec = (uri.getQueryParameter("security") ?: "none").lowercase(Locale.US)
+            val pbk = urlDecodeSafe(uri.getQueryParameter("pbk"))
+            var sec = (uri.getQueryParameter("security") ?: "").lowercase(Locale.US)
+            if (sec.isEmpty()) {
+                sec = if (pbk.isNotEmpty()) "reality" else "none"
+            }
             val net = (uri.getQueryParameter("type") ?: "tcp").lowercase(Locale.US)
             val path = urlDecodeSafe(uri.getQueryParameter("path")).ifEmpty { "/" }
             val serviceName = urlDecodeSafe(uri.getQueryParameter("serviceName"))
@@ -3988,7 +4033,6 @@ object RamerConfigEngine {
             val flow = urlDecodeSafe(uri.getQueryParameter("flow"))
             val fp = urlDecodeSafe(uri.getQueryParameter("fp"))
             val alpn = urlDecodeSafe(uri.getQueryParameter("alpn"))
-            val pbk = urlDecodeSafe(uri.getQueryParameter("pbk"))
             val sid = urlDecodeSafe(uri.getQueryParameter("sid"))
             val spx = urlDecodeSafe(uri.getQueryParameter("spx"))
             val headerType = urlDecodeSafe(uri.getQueryParameter("headerType"))
@@ -4083,7 +4127,6 @@ object RamerConfigEngine {
         domesticSplit: Boolean,
         resolvers: List<String>
     ): String {
-        // If user pasted raw Xray JSON, just ensure local socks inbound 10808 exists cleanly
         if (!parsed.rawXrayJson.isNullOrBlank()) {
             val root = JSONObject(parsed.rawXrayJson)
             root.put("inbounds", JSONArray().put(buildLocalSocksInbound()))
@@ -4091,8 +4134,9 @@ object RamerConfigEngine {
         }
 
         val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
-        val effWsHost = parsed.wsHost.ifEmpty { effSni }
-        val useFragment = regime != "standard" && enableFragment && parsed.security != "none"
+        val effWsHost = (parsed.wsHost.ifEmpty { effSni }).substringBefore(",").trim()
+        // Never touch REALITY or standard-mode configs with forced packet fragmentation
+        val useFragment = regime != "standard" && enableFragment && parsed.security == "tls"
 
         val outbound = JSONObject().apply {
             put("tag", "proxy")
@@ -4158,8 +4202,6 @@ object RamerConfigEngine {
                         put("allowInsecure", parsed.allowInsecure)
                         if (parsed.fp.isNotEmpty()) {
                             put("fingerprint", parsed.fp)
-                        } else if (regime != "standard") {
-                            put("fingerprint", "chrome")
                         }
                         if (parsed.alpn.isNotEmpty()) {
                             val arr = JSONArray()
@@ -4236,12 +4278,19 @@ object RamerConfigEngine {
                     put("streamSettings", JSONObject().put("sockopt", JSONObject().put("tcpNoDelay", true)))
                 })
             }
+            put(JSONObject().put("tag", "dns-out").put("protocol", "dns"))
             put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
             put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
         }
 
-        // Pure domain & CIDR routing (NO geoip.dat / geosite.dat dependency so Xray starts cleanly!)
+        // Route port 53 through Xray internal DNS engine so TCP-only WS/CDN nodes resolve DNS cleanly!
         val rules = JSONArray().apply {
+            put(JSONObject().apply {
+                put("type", "field")
+                put("inboundTag", JSONArray().put("socks-in"))
+                put("port", 53)
+                put("outboundTag", "dns-out")
+            })
             put(JSONObject().apply {
                 put("type", "field")
                 put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
@@ -4257,8 +4306,8 @@ object RamerConfigEngine {
         }
 
         val dnsServers = JSONArray().apply {
-            put("1.1.1.1")
-            put("8.8.8.8")
+            put("https://1.1.1.1/dns-query")
+            put("tcp://8.8.8.8")
             if (domesticSplit) {
                 val domIp = resolvers.firstOrNull { it != "1.1.1.1" } ?: "178.22.122.100"
                 put(JSONObject().apply {
@@ -4322,7 +4371,7 @@ object RamerConfigEngine {
 
         val serverScript = """#!/usr/bin/env bash
 set -euo pipefail
-# Ramer Legacy-Wrap Server Bridge (\${protocol.uppercase(Locale.US)} over TLS-XHTTP/KCP)
+# RAM VPN Legacy-Wrap Server Bridge (\${protocol.uppercase(Locale.US)} over TLS-XHTTP/KCP)
 mkdir -p /opt/ramer-bridge && cd /opt/ramer-bridge
 
 cat <<'EOF' > bridge.json
@@ -4494,9 +4543,10 @@ echo "Forwarding \${protocol.uppercase(Locale.US)} ($targetPorts) safely inside 
         domesticSplit: Boolean,
         enforceE2E: Boolean,
         antiAmp: Boolean,
+        connectTimeoutSec: Int = 18,
         warpCreds: WarpCredentials? = null,
         savedWarpEndpoint: String = "",
-        warpJunkCount: Int = 5,
+        warpJunkCount: Int = 4,
         xrayConfigJson: String = "",
         proxyUuid: String = "",
         proxyPassword: String = "",
@@ -4510,20 +4560,12 @@ echo "Forwarding \${protocol.uppercase(Locale.US)} ($targetPorts) safely inside 
         if (domesticSplit) {
             suffixArr.put(".ir").put(".shaparak.ir").put(".gov.ir")
         }
-        val fallbacksArr = JSONArray()
-        if (savedWarpEndpoint.isNotEmpty()) {
-            fallbacksArr.put(savedWarpEndpoint)
-        }
-        CLEAN_WARP_ENDPOINTS.forEach {
-            val ep = "\${it.ip}:\${it.port}"
-            if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
-        }
 
         return JSONObject().apply {
             put("mode", mode)
             put("regime", regime)
             put("endpoint", endpoint)
-            if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+            put("connect_timeout_sec", connectTimeoutSec.coerceIn(8, 45))
             put("sni", sni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
@@ -4533,22 +4575,40 @@ echo "Forwarding \${protocol.uppercase(Locale.US)} ($targetPorts) safely inside 
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
             put("local_socks_addr", "127.0.0.1:10808")
-            put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
-            put("warp_fallbacks", fallbacksArr)
-            if (xrayConfigJson.isNotEmpty()) {
-                put("xray_config_json", xrayConfigJson)
+
+            // Strictly attach ONLY fields relevant to the chosen protocol!
+            when (mode) {
+                "warp" -> {
+                    val fallbacksArr = JSONArray()
+                    if (savedWarpEndpoint.isNotEmpty()) {
+                        fallbacksArr.put(savedWarpEndpoint)
+                    }
+                    CLEAN_WARP_ENDPOINTS.forEach {
+                        val ep = "\${it.ip}:\${it.port}"
+                        if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
+                    }
+                    if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+                    put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
+                    put("warp_fallbacks", fallbacksArr)
+                    if (warpCreds != null) {
+                        put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
+                        put("warp_private_key", warpCreds.privateKey)
+                        put("warp_peer_public_key", warpCreds.peerPublicKey)
+                        put("warp_local_ip", warpCreds.ipv4)
+                        put("warp_reserved", JSONArray(warpCreds.reserved))
+                    }
+                }
+                "xray", "vless", "vmess", "trojan", "ss" -> {
+                    if (xrayConfigJson.isNotEmpty()) {
+                        put("xray_config_json", xrayConfigJson)
+                    }
+                    if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
+                    if (proxyPassword.isNotEmpty()) put("proxy_password", proxyPassword)
+                    put("proxy_network", proxyNetwork)
+                    put("proxy_path", proxyPath)
+                    put("proxy_security", proxySecurity)
+                }
             }
-            if (warpCreds != null) {
-                put("warp_private_key", warpCreds.privateKey)
-                put("warp_peer_public_key", warpCreds.peerPublicKey)
-                put("warp_local_ip", warpCreds.ipv4)
-                put("warp_reserved", JSONArray(warpCreds.reserved))
-            }
-            if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
-            if (proxyPassword.isNotEmpty()) put("proxy_password", proxyPassword)
-            put("proxy_network", proxyNetwork)
-            put("proxy_path", proxyPath)
-            put("proxy_security", proxySecurity)
         }.toString(2)
     }
 }
@@ -4592,122 +4652,118 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     companion object {
-        private const val PREFS_NAME = "ramer_android_prefs_v3"
+        private const val PREFS_NAME = "ramvpn_prefs_v4"
         private const val KEY_ACTIVE_PROFILE = "active_profile_json"
         private const val KEY_REGIME = "active_regime"
         private const val KEY_PROTOCOL = "active_protocol"
+        private const val KEY_TIMEOUT_SEC = "connect_timeout_sec"
         private const val KEY_SAVED_WARP_EP = "last_working_warp_ep"
+        private const val KEY_WARP_CREDS_JSON = "verified_warp_creds_json"
         private const val KEY_SAVED_V2RAY_LIST = "saved_v2ray_uris"
         private const val KEY_LAST_V2RAY_URI = "last_v2ray_uri"
+        private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
+        private const val KEY_WARP_JUNK = "opt_warp_junk"
+        private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
+        private const val KEY_KILL_SWITCH = "opt_kill_switch"
+        private const val KEY_LEGACY_HOST = "legacy_host"
+        private const val KEY_LEGACY_PORT = "legacy_port"
+        private const val KEY_LEGACY_USER = "legacy_user"
+        private const val KEY_LEGACY_PSK = "legacy_psk"
+        private const val KEY_LEGACY_BRIDGE_HOST = "legacy_bridge_host"
+        private const val KEY_LEGACY_BRIDGE_PORT = "legacy_bridge_port"
     }
 
-    private var isConnected = false
-    private var activeTab = 0
-    private var selectedProtocol = "warp" // "warp", "v2ray", "relay"
-    private var currentRegime = "standard" // "standard", "normal", "severe", "blackout"
+    private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
+    private var selectedProtocol = "warp" // "warp" | "v2ray" | "relay" | "dns"
+    private var currentRegime = "standard" // "standard" | "normal" | "severe" | "blackout"
+    private var connectTimeoutSec = 18
+    private var connectStartMs = 0L
+    private var connectedSinceMs = 0L
+
     private var savedWarpEndpoint = ""
-    private var savedV2rayUris = mutableListOf<String>()
     private var warpCreds: WarpCredentials? = null
+    private var savedV2rayUris = mutableListOf<String>()
     private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
     private var qpsPerResolver = 8
-    private var maxConcurrentPaths = 4
-    private var guardrails = SafetyGuardrailsState()
     private var currentNativeProfileJson = ""
-    private var warpAdvancedVisible = false
-    private var syncingInputs = false
+    private var rawProfileVisible = false
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
-    // Header & Protocol Bar
-    private lateinit var headerBadgeText: TextView
+    // Header
+    private lateinit var headerSubtitleText: TextView
     private lateinit var transportChipText: TextView
-    private lateinit var protoWarpBtn: Button
-    private lateinit var protoV2rayBtn: Button
-    private lateinit var protoRelayBtn: Button
 
-    // Hero Card
+    // Tabs & Bottom Navigation
+    private lateinit var tabConnect: LinearLayout
+    private lateinit var tabConfigs: LinearLayout
+    private lateinit var tabSettings: LinearLayout
+    private lateinit var navConnect: Button
+    private lateinit var navConfigs: Button
+    private lateinit var navSettings: Button
+
+    // Tab 0: Connect Hero & Pickers
     private lateinit var heroCard: LinearLayout
     private lateinit var connectButton: LinearLayout
     private lateinit var connectIconText: TextView
     private lateinit var connectButtonLabel: TextView
     private lateinit var statusText: TextView
+    private lateinit var connectionTimerText: TextView
     private lateinit var statsSubText: TextView
+    private lateinit var homeErrorBanner: LinearLayout
+    private lateinit var homeErrorText: TextView
+    private lateinit var btnDismissError: Button
     private lateinit var downTrafficText: TextView
     private lateinit var upTrafficText: TextView
 
-    // Tabs & Bottom Navigation
-    private lateinit var tabWarp: LinearLayout
-    private lateinit var tabHardener: LinearLayout
-    private lateinit var tabBlackout: LinearLayout
-    private lateinit var tabProfile: LinearLayout
-    private lateinit var navWarp: Button
-    private lateinit var navHardener: Button
-    private lateinit var navBlackout: Button
-    private lateinit var navProfile: Button
+    private lateinit var protoWarpBtn: Button
+    private lateinit var protoV2rayBtn: Button
+    private lateinit var protoLegacyBtn: Button
+    private lateinit var protoDnsBtn: Button
+    private lateinit var homeProtocolSummaryText: TextView
+    private lateinit var btnHomeQuickAction: Button
 
-    // Regime Buttons
-    private lateinit var activeStrategyText: TextView
+    private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeStandardBtn: Button
     private lateinit var regimeNormalBtn: Button
     private lateinit var regimeSevereBtn: Button
     private lateinit var regimeBlackoutBtn: Button
 
-    // Home Dynamic Panels
-    private lateinit var homeWarpPanel: LinearLayout
-    private lateinit var homeV2rayPanel: LinearLayout
-    private lateinit var homeRelayPanel: LinearLayout
+    // Tab 1: Configs Sub-tabs
+    private lateinit var subTabV2ray: Button
+    private lateinit var subTabWarp: Button
+    private lateinit var subTabLegacy: Button
+    private lateinit var subTabDns: Button
+    private lateinit var panelConfigV2ray: LinearLayout
+    private lateinit var panelConfigWarp: LinearLayout
+    private lateinit var panelConfigLegacy: LinearLayout
+    private lateinit var panelConfigDns: LinearLayout
 
-    // Home WARP
+    // Tab 1A: V2Ray
+    private lateinit var btnPasteV2rayUri: Button
+    private lateinit var btnLoadSampleUri: Button
+    private lateinit var btnClearV2rayUri: Button
+    private lateinit var proxyUriInput: EditText
+    private lateinit var parsedSummaryText: TextView
+    private lateinit var customSniInput: EditText
+    private lateinit var btnSaveV2rayConfig: Button
+    private lateinit var btnApplyV2ray: Button
+    private lateinit var savedConfigsContainer: LinearLayout
+
+    // Tab 1B: WARP
     private lateinit var savedWarpBox: LinearLayout
     private lateinit var savedWarpIpText: TextView
     private lateinit var btnClearSavedWarpIp: Button
     private lateinit var btnGenerateWarp: Button
     private lateinit var btnScanIps: Button
     private lateinit var scanResultsText: TextView
-    private lateinit var btnToggleAdvancedWarp: Button
-    private lateinit var warpAdvancedPanel: LinearLayout
     private lateinit var warpEndpointSpinner: Spinner
     private lateinit var warpIpInput: EditText
     private lateinit var warpPortInput: EditText
-    private lateinit var warpPadMinInput: EditText
-    private lateinit var warpPadMaxInput: EditText
-    private lateinit var chkCryptoSplit: CheckBox
-    private lateinit var chkH2Fallback: CheckBox
-    private lateinit var chkWarpDomesticSplit: CheckBox
     private lateinit var warpCredsInfoText: TextView
-    private lateinit var warpOutputText: TextView
-    private lateinit var btnCopyWarpJson: Button
     private lateinit var btnApplyWarp: Button
 
-    // Home Quick V2Ray
-    private lateinit var btnPasteQuickUri: Button
-    private lateinit var quickV2rayInput: EditText
-    private lateinit var v2raySummaryText: TextView
-    private lateinit var btnSaveQuickConfig: Button
-    private lateinit var btnConnectQuickV2ray: Button
-    private lateinit var savedConfigsContainer: LinearLayout
-
-    // Home Quick Relay
-    private lateinit var relaySummaryText: TextView
-    private lateinit var btnOpenLegacySetup: Button
-
-    // Tab 1: Advanced V2Ray & Legacy L2TP
-    private lateinit var btnSubV2ray: Button
-    private lateinit var btnSubLegacy: Button
-    private lateinit var panelV2ray: LinearLayout
-    private lateinit var panelLegacy: LinearLayout
-    private lateinit var btnLoadSampleUri: Button
-    private lateinit var proxyUriInput: EditText
-    private lateinit var hardenerModeSpinner: Spinner
-    private lateinit var customSniInput: EditText
-    private lateinit var chkFragmentPackets: CheckBox
-    private lateinit var chkHardenerDomestic: CheckBox
-    private lateinit var v2rayErrorText: TextView
-    private lateinit var btnTransformV2ray: Button
-    private lateinit var v2rayOutputText: TextView
-    private lateinit var btnCopyV2rayJson: Button
-    private lateinit var btnApplyV2ray: Button
-
+    // Tab 1C: Legacy Bridge
     private lateinit var btnLoadSampleLegacy: Button
     private lateinit var legacyProtoSpinner: Spinner
     private lateinit var legacyPortInput: EditText
@@ -4719,101 +4775,125 @@ class MainActivity : AppCompatActivity() {
     private lateinit var legacyErrorText: TextView
     private lateinit var btnGenerateLegacy: Button
     private lateinit var legacyScriptText: TextView
-    private lateinit var btnCopyLegacyScript: Button
-    private lateinit var legacyClientText: TextView
-    private lateinit var btnCopyLegacyClient: Button
     private lateinit var btnApplyLegacy: Button
 
-    // Tab 2: Blackout & Safety
+    // Tab 1D: Blackout DNS
     private lateinit var safetyScoreText: TextView
     private lateinit var batteryImpactText: TextView
     private lateinit var tunnelDomainInput: EditText
-    private lateinit var turnRelayInput: EditText
     private lateinit var qpsLabelText: TextView
     private lateinit var qpsSeekBar: SeekBar
-    private lateinit var pathsLabelText: TextView
-    private lateinit var pathsSeekBar: SeekBar
     private lateinit var newResolverInput: EditText
     private lateinit var btnAddResolver: Button
     private lateinit var resolverErrorText: TextView
     private lateinit var resolversContainer: LinearLayout
-    private lateinit var chkE2eCrypto: CheckBox
-    private lateinit var chkBlackoutDomestic: CheckBox
-    private lateinit var chkAntiAmp: CheckBox
-    private lateinit var chkKillSwitch: CheckBox
-    private lateinit var safetyChecksContainer: LinearLayout
-    private lateinit var blackoutOutputText: TextView
-    private lateinit var btnCopyBlackoutJson: Button
-    private lateinit var btnApplyBlackout: Button
+    private lateinit var btnApplyDns: Button
 
-    // Tab 3: Core & Profile
+    // Tab 2: Settings & About
+    private lateinit var timeout10Btn: Button
+    private lateinit var timeout18Btn: Button
+    private lateinit var timeout30Btn: Button
+    private lateinit var chkV2rayFragment: CheckBox
+    private lateinit var chkWarpJunk: CheckBox
+    private lateinit var chkDomesticSplit: CheckBox
+    private lateinit var chkKillSwitch: CheckBox
     private lateinit var coreVersionText: TextView
+    private lateinit var btnToggleRawProfile: Button
+    private lateinit var rawProfileBox: LinearLayout
     private lateinit var profileInput: EditText
-    private lateinit var btnSaveProfile: Button
-    private lateinit var btnResetProfile: Button
-    private lateinit var btnConnectFromProfile: Button
+    private lateinit var btnCopyRawProfile: Button
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val running = intent?.getBooleanExtra(RamerVpnService.EXTRA_CONNECTED, false) ?: false
+            val state = intent?.getStringExtra(RamerVpnService.EXTRA_STATE) ?: "disconnected"
             val errMsg = intent?.getStringExtra(RamerVpnService.EXTRA_ERROR)
-            isConnected = running
-            if (!running) {
-                uiHandler.removeCallbacks(statsTicker)
-            }
-            if (!errMsg.isNullOrEmpty()) {
-                Toast.makeText(this@MainActivity, errMsg, Toast.LENGTH_LONG).show()
-                updateHeroConnectionUI(false, "خطا: $errMsg")
-            } else {
-                updateHeroConnectionUI(running, if (running) null else "قطع شد")
+            when (state) {
+                "connecting" -> {
+                    connectionState = "connecting"
+                    if (connectStartMs == 0L) connectStartMs = System.currentTimeMillis()
+                    hideHomeError()
+                    renderHeroState()
+                }
+                "connected" -> {
+                    connectionState = "connected"
+                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                    hideHomeError()
+                    renderHeroState()
+                }
+                "failed" -> {
+                    connectionState = "disconnected"
+                    connectedSinceMs = 0L
+                    connectStartMs = 0L
+                    uiHandler.removeCallbacks(statsTicker)
+                    val msg = errMsg ?: "اتصال برقرار نشد."
+                    showHomeError(msg)
+                    renderHeroState()
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                }
+                else -> {
+                    connectionState = "disconnected"
+                    connectedSinceMs = 0L
+                    connectStartMs = 0L
+                    uiHandler.removeCallbacks(statsTicker)
+                    renderHeroState()
+                }
             }
         }
     }
 
     private val statsTicker = object : Runnable {
         override fun run() {
-            if (isConnected) {
-                try {
-                    val raw = RamerNative.getStatsJson()
-                    val obj = JSONObject(raw)
-                    val upKb = obj.optLong("bytes_up", 0L) / 1024.0
-                    val downKb = obj.optLong("bytes_down", 0L) / 1024.0
-                    val warpOk = obj.optBoolean("warp_ready", false)
-                    val proxyOk = obj.optBoolean("proxy_ready", false)
-                    val activeEp = obj.optString("active_warp_endpoint", "")
-                    val transport = obj.optString("transport", "TUN فعال")
-                    val lastErr = obj.optString("last_error", "")
-                    val xrayVer = obj.optString("xray_version", "")
+            if (connectionState == "disconnected") return
+            try {
+                val raw = RamerNative.getStatsJson()
+                val obj = JSONObject(raw)
+                val upKb = obj.optLong("bytes_up", 0L) / 1024.0
+                val downKb = obj.optLong("bytes_down", 0L) / 1024.0
+                val cstate = obj.optString("connect_state", "connecting")
+                val warpOk = obj.optBoolean("warp_ready", false)
+                val activeEp = obj.optString("active_warp_endpoint", "")
+                val transport = obj.optString("transport", "در حال بررسی...")
+                val xrayVer = obj.optString("xray_version", "")
 
-                    upTrafficText.text = String.format(Locale.US, "%.1f KB", upKb)
-                    downTrafficText.text = String.format(Locale.US, "%.1f KB", downKb)
-                    if (xrayVer.isNotEmpty()) {
-                        coreVersionText.text = "هسته Go v\${RamerNative.version()} · Xray-core v$xrayVer · arm64-v8a"
-                    }
-
-                    // Persist working WARP endpoint automatically so next connection tries it FIRST!
-                    if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
-                        saveWorkingWarpEndpoint(activeEp)
-                    }
-
-                    val ready = (selectedProtocol == "warp" && warpOk) || (selectedProtocol != "warp" && proxyOk)
-                    transportChipText.text = if (ready) "متصل" else transport
-                    transportChipText.setTextColor(Color.parseColor(if (ready) "#34D399" else "#FBBF24"))
-
-                    statsSubText.text = if (lastErr.isNotEmpty()) lastErr else transport
-                    if (ready) {
-                        statusText.text = when (selectedProtocol) {
-                            "v2ray" -> "متصل و ایمن (Xray-core)"
-                            "relay" -> "متصل و ایمن (Ramer Bridge)"
-                            else -> "متصل و ایمن (WARP)"
-                        }
-                        connectButton.setBackgroundResource(R.drawable.bg_power_connected)
-                        heroCard.setBackgroundResource(R.drawable.bg_card_accent)
-                    }
-                } catch (_: Throwable) {
+                upTrafficText.text = String.format(Locale.US, "%.1f KB", upKb)
+                downTrafficText.text = String.format(Locale.US, "%.1f KB", downKb)
+                if (xrayVer.isNotEmpty()) {
+                    coreVersionText.text = "Go v\${RamerNative.version()} · Xray v$xrayVer · arm64-v8a"
                 }
-                uiHandler.postDelayed(this, 1100)
+
+                // Auto-cache working WARP endpoint so next connect uses it FIRST!
+                if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
+                    saveWorkingWarpEndpoint(activeEp)
+                }
+
+                if (cstate == "connected" && connectionState != "connected") {
+                    connectionState = "connected"
+                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                    hideHomeError()
+                    renderHeroState()
+                }
+
+                if (connectionState == "connecting") {
+                    val elapsedSec = ((System.currentTimeMillis() - connectStartMs) / 1000L).toInt()
+                    val remaining = (connectTimeoutSec - elapsedSec).coerceAtLeast(1)
+                    statusText.text = "در حال اتصال... ($remaining ثانیه)"
+                    statsSubText.text = transport
+                    transportChipText.text = "در حال تست ($remaining" + "s)"
+                    transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                } else if (connectionState == "connected") {
+                    val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                    val hh = secTotal / 3600
+                    val mm = (secTotal % 3600) / 60
+                    val ss = secTotal % 60
+                    connectionTimerText.visibility = View.VISIBLE
+                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                    statsSubText.text = transport
+                    transportChipText.text = "متصل"
+                    transportChipText.setTextColor(Color.parseColor("#34D399"))
+                }
+            } catch (_: Throwable) {
             }
+            uiHandler.postDelayed(this, 850)
         }
     }
 
@@ -4822,7 +4902,9 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == Activity.RESULT_OK) {
                 launchVpnService()
             } else {
-                Toast.makeText(this, "اجازه ساخت VPN داده نشد.", Toast.LENGTH_SHORT).show()
+                connectionState = "disconnected"
+                renderHeroState()
+                Toast.makeText(this, "اجازه ساخت VPN در اندروید داده نشد.", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -4834,42 +4916,43 @@ class MainActivity : AppCompatActivity() {
 
         bindViews()
         restoreState()
-        setupProtocolBar()
-        setupTabsAndNav()
-        setupWarpTab()
-        setupQuickV2rayPanel()
-        setupHardenerTab()
-        setupBlackoutTab()
-        setupProfileTab()
-
-        connectButton.setOnClickListener {
-            if (isConnected) {
-                disconnectVpn()
-            } else {
-                connectWithHero()
-            }
-        }
+        setupBottomNav()
+        setupConnectTab()
+        setupConfigsTab()
+        setupSettingsTab()
 
         val filter = IntentFilter(RamerVpnService.ACTION_STATE_CHANGED)
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        isConnected = RamerVpnService.isServiceRunning
+        connectionState = if (RamerVpnService.isServiceRunning) {
+            if (RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
+        } else {
+            "disconnected"
+        }
+
         updateProtocolUI()
         updateRegimeUI()
+        updateTimeoutUI()
         updateSavedWarpBanner()
         renderSavedV2rayList()
-        updateHeroConnectionUI(isConnected, null)
-        refreshWarpJsonPreview()
-        refreshBlackoutAndAudit()
-        switchTab(0)
+        refreshDnsConfigSection()
+        renderHeroState()
+        switchMainTab(0)
+        switchConfigSubTab(selectedProtocol)
+
+        if (connectionState != "disconnected") {
+            uiHandler.post(statsTicker)
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        val liveState = RamerVpnService.isServiceRunning
-        if (liveState != isConnected) {
-            isConnected = liveState
-            updateHeroConnectionUI(liveState, null)
+        val liveRunning = RamerVpnService.isServiceRunning
+        if (!liveRunning && connectionState != "disconnected") {
+            connectionState = "disconnected"
+            connectedSinceMs = 0L
+            uiHandler.removeCallbacks(statsTicker)
+            renderHeroState()
         }
     }
 
@@ -4883,39 +4966,60 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
-        headerBadgeText = findViewById(R.id.headerBadgeText)
+        headerSubtitleText = findViewById(R.id.headerSubtitleText)
         transportChipText = findViewById(R.id.transportChipText)
-        protoWarpBtn = findViewById(R.id.protoWarpBtn)
-        protoV2rayBtn = findViewById(R.id.protoV2rayBtn)
-        protoRelayBtn = findViewById(R.id.protoRelayBtn)
+
+        tabConnect = findViewById(R.id.tabConnect)
+        tabConfigs = findViewById(R.id.tabConfigs)
+        tabSettings = findViewById(R.id.tabSettings)
+        navConnect = findViewById(R.id.navConnect)
+        navConfigs = findViewById(R.id.navConfigs)
+        navSettings = findViewById(R.id.navSettings)
 
         heroCard = findViewById(R.id.heroCard)
         connectButton = findViewById(R.id.connectButton)
         connectIconText = findViewById(R.id.connectIconText)
         connectButtonLabel = findViewById(R.id.connectButtonLabel)
         statusText = findViewById(R.id.statusText)
+        connectionTimerText = findViewById(R.id.connectionTimerText)
         statsSubText = findViewById(R.id.statsSubText)
+        homeErrorBanner = findViewById(R.id.homeErrorBanner)
+        homeErrorText = findViewById(R.id.homeErrorText)
+        btnDismissError = findViewById(R.id.btnDismissError)
         downTrafficText = findViewById(R.id.downTrafficText)
         upTrafficText = findViewById(R.id.upTrafficText)
 
-        tabWarp = findViewById(R.id.tabWarp)
-        tabHardener = findViewById(R.id.tabHardener)
-        tabBlackout = findViewById(R.id.tabBlackout)
-        tabProfile = findViewById(R.id.tabProfile)
-        navWarp = findViewById(R.id.navWarp)
-        navHardener = findViewById(R.id.navHardener)
-        navBlackout = findViewById(R.id.navBlackout)
-        navProfile = findViewById(R.id.navProfile)
+        protoWarpBtn = findViewById(R.id.protoWarpBtn)
+        protoV2rayBtn = findViewById(R.id.protoV2rayBtn)
+        protoLegacyBtn = findViewById(R.id.protoLegacyBtn)
+        protoDnsBtn = findViewById(R.id.protoDnsBtn)
+        homeProtocolSummaryText = findViewById(R.id.homeProtocolSummaryText)
+        btnHomeQuickAction = findViewById(R.id.btnHomeQuickAction)
 
-        activeStrategyText = findViewById(R.id.activeStrategyText)
+        homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeStandardBtn = findViewById(R.id.regimeStandardBtn)
         regimeNormalBtn = findViewById(R.id.regimeNormalBtn)
         regimeSevereBtn = findViewById(R.id.regimeSevereBtn)
         regimeBlackoutBtn = findViewById(R.id.regimeBlackoutBtn)
 
-        homeWarpPanel = findViewById(R.id.homeWarpPanel)
-        homeV2rayPanel = findViewById(R.id.homeV2rayPanel)
-        homeRelayPanel = findViewById(R.id.homeRelayPanel)
+        subTabV2ray = findViewById(R.id.subTabV2ray)
+        subTabWarp = findViewById(R.id.subTabWarp)
+        subTabLegacy = findViewById(R.id.subTabLegacy)
+        subTabDns = findViewById(R.id.subTabDns)
+        panelConfigV2ray = findViewById(R.id.panelConfigV2ray)
+        panelConfigWarp = findViewById(R.id.panelConfigWarp)
+        panelConfigLegacy = findViewById(R.id.panelConfigLegacy)
+        panelConfigDns = findViewById(R.id.panelConfigDns)
+
+        btnPasteV2rayUri = findViewById(R.id.btnPasteV2rayUri)
+        btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
+        btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
+        proxyUriInput = findViewById(R.id.proxyUriInput)
+        parsedSummaryText = findViewById(R.id.parsedSummaryText)
+        customSniInput = findViewById(R.id.customSniInput)
+        btnSaveV2rayConfig = findViewById(R.id.btnSaveV2rayConfig)
+        btnApplyV2ray = findViewById(R.id.btnApplyV2ray)
+        savedConfigsContainer = findViewById(R.id.savedConfigsContainer)
 
         savedWarpBox = findViewById(R.id.savedWarpBox)
         savedWarpIpText = findViewById(R.id.savedWarpIpText)
@@ -4923,46 +5027,11 @@ class MainActivity : AppCompatActivity() {
         btnGenerateWarp = findViewById(R.id.btnGenerateWarp)
         btnScanIps = findViewById(R.id.btnScanIps)
         scanResultsText = findViewById(R.id.scanResultsText)
-        btnToggleAdvancedWarp = findViewById(R.id.btnToggleAdvancedWarp)
-        warpAdvancedPanel = findViewById(R.id.warpAdvancedPanel)
         warpEndpointSpinner = findViewById(R.id.warpEndpointSpinner)
         warpIpInput = findViewById(R.id.warpIpInput)
         warpPortInput = findViewById(R.id.warpPortInput)
-        warpPadMinInput = findViewById(R.id.warpPadMinInput)
-        warpPadMaxInput = findViewById(R.id.warpPadMaxInput)
-        chkCryptoSplit = findViewById(R.id.chkCryptoSplit)
-        chkH2Fallback = findViewById(R.id.chkH2Fallback)
-        chkWarpDomesticSplit = findViewById(R.id.chkWarpDomesticSplit)
         warpCredsInfoText = findViewById(R.id.warpCredsInfoText)
-        warpOutputText = findViewById(R.id.warpOutputText)
-        btnCopyWarpJson = findViewById(R.id.btnCopyWarpJson)
         btnApplyWarp = findViewById(R.id.btnApplyWarp)
-
-        btnPasteQuickUri = findViewById(R.id.btnPasteQuickUri)
-        quickV2rayInput = findViewById(R.id.quickV2rayInput)
-        v2raySummaryText = findViewById(R.id.v2raySummaryText)
-        btnSaveQuickConfig = findViewById(R.id.btnSaveQuickConfig)
-        btnConnectQuickV2ray = findViewById(R.id.btnConnectQuickV2ray)
-        savedConfigsContainer = findViewById(R.id.savedConfigsContainer)
-
-        relaySummaryText = findViewById(R.id.relaySummaryText)
-        btnOpenLegacySetup = findViewById(R.id.btnOpenLegacySetup)
-
-        btnSubV2ray = findViewById(R.id.btnSubV2ray)
-        btnSubLegacy = findViewById(R.id.btnSubLegacy)
-        panelV2ray = findViewById(R.id.panelV2ray)
-        panelLegacy = findViewById(R.id.panelLegacy)
-        btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
-        proxyUriInput = findViewById(R.id.proxyUriInput)
-        hardenerModeSpinner = findViewById(R.id.hardenerModeSpinner)
-        customSniInput = findViewById(R.id.customSniInput)
-        chkFragmentPackets = findViewById(R.id.chkFragmentPackets)
-        chkHardenerDomestic = findViewById(R.id.chkHardenerDomestic)
-        v2rayErrorText = findViewById(R.id.v2rayErrorText)
-        btnTransformV2ray = findViewById(R.id.btnTransformV2ray)
-        v2rayOutputText = findViewById(R.id.v2rayOutputText)
-        btnCopyV2rayJson = findViewById(R.id.btnCopyV2rayJson)
-        btnApplyV2ray = findViewById(R.id.btnApplyV2ray)
 
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
         legacyProtoSpinner = findViewById(R.id.legacyProtoSpinner)
@@ -4975,49 +5044,51 @@ class MainActivity : AppCompatActivity() {
         legacyErrorText = findViewById(R.id.legacyErrorText)
         btnGenerateLegacy = findViewById(R.id.btnGenerateLegacy)
         legacyScriptText = findViewById(R.id.legacyScriptText)
-        btnCopyLegacyScript = findViewById(R.id.btnCopyLegacyScript)
-        legacyClientText = findViewById(R.id.legacyClientText)
-        btnCopyLegacyClient = findViewById(R.id.btnCopyLegacyClient)
         btnApplyLegacy = findViewById(R.id.btnApplyLegacy)
 
         safetyScoreText = findViewById(R.id.safetyScoreText)
         batteryImpactText = findViewById(R.id.batteryImpactText)
         tunnelDomainInput = findViewById(R.id.tunnelDomainInput)
-        turnRelayInput = findViewById(R.id.turnRelayInput)
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
-        pathsLabelText = findViewById(R.id.pathsLabelText)
-        pathsSeekBar = findViewById(R.id.pathsSeekBar)
         newResolverInput = findViewById(R.id.newResolverInput)
         btnAddResolver = findViewById(R.id.btnAddResolver)
         resolverErrorText = findViewById(R.id.resolverErrorText)
         resolversContainer = findViewById(R.id.resolversContainer)
-        chkE2eCrypto = findViewById(R.id.chkE2eCrypto)
-        chkBlackoutDomestic = findViewById(R.id.chkBlackoutDomestic)
-        chkAntiAmp = findViewById(R.id.chkAntiAmp)
-        chkKillSwitch = findViewById(R.id.chkKillSwitch)
-        safetyChecksContainer = findViewById(R.id.safetyChecksContainer)
-        blackoutOutputText = findViewById(R.id.blackoutOutputText)
-        btnCopyBlackoutJson = findViewById(R.id.btnCopyBlackoutJson)
-        btnApplyBlackout = findViewById(R.id.btnApplyBlackout)
+        btnApplyDns = findViewById(R.id.btnApplyDns)
 
+        timeout10Btn = findViewById(R.id.timeout10Btn)
+        timeout18Btn = findViewById(R.id.timeout18Btn)
+        timeout30Btn = findViewById(R.id.timeout30Btn)
+        chkV2rayFragment = findViewById(R.id.chkV2rayFragment)
+        chkWarpJunk = findViewById(R.id.chkWarpJunk)
+        chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
+        chkKillSwitch = findViewById(R.id.chkKillSwitch)
         coreVersionText = findViewById(R.id.coreVersionText)
+        btnToggleRawProfile = findViewById(R.id.btnToggleRawProfile)
+        rawProfileBox = findViewById(R.id.rawProfileBox)
         profileInput = findViewById(R.id.profileInput)
-        btnSaveProfile = findViewById(R.id.btnSaveProfile)
-        btnResetProfile = findViewById(R.id.btnResetProfile)
-        btnConnectFromProfile = findViewById(R.id.btnConnectFromProfile)
+        btnCopyRawProfile = findViewById(R.id.btnCopyRawProfile)
     }
 
     private fun restoreState() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
         currentRegime = prefs.getString(KEY_REGIME, "standard") ?: "standard"
+        connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 18).coerceIn(8, 45)
         savedWarpEndpoint = prefs.getString(KEY_SAVED_WARP_EP, "") ?: ""
+
+        chkV2rayFragment.isChecked = prefs.getBoolean(KEY_V2RAY_FRAG, false)
+        chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
+        chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
+        chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
+
         val lastUri = prefs.getString(KEY_LAST_V2RAY_URI, "") ?: ""
         if (lastUri.isNotEmpty()) {
-            quickV2rayInput.setText(lastUri)
             proxyUriInput.setText(lastUri)
+            updateV2rayParsedBanner(lastUri)
         }
+
         try {
             val arr = JSONArray(prefs.getString(KEY_SAVED_V2RAY_LIST, "[]") ?: "[]")
             savedV2rayUris.clear()
@@ -5028,6 +5099,35 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
 
+        // Restore verified WARP account ONLY if live-registered previously
+        val cachedCredsJson = prefs.getString(KEY_WARP_CREDS_JSON, "") ?: ""
+        if (cachedCredsJson.isNotEmpty()) {
+            try {
+                val obj = JSONObject(cachedCredsJson)
+                if (obj.optString("registrationMode") == "cloudflare-live") {
+                    val resArr = obj.optJSONArray("reserved")
+                    val resList = listOf(
+                        resArr?.optInt(0, 0) ?: 0,
+                        resArr?.optInt(1, 0) ?: 0,
+                        resArr?.optInt(2, 0) ?: 0
+                    )
+                    warpCreds = WarpCredentials(
+                        deviceId = obj.optString("deviceId", ""),
+                        privateKey = obj.optString("privateKey", ""),
+                        publicKey = obj.optString("publicKey", ""),
+                        ipv4 = obj.optString("ipv4", "172.16.0.2/32"),
+                        ipv6 = obj.optString("ipv6", "2606:4700:110::2/128"),
+                        peerPublicKey = obj.optString("peerPublicKey", ""),
+                        reserved = resList,
+                        registrationMode = "cloudflare-live",
+                        statusNote = "کلید ذخیره‌شده کلودفلر آماده است."
+                    )
+                    warpCredsInfoText.text = "حساب معتبر کلودفلر آماده · IP: \${warpCreds?.ipv4}"
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         if (savedWarpEndpoint.contains(":")) {
             val parts = savedWarpEndpoint.split(":")
             if (parts.size == 2) {
@@ -5036,23 +5136,48 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val savedJson = prefs.getString(KEY_ACTIVE_PROFILE, null)
-        currentNativeProfileJson = savedJson ?: RamerConfigEngine.buildNativeTunnelProfile(
-            mode = "warp",
-            regime = currentRegime,
-            endpoint = savedWarpEndpoint.ifEmpty { "162.159.192.1:2408" },
-            sni = "",
-            sharedSecret = "ramer-default-session-key",
-            fragmentSize = 0,
-            maxQps = 8,
-            resolvers = resolversList,
-            domesticSplit = true,
-            enforceE2E = true,
-            antiAmp = true,
-            savedWarpEndpoint = savedWarpEndpoint,
-            warpJunkCount = 0
-        )
-        profileInput.setText(currentNativeProfileJson)
+        legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
+        legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
+        legacyUserInput.setText(prefs.getString(KEY_LEGACY_USER, "") ?: "")
+        legacyPskInput.setText(prefs.getString(KEY_LEGACY_PSK, "") ?: "")
+        legacyBridgeDomainInput.setText(prefs.getString(KEY_LEGACY_BRIDGE_HOST, "") ?: "")
+        legacyBridgePortInput.setText(prefs.getString(KEY_LEGACY_BRIDGE_PORT, "443") ?: "443")
+
+        currentNativeProfileJson = prefs.getString(KEY_ACTIVE_PROFILE, "") ?: ""
+        if (currentNativeProfileJson.isNotEmpty()) {
+            profileInput.setText(currentNativeProfileJson)
+        }
+    }
+
+    private fun saveSelectionPrefs() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PROTOCOL, selectedProtocol)
+            .putString(KEY_REGIME, currentRegime)
+            .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
+            .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
+            .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
+            .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
+            .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
+            .apply()
+    }
+
+    private fun saveVerifiedWarpCreds(creds: WarpCredentials) {
+        if (creds.registrationMode != "cloudflare-live") return
+        val obj = JSONObject().apply {
+            put("deviceId", creds.deviceId)
+            put("privateKey", creds.privateKey)
+            put("publicKey", creds.publicKey)
+            put("ipv4", creds.ipv4)
+            put("ipv6", creds.ipv6)
+            put("peerPublicKey", creds.peerPublicKey)
+            put("reserved", JSONArray(creds.reserved))
+            put("registrationMode", creds.registrationMode)
+        }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_WARP_CREDS_JSON, obj.toString())
+            .apply()
     }
 
     private fun saveWorkingWarpEndpoint(ep: String) {
@@ -5069,15 +5194,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         updateSavedWarpBanner()
-    }
-
-    private fun updateSavedWarpBanner() {
-        if (savedWarpEndpoint.isNotEmpty()) {
-            savedWarpBox.visibility = View.VISIBLE
-            savedWarpIpText.text = "⚡ آخرین IP موفق: $savedWarpEndpoint (اولویت اول تست)"
-        } else {
-            savedWarpBox.visibility = View.GONE
-        }
+        updateProtocolUI()
     }
 
     private fun saveV2rayUrisToPrefs() {
@@ -5086,162 +5203,211 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_SAVED_V2RAY_LIST, arr.toString())
-            .putString(KEY_LAST_V2RAY_URI, quickV2rayInput.text.toString().trim())
+            .putString(KEY_LAST_V2RAY_URI, proxyUriInput.text.toString().trim())
             .apply()
     }
 
-    private fun saveActiveProfile(json: String) {
-        currentNativeProfileJson = json
-        profileInput.setText(json)
+    private fun saveLegacyInputs() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_ACTIVE_PROFILE, json)
-            .putString(KEY_REGIME, currentRegime)
-            .putString(KEY_PROTOCOL, selectedProtocol)
+            .putString(KEY_LEGACY_HOST, legacyHostInput.text.toString().trim())
+            .putString(KEY_LEGACY_PORT, legacyPortInput.text.toString().trim())
+            .putString(KEY_LEGACY_USER, legacyUserInput.text.toString().trim())
+            .putString(KEY_LEGACY_PSK, legacyPskInput.text.toString().trim())
+            .putString(KEY_LEGACY_BRIDGE_HOST, legacyBridgeDomainInput.text.toString().trim())
+            .putString(KEY_LEGACY_BRIDGE_PORT, legacyBridgePortInput.text.toString().trim())
             .apply()
     }
 
-    private fun setupProtocolBar() {
-        protoWarpBtn.setOnClickListener {
-            selectedProtocol = "warp"
-            updateProtocolUI()
-            savePrefsSelection()
-        }
-        protoV2rayBtn.setOnClickListener {
-            selectedProtocol = "v2ray"
-            updateProtocolUI()
-            savePrefsSelection()
-        }
-        protoRelayBtn.setOnClickListener {
-            selectedProtocol = "relay"
-            updateProtocolUI()
-            savePrefsSelection()
-        }
+    private fun setupBottomNav() {
+        navConnect.setOnClickListener { switchMainTab(0) }
+        navConfigs.setOnClickListener { switchMainTab(1) }
+        navSettings.setOnClickListener { switchMainTab(2) }
     }
 
-    private fun savePrefsSelection() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_PROTOCOL, selectedProtocol)
-            .putString(KEY_REGIME, currentRegime)
-            .apply()
-    }
+    private fun switchMainTab(idx: Int) {
+        tabConnect.visibility = if (idx == 0) View.VISIBLE else View.GONE
+        tabConfigs.visibility = if (idx == 1) View.VISIBLE else View.GONE
+        tabSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
 
-    private fun updateProtocolUI() {
-        val list = listOf(
-            "warp" to protoWarpBtn,
-            "v2ray" to protoV2rayBtn,
-            "relay" to protoRelayBtn
-        )
-        list.forEach { (key, btn) ->
-            val active = selectedProtocol == key
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#162238")
-            )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
-        }
-
-        homeWarpPanel.visibility = if (selectedProtocol == "warp") View.VISIBLE else View.GONE
-        homeV2rayPanel.visibility = if (selectedProtocol == "v2ray") View.VISIBLE else View.GONE
-        homeRelayPanel.visibility = if (selectedProtocol == "relay") View.VISIBLE else View.GONE
-        if (selectedProtocol != "warp") {
-            warpAdvancedPanel.visibility = View.GONE
-        } else {
-            warpAdvancedPanel.visibility = if (warpAdvancedVisible) View.VISIBLE else View.GONE
-        }
-
-        headerBadgeText.text =
-            "پروتکل: \${RamerConfigEngine.protocolTitle(selectedProtocol)} · \${RamerConfigEngine.regimeTitle(currentRegime)}"
-        if (!isConnected) {
-            updateHeroConnectionUI(false, null)
-        }
-    }
-
-    private fun setupTabsAndNav() {
-        navWarp.setOnClickListener { switchTab(0) }
-        navHardener.setOnClickListener { switchTab(1) }
-        navBlackout.setOnClickListener { switchTab(2) }
-        navProfile.setOnClickListener { switchTab(3) }
-    }
-
-    private fun switchTab(idx: Int) {
-        activeTab = idx
-        tabWarp.visibility = if (idx == 0) View.VISIBLE else View.GONE
-        tabHardener.visibility = if (idx == 1) View.VISIBLE else View.GONE
-        tabBlackout.visibility = if (idx == 2) View.VISIBLE else View.GONE
-        tabProfile.visibility = if (idx == 3) View.VISIBLE else View.GONE
-
-        val navButtons = listOf(navWarp, navHardener, navBlackout, navProfile)
-        navButtons.forEachIndexed { i, btn ->
+        val buttons = listOf(navConnect, navConfigs, navSettings)
+        buttons.forEachIndexed { i, btn ->
             val active = i == idx
             btn.backgroundTintList = ColorStateList.valueOf(
                 Color.parseColor(if (active) "#0D9488" else "#0F172A")
             )
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
         }
+        if (idx == 1) {
+            switchConfigSubTab(selectedProtocol)
+        }
     }
 
-    private fun setupWarpTab() {
+    private fun switchConfigSubTab(proto: String) {
+        val norm = when (proto) {
+            "v2ray", "warp", "relay", "dns" -> proto
+            else -> "v2ray"
+        }
+        panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
+        panelConfigWarp.visibility = if (norm == "warp") View.VISIBLE else View.GONE
+        panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
+        panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
+
+        val map = listOf(
+            "v2ray" to subTabV2ray,
+            "warp" to subTabWarp,
+            "relay" to subTabLegacy,
+            "dns" to subTabDns
+        )
+        map.forEach { (key, btn) ->
+            val active = norm == key
+            btn.backgroundTintList = ColorStateList.valueOf(
+                Color.parseColor(if (active) "#0D9488" else "#162238")
+            )
+            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
+        }
+    }
+
+    private fun setupConnectTab() {
+        connectButton.setOnClickListener {
+            if (connectionState == "connected" || connectionState == "connecting") {
+                disconnectVpn(showToast = true)
+            } else {
+                connectSelectedProtocol()
+            }
+        }
+
+        btnDismissError.setOnClickListener { hideHomeError() }
+
+        val pickProto = { proto: String ->
+            val changed = selectedProtocol != proto
+            selectedProtocol = proto
+            saveSelectionPrefs()
+            updateProtocolUI()
+            if (changed && connectionState != "disconnected") {
+                Toast.makeText(
+                    this,
+                    "سوئیچ به \${RamerConfigEngine.protocolTitle(proto)}...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                connectSelectedProtocol()
+            }
+        }
+
+        protoWarpBtn.setOnClickListener { pickProto("warp") }
+        protoV2rayBtn.setOnClickListener { pickProto("v2ray") }
+        protoLegacyBtn.setOnClickListener { pickProto("relay") }
+        protoDnsBtn.setOnClickListener { pickProto("dns") }
+
+        btnHomeQuickAction.setOnClickListener {
+            if (selectedProtocol == "v2ray" && proxyUriInput.text.toString().trim().isEmpty()) {
+                pasteV2rayFromClipboard(autoSelect = false)
+            } else {
+                switchMainTab(1)
+                switchConfigSubTab(selectedProtocol)
+            }
+        }
+
+        val pickRegime = { key: String ->
+            val changed = currentRegime != key
+            currentRegime = key
+            saveSelectionPrefs()
+            updateRegimeUI()
+            if (changed && connectionState != "disconnected") {
+                Toast.makeText(
+                    this,
+                    "اعمال حالت \${RamerConfigEngine.regimeTitle(key)}...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                connectSelectedProtocol()
+            }
+        }
+
+        regimeStandardBtn.setOnClickListener { pickRegime("standard") }
+        regimeNormalBtn.setOnClickListener { pickRegime("normal") }
+        regimeSevereBtn.setOnClickListener { pickRegime("severe") }
+        regimeBlackoutBtn.setOnClickListener { pickRegime("blackout") }
+    }
+
+    private fun setupConfigsTab() {
+        subTabV2ray.setOnClickListener { switchConfigSubTab("v2ray") }
+        subTabWarp.setOnClickListener { switchConfigSubTab("warp") }
+        subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
+        subTabDns.setOnClickListener { switchConfigSubTab("dns") }
+
+        // V2Ray Config Manager
+        proxyUriInput.addTextChangedListener(simpleWatcher {
+            val raw = proxyUriInput.text.toString()
+            updateV2rayParsedBanner(raw)
+            updateProtocolUI()
+        })
+
+        btnPasteV2rayUri.setOnClickListener { pasteV2rayFromClipboard(autoSelect = true) }
+
+        btnLoadSampleUri.setOnClickListener {
+            proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
+            updateV2rayParsedBanner(RamerConfigEngine.SAMPLE_VLESS_URI)
+        }
+
+        btnClearV2rayUri.setOnClickListener {
+            proxyUriInput.setText("")
+            updateV2rayParsedBanner("")
+            saveV2rayUrisToPrefs()
+            updateProtocolUI()
+        }
+
+        btnSaveV2rayConfig.setOnClickListener {
+            val raw = proxyUriInput.text.toString().trim()
+            val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
+            if (err != null || parsed == null) {
+                parsedSummaryText.text = err ?: "لینک معتبر نیست"
+                parsedSummaryText.setTextColor(Color.parseColor("#F87171"))
+                return@setOnClickListener
+            }
+            if (!savedV2rayUris.contains(raw)) {
+                savedV2rayUris.add(0, raw)
+                if (savedV2rayUris.size > 20) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+            }
+            saveV2rayUrisToPrefs()
+            renderSavedV2rayList()
+            Toast.makeText(this, "کانفیگ «\${parsed.tag}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnApplyV2ray.setOnClickListener {
+            selectedProtocol = "v2ray"
+            saveSelectionPrefs()
+            updateProtocolUI()
+            switchMainTab(0)
+            connectSelectedProtocol()
+        }
+
+        // WARP Config Manager
         val epLabels = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
             "\${it.ip}:\${it.port} · \${it.label}"
         }
-        var warpSpinnerPrimed = false
+        var spinnerReady = false
         warpEndpointSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, epLabels)
         warpEndpointSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!warpSpinnerPrimed) {
-                    warpSpinnerPrimed = true
+                if (!spinnerReady) {
+                    spinnerReady = true
                     if (savedWarpEndpoint.isNotEmpty()) return
                 }
                 val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[pos]
                 warpIpInput.setText(chosen.ip)
                 warpPortInput.setText(chosen.port.toString())
-                scanResultsText.text = "نقطه پایانی انتخابی: \${chosen.ip}:\${chosen.port}"
-                refreshWarpJsonPreview()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        val selectRegime = { key: String ->
-            currentRegime = key
-            updateRegimeUI()
-            savePrefsSelection()
-            refreshWarpJsonPreview()
-            if (isConnected) {
-                Toast.makeText(
-                    this,
-                    "در حال اعمال حالت \${RamerConfigEngine.regimeTitle(key)} و اتصال مجدد...",
-                    Toast.LENGTH_SHORT
-                ).show()
-                connectWithHero()
-            }
-        }
-        regimeStandardBtn.setOnClickListener { selectRegime("standard") }
-        regimeNormalBtn.setOnClickListener { selectRegime("normal") }
-        regimeSevereBtn.setOnClickListener { selectRegime("severe") }
-        regimeBlackoutBtn.setOnClickListener { selectRegime("blackout") }
-
         btnClearSavedWarpIp.setOnClickListener {
             savedWarpEndpoint = ""
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
             updateSavedWarpBanner()
+            updateProtocolUI()
             Toast.makeText(this, "IP ذخیره‌شده پاک شد.", Toast.LENGTH_SHORT).show()
         }
-
-        btnToggleAdvancedWarp.setOnClickListener {
-            warpAdvancedVisible = !warpAdvancedVisible
-            warpAdvancedPanel.visibility = if (warpAdvancedVisible) View.VISIBLE else View.GONE
-            btnToggleAdvancedWarp.text = if (warpAdvancedVisible) {
-                "بستن تنظیمات پیشرفته و JSON ▴"
-            } else {
-                "تنظیمات پیشرفته WARP و خروجی JSON ▾"
-            }
-        }
-
-        chkCryptoSplit.setOnCheckedChangeListener { _, _ -> refreshWarpJsonPreview() }
-        chkH2Fallback.setOnCheckedChangeListener { _, _ -> refreshWarpJsonPreview() }
-        chkWarpDomesticSplit.setOnCheckedChangeListener { _, _ -> refreshWarpJsonPreview() }
 
         btnGenerateWarp.setOnClickListener {
             btnGenerateWarp.isEnabled = false
@@ -5249,23 +5415,27 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 val creds = RamerConfigEngine.registerWarpCredentials()
                 runOnUiThread {
-                    warpCreds = creds
                     btnGenerateWarp.isEnabled = true
-                    btnGenerateWarp.text = "ساخت کلید WARP"
-                    warpCredsInfoText.text =
-                        "\${creds.statusNote}\\nIP تونل: \${creds.ipv4} · ClientID: \${creds.reserved}"
-                    refreshWarpJsonPreview()
-                    Toast.makeText(this, "کلید جدید WARP آماده شد.", Toast.LENGTH_SHORT).show()
+                    btnGenerateWarp.text = "ساخت کلید جدید"
+                    if (creds.registrationMode == "cloudflare-live") {
+                        warpCreds = creds
+                        saveVerifiedWarpCreds(creds)
+                        warpCredsInfoText.text = "ثبت کلید موفق · IP: \${creds.ipv4}"
+                        Toast.makeText(this, "کلید جدید WARP ثبت شد.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        warpCredsInfoText.text = creds.statusNote
+                        Toast.makeText(this, "دریافت آنلاین کلید ناموفق بود.", Toast.LENGTH_SHORT).show()
+                    }
                 }
-            }, "ramer-warp-reg").start()
+            }, "ramvpn-warp-reg").start()
         }
 
         btnScanIps.setOnClickListener {
             btnScanIps.isEnabled = false
-            scanResultsText.text = "در حال تست سرعت IPهای کلودفلر..."
+            scanResultsText.text = "در حال تست پینگ ۱۲ پورت کلودفلر..."
             Thread({
                 val results = RamerConfigEngine.scanCleanEndpoints()
-                val summary = results.take(3).joinToString(" | ") { r ->
+                val top3 = results.take(3).joinToString(" | ") { r ->
                     if (r.reachable) "\${r.endpoint.ip}:\${r.endpoint.port} (\${r.latencyMs}ms)" else "\${r.endpoint.ip} (بسته)"
                 }
                 val best = results.firstOrNull { it.reachable }
@@ -5273,124 +5443,218 @@ class MainActivity : AppCompatActivity() {
                     btnScanIps.isEnabled = true
                     if (best != null) {
                         val bestEp = "\${best.endpoint.ip}:\${best.endpoint.port}"
-                        warpIpInput.setText(best.endpoint.ip)
-                        warpPortInput.setText(best.endpoint.port.toString())
                         saveWorkingWarpEndpoint(bestEp)
-                        scanResultsText.text = "بهترین انتخاب: $bestEp (\${best.latencyMs}ms)\\n$summary"
-                        refreshWarpJsonPreview()
+                        scanResultsText.text = "سریع‌ترین انتخاب و ذخیره شد: $bestEp (\${best.latencyMs}ms)\\n$top3"
                     } else {
-                        scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش خودکار حین اتصال انجام می‌شود)"
+                        scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش موازی حین اتصال فعال است)"
                     }
                 }
-            }, "ramer-ip-scan").start()
-        }
-
-        val warpWatcher = simpleWatcher { refreshWarpJsonPreview() }
-        warpIpInput.addTextChangedListener(warpWatcher)
-        warpPortInput.addTextChangedListener(warpWatcher)
-        warpPadMinInput.addTextChangedListener(warpWatcher)
-        warpPadMaxInput.addTextChangedListener(warpWatcher)
-
-        btnCopyWarpJson.setOnClickListener {
-            copyToClipboard("Ramer WARP JSON", warpOutputText.text.toString())
+            }, "ramvpn-warp-scan").start()
         }
 
         btnApplyWarp.setOnClickListener {
             selectedProtocol = "warp"
+            saveSelectionPrefs()
             updateProtocolUI()
-            connectWithHero()
+            switchMainTab(0)
+            connectSelectedProtocol()
         }
-    }
 
-    private fun setupQuickV2rayPanel() {
-        updateQuickV2raySummary(quickV2rayInput.text.toString())
+        // Legacy Bridge Manager
+        val protos = listOf("ikev2" to "IKEv2 (UDP 500/4500)", "l2tp" to "L2TP/IPsec (UDP 1701)")
+        legacyProtoSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, protos.map { it.second })
+        legacyProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (legacyPortInput.text.toString().isEmpty()) {
+                    legacyPortInput.setText(if (pos == 0) "4500" else "1701")
+                }
+            }
 
-        quickV2rayInput.addTextChangedListener(simpleWatcher {
-            if (syncingInputs) return@simpleWatcher
-            val raw = quickV2rayInput.text.toString()
-            syncingInputs = true
-            proxyUriInput.setText(raw)
-            syncingInputs = false
-            updateQuickV2raySummary(raw)
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        btnLoadSampleLegacy.setOnClickListener {
+            legacyProtoSpinner.setSelection(0)
+            legacyPortInput.setText("4500")
+            legacyHostInput.setText("198.51.100.42")
+            legacyUserInput.setText("ramvpn_user")
+            legacyPskInput.setText("RamVpnBridge#2026")
+            legacyBridgeDomainInput.setText("assets.ramer-bridge.org")
+            legacyBridgePortInput.setText("443")
+            legacyErrorText.visibility = View.GONE
+            saveLegacyInputs()
+        }
+
+        btnGenerateLegacy.setOnClickListener {
+            val proto = protos[legacyProtoSpinner.selectedItemPosition.coerceIn(0, 1)].first
+            val (err, script, _) = RamerConfigEngine.buildLegacyWrapBundle(
+                protocol = proto,
+                host = legacyHostInput.text.toString(),
+                port = legacyPortInput.text.toString().toIntOrNull() ?: 4500,
+                username = legacyUserInput.text.toString(),
+                psk = legacyPskInput.text.toString(),
+                bridgeDomain = legacyBridgeDomainInput.text.toString(),
+                bridgePort = legacyBridgePortInput.text.toString().toIntOrNull() ?: 443
+            )
+            if (err != null) {
+                legacyErrorText.text = err
+                legacyErrorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            legacyErrorText.visibility = View.GONE
+            legacyScriptText.text = script
+            saveLegacyInputs()
+            updateProtocolUI()
+        }
+
+        btnApplyLegacy.setOnClickListener {
+            val bridgeHost = legacyBridgeDomainInput.text.toString().trim()
+            if (bridgeHost.isEmpty()) {
+                legacyErrorText.text = "ابتدا دامنه پل TLS را وارد کنید."
+                legacyErrorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            legacyErrorText.visibility = View.GONE
+            saveLegacyInputs()
+            selectedProtocol = "relay"
+            saveSelectionPrefs()
+            updateProtocolUI()
+            switchMainTab(0)
+            connectSelectedProtocol()
+        }
+
+        // Blackout DNS Section
+        qpsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                qpsPerResolver = progress + 2
+                qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
+                refreshDnsConfigSection()
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
 
-        btnPasteQuickUri.setOnClickListener {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
-            if (clipText.isEmpty()) {
-                Toast.makeText(this, "حافظه کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+        btnAddResolver.setOnClickListener {
+            val ip = newResolverInput.text.toString().trim()
+            if (!Regex("""^(\\d{1,3}\\.){3}\\d{1,3}$""").matches(ip)) {
+                resolverErrorText.text = "لطفاً یک IPv4 معتبر وارد کنید."
+                resolverErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
-            quickV2rayInput.setText(clipText)
-            Toast.makeText(this, "کانفیگ با موفقیت جای‌گذاری شد.", Toast.LENGTH_SHORT).show()
-        }
-
-        btnSaveQuickConfig.setOnClickListener {
-            val raw = quickV2rayInput.text.toString().trim()
-            val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
-            if (err != null || parsed == null) {
-                v2raySummaryText.text = err ?: "لینک معتبر نیست"
-                v2raySummaryText.setTextColor(Color.parseColor("#F87171"))
+            if (resolversList.contains(ip)) {
+                resolverErrorText.text = "این ریزالور قبلاً اضافه شده است."
+                resolverErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
-            if (!savedV2rayUris.contains(raw)) {
-                savedV2rayUris.add(0, raw)
-            }
-            saveV2rayUrisToPrefs()
-            renderSavedV2rayList()
-            Toast.makeText(this, "کانفیگ «\${parsed.tag}» ذخیره شد.", Toast.LENGTH_SHORT).show()
-        }
-
-        btnConnectQuickV2ray.setOnClickListener {
-            selectedProtocol = "v2ray"
+            resolverErrorText.visibility = View.GONE
+            resolversList.add(ip)
+            newResolverInput.setText("")
+            refreshDnsConfigSection()
             updateProtocolUI()
-            connectV2rayFromUri(quickV2rayInput.text.toString())
         }
 
-        btnOpenLegacySetup.setOnClickListener {
-            switchTab(1)
-            btnSubLegacy.performClick()
+        btnApplyDns.setOnClickListener {
+            selectedProtocol = "dns"
+            saveSelectionPrefs()
+            updateProtocolUI()
+            switchMainTab(0)
+            connectSelectedProtocol()
         }
     }
 
-    private fun updateQuickV2raySummary(raw: String) {
+    private fun setupSettingsTab() {
+        try {
+            coreVersionText.text = "Go v\${RamerNative.version()} · Xray-core + WireGuard · arm64-v8a"
+        } catch (_: Throwable) {
+            coreVersionText.text = "هسته بومی Go + Xray-core"
+        }
+
+        val setTimeout = { sec: Int ->
+            connectTimeoutSec = sec
+            saveSelectionPrefs()
+            updateTimeoutUI()
+        }
+        timeout10Btn.setOnClickListener { setTimeout(10) }
+        timeout18Btn.setOnClickListener { setTimeout(18) }
+        timeout30Btn.setOnClickListener { setTimeout(30) }
+
+        chkV2rayFragment.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
+        chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
+        chkDomesticSplit.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
+        chkKillSwitch.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
+
+        btnToggleRawProfile.setOnClickListener {
+            rawProfileVisible = !rawProfileVisible
+            rawProfileBox.visibility = if (rawProfileVisible) View.VISIBLE else View.GONE
+            btnToggleRawProfile.text = if (rawProfileVisible) {
+                "بستن پروفایل JSON فعال ▴"
+            } else {
+                "مشاهده پروفایل JSON فعال (پیشرفته) ▾"
+            }
+        }
+
+        btnCopyRawProfile.setOnClickListener {
+            copyToClipboard("RAM VPN JSON Profile", profileInput.text.toString())
+        }
+    }
+
+    private fun pasteV2rayFromClipboard(autoSelect: Boolean) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        if (clipText.isEmpty()) {
+            Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        proxyUriInput.setText(clipText)
+        updateV2rayParsedBanner(clipText)
+        saveV2rayUrisToPrefs()
+        if (autoSelect) {
+            selectedProtocol = "v2ray"
+            saveSelectionPrefs()
+        }
+        updateProtocolUI()
+        Toast.makeText(this, "کانفیگ چسبانده شد.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateV2rayParsedBanner(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
-            v2raySummaryText.text = "لینک کانفیگ (VLESS / VMess / Trojan / SS) را اینجا وارد یا Paste کنید."
-            v2raySummaryText.setTextColor(Color.parseColor("#94A3B8"))
+            parsedSummaryText.text = "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
+            parsedSummaryText.setTextColor(Color.parseColor("#94A3B8"))
             return
         }
         val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
         if (err != null || parsed == null) {
-            v2raySummaryText.text = err ?: "خطا در تشخیص کانفیگ"
-            v2raySummaryText.setTextColor(Color.parseColor("#F87171"))
+            parsedSummaryText.text = err ?: "ساختار لینک معتبر نیست"
+            parsedSummaryText.setTextColor(Color.parseColor("#F87171"))
             return
         }
         val proto = parsed.scheme.uppercase(Locale.US)
         val sec = parsed.security.uppercase(Locale.US)
         val net = parsed.network.uppercase(Locale.US)
-        v2raySummaryText.text = "✓ \${parsed.tag} | $proto · $net · $sec | \${parsed.host}:\${parsed.port}"
-        v2raySummaryText.setTextColor(Color.parseColor("#34D399"))
+        parsedSummaryText.text = "✓ \${parsed.tag} | $proto · $net · $sec | \${parsed.host}:\${parsed.port}"
+        parsedSummaryText.setTextColor(Color.parseColor("#34D399"))
     }
 
     private fun renderSavedV2rayList() {
         savedConfigsContainer.removeAllViews()
         if (savedV2rayUris.isEmpty()) {
-            val emptyTv = TextView(this).apply {
-                text = "هنوز کانفیگی ذخیره نشده است؛ می‌توانید از دکمه «چسباندن» استفاده کنید."
-                textSize = 11f
+            val tv = TextView(this).apply {
+                text = "هنوز کانفیگی ذخیره نشده است؛ از دکمه بالا بچسبانید یا ذخیره کنید."
+                textSize = 11.5f
                 setTextColor(Color.parseColor("#64748B"))
                 setPadding(4, 6, 4, 6)
             }
-            savedConfigsContainer.addView(emptyTv)
+            savedConfigsContainer.addView(tv)
             return
         }
         savedV2rayUris.forEach { uriStr ->
             val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
             val label = if (parsed != null) {
-                "\${parsed.tag} (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
+                "\${parsed.tag}  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
             } else {
-                uriStr.take(42)
+                uriStr.take(40)
             }
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -5408,11 +5672,14 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor("#E2E8F0"))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
-                    quickV2rayInput.setText(uriStr)
+                    proxyUriInput.setText(uriStr)
+                    updateV2rayParsedBanner(uriStr)
                     saveV2rayUrisToPrefs()
                     selectedProtocol = "v2ray"
+                    saveSelectionPrefs()
                     updateProtocolUI()
-                    connectV2rayFromUri(uriStr)
+                    switchMainTab(0)
+                    connectSelectedProtocol()
                 }
             }
             val del = Button(this).apply {
@@ -5432,423 +5699,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun connectWithHero() {
-        when (selectedProtocol) {
-            "v2ray" -> {
-                val uri = quickV2rayInput.text.toString().trim().ifEmpty { proxyUriInput.text.toString().trim() }
-                connectV2rayFromUri(uri)
-            }
-            "relay" -> {
-                val bridgeHost = legacyBridgeDomainInput.text.toString().trim()
-                val bridgePort = legacyBridgePortInput.text.toString().toIntOrNull() ?: 443
-                if (bridgeHost.isEmpty()) {
-                    Toast.makeText(this, "لطفاً ابتدا دامنه پل TLS را در بخش «کانفیگ و پل» تنظیم کنید.", Toast.LENGTH_LONG).show()
-                    switchTab(1)
-                    btnSubLegacy.performClick()
-                    return
-                }
-                val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-                    mode = "ramer-relay",
-                    regime = currentRegime,
-                    endpoint = "$bridgeHost:$bridgePort",
-                    sni = bridgeHost,
-                    sharedSecret = legacyPskInput.text.toString().ifEmpty { "ramer-legacy-psk" },
-                    fragmentSize = if (currentRegime == "standard") 0 else 5,
-                    maxQps = qpsPerResolver,
-                    resolvers = resolversList,
-                    domesticSplit = true,
-                    enforceE2E = guardrails.enforceE2eEncryption,
-                    antiAmp = guardrails.antiAmplification
-                )
-                applyAndConnect(nativeJson)
-            }
-            else -> connectWarpHero()
-        }
-    }
-
-    private fun connectWarpHero() {
-        val existing = warpCreds
-        if (existing != null) {
-            applyWarpProfileAndConnect(existing)
-            return
-        }
-        statusText.text = "در حال دریافت کلید WARP..."
-        connectButtonLabel.text = "در حال اتصال"
-        connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
-        transportChipText.text = "ثبت‌نام WARP"
-        transportChipText.setTextColor(Color.parseColor("#FBBF24"))
-
-        Thread({
-            val creds = RamerConfigEngine.registerWarpCredentials()
-            runOnUiThread {
-                warpCreds = creds
-                warpCredsInfoText.text =
-                    "\${creds.statusNote}\\nIP تونل: \${creds.ipv4} · ClientID: \${creds.reserved}"
-                applyWarpProfileAndConnect(creds)
-            }
-        }, "ramer-warp-hero").start()
-    }
-
-    private fun applyWarpProfileAndConnect(creds: WarpCredentials) {
-        refreshWarpJsonPreview()
-        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
-        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 2408
-        val primaryEp = if (savedWarpEndpoint.isNotEmpty()) savedWarpEndpoint else "$manualIp:$manualPort"
-        val junk = when (currentRegime) {
-            "standard" -> 0
-            "normal" -> if (chkCryptoSplit.isChecked) 3 else 1
-            else -> if (chkCryptoSplit.isChecked) 5 else 3
-        }
-        val frag = when {
-            currentRegime == "standard" -> 0
-            chkH2Fallback.isChecked -> 5
-            else -> 10
-        }
-        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-            mode = "warp",
-            regime = currentRegime,
-            endpoint = primaryEp,
-            sni = "cloudflare-dns.com",
-            sharedSecret = creds.privateKey,
-            fragmentSize = frag,
-            maxQps = qpsPerResolver,
-            resolvers = resolversList,
-            domesticSplit = chkWarpDomesticSplit.isChecked,
-            enforceE2E = guardrails.enforceE2eEncryption,
-            antiAmp = guardrails.antiAmplification,
-            warpCreds = creds,
-            savedWarpEndpoint = savedWarpEndpoint,
-            warpJunkCount = junk
-        )
-        applyAndConnect(nativeJson)
-    }
-
-    private fun connectV2rayFromUri(rawUri: String) {
-        val (parsed, err) = RamerConfigEngine.parseProxyUri(rawUri)
-        if (err != null || parsed == null) {
-            Toast.makeText(this, err ?: "لطفاً یک کانفیگ معتبر وارد کنید.", Toast.LENGTH_LONG).show()
-            v2raySummaryText.text = err ?: "لینک نامعتبر"
-            v2raySummaryText.setTextColor(Color.parseColor("#F87171"))
-            return
-        }
-        if (!savedV2rayUris.contains(rawUri.trim())) {
-            savedV2rayUris.add(0, rawUri.trim())
-            if (savedV2rayUris.size > 15) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
-        }
-        saveV2rayUrisToPrefs()
-        renderSavedV2rayList()
-
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
-            parsed = parsed,
-            regime = currentRegime,
-            customSni = customSniInput.text.toString(),
-            enableFragment = chkFragmentPackets.isChecked || currentRegime != "standard",
-            domesticSplit = chkHardenerDomestic.isChecked,
-            resolvers = resolversList
-        )
-        v2rayOutputText.text = xrayJson
-        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-            mode = parsed.scheme,
-            regime = currentRegime,
-            endpoint = "\${parsed.host}:\${parsed.port}",
-            sni = customSniInput.text.toString().trim().ifEmpty { parsed.sni },
-            sharedSecret = parsed.idOrPassword,
-            fragmentSize = if (currentRegime == "standard") 0 else 5,
-            maxQps = qpsPerResolver,
-            resolvers = resolversList,
-            domesticSplit = chkHardenerDomestic.isChecked,
-            enforceE2E = true,
-            antiAmp = true,
-            xrayConfigJson = xrayJson
-        )
-        applyAndConnect(nativeJson)
-    }
-
-    private fun updateRegimeUI() {
-        headerBadgeText.text =
-            "پروتکل: \${RamerConfigEngine.protocolTitle(selectedProtocol)} · \${RamerConfigEngine.regimeTitle(currentRegime)}"
-        activeStrategyText.text = RamerConfigEngine.regimeTitle(currentRegime)
-        val map = listOf(
-            "standard" to regimeStandardBtn,
-            "normal" to regimeNormalBtn,
-            "severe" to regimeSevereBtn,
-            "blackout" to regimeBlackoutBtn
-        )
-        map.forEach { (key, btn) ->
-            val selected = currentRegime == key
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (selected) "#0D9488" else "#162238")
-            )
-            btn.setTextColor(Color.parseColor(if (selected) "#FFFFFF" else "#CBD5E1"))
-        }
-    }
-
-    private fun updateHeroConnectionUI(connected: Boolean, overrideStatus: String?) {
-        val protoLabel = RamerConfigEngine.protocolTitle(selectedProtocol)
-        if (connected) {
-            connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
-            heroCard.setBackgroundResource(R.drawable.bg_card_accent)
-            connectIconText.setTextColor(Color.parseColor("#34D399"))
-            connectButtonLabel.text = "قطع اتصال"
-            statusText.text = overrideStatus ?: "در حال برقراری $protoLabel..."
-            statsSubText.text = if (selectedProtocol == "warp") "در حال تست سریع IP اولویت..." else "در حال شروع هسته Xray..."
-            transportChipText.text = "در حال اتصال"
-            transportChipText.setTextColor(Color.parseColor("#FBBF24"))
-        } else {
-            connectButton.setBackgroundResource(R.drawable.bg_power_idle)
-            heroCard.setBackgroundResource(R.drawable.bg_card)
-            connectIconText.setTextColor(Color.parseColor("#CBD5E1"))
-            connectButtonLabel.text = "اتصال"
-            statusText.text = overrideStatus ?: "آماده اتصال ($protoLabel)"
-            statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
-            transportChipText.text = "آماده"
-            transportChipText.setTextColor(Color.parseColor("#94A3B8"))
-            downTrafficText.text = "0.0 KB"
-            upTrafficText.text = "0.0 KB"
-        }
-    }
-
-    private fun refreshWarpJsonPreview() {
-        val creds = warpCreds
-        if (creds == null) {
-            warpOutputText.text = "// هنگام اتصال، کلید واقعی WARP به‌صورت خودکار دریافت می‌شود"
-            return
-        }
-        val ip = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
-        val port = warpPortInput.text.toString().toIntOrNull() ?: 2408
-        val pMin = warpPadMinInput.text.toString().toIntOrNull() ?: 64
-        val pMax = warpPadMaxInput.text.toString().toIntOrNull() ?: 256
-        warpOutputText.text = RamerConfigEngine.buildWarpMasqueJson(
-            creds = creds,
-            regime = currentRegime,
-            endpointIp = ip,
-            endpointPort = port,
-            paddingMin = pMin,
-            paddingMax = pMax,
-            cryptoSplit = chkCryptoSplit.isChecked,
-            h2Fallback = chkH2Fallback.isChecked,
-            domesticSplit = chkWarpDomesticSplit.isChecked
-        )
-    }
-
-    private fun setupHardenerTab() {
-        fun setSubTab(v2rayActive: Boolean) {
-            panelV2ray.visibility = if (v2rayActive) View.VISIBLE else View.GONE
-            panelLegacy.visibility = if (v2rayActive) View.GONE else View.VISIBLE
-            btnSubV2ray.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (v2rayActive) "#0D9488" else "#162238")
-            )
-            btnSubV2ray.setTextColor(Color.parseColor(if (v2rayActive) "#FFFFFF" else "#CBD5E1"))
-            btnSubLegacy.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (!v2rayActive) "#0D9488" else "#162238")
-            )
-            btnSubLegacy.setTextColor(Color.parseColor(if (!v2rayActive) "#FFFFFF" else "#CBD5E1"))
-        }
-        setSubTab(true)
-        btnSubV2ray.setOnClickListener { setSubTab(true) }
-        btnSubLegacy.setOnClickListener { setSubTab(false) }
-
-        val hardenerModes = listOf(
-            "standard" to "عادی (استاندارد · بدون دستکاری لینک)",
-            "normal" to "فیلترینگ DPI + TLS Hello Fragment",
-            "severe" to "اختلال شدید + تقطیع فشرده Xray"
-        )
-        hardenerModeSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            hardenerModes.map { it.second }
-        )
-
-        proxyUriInput.addTextChangedListener(simpleWatcher {
-            if (syncingInputs) return@simpleWatcher
-            syncingInputs = true
-            quickV2rayInput.setText(proxyUriInput.text.toString())
-            syncingInputs = false
-            updateQuickV2raySummary(proxyUriInput.text.toString())
-        })
-
-        btnLoadSampleUri.setOnClickListener {
-            proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
-            v2rayErrorText.visibility = View.GONE
-        }
-
-        btnTransformV2ray.setOnClickListener {
-            val (parsed, err) = RamerConfigEngine.parseProxyUri(proxyUriInput.text.toString())
-            if (err != null || parsed == null) {
-                v2rayErrorText.text = err ?: "خطا در خواندن لینک"
-                v2rayErrorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            v2rayErrorText.visibility = View.GONE
-            val modeKey = hardenerModes[hardenerModeSpinner.selectedItemPosition.coerceIn(0, 2)].first
-            v2rayOutputText.text = RamerConfigEngine.buildXrayConfigJson(
-                parsed = parsed,
-                regime = modeKey,
-                customSni = customSniInput.text.toString(),
-                enableFragment = chkFragmentPackets.isChecked,
-                domesticSplit = chkHardenerDomestic.isChecked,
-                resolvers = resolversList
-            )
-        }
-
-        btnCopyV2rayJson.setOnClickListener {
-            copyToClipboard("Ramer Xray JSON", v2rayOutputText.text.toString())
-        }
-
-        btnApplyV2ray.setOnClickListener {
-            selectedProtocol = "v2ray"
-            updateProtocolUI()
-            connectV2rayFromUri(proxyUriInput.text.toString())
-            switchTab(0)
-        }
-
-        val protos = listOf("ikev2" to "IKEv2 (UDP 500/4500)", "l2tp" to "L2TP/IPsec (UDP 1701)")
-        legacyProtoSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            protos.map { it.second }
-        )
-        legacyProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                legacyPortInput.setText(if (pos == 0) "4500" else "1701")
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
-
-        btnLoadSampleLegacy.setOnClickListener {
-            legacyProtoSpinner.setSelection(0)
-            legacyPortInput.setText("4500")
-            legacyHostInput.setText("198.51.100.42")
-            legacyUserInput.setText("ramer_user")
-            legacyPskInput.setText("RamerStrongPSK#2026")
-            legacyBridgeDomainInput.setText("assets.ramer-bridge.org")
-            legacyBridgePortInput.setText("443")
-            legacyErrorText.visibility = View.GONE
-        }
-
-        btnGenerateLegacy.setOnClickListener {
-            val proto = protos[legacyProtoSpinner.selectedItemPosition.coerceIn(0, 1)].first
-            val (err, script, cli) = RamerConfigEngine.buildLegacyWrapBundle(
-                protocol = proto,
-                host = legacyHostInput.text.toString(),
-                port = legacyPortInput.text.toString().toIntOrNull() ?: 4500,
-                username = legacyUserInput.text.toString(),
-                psk = legacyPskInput.text.toString(),
-                bridgeDomain = legacyBridgeDomainInput.text.toString(),
-                bridgePort = legacyBridgePortInput.text.toString().toIntOrNull() ?: 443
-            )
-            if (err != null) {
-                legacyErrorText.text = err
-                legacyErrorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            legacyErrorText.visibility = View.GONE
-            legacyScriptText.text = script
-            legacyClientText.text = cli
-        }
-
-        btnCopyLegacyScript.setOnClickListener {
-            copyToClipboard("Legacy Server Script", legacyScriptText.text.toString())
-        }
-        btnCopyLegacyClient.setOnClickListener {
-            copyToClipboard("Legacy Client JSON", legacyClientText.text.toString())
-        }
-        btnApplyLegacy.setOnClickListener {
-            val bridgeHost = legacyBridgeDomainInput.text.toString().trim()
-            if (bridgeHost.isEmpty()) {
-                legacyErrorText.text = "ابتدا دامنه پل TLS را وارد کنید."
-                legacyErrorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            legacyErrorText.visibility = View.GONE
-            selectedProtocol = "relay"
-            relaySummaryText.text = "پل فعال: $bridgeHost:\${legacyBridgePortInput.text}"
-            updateProtocolUI()
-            connectWithHero()
-            switchTab(0)
-        }
-    }
-
-    private fun setupBlackoutTab() {
-        qpsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                qpsPerResolver = progress + 2
-                qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
-                refreshBlackoutAndAudit()
-            }
-
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-
-        pathsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                maxConcurrentPaths = progress + 1
-                pathsLabelText.text = "مسیرهای موازی (Multipath): $maxConcurrentPaths"
-                refreshBlackoutAndAudit()
-            }
-
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-
-        btnAddResolver.setOnClickListener {
-            val ip = newResolverInput.text.toString().trim()
-            val regex = Regex("""^(\\d{1,3}\\.){3}\\d{1,3}$""")
-            if (!regex.matches(ip)) {
-                resolverErrorText.text = "لطفاً یک IPv4 معتبر وارد کنید."
-                resolverErrorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            if (resolversList.contains(ip)) {
-                resolverErrorText.text = "این ریزالور قبلاً اضافه شده است."
-                resolverErrorText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            resolverErrorText.visibility = View.GONE
-            resolversList.add(ip)
-            newResolverInput.setText("")
-            refreshBlackoutAndAudit()
-        }
-
-        val guardrailListener = {
-            guardrails = guardrails.copy(
-                enforceE2eEncryption = chkE2eCrypto.isChecked,
-                domesticSplitTunnel = chkBlackoutDomestic.isChecked,
-                antiAmplification = chkAntiAmp.isChecked,
-                killSwitch = chkKillSwitch.isChecked,
-                dnsLeakProtection = chkKillSwitch.isChecked
-            )
-            refreshBlackoutAndAudit()
-        }
-        chkE2eCrypto.setOnCheckedChangeListener { _, _ -> guardrailListener() }
-        chkBlackoutDomestic.setOnCheckedChangeListener { _, _ -> guardrailListener() }
-        chkAntiAmp.setOnCheckedChangeListener { _, _ -> guardrailListener() }
-        chkKillSwitch.setOnCheckedChangeListener { _, _ -> guardrailListener() }
-
-        val blackoutWatcher = simpleWatcher { refreshBlackoutAndAudit() }
-        tunnelDomainInput.addTextChangedListener(blackoutWatcher)
-        turnRelayInput.addTextChangedListener(blackoutWatcher)
-
-        btnCopyBlackoutJson.setOnClickListener {
-            copyToClipboard("Ramer Blackout JSON", blackoutOutputText.text.toString())
-        }
-
-        btnApplyBlackout.setOnClickListener {
-            currentRegime = "blackout"
-            updateRegimeUI()
-            connectWithHero()
-            switchTab(0)
-        }
-    }
-
-    private fun refreshBlackoutAndAudit() {
+    private fun refreshDnsConfigSection() {
         resolversContainer.removeAllViews()
         resolversList.forEach { ip ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(8, 6, 8, 6)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(6, 4, 6, 4)
             }
             val tv = TextView(this).apply {
                 text = "$ip:53"
@@ -5865,7 +5722,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     if (resolversList.size > 1) {
                         resolversList.remove(ip)
-                        refreshBlackoutAndAudit()
+                        refreshDnsConfigSection()
                     }
                 }
             }
@@ -5875,114 +5732,192 @@ class MainActivity : AppCompatActivity() {
         }
 
         val audit = RamerConfigEngine.evaluateSafetyGuardrails(
-            guardrails,
+            SafetyGuardrailsState(
+                domesticSplitTunnel = chkDomesticSplit.isChecked,
+                enforceE2eEncryption = true,
+                killSwitch = chkKillSwitch.isChecked,
+                dnsLeakProtection = chkKillSwitch.isChecked
+            ),
             qpsPerResolver,
             resolversList.size
         )
-        safetyScoreText.text = when (audit.riskLevel) {
-            "safe" -> "وضعیت ایمنی: ایمن کامل (\${audit.passedCount} از \${audit.totalChecks})"
-            "caution" -> "وضعیت ایمنی: نیاز به بررسی (\${audit.passedCount} از \${audit.totalChecks})"
-            else -> "وضعیت ایمنی: ناامن (\${audit.passedCount} از \${audit.totalChecks})"
-        }
-        safetyScoreText.setTextColor(
-            Color.parseColor(
-                when (audit.riskLevel) {
-                    "safe" -> "#34D399"
-                    "caution" -> "#FBBF24"
-                    else -> "#F87171"
-                }
-            )
-        )
+        safetyScoreText.text = "ایمنی: \${audit.passedCount} از \${audit.totalChecks}"
         batteryImpactText.text = "باتری: \${audit.batteryImpactLabel}"
+    }
 
-        safetyChecksContainer.removeAllViews()
-        audit.checks.forEach { chk ->
-            val tv = TextView(this).apply {
-                val badge = when (chk.status) {
-                    "pass" -> "✓"
-                    "warn" -> "!"
-                    else -> "✗"
+    // Strict protocol-isolated connection entry point!
+    private fun connectSelectedProtocol() {
+        hideHomeError()
+        when (selectedProtocol) {
+            "v2ray" -> startIsolatedV2rayConnection()
+            "relay" -> startIsolatedRelayConnection()
+            "dns" -> startIsolatedDnsConnection()
+            else -> startIsolatedWarpConnection()
+        }
+    }
+
+    private fun startIsolatedWarpConnection() {
+        val creds = warpCreds
+        if (creds == null || creds.registrationMode != "cloudflare-live") {
+            connectionState = "connecting"
+            connectStartMs = System.currentTimeMillis()
+            connectedSinceMs = 0L
+            renderHeroState()
+            statusText.text = "در حال ثبت حساب WARP..."
+            statsSubText.text = "ارتباط با کلودفلر برای دریافت کلید WireGuard"
+
+            Thread({
+                val fresh = RamerConfigEngine.registerWarpCredentials()
+                runOnUiThread {
+                    if (fresh.registrationMode == "cloudflare-live") {
+                        warpCreds = fresh
+                        saveVerifiedWarpCreds(fresh)
+                        warpCredsInfoText.text = "حساب معتبر کلودفلر آماده · IP: \${fresh.ipv4}"
+                        launchIsolatedWarpTunnel(fresh)
+                    } else {
+                        connectionState = "disconnected"
+                        connectStartMs = 0L
+                        val err = "ثبت‌نام آنلاین WARP برقرار نشد؛ لطفاً اتصال اینترنت را بررسی کنید یا از V2Ray استفاده نمایید."
+                        showHomeError(err)
+                        renderHeroState()
+                    }
                 }
-                text = "$badge \${chk.title}\\n   \${chk.detail}"
-                textSize = 11.5f
-                setPadding(0, 6, 0, 6)
-                setTextColor(
-                    Color.parseColor(
-                        when (chk.status) {
-                            "pass" -> "#34D399"
-                            "warn" -> "#FBBF24"
-                            else -> "#F87171"
-                        }
-                    )
-                )
-            }
-            safetyChecksContainer.addView(tv)
+            }, "ramvpn-warp-live-reg").start()
+            return
         }
+        launchIsolatedWarpTunnel(creds)
+    }
 
-        blackoutOutputText.text = RamerConfigEngine.buildBlackoutDnsJson(
-            tunnelDomain = tunnelDomainInput.text.toString(),
+    private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
+        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
+        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 2408
+        val primaryEp = if (savedWarpEndpoint.isNotEmpty()) savedWarpEndpoint else "$manualIp:$manualPort"
+
+        val junkCount = when {
+            currentRegime == "standard" || !chkWarpJunk.isChecked -> 0
+            currentRegime == "normal" -> 2
+            else -> 4
+        }
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "warp",
+            regime = currentRegime,
+            endpoint = primaryEp,
+            sni = "cloudflare-dns.com",
+            sharedSecret = creds.privateKey,
+            fragmentSize = if (currentRegime == "standard") 0 else 5,
+            maxQps = qpsPerResolver,
             resolvers = resolversList,
-            qpsPerResolver = qpsPerResolver,
-            maxConcurrentPaths = maxConcurrentPaths,
-            fallbackTurnRelay = turnRelayInput.text.toString(),
-            guardrails = guardrails
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = connectTimeoutSec,
+            warpCreds = creds,
+            savedWarpEndpoint = savedWarpEndpoint,
+            warpJunkCount = junkCount
         )
+        startVpnWithProfile(nativeJson)
     }
 
-    private fun setupProfileTab() {
-        try {
-            coreVersionText.text = "هسته Go v\${RamerNative.version()} · Xray-core + WARP-Chaos · arm64-v8a"
-        } catch (_: Throwable) {
-            coreVersionText.text = "هسته Go آماده بارگذاری"
+    private fun startIsolatedV2rayConnection() {
+        val rawUri = proxyUriInput.text.toString().trim()
+        val (parsed, err) = RamerConfigEngine.parseProxyUri(rawUri)
+        if (err != null || parsed == null) {
+            showHomeError("ابتدا یک کانفیگ معتبر V2Ray وارد کنید.")
+            switchMainTab(1)
+            switchConfigSubTab("v2ray")
+            return
         }
+        if (!savedV2rayUris.contains(rawUri)) {
+            savedV2rayUris.add(0, rawUri)
+            if (savedV2rayUris.size > 20) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+        }
+        saveV2rayUrisToPrefs()
+        renderSavedV2rayList()
 
-        btnSaveProfile.setOnClickListener {
-            saveActiveProfile(profileInput.text.toString())
-            Toast.makeText(this, "پروفایل ذخیره شد.", Toast.LENGTH_SHORT).show()
-        }
-
-        btnResetProfile.setOnClickListener {
-            val def = RamerConfigEngine.buildNativeTunnelProfile(
-                mode = "warp",
-                regime = currentRegime,
-                endpoint = savedWarpEndpoint.ifEmpty { "162.159.192.1:2408" },
-                sni = "",
-                sharedSecret = "ramer-default-session-key",
-                fragmentSize = if (currentRegime == "standard") 0 else 5,
-                maxQps = 8,
-                resolvers = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS,
-                domesticSplit = true,
-                enforceE2E = true,
-                antiAmp = true,
-                savedWarpEndpoint = savedWarpEndpoint,
-                warpJunkCount = if (currentRegime == "standard") 0 else 5
-            )
-            saveActiveProfile(def)
-            Toast.makeText(this, "پروفایل بازنشانی شد.", Toast.LENGTH_SHORT).show()
-        }
-
-        btnConnectFromProfile.setOnClickListener {
-            applyAndConnect(profileInput.text.toString())
-            switchTab(0)
-        }
+        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+            parsed = parsed,
+            regime = currentRegime,
+            customSni = customSniInput.text.toString(),
+            enableFragment = chkV2rayFragment.isChecked,
+            domesticSplit = chkDomesticSplit.isChecked,
+            resolvers = resolversList
+        )
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = parsed.scheme,
+            regime = currentRegime,
+            endpoint = "\${parsed.host}:\${parsed.port}",
+            sni = customSniInput.text.toString().trim().ifEmpty { parsed.sni },
+            sharedSecret = parsed.idOrPassword,
+            fragmentSize = if (currentRegime == "standard" || !chkV2rayFragment.isChecked) 0 else 5,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = connectTimeoutSec,
+            xrayConfigJson = xrayJson,
+            proxyUuid = parsed.idOrPassword,
+            proxyPassword = parsed.idOrPassword,
+            proxyNetwork = parsed.network,
+            proxyPath = parsed.path,
+            proxySecurity = parsed.security
+        )
+        startVpnWithProfile(nativeJson)
     }
 
-    private fun applyAndConnect(nativeProfileJson: String) {
-        saveActiveProfile(nativeProfileJson)
-        startVpnFlow()
-    }
-
-    private fun simpleWatcher(onChanged: () -> Unit): TextWatcher {
-        return object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                onChanged()
-            }
+    private fun startIsolatedRelayConnection() {
+        val bridgeHost = legacyBridgeDomainInput.text.toString().trim()
+        val bridgePort = legacyBridgePortInput.text.toString().toIntOrNull() ?: 443
+        if (bridgeHost.isEmpty()) {
+            showHomeError("ابتدا دامنه پل TLS را در بخش «کانفیگ‌ها ← L2TP» تنظیم کنید.")
+            switchMainTab(1)
+            switchConfigSubTab("relay")
+            return
         }
+        saveLegacyInputs()
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "ramer-relay",
+            regime = currentRegime,
+            endpoint = "$bridgeHost:$bridgePort",
+            sni = bridgeHost,
+            sharedSecret = legacyPskInput.text.toString().ifEmpty { "ramer-legacy-psk" },
+            fragmentSize = if (currentRegime == "standard") 0 else 5,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = connectTimeoutSec
+        )
+        startVpnWithProfile(nativeJson)
     }
 
-    private fun startVpnFlow() {
+    private fun startIsolatedDnsConnection() {
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "blackout-dns",
+            regime = currentRegime,
+            endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+            sni = "cloudflare-dns.com",
+            sharedSecret = tunnelDomainInput.text.toString().trim().ifEmpty { "ramer-dns-key" },
+            fragmentSize = if (currentRegime == "standard") 0 else 5,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = connectTimeoutSec
+        )
+        startVpnWithProfile(nativeJson)
+    }
+
+    private fun startVpnWithProfile(nativeJson: String) {
+        currentNativeProfileJson = nativeJson
+        profileInput.setText(nativeJson)
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACTIVE_PROFILE, nativeJson)
+            .apply()
+
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
             vpnPermissionLauncher.launch(prepareIntent)
@@ -5992,19 +5927,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchVpnService() {
+        connectionState = "connecting"
+        connectStartMs = System.currentTimeMillis()
+        connectedSinceMs = 0L
+        renderHeroState()
+
         val intent = Intent(this, RamerVpnService::class.java).apply {
             action = RamerVpnService.ACTION_CONNECT
-            putExtra(RamerVpnService.EXTRA_PROFILE_JSON, profileInput.text.toString())
+            putExtra(RamerVpnService.EXTRA_PROFILE_JSON, currentNativeProfileJson)
         }
         ContextCompat.startForegroundService(this, intent)
-        isConnected = true
-        updateHeroConnectionUI(true, null)
         uiHandler.removeCallbacks(statsTicker)
-        uiHandler.postDelayed(statsTicker, 700)
+        uiHandler.post(statsTicker)
     }
 
-    private fun disconnectVpn() {
-        isConnected = false
+    private fun disconnectVpn(showToast: Boolean) {
+        connectionState = "disconnected"
+        connectedSinceMs = 0L
+        connectStartMs = 0L
         uiHandler.removeCallbacks(statsTicker)
         try {
             startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
@@ -6015,8 +5955,178 @@ class MainActivity : AppCompatActivity() {
             }
             stopService(Intent(this, RamerVpnService::class.java))
         }
-        updateHeroConnectionUI(false, "اتصال قطع شد")
-        Toast.makeText(this, "تونل VPN با موفقیت قطع شد.", Toast.LENGTH_SHORT).show()
+        renderHeroState()
+        if (showToast) {
+            Toast.makeText(this, "اتصال VPN قطع شد.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun renderHeroState() {
+        val protoTitle = RamerConfigEngine.protocolTitle(selectedProtocol)
+        when (connectionState) {
+            "connected" -> {
+                connectButton.setBackgroundResource(R.drawable.bg_power_connected)
+                heroCard.setBackgroundResource(R.drawable.bg_card_accent)
+                connectIconText.setTextColor(Color.parseColor("#6EE7B7"))
+                connectButtonLabel.text = "قطع اتصال"
+                statusText.text = "متصل و ایمن ($protoTitle)"
+                connectionTimerText.visibility = View.VISIBLE
+                transportChipText.text = "متصل"
+                transportChipText.setTextColor(Color.parseColor("#34D399"))
+            }
+            "connecting" -> {
+                connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
+                heroCard.setBackgroundResource(R.drawable.bg_card)
+                connectIconText.setTextColor(Color.parseColor("#FDE68A"))
+                connectButtonLabel.text = "لغو"
+                statusText.text = "در حال اتصال به $protoTitle..."
+                connectionTimerText.visibility = View.GONE
+                transportChipText.text = "در حال اتصال..."
+                transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+            }
+            else -> {
+                connectButton.setBackgroundResource(R.drawable.bg_power_idle)
+                heroCard.setBackgroundResource(R.drawable.bg_card)
+                connectIconText.setTextColor(Color.parseColor("#CBD5E1"))
+                connectButtonLabel.text = "اتصال"
+                statusText.text = "آماده اتصال ($protoTitle)"
+                connectionTimerText.visibility = View.GONE
+                statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
+                transportChipText.text = "آماده"
+                transportChipText.setTextColor(Color.parseColor("#94A3B8"))
+                downTrafficText.text = "0.0 KB"
+                upTrafficText.text = "0.0 KB"
+            }
+        }
+    }
+
+    private fun updateProtocolUI() {
+        val list = listOf(
+            "warp" to protoWarpBtn,
+            "v2ray" to protoV2rayBtn,
+            "relay" to protoLegacyBtn,
+            "dns" to protoDnsBtn
+        )
+        list.forEach { (key, btn) ->
+            val active = selectedProtocol == key
+            btn.backgroundTintList = ColorStateList.valueOf(
+                Color.parseColor(if (active) "#0D9488" else "#162238")
+            )
+            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
+        }
+
+        headerSubtitleText.text = "Matin Zero · \${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+
+        when (selectedProtocol) {
+            "v2ray" -> {
+                val uri = proxyUriInput.text.toString().trim()
+                val (parsed, _) = if (uri.isNotEmpty()) RamerConfigEngine.parseProxyUri(uri) else Pair(null, null)
+                if (parsed != null) {
+                    homeProtocolSummaryText.text = "سرور آماده: \${parsed.tag} (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.security})"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
+                    btnHomeQuickAction.text = "تغییر"
+                } else {
+                    homeProtocolSummaryText.text = "هنوز کانفیگی انتخاب نشده — دکمه «چسباندن» را لمس کنید"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor("#FBBF24"))
+                    btnHomeQuickAction.text = "چسباندن"
+                }
+            }
+            "relay" -> {
+                val bh = legacyBridgeDomainInput.text.toString().trim()
+                val bp = legacyBridgePortInput.text.toString().trim().ifEmpty { "443" }
+                if (bh.isNotEmpty()) {
+                    homeProtocolSummaryText.text = "پل TLS آماده: $bh:$bp"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    homeProtocolSummaryText.text = "آدرس پل L2TP/IKEv2 هنوز تنظیم نشده است"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor("#FBBF24"))
+                }
+                btnHomeQuickAction.text = "پیکربندی"
+            }
+            "dns" -> {
+                homeProtocolSummaryText.text = "تونل DNS اضطراری (\${resolversList.size} ریزالور فعال · DoH/UDP53)"
+                homeProtocolSummaryText.setTextColor(Color.parseColor("#CBD5E1"))
+                btnHomeQuickAction.text = "ریزالورها"
+            }
+            else -> {
+                if (savedWarpEndpoint.isNotEmpty()) {
+                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده آماده: $savedWarpEndpoint (تست سریع اول)"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    homeProtocolSummaryText.text = "کلودفلر WARP (تست هوشمند ۱۲ پورت تمیز)"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor("#CBD5E1"))
+                }
+                btnHomeQuickAction.text = "مدیریت IP"
+            }
+        }
+
+        if (connectionState == "disconnected") {
+            renderHeroState()
+        }
+    }
+
+    private fun updateRegimeUI() {
+        val btns = listOf(
+            "standard" to regimeStandardBtn,
+            "normal" to regimeNormalBtn,
+            "severe" to regimeSevereBtn,
+            "blackout" to regimeBlackoutBtn
+        )
+        btns.forEach { (key, btn) ->
+            val active = currentRegime == key
+            btn.backgroundTintList = ColorStateList.valueOf(
+                Color.parseColor(if (active) "#0284C7" else "#162238")
+            )
+            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
+        }
+        homeRegimeHintText.text = when (currentRegime) {
+            "standard" -> "عادی / مستقیم: کانفیگ‌ها و WARP بدون دستکاری و بدون تقطیع اجرا می‌شوند."
+            "normal" -> "فیلترینگ عادی: ارسال ۲ پکت گمراه‌کننده + تقطیع ملایم در صورت انتخاب."
+            "severe" -> "اختلال شدید: تست ترکیبی پورت‌ها و تنوع پکت‌ها برای عبور از DPI سنگین."
+            else -> "قطعی ۱۸-۱۹ دی: بیشترین تنوع پورت + چندمسیره شدن ریزالورها."
+        }
+        if (connectionState == "disconnected") {
+            statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
+        }
+    }
+
+    private fun updateTimeoutUI() {
+        val btns = listOf(10 to timeout10Btn, 18 to timeout18Btn, 30 to timeout30Btn)
+        btns.forEach { (sec, btn) ->
+            val active = connectTimeoutSec == sec
+            btn.backgroundTintList = ColorStateList.valueOf(
+                Color.parseColor(if (active) "#0D9488" else "#162238")
+            )
+            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
+        }
+    }
+
+    private fun updateSavedWarpBanner() {
+        if (savedWarpEndpoint.isNotEmpty()) {
+            savedWarpBox.visibility = View.VISIBLE
+            savedWarpIpText.text = "⚡ آخرین IP موفق: $savedWarpEndpoint (اولویت اول اتصال)"
+        } else {
+            savedWarpBox.visibility = View.GONE
+        }
+    }
+
+    private fun showHomeError(msg: String) {
+        homeErrorText.text = msg
+        homeErrorBanner.visibility = View.VISIBLE
+    }
+
+    private fun hideHomeError() {
+        homeErrorBanner.visibility = View.GONE
+    }
+
+    private fun simpleWatcher(onChanged: () -> Unit): TextWatcher {
+        return object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                onChanged()
+            }
+        }
     }
 
     private fun copyToClipboard(label: String, text: String) {
@@ -6034,6 +6144,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -6043,7 +6154,7 @@ import org.json.JSONObject
 
 /**
  * RamerVpnService
- * Non-root Android VpnService bridging single-owner TUN FD to Go core (Xray-core + WARP-Chaos + DoH).
+ * Non-root Android VpnService with strict connection verification and automatic timeout enforcement.
  */
 class RamerVpnService : VpnService() {
     companion object {
@@ -6052,39 +6163,54 @@ class RamerVpnService : VpnService() {
         const val ACTION_STATE_CHANGED = "org.ramer.action.STATE_CHANGED"
         const val EXTRA_PROFILE_JSON = "profile_json"
         const val EXTRA_CONNECTED = "connected"
+        const val EXTRA_STATE = "state" // "connecting" | "connected" | "failed" | "disconnected"
         const val EXTRA_ERROR = "error"
         private const val CHANNEL_ID = "ramer_vpn_channel"
+        private const val NOTIF_ID = 1
 
         @Volatile
         var isServiceRunning: Boolean = false
+
+        @Volatile
+        var currentConnectionState: String = "disconnected"
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
 
+    @Volatile
+    private var sessionToken: Long = 0L
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
-            shutdownTunnelAndService(null)
+            shutdownTunnelAndService(null, "disconnected")
             return START_NOT_STICKY
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"standard","endpoint":"162.159.192.1:2408","fragment_size":0,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"warp","regime":"standard","endpoint":"162.159.192.1:2408","connect_timeout_sec":18,"fragment_size":0,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
-        val modeLabel = try {
-            when (JSONObject(profileJson).optString("mode", "warp")) {
-                "xray", "vless", "vmess", "trojan", "ss" -> "Xray / V2Ray"
-                "ramer-relay" -> "Ramer Bridge"
-                else -> "WARP-Chaos"
+        var modeLabel = "WARP رایگان"
+        var timeoutSec = 18
+        try {
+            val obj = JSONObject(profileJson)
+            timeoutSec = obj.optInt("connect_timeout_sec", 18).coerceIn(8, 45)
+            modeLabel = when (obj.optString("mode", "warp")) {
+                "xray", "vless", "vmess", "trojan", "ss" -> "V2Ray / Xray"
+                "ramer-relay" -> "پل L2TP / TLS"
+                "blackout-dns" -> "تونل DNS اضطراری"
+                else -> "WARP رایگان"
             }
         } catch (_: Throwable) {
-            "WARP-Chaos"
         }
 
-        startForegroundNotification(modeLabel)
+        val myToken = System.nanoTime()
+        sessionToken = myToken
+
+        updateNotification("در حال اتصال ($modeLabel)...", "در حال برقراری تونل امن · حداکثر $timeoutSec ثانیه")
         stopActiveCore()
 
         val builder = Builder()
-            .setSession("Ramer")
+            .setSession("RAM VPN")
             .setMtu(1280)
             .addAddress("172.19.0.1", 30)
             .addDnsServer("1.1.1.1")
@@ -6097,42 +6223,90 @@ class RamerVpnService : VpnService() {
         val tunFd = vpnInterface?.detachFd() ?: -1
         vpnInterface = null
 
-        if (tunFd > 0) {
-            isServiceRunning = true
-            notifyStateChanged(true, null)
-            Thread({
-                try {
-                    val err = RamerNative.startTunnel(tunFd, profileJson)
-                    if (err.isNotEmpty()) {
-                        shutdownTunnelAndService(err)
-                    }
-                } catch (t: Throwable) {
-                    shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره هسته")
-                }
-            }, "ramer-tun-core").start()
-        } else {
-            shutdownTunnelAndService("ایجاد رابط TUN ناموفق بود")
+        if (tunFd <= 0) {
+            shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
+            return START_NOT_STICKY
         }
-        return START_STICKY
+
+        isServiceRunning = true
+        currentConnectionState = "connecting"
+        notifyStateChanged(connected = true, state = "connecting", errorMsg = null)
+
+        Thread({
+            try {
+                val err = RamerNative.startTunnel(tunFd, profileJson)
+                if (err.isNotEmpty() && sessionToken == myToken) {
+                    shutdownTunnelAndService(err, "failed")
+                }
+            } catch (t: Throwable) {
+                if (sessionToken == myToken) {
+                    shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
+                }
+            }
+        }, "ramvpn-core").start()
+
+        // Watchdog thread: guarantees connection never hangs silently past timeoutSec + 3s
+        Thread({
+            val deadlineMs = System.currentTimeMillis() + (timeoutSec + 3) * 1000L
+            while (sessionToken == myToken && isServiceRunning) {
+                try {
+                    val raw = RamerNative.getStatsJson()
+                    val obj = JSONObject(raw)
+                    val state = obj.optString("connect_state", "connecting")
+                    val lastErr = obj.optString("last_error", "")
+
+                    if (state == "connected") {
+                        currentConnectionState = "connected"
+                        updateNotification("متصل و ایمن ($modeLabel)", "تونل RAM VPN فعال است")
+                        notifyStateChanged(connected = true, state = "connected", errorMsg = null)
+                        break
+                    }
+                    if (state == "failed") {
+                        val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
+                        shutdownTunnelAndService(msg, "failed")
+                        break
+                    }
+                } catch (_: Throwable) {
+                }
+
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    shutdownTunnelAndService(
+                        "اتصال برقرار نشد (زمان مجاز $timeoutSec ثانیه به پایان رسید). لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                        "failed"
+                    )
+                    break
+                }
+                try {
+                    Thread.sleep(350)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "ramvpn-watchdog").start()
+
+        return START_NOT_STICKY
     }
 
     override fun onRevoke() {
-        shutdownTunnelAndService(null)
+        shutdownTunnelAndService(null, "disconnected")
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        sessionToken = 0L
         stopActiveCore()
         isServiceRunning = false
-        notifyStateChanged(false, null)
+        currentConnectionState = "disconnected"
         super.onDestroy()
     }
 
-    private fun shutdownTunnelAndService(errorMsg: String?) {
+    private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
+        sessionToken = 0L
         isServiceRunning = false
+        currentConnectionState = finalState
         stopActiveCore()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        notifyStateChanged(false, errorMsg)
+        notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
         stopSelf()
     }
 
@@ -6148,10 +6322,11 @@ class RamerVpnService : VpnService() {
         vpnInterface = null
     }
 
-    private fun notifyStateChanged(connected: Boolean, errorMsg: String?) {
+    private fun notifyStateChanged(connected: Boolean, state: String, errorMsg: String?) {
         val b = Intent(ACTION_STATE_CHANGED).apply {
             setPackage(packageName)
             putExtra(EXTRA_CONNECTED, connected)
+            putExtra(EXTRA_STATE, state)
             if (!errorMsg.isNullOrEmpty()) {
                 putExtra(EXTRA_ERROR, errorMsg)
             }
@@ -6159,9 +6334,9 @@ class RamerVpnService : VpnService() {
         sendBroadcast(b)
     }
 
-    private fun startForegroundNotification(modeLabel: String) {
+    private fun updateNotification(title: String, subtitle: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "Ramer VPN", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "RAM VPN", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
 
@@ -6179,21 +6354,30 @@ class RamerVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Ramer VPN · متصل ($modeLabel)")
-            .setContentText("تونل امن فعال است · برای قطع اتصال ضربه بزنید")
+        val largeIcon = try {
+            BitmapFactory.decodeResource(resources, R.drawable.ic_brand_logo)
+        } catch (_: Throwable) {
+            null
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(subtitle)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "قطع اتصال", disconnectIntent)
             .setOngoing(true)
-            .build()
+
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon)
+        }
 
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
             0
         }
-        ServiceCompat.startForeground(this, 1, notification, serviceType)
+        ServiceCompat.startForeground(this, NOTIF_ID, builder.build(), serviceType)
     }
 }
 `;
@@ -6265,11 +6449,20 @@ class RamerVpnService : VpnService() {
             content: androidManifest,
           },
           {
-            path: "android/app/src/main/res/drawable/ic_launcher.xml",
+            path: "android/app/src/main/res/drawable/bg_error_box.xml",
             language: "xml",
-            description: "آیکون وکتور اپلیکیشن اندروید Ramer",
-            content: launcherIconXml,
+            description: "پس‌زمینه بنر نمایش خطای اتصال در صفحه اصلی",
+            content: bgErrorBoxXml,
           },
+          ...Object.entries(ANDROID_BRAND_PNG_BASE64).map(([assetPath, base64Data]) => ({
+            path: assetPath,
+            language: "binary",
+            description: assetPath.includes("ic_brand_logo")
+              ? "لوگوی رسمی RAM VPN (Matin Zero) در رابط کاربری و نوتیفیکیشن"
+              : "آیکون لانچر رسمی RAM VPN برای چگالی‌های مختلف صفحه نمایش اندروید",
+            content: base64Data,
+            isBase64: true,
+          })),
           {
             path: "android/app/src/main/res/drawable/bg_app_gradient.xml",
             language: "xml",
@@ -6327,7 +6520,7 @@ class RamerVpnService : VpnService() {
           {
             path: "android/app/src/main/res/layout/activity_main.xml",
             language: "xml",
-            description: "رابط کاربری مدرن ۴ تب تیره با دکمه پاور مرکزی، آمار ترافیک، WARP، V2Ray/L2TP و بقای قطعی",
+            description: "رابط کاربری مدرن ۳ تب تیره (اتصال، کانفیگ‌ها، تنظیمات) همراه با لوگوی RAM VPN، نمایشگر زمان، بنر خطا و ایزوله‌سازی پروتکل‌ها",
             content: mainLayoutXml,
           },
           {

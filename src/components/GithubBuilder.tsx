@@ -413,12 +413,25 @@ git push -u origin main`;
               </button>
             </div>
 
-            <pre
-              dir="ltr"
-              className="max-h-[400px] overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-4 text-xs leading-relaxed text-slate-100 font-mono"
-            >
-              <code>{activeFile.content}</code>
-            </pre>
+            {activeFile.isBase64 ? (
+              <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-slate-200 bg-slate-950 p-6 text-center">
+                <img
+                  src={`data:image/png;base64,${activeFile.content}`}
+                  alt={activeFile.path}
+                  className="h-24 w-24 rounded-xl border border-slate-700 object-contain"
+                />
+                <span className="text-xs text-slate-300 font-mono" dir="ltr">
+                  PNG Binary Asset ({Math.round((activeFile.content.length * 3) / 4 / 1024)} KB)
+                </span>
+              </div>
+            ) : (
+              <pre
+                dir="ltr"
+                className="max-h-[400px] overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-4 text-xs leading-relaxed text-slate-100 font-mono"
+              >
+                <code>{activeFile.content}</code>
+              </pre>
+            )}
           </div>
         </div>
       </div>

@@ -31,9 +31,14 @@ export function TopBar({ activeTab, onSelectTab, githubOwner, githubRepo }: TopB
             e.preventDefault();
             onSelectTab('warp');
           }}
-          className="text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded"
+          className="flex items-center gap-2.5 text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded"
         >
-          Ramer
+          <img
+            src="/assets/aistudio/file_00000000609071f4b3b81d9c6b25a31c_6805be43.png"
+            alt="لوگوی RAM VPN"
+            className="h-8 w-8 rounded-lg object-cover border border-slate-200"
+          />
+          <span>RAM VPN · Ramer</span>
         </a>
 
         <nav aria-label="بخش‌های اصلی" className="hidden md:flex items-center gap-6">

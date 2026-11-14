@@ -6,16 +6,25 @@
     android:layoutDirection="rtl"
     android:orientation="vertical">
 
-    <!-- Sleek Dark Top Header -->
+    <!-- Branded Top Bar with RAM VPN Logo -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="18dp"
-        android:paddingTop="14dp"
-        android:paddingEnd="18dp"
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
         android:paddingBottom="10dp">
+
+        <ImageView
+            android:id="@+id/brandLogoImage"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="لوگوی RAM VPN"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_brand_logo" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -26,18 +35,17 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Ramer VPN"
+                android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/headerBadgeText"
+                android:id="@+id/headerSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:text="پروتکل: WARP رایگان · حالت: عادی / مستقیم"
-                android:textColor="#34D399"
+                android:text="Matin Zero · WARP رایگان"
+                android:textColor="#38BDF8"
                 android:textSize="11.5sp" />
         </LinearLayout>
 
@@ -56,7 +64,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Main Scrollable Workspace -->
+    <!-- Scrollable Screen Workspace -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -68,19 +76,19 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="6dp"
+            android:paddingTop="4dp"
             android:paddingEnd="16dp"
             android:paddingBottom="18dp">
 
-            <!-- TAB 0: Hero Connection Dashboard + Protocol Picker + Network Mode -->
+            <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
-                android:id="@+id/tabWarp"
+                android:id="@+id/tabConnect"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:visibility="visible">
 
-                <!-- Hero Power Shield Card -->
+                <!-- Hero Power Toggle Card -->
                 <LinearLayout
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
@@ -88,12 +96,12 @@
                     android:background="@drawable/bg_card"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:padding="18dp">
+                    android:padding="20dp">
 
                     <LinearLayout
                         android:id="@+id/connectButton"
-                        android:layout_width="136dp"
-                        android:layout_height="136dp"
+                        android:layout_width="146dp"
+                        android:layout_height="146dp"
                         android:background="@drawable/bg_power_idle"
                         android:clickable="true"
                         android:focusable="true"
@@ -106,7 +114,7 @@
                             android:layout_height="wrap_content"
                             android:text="⏻"
                             android:textColor="#E2E8F0"
-                            android:textSize="34sp"
+                            android:textSize="38sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -114,9 +122,9 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="اتصال امن"
+                            android:text="اتصال"
                             android:textColor="#F8FAFC"
-                            android:textSize="14.5sp"
+                            android:textSize="15sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -124,28 +132,72 @@
                         android:id="@+id/statusText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="14dp"
                         android:gravity="center"
                         android:text="آماده اتصال"
                         android:textColor="#F1F5F9"
-                        android:textSize="14sp"
+                        android:textSize="15sp"
                         android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/connectionTimerText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:fontFamily="monospace"
+                        android:text="00:00:00"
+                        android:textColor="#34D399"
+                        android:textDirection="ltr"
+                        android:textSize="13sp"
+                        android:visibility="gone" />
 
                     <TextView
                         android:id="@+id/statsSubText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
+                        android:layout_marginTop="4dp"
                         android:gravity="center"
-                        android:text="پروتکل دلخواه را انتخاب و دکمه بالا را لمس کنید"
+                        android:text="پروتکل دلخواه را انتخاب کرده و دکمه بالا را لمس کنید"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
-                    <!-- Live Up / Down Metric Boxes -->
+                    <!-- Error / Timeout Alert Banner (Shown only when connection fails or times out) -->
+                    <LinearLayout
+                        android:id="@+id/homeErrorBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_error_box"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/homeErrorText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="اتصال برقرار نشد."
+                            android:textColor="#FCA5A5"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnDismissError"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:layout_marginTop="6dp"
+                            android:backgroundTint="#7F1D1D"
+                            android:stateListAnimator="@null"
+                            android:text="متوجه شدم"
+                            android:textAllCaps="false"
+                            android:textColor="#FEE2E2"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Clean Up / Down Metrics -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
+                        android:layout_marginTop="16dp"
                         android:orientation="horizontal">
 
                         <LinearLayout
@@ -156,7 +208,7 @@
                             android:background="@drawable/bg_input"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="10dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
@@ -173,7 +225,7 @@
                                 android:text="0.0 KB"
                                 android:textColor="#34D399"
                                 android:textDirection="ltr"
-                                android:textSize="13.5sp"
+                                android:textSize="14sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -185,7 +237,7 @@
                             android:background="@drawable/bg_input"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="9dp">
+                            android:padding="10dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
@@ -202,13 +254,13 @@
                                 android:text="0.0 KB"
                                 android:textColor="#38BDF8"
                                 android:textDirection="ltr"
-                                android:textSize="13.5sp"
+                                android:textSize="14sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Card 1: Clean Protocol Selection Card -->
+                <!-- Clean Protocol Picker Card (Strictly isolated protocols) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -220,7 +272,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="۱. انتخاب پروتکل اتصال"
+                        android:text="انتخاب نوع اتصال (پروتکل)"
                         android:textColor="#F8FAFC"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
@@ -234,7 +286,7 @@
                         <Button
                             android:id="@+id/protoWarpBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
@@ -245,179 +297,78 @@
                         <Button
                             android:id="@+id/protoV2rayBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1.15"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="کانفیگ V2Ray"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/protoLegacyBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="0.9"
-                            android:stateListAnimator="@null"
-                            android:text="پل L2TP"
-                            android:textAllCaps="false"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <!-- Quick Panel A: WARP Free -->
-                    <LinearLayout
-                        android:id="@+id/quickWarpPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="visible">
-
-                        <TextView
-                            android:id="@+id/scanResultsText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_input"
-                            android:padding="10dp"
-                            android:text="مسیر فعال WARP: 162.159.192.1:2408 (چرخش خودکار ۱۰ پورت)"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btnGenerateWarp"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1.1"
-                                android:backgroundTint="#0D9488"
-                                android:stateListAnimator="@null"
-                                android:text="ساخت کلید WARP"
-                                android:textAllCaps="false"
-                                android:textColor="#FFFFFF"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnScanIps"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_weight="1"
-                                android:backgroundTint="#1E293B"
-                                android:stateListAnimator="@null"
-                                android:text="اسکن IP تمیز"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-
-                        <Button
-                            android:id="@+id/btnToggleAdvancedWarp"
-                            android:layout_width="match_parent"
-                            android:layout_height="36dp"
-                            android:layout_marginTop="8dp"
-                            android:backgroundTint="#162238"
-                            android:stateListAnimator="@null"
-                            android:text="تنظیمات پیشرفته WARP و خروجی JSON ▾"
-                            android:textAllCaps="false"
-                            android:textColor="#94A3B8"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <!-- Quick Panel B: Personal V2Ray / Xray Config -->
-                    <LinearLayout
-                        android:id="@+id/quickV2rayPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/homeV2raySummaryText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_input"
-                            android:padding="10dp"
-                            android:text="هنوز کانفیگی وارد نشده است — از کلیپ‌بورد بچسبانید یا وارد تب کانفیگ‌ها شوید."
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btnHomePasteV2ray"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1.15"
-                                android:backgroundTint="#0D9488"
-                                android:stateListAnimator="@null"
-                                android:text="چسباندن از کلیپ‌بورد"
-                                android:textAllCaps="false"
-                                android:textColor="#FFFFFF"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnHomeEditV2ray"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_weight="1"
-                                android:backgroundTint="#1E293B"
-                                android:stateListAnimator="@null"
-                                android:text="ویرایش کانفیگ"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="12sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <!-- Quick Panel C: Legacy Bridge -->
-                    <LinearLayout
-                        android:id="@+id/quickLegacyPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/homeLegacySummaryText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_input"
-                            android:padding="10dp"
-                            android:text="پل رمزنگاری‌شده TLS برای سرورهای L2TP / IKEv2 و حالت اضطراری."
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnHomeEditLegacy"
-                            android:layout_width="match_parent"
                             android:layout_height="42dp"
-                            android:layout_marginTop="10dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="پل L2TP / IKEv2"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/protoDnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="تونل DNS اضطراری"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <!-- Clean 1-box summary of currently selected protocol ONLY -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp">
+
+                        <TextView
+                            android:id="@+id/homeProtocolSummaryText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="آماده اتصال به کلودفلر WARP"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnHomeQuickAction"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
                             android:backgroundTint="#1E293B"
                             android:stateListAnimator="@null"
-                            android:text="پیکربندی پل L2TP / IKEv2"
+                            android:text="تنظیم"
                             android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
+                            android:textColor="#38BDF8"
+                            android:textSize="11sp" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Card 2: Network / Filtering Mode 2x2 Grid -->
+                <!-- Quick Network Mode Switcher -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -429,17 +380,17 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="۲. وضعیت شبکه و سطح ضد فیلترینگ"
+                        android:text="حالت شبکه"
                         android:textColor="#F8FAFC"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/activeStrategyText"
+                        android:id="@+id/homeRegimeHintText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="حالت عادی: کانفیگ‌ها بدون تغییر و بدون تقطیع اجرا می‌شوند."
+                        android:layout_marginTop="2dp"
+                        android:text="عادی / مستقیم: تمام کانفیگ‌ها بدون تغییر و دستکاری اجرا می‌شوند."
                         android:textColor="#94A3B8"
                         android:textSize="11sp" />
 
@@ -452,24 +403,24 @@
                         <Button
                             android:id="@+id/regimeStandardBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="عادی / مستقیم"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
 
                         <Button
                             android:id="@+id/regimeNormalBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="فیلترینگ عادی DPI"
+                            android:text="DPI عادی"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -481,57 +432,363 @@
                         <Button
                             android:id="@+id/regimeSevereBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="اختلال شدید"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
 
                         <Button
                             android:id="@+id/regimeBlackoutBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="قطعی ۱۸-۱۹ دی"
                             android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
                     </LinearLayout>
                 </LinearLayout>
+            </LinearLayout>
 
-                <!-- Collapsible Advanced WARP Settings -->
+            <!-- ==================== TAB 1: CONFIGS AND PROTOCOL PROFILES ==================== -->
+            <LinearLayout
+                android:id="@+id/tabConfigs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- Independent Protocol Config Selector -->
                 <LinearLayout
-                    android:id="@+id/warpAdvancedPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card"
+                    android:orientation="horizontal"
+                    android:padding="6dp">
+
+                    <Button
+                        android:id="@+id/subTabV2ray"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="V2Ray"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabWarp"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="WARP"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabLegacy"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="L2TP"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/subTabDns"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="1"
+                        android:stateListAnimator="@null"
+                        android:text="DNS"
+                        android:textAllCaps="false"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <!-- Sub-panel A: V2Ray / Xray Configs -->
+                <LinearLayout
+                    android:id="@+id/panelConfigV2ray"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
                     android:orientation="vertical"
-                    android:padding="15dp"
-                    android:visibility="gone">
+                    android:padding="16dp"
+                    android:visibility="visible">
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="انتخاب دستی سرور WARP و پارامترهای ضد DPI"
+                        android:text="مدیریت کانفیگ‌های V2Ray / Xray"
                         android:textColor="#F8FAFC"
-                        android:textSize="13.5sp"
+                        android:textSize="14.5sp"
                         android:textStyle="bold" />
 
-                    <Spinner
-                        android:id="@+id/warpEndpointSpinner"
+                    <TextView
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="پشتیبانی کامل از VLESS، REALITY، VMess، Trojan، Shadowsocks و JSON خام"
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnPasteV2rayUri"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1.2"
+                            android:backgroundTint="#0D9488"
+                            android:stateListAnimator="@null"
+                            android:text="چسباندن از کلیپ‌بورد"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnLoadSampleUri"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="0.8"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="نمونه"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnClearV2rayUri"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="0.7"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="پاک"
+                            android:textAllCaps="false"
+                            android:textColor="#F87171"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/proxyUriInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="top|start"
+                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا JSON"
+                        android:inputType="textMultiLine|textNoSuggestions"
+                        android:minLines="4"
+                        android:padding="12dp"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/parsedSummaryText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:padding="10dp"
+                        android:text="لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/customSniInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnSaveV2rayConfig"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="افزودن به لیست"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnApplyV2ray"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1.3"
+                            android:backgroundTint="#10B981"
+                            android:stateListAnimator="@null"
+                            android:text="انتخاب و اتصال V2Ray"
+                            android:textAllCaps="false"
+                            android:textColor="#042F2E"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="کانفیگ‌های ذخیره‌شده (ضربه = انتخاب و اتصال):"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/savedConfigsContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+
+                <!-- Sub-panel B: Free WARP Endpoints and Cached Fast IP -->
+                <LinearLayout
+                    android:id="@+id/panelConfigWarp"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="مدیریت WARP کلودفلر و آی‌پی سریع"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <!-- Saved Working IP Box -->
+                    <LinearLayout
+                        android:id="@+id/savedWarpBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_card_accent"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/savedWarpIpText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="⚡ آخرین IP موفق: -"
+                            android:textColor="#34D399"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnClearSavedWarpIp"
+                            android:layout_width="wrap_content"
+                            android:layout_height="32dp"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="پاک"
+                            android:textAllCaps="false"
+                            android:textColor="#F87171"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnGenerateWarp"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#0D9488"
+                            android:stateListAnimator="@null"
+                            android:text="ساخت کلید جدید"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnScanIps"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_weight="1"
+                            android:backgroundTint="#1E293B"
+                            android:stateListAnimator="@null"
+                            android:text="اسکن و ذخیره IP تمیز"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/scanResultsText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:padding="10dp"
+                        android:text="هنگام اتصال، اگر IP ذخیره‌شده پاسخ دهد در کمتر از ۱ ثانیه وصل می‌شوید."
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp" />
+
+                    <Spinner
+                        android:id="@+id/warpEndpointSpinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
                         <EditText
@@ -569,406 +826,32 @@
                             android:textSize="13sp" />
                     </LinearLayout>
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/warpPadMinInput"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:hint="Min Pad"
-                            android:inputType="number"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:text="64"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <EditText
-                            android:id="@+id/warpPadMaxInput"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:hint="Max Pad"
-                            android:inputType="number"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:text="256"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <CheckBox
-                        android:id="@+id/chkCryptoSplit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:checked="true"
-                        android:text="ارسال پکت‌های گمراه‌کننده UDP Junk در حالت‌های DPI و شدید"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <CheckBox
-                        android:id="@+id/chkH2Fallback"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="تقطیع TLS ClientHello به عنوان مسیر جایگزین"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <CheckBox
-                        android:id="@+id/chkWarpDomesticSplit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="عبور مستقیم سایت‌ها و بانک‌های ایرانی (.ir)"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
                     <TextView
                         android:id="@+id/warpCredsInfoText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="هنگام اتصال، کلید X25519 و شناسه Client-ID کلودفلر خودکار دریافت می‌شود."
+                        android:layout_marginTop="8dp"
+                        android:text="حساب WARP هنگام اتصال خودکار ثبت و ذخیره می‌شود."
                         android:textColor="#34D399"
                         android:textSize="11.5sp" />
 
-                    <TextView
-                        android:id="@+id/warpOutputText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="10"
-                        android:padding="12dp"
-                        android:text="{}"
-                        android:textColor="#94A3B8"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnCopyWarpJson"
-                            android:layout_width="wrap_content"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="8dp"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی JSON"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnApplyWarp"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#10B981"
-                            android:stateListAnimator="@null"
-                            android:text="ذخیره و اتصال با این تنظیمات"
-                            android:textAllCaps="false"
-                            android:textColor="#042F2E"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- TAB 1: V2Ray / Xray Configs and Legacy L2TP/IKEv2 Rescue -->
-            <LinearLayout
-                android:id="@+id/tabHardener"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
-                    android:orientation="horizontal"
-                    android:padding="8dp">
-
                     <Button
-                        android:id="@+id/btnSubV2ray"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_marginEnd="4dp"
-                        android:layout_weight="1.1"
-                        android:stateListAnimator="@null"
-                        android:text="کانفیگ V2Ray / Xray"
-                        android:textAllCaps="false"
-                        android:textSize="12sp" />
-
-                    <Button
-                        android:id="@+id/btnSubLegacy"
-                        android:layout_width="0dp"
-                        android:layout_height="40dp"
-                        android:layout_marginStart="4dp"
-                        android:layout_weight="0.9"
-                        android:stateListAnimator="@null"
-                        android:text="پل L2TP / IKEv2"
-                        android:textAllCaps="false"
-                        android:textSize="12sp" />
-                </LinearLayout>
-
-                <!-- Sub-panel A: Full Xray VLESS/REALITY/VMess/Trojan/SS Client -->
-                <LinearLayout
-                    android:id="@+id/panelV2ray"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="16dp"
-                    android:visibility="visible">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="کلاینت کامل VLESS · REALITY · VMess · Trojan · SS"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="3dp"
-                        android:text="مجهز به هسته واقعی Xray Core؛ لینک اشتراک یا JSON کامل را بدون تغییر وصل کنید."
-                        android:textColor="#94A3B8"
-                        android:textSize="11.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnPasteV2rayUri"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1.2"
-                            android:backgroundTint="#0D9488"
-                            android:stateListAnimator="@null"
-                            android:text="چسباندن از کلیپ‌بورد"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnLoadSampleUri"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="0.8"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="نمونه تست"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnClearV2rayUri"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="0.7"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="پاک"
-                            android:textAllCaps="false"
-                            android:textColor="#F87171"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <EditText
-                        android:id="@+id/proxyUriInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_input"
-                        android:gravity="top|start"
-                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا JSON Xray"
-                        android:inputType="textMultiLine|textNoSuggestions"
-                        android:minLines="4"
-                        android:padding="12dp"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/parsedSummaryText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:padding="10dp"
-                        android:text="لینک کانفیگ را وارد کنید تا مشخصات پروتکل خودکار تشخیص داده شود."
-                        android:textColor="#34D399"
-                        android:textSize="11.5sp" />
-
-                    <TextView
-                        android:id="@+id/v2rayErrorText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#F87171"
-                        android:textSize="12sp"
-                        android:visibility="gone" />
-
-                    <Button
-                        android:id="@+id/btnApplyV2ray"
+                        android:id="@+id/btnApplyWarp"
                         android:layout_width="match_parent"
                         android:layout_height="46dp"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="ذخیره و اتصال به این کانفیگ"
+                        android:text="انتخاب و اتصال WARP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"
                         android:textStyle="bold" />
-
-                    <Button
-                        android:id="@+id/btnToggleV2rayAdvanced"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="10dp"
-                        android:backgroundTint="#162238"
-                        android:stateListAnimator="@null"
-                        android:text="تنظیمات اختیاری ضد DPI و پیش‌نمایش JSON ▾"
-                        android:textAllCaps="false"
-                        android:textColor="#94A3B8"
-                        android:textSize="11.5sp" />
-
-                    <LinearLayout
-                        android:id="@+id/v2rayAdvancedPanel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <Spinner
-                            android:id="@+id/hardenerModeSpinner"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:background="@drawable/bg_input" />
-
-                        <EditText
-                            android:id="@+id/customSniInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_input"
-                            android:hint="جایگزینی SNI دلخواه (خالی = SNI خود کانفیگ)"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <CheckBox
-                            android:id="@+id/chkFragmentPackets"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:checked="false"
-                            android:text="تقطیع TLS Hello (فقط در صورت فیلتر بودن SNI فعال کنید)"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-
-                        <CheckBox
-                            android:id="@+id/chkRandomizePath"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="false"
-                            android:text="تغییر مسیر پیش‌فرض در پیش‌نمایش XHTTP"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-
-                        <CheckBox
-                            android:id="@+id/chkHardenerDomestic"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="true"
-                            android:text="عبور مستقیم سایت‌های داخلی (.ir و شاپرک)"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnTransformV2ray"
-                            android:layout_width="match_parent"
-                            android:layout_height="40dp"
-                            android:layout_marginTop="8dp"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="نمایش خروجی JSON"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/v2rayOutputText"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_code_box"
-                            android:fontFamily="monospace"
-                            android:maxLines="8"
-                            android:padding="12dp"
-                            android:text="{}"
-                            android:textColor="#94A3B8"
-                            android:textDirection="ltr"
-                            android:textSize="10.5sp" />
-
-                        <Button
-                            android:id="@+id/btnCopyV2rayJson"
-                            android:layout_width="wrap_content"
-                            android:layout_height="38dp"
-                            android:layout_marginTop="8dp"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی JSON"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
                 </LinearLayout>
 
-                <!-- Sub-panel B: Legacy L2TP / IKEv2 Rescue -->
+                <!-- Sub-panel C: Legacy L2TP / IKEv2 Bridge -->
                 <LinearLayout
-                    android:id="@+id/panelLegacy"
+                    android:id="@+id/panelConfigLegacy"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
@@ -987,7 +870,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="نجات و استتار سرور L2TP / IKEv2"
+                            android:text="پل رمزنگاری L2TP / IKEv2"
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -998,7 +881,7 @@
                             android:layout_height="34dp"
                             android:backgroundTint="#1E293B"
                             android:stateListAnimator="@null"
-                            android:text="مقادیر نمونه"
+                            android:text="نمونه"
                             android:textAllCaps="false"
                             android:textColor="#CBD5E1"
                             android:textSize="11sp" />
@@ -1141,14 +1024,14 @@
                     <Button
                         android:id="@+id/btnGenerateLegacy"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:backgroundTint="#1E293B"
                         android:stateListAnimator="@null"
-                        android:text="ساخت اسکریپت سرور و تنظیمات کلاینت"
+                        android:text="ساخت اسکریپت سرور پل"
                         android:textAllCaps="false"
                         android:textColor="#E2E8F0"
-                        android:textSize="12.5sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/legacyScriptText"
@@ -1157,59 +1040,12 @@
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_code_box"
                         android:fontFamily="monospace"
-                        android:maxLines="8"
+                        android:maxLines="6"
                         android:padding="10dp"
-                        android:text="# اسکریپت پل سمت سرور"
+                        android:text="# اسکریپت سمت سرور"
                         android:textColor="#34D399"
                         android:textDirection="ltr"
                         android:textSize="10.5sp" />
-
-                    <TextView
-                        android:id="@+id/legacyClientText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="8"
-                        android:padding="10dp"
-                        android:text="{}"
-                        android:textColor="#94A3B8"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnCopyLegacyScript"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی اسکریپت"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-
-                        <Button
-                            android:id="@+id/btnCopyLegacyClient"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="کپی JSON کلاینت"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
 
                     <Button
                         android:id="@+id/btnApplyLegacy"
@@ -1218,33 +1054,28 @@
                         android:layout_marginTop="10dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="اتصال از طریق پل TLS"
+                        android:text="انتخاب و اتصال پل L2TP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"
                         android:textStyle="bold" />
                 </LinearLayout>
-            </LinearLayout>
 
-            <!-- TAB 2: Blackout DNS-QUIC and Safety Audit -->
-            <LinearLayout
-                android:id="@+id/tabBlackout"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
+                <!-- Sub-panel D: Blackout Multi-DNS Tunnel -->
                 <LinearLayout
+                    android:id="@+id/panelConfigDns"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
                     android:orientation="vertical"
-                    android:padding="16dp">
+                    android:padding="16dp"
+                    android:visibility="gone">
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="حالت بقای قطعی سراسری و ریزالورها"
+                        android:text="تونل DNS اضطراری و ریزالورها"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -1260,9 +1091,9 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="وضعیت ایمنی: ۶ از ۶"
+                            android:text="ایمنی: ۶ از ۶"
                             android:textColor="#34D399"
-                            android:textSize="12.5sp"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -1277,7 +1108,7 @@
                     <EditText
                         android:id="@+id/tunnelDomainInput"
                         android:layout_width="match_parent"
-                        android:layout_height="42dp"
+                        android:layout_height="40dp"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:hint="دامنه NS تونل (t.ramer-dns.org)"
@@ -1288,23 +1119,7 @@
                         android:textColor="#F8FAFC"
                         android:textColorHint="#64748B"
                         android:textDirection="ltr"
-                        android:textSize="12.5sp" />
-
-                    <EditText
-                        android:id="@+id/turnRelayInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:hint="رله جایگزین TURN"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:text="turn:relay.ramer-net.org:3478"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12.5sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/qpsLabelText"
@@ -1322,22 +1137,6 @@
                         android:max="13"
                         android:progress="6" />
 
-                    <TextView
-                        android:id="@+id/pathsLabelText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="مسیرهای موازی (Multipath): 4"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/pathsSeekBar"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="5"
-                        android:progress="3" />
-
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1347,7 +1146,7 @@
                         <EditText
                             android:id="@+id/newResolverInput"
                             android:layout_width="0dp"
-                            android:layout_height="42dp"
+                            android:layout_height="40dp"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
@@ -1358,12 +1157,12 @@
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textDirection="ltr"
-                            android:textSize="12.5sp" />
+                            android:textSize="12sp" />
 
                         <Button
                             android:id="@+id/btnAddResolver"
                             android:layout_width="wrap_content"
-                            android:layout_height="42dp"
+                            android:layout_height="40dp"
                             android:backgroundTint="#0D9488"
                             android:stateListAnimator="@null"
                             android:text="افزودن"
@@ -1378,7 +1177,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:textColor="#F87171"
-                        android:textSize="12sp"
+                        android:textSize="11.5sp"
                         android:visibility="gone" />
 
                     <LinearLayout
@@ -1388,31 +1187,137 @@
                         android:layout_marginTop="6dp"
                         android:orientation="vertical" />
 
+                    <Button
+                        android:id="@+id/btnApplyDns"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="12dp"
+                        android:backgroundTint="#10B981"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب و اتصال تونل DNS"
+                        android:textAllCaps="false"
+                        android:textColor="#042F2E"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- ==================== TAB 2: CLEAN APP AND NETWORK SETTINGS ==================== -->
+            <LinearLayout
+                android:id="@+id/tabSettings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- Timeout Settings Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="تایم‌اوت خودکار اتصال (جلوگیری از انتظار بی‌پایان)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="اگر اتصال در این مدت برقرار نشود، تونل خودکار متوقف و خطای دقیق اعلام می‌شود."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/timeout10Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="۱۰ ثانیه"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/timeout18Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1.15"
+                            android:stateListAnimator="@null"
+                            android:text="۱۸ ثانیه (پیشنهادی)"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/timeout30Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="۳۰ ثانیه"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Anti-DPI and Routing Toggles -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="تنظیمات ضد فیلترینگ و مسیریابی"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
                     <CheckBox
-                        android:id="@+id/chkE2eCrypto"
+                        android:id="@+id/chkV2rayFragment"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:checked="true"
-                        android:text="رمزنگاری سرتاسری Noise-IK / ChaCha20"
+                        android:checked="false"
+                        android:text="تقطیع TLS Hello برای V2Ray (فقط در حالت غیرعادی)"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
                     <CheckBox
-                        android:id="@+id/chkBlackoutDomestic"
+                        android:id="@+id/chkWarpJunk"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="تفکیک ترافیک داخلی و بانک‌ها (.ir)"
+                        android:text="پکت گمراه‌کننده هوشمند UDP برای WARP در حالت اختلال"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
                     <CheckBox
-                        android:id="@+id/chkAntiAmp"
+                        android:id="@+id/chkDomesticSplit"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:checked="true"
-                        android:text="قفل ضدتکثیر (Anti-Amplification)"
+                        android:text="عبور مستقیم سایت‌ها و بانک‌های داخلی (.ir و شاپرک)"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
@@ -1424,160 +1329,107 @@
                         android:text="جلوگیری از نشت DNS و Kill Switch"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
+                </LinearLayout>
 
-                    <LinearLayout
-                        android:id="@+id/safetyChecksContainer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="vertical" />
-
-                    <TextView
-                        android:id="@+id/blackoutOutputText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="8"
-                        android:padding="10dp"
-                        android:text="{}"
-                        android:textColor="#94A3B8"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
+                <!-- Brand Identity and Core Diagnostics -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:gravity="center_vertical"
                         android:orientation="horizontal">
 
+                        <ImageView
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:layout_marginEnd="12dp"
+                            android:contentDescription="لوگوی RAM VPN"
+                            android:src="@drawable/ic_brand_logo" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="RAM VPN — Matin Zero"
+                                android:textColor="#F8FAFC"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/coreVersionText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="هسته بومی Go + Xray-core"
+                                android:textColor="#34D399"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnToggleRawProfile"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="12dp"
+                        android:backgroundTint="#162238"
+                        android:stateListAnimator="@null"
+                        android:text="مشاهده پروفایل JSON فعال (پیشرفته) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:id="@+id/rawProfileBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <EditText
+                            android:id="@+id/profileInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_code_box"
+                            android:fontFamily="monospace"
+                            android:gravity="top|start"
+                            android:inputType="textMultiLine|textNoSuggestions"
+                            android:minLines="8"
+                            android:padding="12dp"
+                            android:textColor="#E2E8F0"
+                            android:textDirection="ltr"
+                            android:textSize="11sp" />
+
                         <Button
-                            android:id="@+id/btnCopyBlackoutJson"
+                            android:id="@+id/btnCopyRawProfile"
                             android:layout_width="wrap_content"
-                            android:layout_height="44dp"
-                            android:layout_marginEnd="8dp"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="8dp"
                             android:backgroundTint="#1E293B"
                             android:stateListAnimator="@null"
                             android:text="کپی JSON"
                             android:textAllCaps="false"
                             android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnApplyBlackout"
-                            android:layout_width="0dp"
-                            android:layout_height="44dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#10B981"
-                            android:stateListAnimator="@null"
-                            android:text="اعمال حالت قطعی و اتصال"
-                            android:textAllCaps="false"
-                            android:textColor="#042F2E"
-                            android:textSize="12.5sp"
-                            android:textStyle="bold" />
+                            android:textSize="11.5sp" />
                     </LinearLayout>
-                </LinearLayout>
-            </LinearLayout>
-
-            <!-- TAB 3: Direct Core Profile and Diagnostics -->
-            <LinearLayout
-                android:id="@+id/tabProfile"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
-                    android:orientation="vertical"
-                    android:padding="16dp">
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="هسته بومی Go (Xray Core + WARP-Chaos + DoH)"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14.5sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/coreVersionText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="هسته JNI Go: در حال بررسی..."
-                        android:textColor="#34D399"
-                        android:textSize="12sp" />
-
-                    <EditText
-                        android:id="@+id/profileInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:gravity="top|start"
-                        android:hint="پروفایل JSON هسته Ramer..."
-                        android:inputType="textMultiLine|textNoSuggestions"
-                        android:minLines="11"
-                        android:padding="12dp"
-                        android:textColor="#E2E8F0"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="11.5sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnSaveProfile"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="ذخیره پروفایل"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnResetProfile"
-                            android:layout_width="wrap_content"
-                            android:layout_height="42dp"
-                            android:backgroundTint="#334155"
-                            android:stateListAnimator="@null"
-                            android:text="بازنشانی"
-                            android:textAllCaps="false"
-                            android:textColor="#F8FAFC"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnConnectFromProfile"
-                        android:layout_width="match_parent"
-                        android:layout_height="46dp"
-                        android:layout_marginTop="8dp"
-                        android:backgroundTint="#10B981"
-                        android:stateListAnimator="@null"
-                        android:text="اتصال با همین پروفایل"
-                        android:textAllCaps="false"
-                        android:textColor="#042F2E"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
-    <!-- Dark Glass Bottom Navigation Bar -->
+    <!-- Sleek 3-Tab Bottom Navigation -->
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
@@ -1589,51 +1441,40 @@
         android:background="#090F1D"
         android:gravity="center"
         android:orientation="horizontal"
-        android:paddingStart="6dp"
-        android:paddingEnd="6dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
 
         <Button
-            android:id="@+id/navWarp"
+            android:id="@+id/navConnect"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_margin="4dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="اتصال"
             android:textAllCaps="false"
-            android:textSize="11.5sp" />
+            android:textSize="12.5sp" />
 
         <Button
-            android:id="@+id/navHardener"
+            android:id="@+id/navConfigs"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_margin="4dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="کانفیگ‌ها"
             android:textAllCaps="false"
-            android:textSize="11.5sp" />
+            android:textSize="12.5sp" />
 
         <Button
-            android:id="@+id/navBlackout"
+            android:id="@+id/navSettings"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_margin="4dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
-            android:text="DNS و قطعی"
+            android:text="تنظیمات"
             android:textAllCaps="false"
-            android:textSize="11.5sp" />
-
-        <Button
-            android:id="@+id/navProfile"
-            android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_margin="3dp"
-            android:layout_weight="1"
-            android:stateListAnimator="@null"
-            android:text="پروفایل"
-            android:textAllCaps="false"
-            android:textSize="11.5sp" />
+            android:textSize="12.5sp" />
     </LinearLayout>
 </LinearLayout>

@@ -257,13 +257,18 @@ async function startServer() {
       version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : '1.0.0',
       includeAndroidApk: body.includeAndroidApk !== false,
       defaultRegime:
-        body.defaultRegime === 'normal' || body.defaultRegime === 'severe' || body.defaultRegime === 'blackout'
+        body.defaultRegime === 'standard' ||
+        body.defaultRegime === 'normal' ||
+        body.defaultRegime === 'severe' ||
+        body.defaultRegime === 'blackout'
           ? body.defaultRegime
-          : 'blackout',
+          : 'standard',
     };
 
     const files = generateGithubRepoFiles(config);
-    const zipBytes = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
+    const zipBytes = buildZipArchive(
+      files.map((f) => ({ path: f.path, content: f.content, isBase64: f.isBase64 }))
+    );
     const filename = `${config.appName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}-source-template.zip`;
 
     res.setHeader('Content-Type', 'application/zip');

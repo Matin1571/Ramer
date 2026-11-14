@@ -7,8 +7,9 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
-        android:label="Ramer"
+        android:icon="@mipmap/ic_launcher"
+        android:label="RAM VPN"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar">
 

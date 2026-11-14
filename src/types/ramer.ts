@@ -134,4 +134,5 @@ export interface RepoFileEntry {
   language: string;
   description: string;
   content: string;
+  isBase64?: boolean;
 }

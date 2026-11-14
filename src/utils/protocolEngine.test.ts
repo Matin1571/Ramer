@@ -193,7 +193,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid Android-only workflow and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 36-file Android repo, PNG assets, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -201,7 +201,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
     packageId: 'org.ramer.client',
     version: '1.0.0',
     includeAndroidApk: true,
-    defaultRegime: 'blackout',
+    defaultRegime: 'standard',
   });
   const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
   assert.ok(workflow);
@@ -226,6 +226,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
 
   const goMod = files.find((f) => f.path === 'core/go.mod');
   assert.ok(goMod);
+  assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
+  assert.match(goMod.content, /github\.com\/xtls\/xray-core/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.6\.0/);
 
@@ -237,10 +239,19 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   assert.match(transportGo.content, /dialProxyOutbound/);
   assert.match(transportGo.content, /resolveViaDoH/);
   assert.match(transportGo.content, /resolveViaUDPResolvers/);
+  assert.match(transportGo.content, /verifyXrayConnectivity/);
+  assert.match(transportGo.content, /verifyRelaySession/);
+  assert.match(transportGo.content, /verifyDnsSession/);
+  assert.match(transportGo.content, /startWarpSession/);
+  assert.match(transportGo.content, /connect_state/);
 
-  assert.equal(files.length, 25);
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/AndroidManifest.xml'));
-  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/ic_launcher.xml'));
+  assert.equal(files.length, 36);
+  const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
+  assert.ok(manifestXml);
+  assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
+  assert.match(manifestXml.content, /android:label="RAM VPN"/);
+
+  assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_error_box.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_app_gradient.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_card.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_card_accent.xml'));
@@ -251,21 +262,37 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_power_connected.xml'));
   assert.ok(files.some((f) => f.path === 'android/app/src/main/res/drawable/bg_pill_badge.xml'));
 
+  const pngFiles = files.filter((f) => f.path.endsWith('.png'));
+  assert.equal(pngFiles.length, 11);
+  for (const png of pngFiles) {
+    assert.equal(png.isBase64, true);
+    assert.equal(png.language, 'binary');
+    assert.equal(png.content, fs.readFileSync(png.path).toString('base64'));
+  }
+
   const vpnServiceKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt');
   assert.ok(vpnServiceKt);
   assert.match(vpnServiceKt.content, /detachFd\(\)/);
   assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
+  assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
+  assert.match(vpnServiceKt.content, /EXTRA_STATE/);
 
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
   assert.ok(mainActivityKt);
-  assert.match(mainActivityKt.content, /startService\(Intent\(this, RamerVpnService::class\.java\)\.setAction\(RamerVpnService\.ACTION_DISCONNECT\)\)/);
+  assert.match(mainActivityKt.content, /ACTION_DISCONNECT/);
+  assert.match(mainActivityKt.content, /KEY_SAVED_WARP_EP/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
   assert.ok(layoutXml);
-  assert.match(layoutXml.content, /id\/tabWarp/);
-  assert.match(layoutXml.content, /id\/tabHardener/);
-  assert.match(layoutXml.content, /id\/tabBlackout/);
-  assert.match(layoutXml.content, /id\/tabProfile/);
+  assert.match(layoutXml.content, /id\/tabConnect/);
+  assert.match(layoutXml.content, /id\/tabConfigs/);
+  assert.match(layoutXml.content, /id\/tabSettings/);
+  assert.match(layoutXml.content, /id\/homeErrorBanner/);
+  assert.match(layoutXml.content, /id\/protoWarpBtn/);
+  assert.match(layoutXml.content, /id\/protoV2rayBtn/);
+  assert.match(layoutXml.content, /id\/protoLegacyBtn/);
+  assert.match(layoutXml.content, /id\/protoDnsBtn/);
+  assert.match(layoutXml.content, /id\/regimeStandardBtn/);
   assert.match(layoutXml.content, /id\/heroCard/);
   assert.doesNotMatch(layoutXml.content, /<SeekBar[^>]*android:min=/);
   assert.doesNotMatch(layoutXml.content, /&(?!amp;|lt;|gt;|quot;|apos;|#)/);
@@ -273,6 +300,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   // Byte-for-byte parity between repository disk files and template generator output
   assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
+  assert.equal(manifestXml.content, fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8'));
+  assert.equal(
+    files.find((f) => f.path === 'android/app/src/main/res/drawable/bg_error_box.xml')?.content,
+    fs.readFileSync('android/app/src/main/res/drawable/bg_error_box.xml', 'utf8')
+  );
   assert.equal(layoutXml.content, fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8'));
   assert.equal(
     files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')?.content,
@@ -285,7 +317,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   assert.equal(mainActivityKt.content, fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8'));
   assert.equal(vpnServiceKt.content, fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8'));
 
-  const zipBytes = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
+  const zipBytes = buildZipArchive(
+    files.map((f) => ({ path: f.path, content: f.content, isBase64: f.isBase64 }))
+  );
   // ZIP local file header magic: PK\x03\x04
   assert.equal(zipBytes[0], 0x50);
   assert.equal(zipBytes[1], 0x4b);
@@ -296,6 +330,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid Android-only work
   assert.equal(zipBytes[zipBytes.length - 21], 0x4b);
   assert.equal(zipBytes[zipBytes.length - 20], 0x05);
   assert.equal(zipBytes[zipBytes.length - 19], 0x06);
+
+  // Verify binary PNG magic header (89 50 4E 47 0D 0A 1A 0A) is embedded cleanly inside the ZIP archive
+  const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(Buffer.from(zipBytes).includes(pngMagic));
 
   assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
 });
