@@ -116,8 +116,11 @@ var defaultCdnFrontingIps = []string{
 }
 
 var (
+	lifecycleMu  sync.Mutex
 	activeMu     sync.Mutex
 	activeEngine *Engine
+	tunMu        sync.Mutex
+	tunEngineOn  bool
 )
 
 // Engine orchestrates strict protocol-isolated tunneling:
@@ -128,6 +131,7 @@ type Engine struct {
 	profile          ClientProfile
 	timeoutSec       int
 	aead             cipher.AEAD
+	mu               sync.Mutex
 	listener         net.Listener
 	xrayServer       *xraycore.Instance
 	httpClient       *http.Client
@@ -491,12 +495,16 @@ func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 }
 
 func StartTunnel(tunFd int64, profileJSON string) error {
-	activeMu.Lock()
-	defer activeMu.Unlock()
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
 
-	if activeEngine != nil {
-		activeEngine.Stop()
-		activeEngine = nil
+	activeMu.Lock()
+	prev := activeEngine
+	activeEngine = nil
+	activeMu.Unlock()
+
+	if prev != nil {
+		prev.Stop()
 	}
 
 	var prof ClientProfile
@@ -624,7 +632,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		}
 	}
 
+	activeMu.Lock()
 	activeEngine = eng
+	activeMu.Unlock()
 
 	if tunFd > 0 {
 		tunMtu := 1280
@@ -637,8 +647,16 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			MTU:      tunMtu,
 			LogLevel: "error",
 		}
+		tunMu.Lock()
+		if tunEngineOn {
+			engine.Stop()
+			tunEngineOn = false
+			time.Sleep(50 * time.Millisecond)
+		}
 		engine.Insert(key)
 		engine.Start()
+		tunEngineOn = true
+		tunMu.Unlock()
 		eng.tunActive = true
 	}
 
@@ -669,6 +687,7 @@ func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 
 // verifyXrayConnectivity dials through local Xray SOCKS5 and verifies real end-to-end HTTP or TLS data transfer.
 func (e *Engine) verifyXrayConnectivity() {
+	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 	targets := []struct {
 		host string
@@ -1016,6 +1035,7 @@ func extractFirstARecord(pkt []byte) string {
 }
 
 func (e *Engine) verifyDnsSession() {
+	defer func() { _ = recover() }()
 	e.activeTransport.Store("در حال تست تونل DNS مخصوص تلگرام...")
 	dnsQuery := []byte{
 		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1035,6 +1055,7 @@ func (e *Engine) verifyDnsSession() {
 
 // startPsiphonSession connects Psiphon using user SSH/OSSH/Conduit/CDN-Fronting settings or built-in free multi-transport.
 func (e *Engine) startPsiphonSession() {
+	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 	mode := strings.ToLower(strings.TrimSpace(e.profile.PsiphonMode))
 	if mode == "" {
@@ -1062,14 +1083,14 @@ func (e *Engine) startPsiphonSession() {
 		e.activeTransport.Store(fmt.Sprintf("Psiphon SSH/OSSH (%s): در حال احراز هویت...", ep))
 		client, err := e.dialPsiphonSSH(ep, sshUser, sshPass, directProto, cdnHost)
 		if err == nil && client != nil {
-			activeMu.Lock()
+			e.mu.Lock()
 			if !e.running.Load() {
-				activeMu.Unlock()
+				e.mu.Unlock()
 				_ = client.Close()
 				return
 			}
 			e.sshClient = client
-			activeMu.Unlock()
+			e.mu.Unlock()
 			e.psiphonReady.Store(true)
 			e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", strings.ToUpper(directProto), ep), false)
 			return
@@ -1197,6 +1218,7 @@ func (e *Engine) verifyCdnFrontingPool(cdnHost string) string {
 
 // establishPsiphonFreeBackbone runs Psiphon Tunnel Core completely standalone without Cloudflare WARP.
 func (e *Engine) establishPsiphonFreeBackbone(deadline time.Time, modeLabel string, _ string) {
+	defer func() { _ = recover() }()
 	bridgeLn, bridgeAddrPort, err := startDirectSocks5Bridge(e.profile.FragmentSize, e.stopCh)
 	if err != nil {
 		if e.running.Load() {
@@ -1204,7 +1226,14 @@ func (e *Engine) establishPsiphonFreeBackbone(deadline time.Time, modeLabel stri
 		}
 		return
 	}
+	e.mu.Lock()
+	if !e.running.Load() {
+		e.mu.Unlock()
+		_ = bridgeLn.Close()
+		return
+	}
 	e.psiphonBridgeLn = bridgeLn
+	e.mu.Unlock()
 
 	psiphonAddrPort, err := allocateFreeLoopbackAddrPort()
 	if err != nil {
@@ -1231,18 +1260,26 @@ func (e *Engine) establishPsiphonFreeBackbone(deadline time.Time, modeLabel stri
 	}
 
 	pCtx, pCancel := context.WithCancel(context.Background())
-	activeMu.Lock()
+	e.mu.Lock()
 	if !e.running.Load() {
-		activeMu.Unlock()
+		e.mu.Unlock()
 		pCancel()
 		_ = bridgeLn.Close()
 		return
 	}
 	e.psiphonCancel = pCancel
-	activeMu.Unlock()
+	e.mu.Unlock()
 
 	runErrCh := make(chan error, 1)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				select {
+				case runErrCh <- fmt.Errorf("psiphon panic: %v", r):
+				default:
+				}
+			}
+		}()
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 		runErrCh <- wpPsiphon.RunPsiphon(pCtx, logger, bridgeAddrPort, dataDir, psiphonAddrPort, country)
 	}()
@@ -1272,9 +1309,9 @@ func (e *Engine) establishPsiphonFreeBackbone(deadline time.Time, modeLabel stri
 			stepBudget = rem
 		}
 		if probeErr := probeSocks5Target(psiphonAddrStr, "cp.cloudflare.com", 80, "", stepBudget); probeErr == nil {
-			activeMu.Lock()
+			e.mu.Lock()
 			e.psiphonSocksAddr = psiphonAddrStr
-			activeMu.Unlock()
+			e.mu.Unlock()
 			e.psiphonReady.Store(true)
 			e.markConnected(fmt.Sprintf("Psiphon متصل (%s · مستقل)", modeLabel), false)
 			return
@@ -1316,6 +1353,7 @@ func startDirectSocks5Bridge(fragSize int, stopCh <-chan struct{}) (net.Listener
 	ap := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(tcpAddr.Port))
 
 	go func() {
+		defer func() { _ = recover() }()
 		for {
 			c, err := ln.Accept()
 			if err != nil {
@@ -1333,6 +1371,7 @@ func startDirectSocks5Bridge(fragSize int, stopCh <-chan struct{}) (net.Listener
 }
 
 func serveDirectSocks5Conn(c net.Conn, fragSize int) {
+	defer func() { _ = recover() }()
 	defer c.Close()
 	buf := make([]byte, 512)
 	if _, err := io.ReadFull(c, buf[:2]); err != nil || buf[0] != 0x05 {
@@ -1623,6 +1662,7 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 }
 
 func (e *Engine) startWarpSession() {
+	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 	privB64 := strings.TrimSpace(e.profile.WarpPrivateKey)
 	peerPubB64 := strings.TrimSpace(e.profile.WarpPeerPublicKey)
@@ -1781,6 +1821,7 @@ func (e *Engine) startWarpSession() {
 		for idx, ep := range batch {
 			wg.Add(1)
 			go func(candidate string, slot int) {
+				defer func() { _ = recover() }()
 				defer wg.Done()
 				jk := baseJunk
 				if e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
@@ -1868,6 +1909,7 @@ func (e *Engine) monitorWarpHealth(
 	baseJunk int,
 	candidates []string,
 ) {
+	defer func() { _ = recover() }()
 	fails := 0
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
@@ -1953,6 +1995,9 @@ func normalizeWarpEndpoint(raw string) string {
 }
 
 func StopTunnel() {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+
 	activeMu.Lock()
 	eng := activeEngine
 	activeEngine = nil
@@ -2011,8 +2056,21 @@ func GetStatsJSON() string {
 	)
 }
 
+func (e *Engine) getSshClient() *ssh.Client {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sshClient
+}
+
+func (e *Engine) getPsiphonSocksAddr() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.psiphonSocksAddr
+}
+
 func (e *Engine) Stop() {
 	e.stopOnce.Do(func() {
+		defer func() { _ = recover() }()
 		e.running.Store(false)
 		e.warpReady.Store(false)
 		e.psiphonReady.Store(false)
@@ -2020,29 +2078,42 @@ func (e *Engine) Stop() {
 		close(e.stopCh)
 
 		if e.tunActive {
-			// tun2socks engine.Stop() closes its wrapped os.File(tunFd) cleanly;
-			// DO NOT call syscall.Close(tunFd) afterwards or Android fdsan will abort!
-			engine.Stop()
+			tunMu.Lock()
+			if tunEngineOn {
+				engine.Stop()
+				tunEngineOn = false
+			}
+			tunMu.Unlock()
 			e.tunFd.Store(-1)
 		} else if fd := e.tunFd.Swap(-1); fd > 0 {
 			_ = syscall.Close(int(fd))
 		}
 
-		if e.psiphonCancel != nil {
-			e.psiphonCancel()
-			e.psiphonCancel = nil
+		e.mu.Lock()
+		pCancel := e.psiphonCancel
+		e.psiphonCancel = nil
+		pBridge := e.psiphonBridgeLn
+		e.psiphonBridgeLn = nil
+		e.psiphonSocksAddr = ""
+		xsrv := e.xrayServer
+		e.xrayServer = nil
+		sshCli := e.sshClient
+		e.sshClient = nil
+		ln := e.listener
+		e.listener = nil
+		e.mu.Unlock()
+
+		if pCancel != nil {
+			pCancel()
 		}
-		if e.psiphonBridgeLn != nil {
-			_ = e.psiphonBridgeLn.Close()
-			e.psiphonBridgeLn = nil
+		if pBridge != nil {
+			_ = pBridge.Close()
 		}
-		if e.xrayServer != nil {
-			_ = e.xrayServer.Close()
-			e.xrayServer = nil
+		if xsrv != nil {
+			_ = xsrv.Close()
 		}
-		if e.sshClient != nil {
-			_ = e.sshClient.Close()
-			e.sshClient = nil
+		if sshCli != nil {
+			_ = sshCli.Close()
 		}
 		e.warpMu.Lock()
 		if e.wgDevice != nil {
@@ -2051,15 +2122,25 @@ func (e *Engine) Stop() {
 		}
 		e.wgNet = nil
 		e.warpMu.Unlock()
-		if e.listener != nil {
-			_ = e.listener.Close()
+		if ln != nil {
+			_ = ln.Close()
+		}
+		if e.tunActive || xsrv != nil || ln != nil {
+			time.Sleep(50 * time.Millisecond)
 		}
 	})
 }
 
 func (e *Engine) serveSocksLoop() {
+	defer func() { _ = recover() }()
 	for e.running.Load() {
-		conn, err := e.listener.Accept()
+		e.mu.Lock()
+		ln := e.listener
+		e.mu.Unlock()
+		if ln == nil {
+			return
+		}
+		conn, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-e.stopCh:
@@ -2074,6 +2155,7 @@ func (e *Engine) serveSocksLoop() {
 }
 
 func (e *Engine) handleClientConn(conn net.Conn) {
+	defer func() { _ = recover() }()
 	defer conn.Close()
 	buf := make([]byte, 512)
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil || buf[0] != 0x05 {
@@ -2167,8 +2249,8 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 			_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 			return
 		}
-		if e.sshClient != nil {
-			sConn, err := e.sshClient.Dial("tcp", targetAddr)
+		if sshCli := e.getSshClient(); sshCli != nil {
+			sConn, err := sshCli.Dial("tcp", targetAddr)
 			if err != nil {
 				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 				return
@@ -2178,8 +2260,8 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 			e.pipeBidirectional(conn, sConn)
 			return
 		}
-		if e.psiphonSocksAddr != "" {
-			pConn, err := dialViaSocks5(e.psiphonSocksAddr, targetAddr, 12*time.Second)
+		if pAddr := e.getPsiphonSocksAddr(); pAddr != "" {
+			pConn, err := dialViaSocks5(pAddr, targetAddr, 12*time.Second)
 			if err != nil {
 				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 				return
@@ -2269,6 +2351,7 @@ func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 }
 
 func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr, pkt []byte) {
+	defer func() { _ = recover() }()
 	atyp := pkt[3]
 	offset := 4
 	var host string

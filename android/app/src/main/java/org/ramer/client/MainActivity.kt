@@ -84,6 +84,11 @@ class MainActivity : AppCompatActivity() {
     private var savedV2rayUris = mutableListOf<String>()
     private val v2rayDelayCache = mutableMapOf<String, String>()
     private val delayTestExecutor = Executors.newFixedThreadPool(3)
+    private val statsExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var cachedCoreVersion = "3.1.1"
+    @Volatile
+    private var connectAttemptId = 0L
     private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
     private var qpsPerResolver = 8
     private var currentNativeProfileJson = ""
@@ -303,54 +308,63 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            try {
-                val raw = RamerNative.getStatsJson()
-                val obj = JSONObject(raw)
-                val bytesUp = obj.optLong("bytes_up", 0L)
-                val bytesDown = obj.optLong("bytes_down", 0L)
-                val cstate = obj.optString("connect_state", "connecting")
-                val warpOk = obj.optBoolean("warp_ready", false)
-                val activeEp = obj.optString("active_warp_endpoint", "")
-                val transport = obj.optString("transport", "در حال بررسی...")
-                val xrayVer = obj.optString("xray_version", "")
-
-                upTrafficText.text = formatTrafficBytes(bytesUp)
-                downTrafficText.text = formatTrafficBytes(bytesDown)
-                if (xrayVer.isNotEmpty()) {
-                    coreVersionText.text = "Go v${RamerNative.version()} · Xray v$xrayVer · Psiphon · arm64-v8a"
+            statsExecutor.execute {
+                val raw = try {
+                    RamerNative.getStatsJson()
+                } catch (_: Throwable) {
+                    return@execute
                 }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@runOnUiThread
+                    try {
+                        val obj = JSONObject(raw)
+                        val bytesUp = obj.optLong("bytes_up", 0L)
+                        val bytesDown = obj.optLong("bytes_down", 0L)
+                        val cstate = obj.optString("connect_state", "connecting")
+                        val warpOk = obj.optBoolean("warp_ready", false)
+                        val activeEp = obj.optString("active_warp_endpoint", "")
+                        val transport = obj.optString("transport", "در حال بررسی...")
+                        val xrayVer = obj.optString("xray_version", "")
 
-                // Auto-cache working WARP endpoint so next connect uses it FIRST!
-                if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
-                    saveWorkingWarpEndpoint(activeEp)
-                }
+                        upTrafficText.text = formatTrafficBytes(bytesUp)
+                        downTrafficText.text = formatTrafficBytes(bytesDown)
+                        if (xrayVer.isNotEmpty()) {
+                            coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+                        }
 
-                if (cstate == "connected" && connectionState != "connected") {
-                    connectionState = "connected"
-                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                    hideHomeError()
-                    renderHeroState()
-                }
+                        // Auto-cache working WARP endpoint so next connect uses it FIRST!
+                        if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
+                            saveWorkingWarpEndpoint(activeEp)
+                        }
 
-                if (connectionState == "connecting") {
-                    // Never show countdown timer while connecting!
-                    statusText.text = "در حال برقراری اتصال..."
-                    connectionTimerText.visibility = View.GONE
-                    statsSubText.text = transport
-                    transportChipText.text = "در حال اتصال"
-                    transportChipText.setTextColor(Color.parseColor("#FBBF24"))
-                } else if (connectionState == "connected") {
-                    val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                    val hh = secTotal / 3600
-                    val mm = (secTotal % 3600) / 60
-                    val ss = secTotal % 60
-                    connectionTimerText.visibility = View.VISIBLE
-                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
-                    statsSubText.text = transport
-                    transportChipText.text = "متصل"
-                    transportChipText.setTextColor(Color.parseColor("#34D399"))
+                        if (cstate == "connected" && connectionState != "connected") {
+                            connectionState = "connected"
+                            if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                            hideHomeError()
+                            renderHeroState()
+                        }
+
+                        if (connectionState == "connecting") {
+                            // Never show countdown timer while connecting!
+                            statusText.text = "در حال برقراری اتصال..."
+                            connectionTimerText.visibility = View.GONE
+                            statsSubText.text = transport
+                            transportChipText.text = "در حال اتصال"
+                            transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                        } else if (connectionState == "connected") {
+                            val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                            val hh = secTotal / 3600
+                            val mm = (secTotal % 3600) / 60
+                            val ss = secTotal % 60
+                            connectionTimerText.visibility = View.VISIBLE
+                            connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                            statsSubText.text = transport
+                            transportChipText.text = "متصل"
+                            transportChipText.setTextColor(Color.parseColor("#34D399"))
+                        }
+                    } catch (_: Throwable) {
+                    }
                 }
-            } catch (_: Throwable) {
             }
             // Relaxed 1200ms poll interval to keep battery usage and phone temperature low
             uiHandler.postDelayed(this, 1200)
@@ -459,7 +473,14 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         uiHandler.removeCallbacks(statsTicker)
         unregisterIkev2NetworkCallback()
-        delayTestExecutor.shutdownNow()
+        try {
+            delayTestExecutor.shutdownNow()
+        } catch (_: Throwable) {
+        }
+        try {
+            statsExecutor.shutdownNow()
+        } catch (_: Throwable) {
+        }
         try {
             unregisterReceiver(stateReceiver)
         } catch (_: Throwable) {
@@ -1165,7 +1186,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupSettingsTab() {
         try {
-            coreVersionText.text = "Go v${RamerNative.version()} · Xray-core + Psiphon · arm64-v8a"
+            cachedCoreVersion = RamerNative.version()
+            coreVersionText.text = "Go v$cachedCoreVersion · Xray-core + Psiphon · arm64-v8a"
         } catch (_: Throwable) {
             coreVersionText.text = "هسته بومی Go + Xray-core + Psiphon"
         }
@@ -1407,6 +1429,7 @@ class MainActivity : AppCompatActivity() {
     // Strict protocol-isolated connection entry point
     private fun connectSelectedProtocol() {
         hideHomeError()
+        val attemptId = ++connectAttemptId
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
         updateRegimeUI()
         when (selectedProtocol) {
@@ -1414,11 +1437,11 @@ class MainActivity : AppCompatActivity() {
             "v2ray" -> startIsolatedV2rayConnection()
             "relay" -> startIsolatedRelayConnection()
             "dns" -> startIsolatedDnsConnection()
-            else -> startIsolatedWarpConnection()
+            else -> startIsolatedWarpConnection(attemptId)
         }
     }
 
-    private fun startIsolatedWarpConnection() {
+    private fun startIsolatedWarpConnection(attemptId: Long) {
         val creds = warpCreds
         if (creds == null || creds.registrationMode != "cloudflare-live") {
             connectionState = "connecting"
@@ -1430,7 +1453,7 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 val fresh = RamerConfigEngine.registerWarpCredentials()
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (isFinishing || isDestroyed || attemptId != connectAttemptId) return@runOnUiThread
                     if (fresh.registrationMode == "cloudflare-live") {
                         warpCreds = fresh
                         saveVerifiedWarpCreds(fresh)
@@ -1578,17 +1601,28 @@ class MainActivity : AppCompatActivity() {
         saveLegacyInputs()
 
         // Ensure custom VpnService is stopped before starting system IKEv2 VPN
-        try {
-            startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
-        } catch (_: Throwable) {
+        if (RamerVpnService.isServiceRunning) {
+            try {
+                startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
+            } catch (_: Throwable) {
+                try {
+                    stopService(Intent(this, RamerVpnService::class.java))
+                } catch (_: Throwable) {
+                }
+            }
         }
 
         val effIdentity = serverIdentity.ifEmpty { host }
-        val profile = Ikev2VpnProfile.Builder(host, effIdentity)
-            .setAuthUsernamePassword(user, pass, null)
-            .setBypassable(false)
-            .setMaxMtu(1280)
-            .build()
+        val profile = try {
+            Ikev2VpnProfile.Builder(host, effIdentity)
+                .setAuthUsernamePassword(user, pass, null)
+                .setBypassable(false)
+                .setMaxMtu(1280)
+                .build()
+        } catch (t: Throwable) {
+            showHomeError("خطا در ساخت پروفایل IKEv2 EAP: ${t.message}")
+            return
+        }
 
         val vm = getSystemService(VpnManager::class.java)
         val consentIntent = try {
@@ -1756,6 +1790,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun disconnectVpn(showToast: Boolean) {
+        connectAttemptId++
         connectionState = "disconnected"
         connectedSinceMs = 0L
         uiHandler.removeCallbacks(statsTicker)
@@ -1767,10 +1802,20 @@ class MainActivity : AppCompatActivity() {
         }
         ikev2VpnActive = false
         unregisterIkev2NetworkCallback()
-        try {
-            startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
-        } catch (_: Throwable) {
-            stopService(Intent(this, RamerVpnService::class.java))
+        if (RamerVpnService.isServiceRunning) {
+            try {
+                startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
+            } catch (_: Throwable) {
+                try {
+                    stopService(Intent(this, RamerVpnService::class.java))
+                } catch (_: Throwable) {
+                }
+            }
+        } else {
+            try {
+                stopService(Intent(this, RamerVpnService::class.java))
+            } catch (_: Throwable) {
+            }
         }
         renderHeroState()
         if (showToast) {

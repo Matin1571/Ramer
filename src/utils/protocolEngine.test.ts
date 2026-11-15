@@ -5,7 +5,7 @@ import {
   allowedRegimesForProtocol,
   buildBlackoutDnsBundle,
   buildHardenedProxyConfig,
-  buildLegacyWrapBundle,
+  buildLegacyIkev2EapProfile,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
   evaluateSafetyGuardrails,
@@ -20,24 +20,25 @@ test('parseProxyUri rejects empty and malformed inputs with clear Persian errors
   const empty = parseProxyUri('   ');
   assert.equal(empty.ok, false);
 
-  const unsupported = parseProxyUri('http://example.com:8080');
+  const unsupported = parseProxyUri('ftp://example.com:21');
   assert.equal(unsupported.ok, false);
 
   const missingId = parseProxyUri('vless://example.com:443?type=ws#node1');
   assert.equal(missingId.ok, false);
 });
 
-test('parseProxyUri parses VLESS and VMess URIs accurately', () => {
+test('parseProxyUri parses VLESS, REALITY (preserving + in pbk), VMess, WireGuard, SOCKS, and HTTP URIs accurately', () => {
   const vless = parseProxyUri(
-    'vless://11111111-2222-3333-4444-555555555555@cdn.example.net:443?security=tls&sni=edge.example.net&type=ws&path=%2Fws#RamerNode'
+    'vless://11111111-2222-3333-4444-555555555555@cdn.example.net:443?security=reality&sni=www.cloudflare.com&pbk=abc+def/ghi=&sid=a1b2&type=tcp&flow=xtls-rprx-vision#RealityNode'
   );
   assert.equal(vless.ok, true);
   if (vless.ok) {
     assert.equal(vless.parsed.scheme, 'vless');
     assert.equal(vless.parsed.host, 'cdn.example.net');
     assert.equal(vless.parsed.port, 443);
-    assert.equal(vless.parsed.sni, 'edge.example.net');
-    assert.equal(vless.parsed.tag, 'RamerNode');
+    assert.equal(vless.parsed.security, 'reality');
+    assert.equal(vless.parsed.pbk, 'abc-def_ghi');
+    assert.equal(vless.parsed.tag, 'RealityNode');
   }
 
   const vmessPayload = Buffer.from(
@@ -61,32 +62,71 @@ test('parseProxyUri parses VLESS and VMess URIs accurately', () => {
     assert.equal(vmess.parsed.port, 8443);
     assert.equal(vmess.parsed.tag, 'TehranEdge');
   }
+
+  const wg = parseProxyUri(
+    'wireguard://privkey123@162.159.192.1:2408?publickey=peerpub123#WGNode'
+  );
+  assert.equal(wg.ok, true);
+  if (wg.ok) {
+    assert.equal(wg.parsed.scheme, 'wireguard');
+    assert.equal(wg.parsed.pbk, 'peerpub123');
+  }
+
+  const socks = parseProxyUri('socks5://user1:pass1@127.0.0.1:1080#LocalSocks');
+  assert.equal(socks.ok, true);
+  if (socks.ok) {
+    assert.equal(socks.parsed.scheme, 'socks');
+    assert.equal(socks.parsed.port, 1080);
+  }
+
+  const httpProxy = parseProxyUri('https://user2:pass2@proxy.example.com:8443#HttpsProxy');
+  assert.equal(httpProxy.ok, true);
+  if (httpProxy.ok) {
+    assert.equal(httpProxy.parsed.scheme, 'http');
+    assert.equal(httpProxy.parsed.security, 'tls');
+  }
 });
 
-test('buildWarpMasqueConfig switches to h2-fallback on severe UDP blockage', () => {
-  const config = buildWarpMasqueConfig(
-    {
-      deviceId: 'dev-123',
-      privateKey: 'priv-abc',
-      publicKey: 'pub-abc',
-      ipv4: '172.16.0.2/32',
-      ipv6: '2606:4700:110::2/128',
-      peerPublicKey: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
-      registrationMode: 'local-x25519',
-      statusNote: 'test',
-    },
-    {
-      regime: 'severe',
-      endpointIp: '162.159.198.1',
-      endpointPort: 443,
-      preferIpv6: false,
-      enableCryptoSplit: true,
-      paddingRange: [64, 256],
-      enableH2Fallback: true,
-      domesticSplitTunnel: true,
-    }
-  );
-  const outbounds = config.outbounds as Array<Record<string, unknown>>;
+test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP blockage', () => {
+  const creds = {
+    deviceId: 'dev-123',
+    privateKey: 'priv-abc',
+    publicKey: 'pub-abc',
+    ipv4: '172.16.0.2/32',
+    ipv6: '2606:4700:110::2/128',
+    peerPublicKey: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+    registrationMode: 'local-x25519' as const,
+    statusNote: 'test',
+  };
+
+  const mciCfg = buildWarpMasqueConfig(creds, {
+    regime: 'mci',
+    endpointIp: '162.159.192.1',
+    endpointPort: 2408,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: false,
+    domesticSplitTunnel: true,
+  });
+  const mciInbounds = mciCfg.inbounds as Array<Record<string, unknown>>;
+  assert.equal(mciInbounds[0].mtu, 1200);
+  const mciOut = mciCfg.outbounds as Array<Record<string, unknown>>;
+  const obf = mciOut[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(obf.keepalive_interval_sec, 15);
+  assert.equal(obf.junk_packet_count, 6);
+
+  const severeCfg = buildWarpMasqueConfig(creds, {
+    regime: 'severe',
+    endpointIp: '162.159.198.1',
+    endpointPort: 443,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: true,
+    domesticSplitTunnel: true,
+  });
+  const outbounds = severeCfg.outbounds as Array<Record<string, unknown>>;
   assert.equal(outbounds[0].transport_mode, 'h2-fallback');
   const tls = outbounds[0].tls as Record<string, unknown>;
   assert.deepEqual(tls.alpn, ['h2']);
@@ -115,7 +155,7 @@ test('buildHardenedProxyConfig builds asymmetric split-plane transport with TLS 
   }
 });
 
-test('validateLegacyServerInput and buildLegacyWrapBundle produce valid IKEv2 bridge config with serverIdentity and no L2TP', () => {
+test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce bridge-free IKEv2 EAP config with serverIdentity and no L2TP', () => {
   const err = validateLegacyServerInput({
     protocol: 'ikev2',
     host: '',
@@ -123,8 +163,6 @@ test('validateLegacyServerInput and buildLegacyWrapBundle produce valid IKEv2 br
     serverIdentity: 'vpn.example.org',
     username: 'u',
     psk: 'p',
-    bridgeDomain: 'b.com',
-    bridgePort: 443,
   });
   assert.ok(err !== null);
 
@@ -134,28 +172,27 @@ test('validateLegacyServerInput and buildLegacyWrapBundle produce valid IKEv2 br
     port: 4500,
     serverIdentity: 'id.example.org',
     username: 'matin',
-    psk: 'super-secret-psk',
-    bridgeDomain: 'bridge.example.org',
-    bridgePort: 443,
+    psk: 'super-secret-eap',
   };
   assert.equal(validateLegacyServerInput(validInput), null);
-  const bundle = buildLegacyWrapBundle(validInput);
-  assert.match(bundle.serverScript, /xhttp-udp-wrap/);
-  assert.match(bundle.serverScript, /500,4500/);
-  assert.equal(bundle.clientBridgeConfig.legacy_protocol, 'ikev2');
-  assert.equal(bundle.clientBridgeConfig.server_identity, 'id.example.org');
-  assert.doesNotMatch(JSON.stringify(bundle), /l2tp/i);
+  const profile = buildLegacyIkev2EapProfile(validInput);
+  assert.equal(profile.clientConfig.ramer_mode, 'ikev2-eap');
+  assert.equal(profile.clientConfig.legacy_protocol, 'ikev2');
+  assert.equal(profile.clientConfig.auth_method, 'EAP-MSCHAPv2');
+  assert.equal(profile.clientConfig.server_identity, 'id.example.org');
+  assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge/i);
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
-  assert.deepEqual(allowedRegimesForProtocol('warp'), ['normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('warp'), ['mci', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['standard', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['standard', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['standard', 'normal', 'severe', 'blackout']);
 
-  assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'normal');
+  assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'mci');
   assert.equal(normalizeRegimeForProtocol('dns', 'normal'), 'severe');
+  assert.equal(normalizeRegimeForProtocol('psiphon', 'mci'), 'standard');
   assert.equal(normalizeRegimeForProtocol('v2ray', 'standard'), 'standard');
 
   const psi = buildPsiphonProfile(
@@ -231,7 +268,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -239,7 +276,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android r
     packageId: 'org.ramer.client',
     version: '1.0.0',
     includeAndroidApk: true,
-    defaultRegime: 'normal',
+    defaultRegime: 'mci',
   });
   const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
   assert.ok(workflow);
@@ -261,31 +298,36 @@ test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android r
   assert.ok(jniGo);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_registerWarp/);
+  assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_testProxyDelay/);
+  assert.match(jniGo.content, /recover\(\)/);
   assert.doesNotMatch(jniGo.content, /func Java_.*(?:\(\s*_|,\s*_)\s/);
 
   const goMod = files.find((f) => f.path === 'core/go.mod');
   assert.ok(goMod);
+  assert.match(goMod.content, /github\.com\/bepass-org\/warp-plus/);
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
   assert.match(goMod.content, /github\.com\/xtls\/xray-core/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard/);
-  assert.match(goMod.content, /tun2socks\/v2 v2\.6\.0/);
+  assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);
 
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go');
   assert.ok(transportGo);
   assert.match(transportGo.content, /tun2socks\/v2\/engine/);
   assert.match(transportGo.content, /warpChaosBind/);
   assert.match(transportGo.content, /netstack\.CreateNetTUN/);
-  assert.match(transportGo.content, /dialProxyOutbound/);
+  assert.match(transportGo.content, /TestProxyDelayJSON/);
+  assert.match(transportGo.content, /startDirectSocks5Bridge/);
+  assert.match(transportGo.content, /monitorWarpHealth/);
   assert.match(transportGo.content, /resolveViaDoH/);
   assert.match(transportGo.content, /resolveViaUDPResolvers/);
   assert.match(transportGo.content, /verifyXrayConnectivity/);
-  assert.match(transportGo.content, /verifyRelaySession/);
   assert.match(transportGo.content, /verifyDnsSession/);
   assert.match(transportGo.content, /startWarpSession/);
   assert.match(transportGo.content, /startPsiphonSession/);
   assert.match(transportGo.content, /connect_state/);
+  assert.match(transportGo.content, /lifecycleMu/);
 
-  assert.equal(files.length, 37);
+  assert.equal(files.length, 38);
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
   assert.ok(manifestXml);
   assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
@@ -303,6 +345,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android r
     'android/app/src/main/res/drawable/bg_power_connecting.xml',
     'android/app/src/main/res/drawable/bg_power_connected.xml',
     'android/app/src/main/res/drawable/bg_pill_badge.xml',
+    'android/app/src/main/res/drawable/ic_power_symbol.xml',
   ];
   for (const dp of drawablePaths) {
     const entry = files.find((f) => f.path === dp);
@@ -322,6 +365,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android r
   assert.ok(vpnServiceKt);
   assert.match(vpnServiceKt.content, /detachFd\(\)/);
   assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
+  assert.match(vpnServiceKt.content, /promoteToForegroundSafely/);
   assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
   assert.match(vpnServiceKt.content, /EXTRA_STATE/);
   assert.match(vpnServiceKt.content, /addAllowedApplication/);
@@ -330,6 +374,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android r
   assert.ok(mainActivityKt);
   assert.match(mainActivityKt.content, /ACTION_DISCONNECT/);
   assert.match(mainActivityKt.content, /KEY_SAVED_WARP_EP/);
+  assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
+  assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
@@ -343,8 +389,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 37-file Android r
   assert.match(layoutXml.content, /id\/protoV2rayBtn/);
   assert.match(layoutXml.content, /id\/protoLegacyBtn/);
   assert.match(layoutXml.content, /id\/protoDnsBtn/);
+  assert.match(layoutXml.content, /id\/regimeMciBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
+  assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
   assert.match(layoutXml.content, /id\/heroCard/);
   assert.doesNotMatch(layoutXml.content, /<SeekBar[^>]*android:min=/);
   assert.doesNotMatch(layoutXml.content, /&(?!amp;|lt;|gt;|quot;|apos;|#)/);

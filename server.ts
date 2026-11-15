@@ -257,12 +257,13 @@ async function startServer() {
       version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : '1.0.0',
       includeAndroidApk: body.includeAndroidApk !== false,
       defaultRegime:
+        body.defaultRegime === 'mci' ||
         body.defaultRegime === 'standard' ||
         body.defaultRegime === 'normal' ||
         body.defaultRegime === 'severe' ||
         body.defaultRegime === 'blackout'
           ? body.defaultRegime
-          : 'standard',
+          : 'mci',
     };
 
     const files = generateGithubRepoFiles(config);

@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
@@ -18,7 +19,8 @@ import java.util.concurrent.Executors
 /**
  * RamerVpnService
  * Non-root Android VpnService with Telegram-only DNS split-tunneling,
- * main-thread-safe shutdown, and generous connection verification watchdog.
+ * crash-proof Foreground Service transitions, strict FD lifecycle control,
+ * and serialized native Go core teardown.
  */
 class RamerVpnService : VpnService() {
     companion object {
@@ -32,6 +34,12 @@ class RamerVpnService : VpnService() {
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
 
+        private val nativeExecutor = Executors.newSingleThreadExecutor()
+        private val nativeLifecycleLock = Any()
+
+        @Volatile
+        private var nativeCoreStarted: Boolean = false
+
         @Volatile
         var isServiceRunning: Boolean = false
 
@@ -39,31 +47,35 @@ class RamerVpnService : VpnService() {
         var currentConnectionState: String = "disconnected"
     }
 
-    private var vpnInterface: ParcelFileDescriptor? = null
-    private val nativeLifecycleLock = Any()
-    private val stopExecutor = Executors.newSingleThreadExecutor()
-
     @Volatile
     private var sessionToken: Long = 0L
 
+    @Volatile
+    private var foregroundPromoted: Boolean = false
+
+    private var cachedLargeIcon: Bitmap? = null
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
+            if (!foregroundPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                promoteToForegroundSafely("RAM VPN", "در حال قطع اتصال...")
+            }
             shutdownTunnelAndService(null, "disconnected")
             return START_NOT_STICKY
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"normal","endpoint":"162.159.192.1:2408","connect_timeout_sec":60,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":60,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "warp"
-        var tunnelRegime = "normal"
+        var tunnelRegime = "mci"
         var modeLabel = "WARP رایگان"
         var timeoutSec = 60
         try {
             val obj = JSONObject(profileJson)
             timeoutSec = obj.optInt("connect_timeout_sec", 60).coerceIn(15, 120)
             tunnelMode = obj.optString("mode", "warp")
-            tunnelRegime = obj.optString("regime", "normal")
+            tunnelRegime = obj.optString("regime", "mci")
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> "Psiphon رایگان"
@@ -76,8 +88,8 @@ class RamerVpnService : VpnService() {
         val myToken = System.nanoTime()
         sessionToken = myToken
 
-        // Call startForeground immediately to comply with Android OS foreground service timing
-        updateNotification("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
+        // Guarantee foreground promotion IMMEDIATELY before any return path
+        promoteToForegroundSafely("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
 
         val tunMtu = if (tunnelMode == "warp" && tunnelRegime in listOf("mci", "severe", "blackout")) {
             1200
@@ -121,7 +133,15 @@ class RamerVpnService : VpnService() {
         } catch (_: Throwable) {
             null
         }
-        val tunFd = established?.detachFd() ?: -1
+        val tunFd = try {
+            established?.detachFd() ?: -1
+        } catch (_: Throwable) {
+            try {
+                established?.close()
+            } catch (_: Throwable) {
+            }
+            -1
+        }
 
         if (tunFd <= 0) {
             shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
@@ -132,27 +152,41 @@ class RamerVpnService : VpnService() {
         currentConnectionState = "connecting"
         notifyStateChanged(connected = true, state = "connecting", errorMsg = null)
 
-        Thread({
-            try {
-                val err = synchronized(nativeLifecycleLock) {
-                    if (sessionToken != myToken) {
-                        return@synchronized ""
+        try {
+            nativeExecutor.execute {
+                var err = ""
+                try {
+                    synchronized(nativeLifecycleLock) {
+                        if (sessionToken != myToken) {
+                            closeDetachedFdSafely(tunFd)
+                            return@synchronized
+                        }
+                        stopActiveCoreLocked()
+                        if (sessionToken != myToken) {
+                            closeDetachedFdSafely(tunFd)
+                            return@synchronized
+                        }
+                        nativeCoreStarted = true
+                        err = RamerNative.startTunnel(tunFd, profileJson)
+                        if (err.isNotEmpty()) {
+                            nativeCoreStarted = false
+                        }
                     }
-                    stopActiveCoreLocked()
-                    if (sessionToken != myToken) {
-                        return@synchronized ""
+                    if (err.isNotEmpty() && sessionToken == myToken) {
+                        shutdownTunnelAndService(err, "failed")
                     }
-                    RamerNative.startTunnel(tunFd, profileJson)
-                }
-                if (err.isNotEmpty() && sessionToken == myToken) {
-                    shutdownTunnelAndService(err, "failed")
-                }
-            } catch (t: Throwable) {
-                if (sessionToken == myToken) {
-                    shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
+                } catch (t: Throwable) {
+                    nativeCoreStarted = false
+                    if (sessionToken == myToken) {
+                        shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
+                    }
                 }
             }
-        }, "ramvpn-core").start()
+        } catch (_: Throwable) {
+            closeDetachedFdSafely(tunFd)
+            shutdownTunnelAndService("اجرای هسته بومی با خطا مواجه شد.", "failed")
+            return START_NOT_STICKY
+        }
 
         // Watchdog thread: patient timeout with graceful error notification
         Thread({
@@ -164,13 +198,13 @@ class RamerVpnService : VpnService() {
                     val state = obj.optString("connect_state", "connecting")
                     val lastErr = obj.optString("last_error", "")
 
-                    if (state == "connected") {
+                    if (state == "connected" && sessionToken == myToken) {
                         currentConnectionState = "connected"
-                        updateNotification("متصل و ایمن ($modeLabel)", "تونل RAM VPN فعال است")
+                        promoteToForegroundSafely("متصل و ایمن ($modeLabel)", "تونل RAM VPN فعال است")
                         notifyStateChanged(connected = true, state = "connected", errorMsg = null)
                         break
                     }
-                    if (state == "failed") {
+                    if (state == "failed" && sessionToken == myToken) {
                         val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
                         shutdownTunnelAndService(msg, "failed")
                         break
@@ -178,7 +212,7 @@ class RamerVpnService : VpnService() {
                 } catch (_: Throwable) {
                 }
 
-                if (System.currentTimeMillis() >= deadlineMs) {
+                if (System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
                     shutdownTunnelAndService(
                         "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
                         "failed"
@@ -221,13 +255,16 @@ class RamerVpnService : VpnService() {
     override fun onDestroy() {
         sessionToken = 0L
         isServiceRunning = false
+        foregroundPromoted = false
         currentConnectionState = "disconnected"
-        stopExecutor.execute {
-            synchronized(nativeLifecycleLock) {
-                stopActiveCoreLocked()
+        try {
+            nativeExecutor.execute {
+                synchronized(nativeLifecycleLock) {
+                    stopActiveCoreLocked()
+                }
             }
+        } catch (_: Throwable) {
         }
-        stopExecutor.shutdown()
         super.onDestroy()
     }
 
@@ -235,15 +272,17 @@ class RamerVpnService : VpnService() {
         sessionToken = 0L
         isServiceRunning = false
         currentConnectionState = finalState
+        notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
+
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {
         }
-        notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
+        foregroundPromoted = false
 
-        // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly off-thread
+        // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
         try {
-            stopExecutor.execute {
+            nativeExecutor.execute {
                 synchronized(nativeLifecycleLock) {
                     stopActiveCoreLocked()
                 }
@@ -261,36 +300,58 @@ class RamerVpnService : VpnService() {
     }
 
     private fun stopActiveCoreLocked() {
+        if (nativeCoreStarted) {
+            nativeCoreStarted = false
+            try {
+                RamerNative.stopTunnel()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun closeDetachedFdSafely(fd: Int) {
+        if (fd <= 0) return
         try {
-            RamerNative.stopTunnel()
+            ParcelFileDescriptor.adoptFd(fd).close()
         } catch (_: Throwable) {
         }
-        try {
-            vpnInterface?.close()
-        } catch (_: Throwable) {
-        }
-        vpnInterface = null
     }
 
     private fun notifyStateChanged(connected: Boolean, state: String, errorMsg: String?) {
-        val b = Intent(ACTION_STATE_CHANGED).apply {
-            setPackage(packageName)
-            putExtra(EXTRA_CONNECTED, connected)
-            putExtra(EXTRA_STATE, state)
-            if (!errorMsg.isNullOrEmpty()) {
-                putExtra(EXTRA_ERROR, errorMsg)
+        try {
+            val b = Intent(ACTION_STATE_CHANGED).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_CONNECTED, connected)
+                putExtra(EXTRA_STATE, state)
+                if (!errorMsg.isNullOrEmpty()) {
+                    putExtra(EXTRA_ERROR, errorMsg)
+                }
             }
+            sendBroadcast(b)
+        } catch (_: Throwable) {
         }
-        sendBroadcast(b)
     }
 
-    private fun updateNotification(title: String, subtitle: String) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val nm = getSystemService(NotificationManager::class.java)
                 val channel = NotificationChannel(CHANNEL_ID, "RAM VPN", NotificationManager.IMPORTANCE_LOW)
-                getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+                nm?.createNotificationChannel(channel)
+            } catch (_: Throwable) {
             }
+        }
+    }
 
+    private fun promoteToForegroundSafely(title: String, subtitle: String) {
+        ensureNotificationChannel()
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+
+        try {
             val openIntent = PendingIntent.getActivity(
                 this,
                 0,
@@ -305,10 +366,13 @@ class RamerVpnService : VpnService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val largeIcon = try {
-                BitmapFactory.decodeResource(resources, R.drawable.ic_brand_logo)
-            } catch (_: Throwable) {
-                null
+            if (cachedLargeIcon == null) {
+                cachedLargeIcon = try {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeResource(resources, R.drawable.ic_brand_logo, opts)
+                } catch (_: Throwable) {
+                    null
+                }
             }
 
             val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -319,16 +383,24 @@ class RamerVpnService : VpnService() {
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "قطع اتصال", disconnectIntent)
                 .setOngoing(true)
 
-            if (largeIcon != null) {
-                builder.setLargeIcon(largeIcon)
-            }
+            cachedLargeIcon?.let { builder.setLargeIcon(it) }
 
-            val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else {
-                0
-            }
             ServiceCompat.startForeground(this, NOTIF_ID, builder.build(), serviceType)
+            foregroundPromoted = true
+            return
+        } catch (_: Throwable) {
+        }
+
+        // Guaranteed bare fallback so Android 12+ never throws ForegroundServiceDidNotStartInTimeException
+        try {
+            val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle(title)
+                .setContentText(subtitle)
+                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setOngoing(true)
+                .build()
+            startForeground(NOTIF_ID, fallback)
+            foregroundPromoted = true
         } catch (_: Throwable) {
         }
     }
