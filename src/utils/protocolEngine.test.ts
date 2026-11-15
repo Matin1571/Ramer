@@ -303,6 +303,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_testProxyDelay/);
   assert.match(jniGo.content, /NewString\(/);
   assert.doesNotMatch(jniGo.content, /NewStringUTF/);
+  assert.doesNotMatch(jniGo.content, /return nil/);
+  assert.match(jniGo.content, /var zero C\.jstring/);
   assert.match(jniGo.content, /recover\(\)/);
   assert.doesNotMatch(jniGo.content, /func Java_.*(?:\(\s*_|,\s*_)\s/);
 

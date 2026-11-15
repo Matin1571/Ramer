@@ -34,7 +34,8 @@ import (
 
 func returnCStringToJava(env *C.JNIEnv, val string) C.jstring {
 	if env == nil {
-		return nil
+		var zero C.jstring
+		return zero
 	}
 	clean := strings.ToValidUTF8(val, "\uFFFD")
 	u16 := utf16.Encode([]rune(clean))
