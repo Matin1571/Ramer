@@ -282,7 +282,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.ok(workflow);
   assert.match(workflow.content, /name: Build Android APK/);
   assert.match(workflow.content, /actions\/setup-java@v5/);
-  assert.match(workflow.content, /go-version: '1\.24\.4'/);
+  assert.match(workflow.content, /go-version: '1\.26\.x'/);
   assert.match(workflow.content, /buildmode=c-shared/);
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
@@ -306,8 +306,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.ok(goMod);
   assert.match(goMod.content, /github\.com\/bepass-org\/warp-plus/);
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
-  assert.match(goMod.content, /github\.com\/xtls\/xray-core/);
-  assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard/);
+  assert.match(goMod.content, /^go 1\.26\.3$/m);
+  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.260327\.0/);
+  assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20260522210424-ecfc5a8d5446/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);
 
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go');

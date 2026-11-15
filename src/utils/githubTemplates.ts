@@ -33,10 +33,10 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `      - name: Checkout repository`,
       `        uses: actions/checkout@v4`,
       ``,
-      `      - name: Set up Go 1.24`,
+      `      - name: Set up Go 1.26`,
       `        uses: actions/setup-go@v5`,
       `        with:`,
-      `          go-version: '1.24.4'`,
+      `          go-version: '1.26.x'`,
       `          cache: false`,
       ``,
       `      - name: Set up Java 17`,
@@ -99,15 +99,15 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
 
   const goMod = `module github.com/ramer-net/ramer-core
 
-go 1.24.0
+go 1.26.3
 
 require (
 	github.com/bepass-org/warp-plus v1.2.6
 	github.com/gorilla/websocket v1.5.3
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
-	github.com/xtls/xray-core v1.250608.0
+	github.com/xtls/xray-core v1.260327.0
 	golang.org/x/crypto v0.38.0
-	golang.zx2c4.com/wireguard v0.0.0-20250521234502-f333402bd9cb
+	golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446
 )
 `;
 
