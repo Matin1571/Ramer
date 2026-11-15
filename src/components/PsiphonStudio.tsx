@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, Globe } from 'lucide-react';
 import type { PsiphonConfig, PsiphonDirectProto, PsiphonTunnelMode, ThreatRegime } from '../types/ramer';
-import { buildPsiphonProfile, REGIME_PROFILES } from '../utils/protocolEngine';
+import { buildPsiphonProfile, normalizeRegimeForProtocol, REGIME_PROFILES } from '../utils/protocolEngine';
 
 interface PsiphonStudioProps {
   regime: ThreatRegime;
@@ -37,9 +37,11 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
   });
   const [copied, setCopied] = useState(false);
 
+  const effectiveRegime = normalizeRegimeForProtocol('psiphon', regime);
+
   const profileJson = useMemo(
-    () => JSON.stringify(buildPsiphonProfile(config, regime), null, 2),
-    [config, regime]
+    () => JSON.stringify(buildPsiphonProfile(config, effectiveRegime), null, 2),
+    [config, effectiveRegime]
   );
 
   const handleCopy = async () => {
@@ -81,7 +83,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {(['standard', 'normal', 'severe', 'blackout'] as ThreatRegime[]).map((key) => {
             const item = REGIME_PROFILES[key];
-            const selected = regime === key;
+            const selected = effectiveRegime === key;
             return (
               <button
                 key={key}

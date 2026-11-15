@@ -93,7 +93,7 @@ export function WarpStudio({
             حالت شبکه و اتصال رایگان WARP MASQUE-Chaos
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای WARP سه حالت ضد فیلتر (DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) در نظر گرفته شده و آخرین آی‌پی موفق در اتصال‌های بعدی دست‌کم ۱۵ ثانیه با حوصله تست می‌شود.
+            برای WARP چهار حالت ضد فیلتر (بهینه همراه اول MCI، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) به همراه پایش سلامت نشست و MTU 1200 فعال است و آخرین آی‌پی موفق دست‌کم ۱۵ ثانیه با حوصله تست می‌شود.
           </p>
         </div>
         <button
@@ -107,14 +107,14 @@ export function WarpStudio({
         </button>
       </div>
 
-      {/* WARP Threat Regime Selector: Strictly 3 Modes (No Standard) */}
+      {/* WARP Threat Regime Selector: 4 Anti-DPI Modes (MCI, Normal, Severe, Blackout) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ WARP (۳ حالت)</h2>
+          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ WARP (۴ حالت)</h2>
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه WARP">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="وضعیت شبکه WARP">
           {warpRegimes.map((key) => {
             const item = REGIME_PROFILES[key];
             const selected = effectiveRegime === key;

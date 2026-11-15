@@ -1,4 +1,4 @@
-export type ThreatRegime = 'standard' | 'normal' | 'severe' | 'blackout';
+export type ThreatRegime = 'mci' | 'standard' | 'normal' | 'severe' | 'blackout';
 
 export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
 
@@ -39,7 +39,7 @@ export interface PsiphonConfig {
 }
 
 export interface ParsedProxyUri {
-  scheme: 'vless' | 'vmess' | 'trojan' | 'ss';
+  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'wireguard' | 'socks' | 'http';
   tag: string;
   host: string;
   port: number;
@@ -49,6 +49,12 @@ export interface ParsedProxyUri {
   security: string;
   path: string;
   method?: string;
+  pbk?: string;
+  authority?: string;
+  extra?: string;
+  ech?: string;
+  fp?: string;
+  alpn?: string;
 }
 
 export interface LegacyServerInput {
@@ -58,8 +64,6 @@ export interface LegacyServerInput {
   serverIdentity: string;
   username: string;
   psk: string;
-  bridgeDomain: string;
-  bridgePort: number;
 }
 
 export interface HardenerOptions {

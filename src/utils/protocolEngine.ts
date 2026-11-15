@@ -38,6 +38,13 @@ export const REGIME_PROFILES: Record<
     expectedThroughput: string;
   }
 > = {
+  mci: {
+    id: 'mci',
+    title: 'بهینه همراه اول (MCI Anti-DPI)',
+    summary: 'مقابله با افت سرعت و قطع ناگهانی پس از اتصال در اینترنت همراه اول با MTU 1200 و پایش زنده نشست.',
+    transportStrategy: 'MTU 1200 + TLS Probe + سوئیچ خودکار IP هنگام افت',
+    expectedThroughput: 'پایدار روی اینترنت همراه اول',
+  },
   standard: {
     id: 'standard',
     title: 'حالت عادی / مستقیم (بدون دستکاری)',
@@ -72,7 +79,7 @@ export function allowedRegimesForProtocol(
   protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
 ): ThreatRegime[] {
   if (protocol === 'warp') {
-    return ['normal', 'severe', 'blackout'];
+    return ['mci', 'normal', 'severe', 'blackout'];
   }
   if (protocol === 'dns') {
     return ['severe', 'blackout'];
@@ -86,7 +93,7 @@ export function normalizeRegimeForProtocol(
 ): ThreatRegime {
   const allowed = allowedRegimesForProtocol(protocol);
   if (allowed.includes(current)) return current;
-  if (protocol === 'warp') return 'normal';
+  if (protocol === 'warp') return 'mci';
   if (protocol === 'dns') return 'severe';
   return 'standard';
 }
@@ -107,6 +114,7 @@ export function buildWarpMasqueConfig(
 ): Record<string, unknown> {
   const safeRegime = normalizeRegimeForProtocol('warp', req.regime);
   const useTcpH2 = safeRegime === 'severe' && req.enableH2Fallback;
+  const mtu = safeRegime === 'mci' || safeRegime === 'severe' || safeRegime === 'blackout' ? 1200 : 1280;
   const routeRules: Array<Record<string, unknown>> = [
     { protocol: 'dns', action: 'hijack-dns' },
     { ip_is_private: true, outbound: 'direct' },
@@ -145,7 +153,7 @@ export function buildWarpMasqueConfig(
         tag: 'tun-in',
         interface_name: 'ramer0',
         address: [creds.ipv4, creds.ipv6],
-        mtu: 1280,
+        mtu,
         auto_route: true,
         strict_route: true,
       },
@@ -169,7 +177,9 @@ export function buildWarpMasqueConfig(
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
-          keepalive_interval_sec: safeRegime === 'blackout' ? 25 : 35,
+          keepalive_interval_sec:
+            safeRegime === 'mci' || safeRegime === 'severe' || safeRegime === 'blackout' ? 15 : 35,
+          junk_packet_count: safeRegime === 'mci' ? 6 : safeRegime === 'normal' ? 2 : 4,
         },
       },
       { type: 'direct', tag: 'direct' },
@@ -202,10 +212,34 @@ export function buildPsiphonProfile(
   };
 }
 
+function normalizeRealityPublicKey(rawPbk: string): string {
+  const trimmed = rawPbk.trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function parseRawQueryPreservePlus(rawQuery: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!rawQuery) return out;
+  for (const pair of rawQuery.split('&')) {
+    if (!pair) continue;
+    const idx = pair.indexOf('=');
+    const rawK = idx >= 0 ? pair.slice(0, idx) : pair;
+    const rawV = idx >= 0 ? pair.slice(idx + 1) : '';
+    const k = decodeURIComponent(rawK.replace(/\+/g, '%2B'));
+    const v = decodeURIComponent(rawV.replace(/\+/g, '%2B'));
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
 export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
   const trimmed = rawUri.trim();
   if (!trimmed) {
-    return { ok: false, error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan یا Shadowsocks وارد کنید.' };
+    return {
+      ok: false,
+      error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard یا SOCKS/HTTP وارد کنید.',
+    };
   }
 
   if (trimmed.startsWith('vmess://')) {
@@ -245,42 +279,123 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
     }
   }
 
-  const supportedPrefixes = ['vless://', 'trojan://', 'ss://'] as const;
-  const matchedPrefix = supportedPrefixes.find((p) => trimmed.startsWith(p));
+  const normalizedUri = trimmed.startsWith('wg://')
+    ? `wireguard://${trimmed.slice('wg://'.length)}`
+    : trimmed.startsWith('socks5://')
+      ? `socks://${trimmed.slice('socks5://'.length)}`
+      : trimmed;
+
+  const supportedPrefixes = [
+    'vless://',
+    'trojan://',
+    'ss://',
+    'wireguard://',
+    'socks://',
+    'http://',
+    'https://',
+  ] as const;
+  const matchedPrefix = supportedPrefixes.find((p) => normalizedUri.startsWith(p));
   if (!matchedPrefix) {
     return {
       ok: false,
-      error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// یا ss:// شروع شود.',
+      error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،socks:// یا http:// شروع شود.',
     };
   }
 
   try {
-    const scheme = matchedPrefix.slice(0, -3) as 'vless' | 'trojan' | 'ss';
-    const url = new URL(trimmed);
-    const host = url.hostname;
-    const port = url.port ? Number(url.port) : 443;
-    const idOrPassword = decodeURIComponent(url.username || '');
+    const scheme =
+      matchedPrefix === 'https://'
+        ? 'http'
+        : (matchedPrefix.slice(0, -3) as ParsedProxyUri['scheme']);
+    const url = new URL(normalizedUri);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const defaultPort =
+      scheme === 'wireguard'
+        ? 51820
+        : scheme === 'socks'
+          ? 1080
+          : matchedPrefix === 'https://'
+            ? 443
+            : scheme === 'http'
+              ? 8080
+              : 443;
+    const port = url.port ? Number(url.port) : defaultPort;
+    const rawUser = url.password
+      ? `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`
+      : decodeURIComponent(url.username || '');
     if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
       return { ok: false, error: 'آدرس سرور یا شماره پورت در لینک نامعتبر است.' };
     }
-    if (!idOrPassword) {
+
+    const rawQuery = url.search.startsWith('?') ? url.search.slice(1) : '';
+    const params = parseRawQueryPreservePlus(rawQuery);
+    const tag = decodeURIComponent(url.hash.replace(/^#/, '')) || `ramer-${scheme}`;
+
+    if (scheme === 'wireguard') {
+      const privKey = rawUser || params.privatekey || params.privateKey || '';
+      const peerPub = params.publickey || params.publicKey || params.peerPublicKey || '';
+      if (!privKey || !peerPub) {
+        return { ok: false, error: 'کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard پیدا نشد.' };
+      }
+      return {
+        ok: true,
+        parsed: {
+          scheme: 'wireguard',
+          tag,
+          host,
+          port,
+          idOrPassword: privKey,
+          sni: '',
+          network: 'udp',
+          security: 'wireguard',
+          path: '/',
+          pbk: peerPub,
+        },
+      };
+    }
+
+    if (scheme === 'socks' || scheme === 'http') {
+      return {
+        ok: true,
+        parsed: {
+          scheme,
+          tag,
+          host,
+          port,
+          idOrPassword: rawUser,
+          sni: params.sni || host,
+          network: 'tcp',
+          security: matchedPrefix === 'https://' || params.security === 'tls' ? 'tls' : 'none',
+          path: '/',
+        },
+      };
+    }
+
+    if (!rawUser) {
       return { ok: false, error: 'شناسه کاربری (UUID/Password) در لینک پیدا نشد.' };
     }
 
-    const params = url.searchParams;
+    const pbk = normalizeRealityPublicKey(params.pbk || params.publicKey || '');
+    const security = params.security || (pbk ? 'reality' : 'tls');
     return {
       ok: true,
       parsed: {
         scheme,
-        tag: decodeURIComponent(url.hash.replace(/^#/, '')) || `ramer-${scheme}`,
+        tag,
         host,
         port,
-        idOrPassword,
-        sni: params.get('sni') || params.get('host') || host,
-        network: params.get('type') || 'tcp',
-        security: params.get('security') || 'tls',
-        path: params.get('path') || '/',
+        idOrPassword: rawUser,
+        sni: params.sni || params.host || host,
+        network: params.type || 'tcp',
+        security,
+        path: params.path || '/',
         method: scheme === 'ss' ? '2022-blake3-aes-128-gcm' : undefined,
+        pbk: pbk || undefined,
+        authority: params.authority || undefined,
+        extra: params.extra || undefined,
+        ech: params.ech || params.echConfigList || undefined,
+        fp: params.fp || undefined,
+        alpn: params.alpn || undefined,
       },
     };
   } catch {
@@ -396,69 +511,33 @@ export function validateLegacyServerInput(input: LegacyServerInput): string | nu
     return 'پورت سرور IKEv2 باید بین ۱ تا ۶۵۵۳۵ باشد.';
   }
   if (!input.username.trim() || !input.psk.trim()) {
-    return 'نام کاربری و کلید PSK / رمز عبور برای ایمن‌سازی اتصال الزامی است.';
-  }
-  if (!input.bridgeDomain.trim()) {
-    return 'دامنه یا IP پوشش‌دهنده (Bridge) برای عبور از DPI الزامی است.';
+    return 'نام کاربری و رمز عبور EAP-MSCHAPv2 برای اتصال IKEv2 الزامی است.';
   }
   return null;
 }
 
-export function buildLegacyWrapBundle(input: LegacyServerInput): {
-  serverScript: string;
-  clientBridgeConfig: Record<string, unknown>;
+export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
+  androidApiTarget: string;
+  clientConfig: Record<string, unknown>;
 } {
   const primaryPort = input.port || 4500;
   const effIdentity = (input.serverIdentity || '').trim() || input.host.trim();
 
-  const serverScript = `#!/usr/bin/env bash
-set -euo pipefail
-# RAM VPN IKEv2-Wrap Server Bridge (IKEv2 over TLS-XHTTP/KCP)
-# No kernel modifications required; binds unprivileged user-space bridge on port ${input.bridgePort}
-
-mkdir -p /opt/ramer-bridge && cd /opt/ramer-bridge
-
-cat <<'EOF' > bridge.json
-{
-  "listen": "0.0.0.0:${input.bridgePort}",
-  "protocol": "xhttp-udp-wrap",
-  "target_ikev2_host": "127.0.0.1",
-  "target_ikev2_ports": [500,4500],
-  "primary_port": ${primaryPort},
-  "server_identity": "${effIdentity}",
-  "tls_sni": "${input.bridgeDomain}",
-  "padding_bytes": "64-320",
-  "anti_amplification_ratio": 1.0,
-  "max_udp_pps_per_client": 250
-}
-EOF
-
-echo "Ramer IKEv2-Wrap config written to /opt/ramer-bridge/bridge.json"
-echo "Forwarding IKEv2 (500,4500 · Identity: ${effIdentity}) safely inside TLS port ${input.bridgePort}."
-`;
-
-  const clientBridgeConfig = {
-    ramer_mode: 'ikev2-wrap',
-    legacy_protocol: 'ikev2',
-    server_identity: effIdentity,
-    local_loopback_forward: {
-      listen_host: '127.0.0.1',
-      listen_port: primaryPort,
-      remote_ikev2_target: `${input.host}:${primaryPort}`,
-      username: input.username,
-      psk_protected: true,
-    },
-    outer_camouflage_tunnel: {
-      transport: 'xhttp-tls-fragment',
-      bridge_host: input.bridgeDomain,
-      bridge_port: input.bridgePort,
-      alpn: ['h2', 'http/1.1'],
-      padding_range: [64, 320],
-      domestic_split_tunnel: true,
+  return {
+    androidApiTarget: 'API 30+ (Android 11+ Native VpnManager)',
+    clientConfig: {
+      ramer_mode: 'ikev2-eap',
+      legacy_protocol: 'ikev2',
+      auth_method: 'EAP-MSCHAPv2',
+      server_host: input.host.trim(),
+      server_port: primaryPort,
+      server_identity: effIdentity,
+      username: input.username.trim(),
+      password_protected: true,
+      mtu: 1280,
+      bypassable: false,
     },
   };
-
-  return { serverScript, clientBridgeConfig };
 }
 
 export function evaluateSafetyGuardrails(

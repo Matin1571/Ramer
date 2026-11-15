@@ -63,9 +63,22 @@ func Java_org_ramer_client_RamerNative_registerWarp(env *C.JNIEnv, cls C.jclass)
 	return C.ramerCToJstr(env, resC)
 }
 
+//export Java_org_ramer_client_RamerNative_testProxyDelay
+func Java_org_ramer_client_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) C.jstring {
+	cStr := C.ramerJstrToC(env, profileJ)
+	profileJSON := ""
+	if cStr != nil {
+		profileJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, profileJ, cStr)
+	}
+	resC := C.CString(transport.TestProxyDelayJSON(profileJSON))
+	defer C.free(unsafe.Pointer(resC))
+	return C.ramerCToJstr(env, resC)
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) C.jstring {
-	verC := C.CString("3.0.0")
+	verC := C.CString("3.1.0")
 	defer C.free(unsafe.Pointer(verC))
 	return C.ramerCToJstr(env, verC)
 }

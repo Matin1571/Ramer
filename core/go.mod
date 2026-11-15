@@ -3,6 +3,7 @@ module github.com/ramer-net/ramer-core
 go 1.24.0
 
 require (
+	github.com/bepass-org/warp-plus v1.2.6
 	github.com/gorilla/websocket v1.5.3
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0
 	github.com/xtls/xray-core v1.250608.0

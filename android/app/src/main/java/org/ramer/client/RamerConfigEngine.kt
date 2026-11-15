@@ -59,11 +59,19 @@ data class ParsedProxy(
     val sid: String = "",
     val spx: String = "",
     val serviceName: String = "",
+    val authority: String = "",
+    val extra: String = "",
+    val seed: String = "",
+    val ech: String = "",
+    val mtu: Int = 1280,
+    val reserved: String = "",
+    val localIp: String = "",
     val mode: String = "",
     val headerType: String = "",
     val allowInsecure: Boolean = false,
     val aid: Int = 0,
     val method: String? = null,
+    val peerPublicKey: String = "",
     val rawXrayJson: String? = null
 )
 
@@ -149,7 +157,7 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "warp" -> listOf("normal", "severe", "blackout")
+        "warp" -> listOf("mci", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
     }
@@ -158,13 +166,14 @@ object RamerConfigEngine {
         val allowed = allowedRegimesForProtocol(proto)
         if (currentRegime in allowed) return currentRegime
         return when (proto) {
-            "warp" -> "normal"
+            "warp" -> "mci"
             "dns" -> "severe"
             else -> "standard"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
+        "mci" -> "بهینه همراه اول (MCI Anti-DPI)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
@@ -174,7 +183,7 @@ object RamerConfigEngine {
     fun protocolTitle(proto: String): String = when (proto) {
         "v2ray" -> "کانفیگ V2Ray / Xray"
         "psiphon" -> "Psiphon رایگان"
-        "relay" -> "پل IKEv2"
+        "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل DNS (فقط تلگرام)"
         else -> "WARP رایگان"
     }
@@ -293,10 +302,20 @@ object RamerConfigEngine {
         return out
     }
 
+    private fun normalizeRealityPublicKey(rawPbk: String): String {
+        val trimmed = rawPbk.trim()
+        if (trimmed.isEmpty()) return ""
+        // Convert Standard Base64 to Unpadded RawURL Base64 required by Xray REALITY x25519 keys
+        return trimmed
+            .replace('+', '-')
+            .replace('/', '_')
+            .trimEnd('=')
+    }
+
     fun parseProxyUri(rawUri: String): Pair<ParsedProxy?, String?> {
         val trimmed = rawUri.trim()
         if (trimmed.isEmpty()) {
-            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks یا JSON وارد کنید.")
+            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، SOCKS/HTTP یا JSON وارد کنید.")
         }
 
         if (trimmed.startsWith("{")) {
@@ -379,26 +398,91 @@ object RamerConfigEngine {
         val scheme = when {
             trimmed.startsWith("vless://") -> "vless"
             trimmed.startsWith("trojan://") -> "trojan"
-            else -> return Pair(null, "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// یا {JSON} شروع شود.")
+            trimmed.startsWith("wireguard://") || trimmed.startsWith("wg://") -> "wireguard"
+            trimmed.startsWith("socks5://") || trimmed.startsWith("socks://") -> "socks"
+            trimmed.startsWith("https://") || trimmed.startsWith("http://") -> "http"
+            else -> return Pair(
+                null,
+                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،socks:// ،http:// یا {JSON} شروع شود."
+            )
         }
 
         return try {
             val uri = Uri.parse(trimmed)
             val host = (uri.host ?: "").trim('[', ']')
-            val port = if (uri.port > 0) uri.port else 443
-            val id = urlDecodePreservePlus(uri.userInfo)
+            val defaultPort = when (scheme) {
+                "socks" -> 1080
+                "http" -> if (trimmed.startsWith("https://")) 443 else 8080
+                "wireguard" -> 51820
+                else -> 443
+            }
+            val port = if (uri.port > 0) uri.port else defaultPort
+            val rawUserInfo = urlDecodePreservePlus(uri.userInfo)
             if (host.isEmpty() || port !in 1..65535) {
                 return Pair(null, "آدرس سرور یا شماره پورت در لینک نامعتبر است.")
             }
-            if (id.isEmpty()) {
+
+            // Parse raw encodedQuery manually so base64 '+' characters in pbk/sid/path/publickey are NEVER corrupted!
+            val qp = parseRawQueryMap(uri.encodedQuery)
+            val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
+
+            if (scheme == "wireguard") {
+                val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: "" }
+                val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: ""
+                if (privKey.isEmpty() || peerPub.isEmpty()) {
+                    return Pair(null, "کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard پیدا نشد.")
+                }
+                val mtu = (qp["mtu"]?.toIntOrNull() ?: 1280).coerceIn(576, 1500)
+                val reserved = qp["reserved"] ?: ""
+                val localIp = qp["address"] ?: qp["ip"] ?: "172.16.0.2/32"
+                return Pair(
+                    ParsedProxy(
+                        scheme = "wireguard",
+                        tag = tag,
+                        host = host,
+                        port = port,
+                        idOrPassword = privKey,
+                        sni = "",
+                        network = "udp",
+                        security = "wireguard",
+                        path = "/",
+                        mtu = mtu,
+                        reserved = reserved,
+                        localIp = localIp,
+                        peerPublicKey = peerPub
+                    ),
+                    null
+                )
+            }
+
+            if (scheme == "socks" || scheme == "http") {
+                val userPart = if (rawUserInfo.contains(":")) rawUserInfo.substringBefore(":") else rawUserInfo
+                val passPart = if (rawUserInfo.contains(":")) rawUserInfo.substringAfter(":") else ""
+                val useTls = trimmed.startsWith("https://") || (qp["security"] ?: "").equals("tls", ignoreCase = true)
+                return Pair(
+                    ParsedProxy(
+                        scheme = scheme,
+                        tag = tag,
+                        host = host,
+                        port = port,
+                        idOrPassword = passPart,
+                        sni = qp["sni"] ?: host,
+                        network = "tcp",
+                        security = if (useTls) "tls" else "none",
+                        path = "/",
+                        method = userPart
+                    ),
+                    null
+                )
+            }
+
+            if (rawUserInfo.isEmpty()) {
                 return Pair(null, "شناسه کاربری (UUID/Password) در لینک پیدا نشد.")
             }
 
-            // Parse raw encodedQuery manually so base64 '+' characters in pbk/sid/path are NEVER corrupted!
-            val qp = parseRawQueryMap(uri.encodedQuery)
             val wsHost = qp["host"] ?: ""
             val sni = (qp["sni"] ?: "").ifEmpty { wsHost }.ifEmpty { host }
-            val pbk = qp["pbk"] ?: ""
+            val pbk = normalizeRealityPublicKey(qp["pbk"] ?: qp["publicKey"] ?: "")
             var sec = (qp["security"] ?: "").lowercase(Locale.US)
             if (sec.isEmpty()) {
                 sec = if (pbk.isNotEmpty()) "reality" else "none"
@@ -406,6 +490,10 @@ object RamerConfigEngine {
             val net = (qp["type"] ?: "tcp").lowercase(Locale.US)
             val path = (qp["path"] ?: "").ifEmpty { "/" }
             val serviceName = qp["serviceName"] ?: ""
+            val authority = qp["authority"] ?: ""
+            val extra = qp["extra"] ?: ""
+            val seed = qp["seed"] ?: ""
+            val ech = qp["ech"] ?: qp["echConfigList"] ?: ""
             val mode = qp["mode"] ?: ""
             val flow = qp["flow"] ?: ""
             val fp = qp["fp"] ?: ""
@@ -416,7 +504,6 @@ object RamerConfigEngine {
             val enc = (qp["encryption"] ?: "").ifEmpty { "none" }
             val allowInsecureRaw = (qp["allowInsecure"] ?: qp["insecure"] ?: "0").lowercase(Locale.US)
             val allowInsecure = allowInsecureRaw in listOf("1", "true", "yes")
-            val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
 
             Pair(
                 ParsedProxy(
@@ -424,7 +511,7 @@ object RamerConfigEngine {
                     tag = tag,
                     host = host,
                     port = port,
-                    idOrPassword = id,
+                    idOrPassword = rawUserInfo,
                     sni = sni,
                     network = net,
                     security = sec,
@@ -437,6 +524,10 @@ object RamerConfigEngine {
                     sid = sid,
                     spx = spx,
                     serviceName = serviceName,
+                    authority = authority,
+                    extra = extra,
+                    seed = seed,
+                    ech = ech,
                     mode = mode,
                     headerType = headerType,
                     allowInsecure = allowInsecure,
@@ -517,9 +608,11 @@ object RamerConfigEngine {
         val useFragment = regime != "standard" && enableFragment && parsed.security == "tls"
 
         val normNet = when (parsed.network.lowercase(Locale.US)) {
+            "raw", "" -> "tcp"
             "splithttp" -> "xhttp"
             "h2", "http" -> "http"
-            else -> parsed.network.lowercase(Locale.US).ifEmpty { "tcp" }
+            "mkcp" -> "kcp"
+            else -> parsed.network.lowercase(Locale.US)
         }
 
         val outbound = JSONObject().apply {
@@ -533,7 +626,8 @@ object RamerConfigEngine {
                         put("users", JSONArray().put(JSONObject().apply {
                             put("id", parsed.idOrPassword)
                             put("encryption", parsed.method ?: "none")
-                            if (parsed.flow.isNotEmpty()) {
+                            // Xray strictly allows flow (xtls-rprx-vision) ONLY over tcp/raw transport!
+                            if (parsed.flow.isNotEmpty() && normNet == "tcp") {
                                 put("flow", parsed.flow)
                             }
                         }))
@@ -568,83 +662,153 @@ object RamerConfigEngine {
                         put("password", parsed.idOrPassword)
                     })))
                 }
-            }
-
-            val stream = JSONObject().apply {
-                put("network", normNet)
-                put("security", parsed.security.ifEmpty { "none" })
-
-                if (parsed.security == "tls") {
-                    put("tlsSettings", JSONObject().apply {
-                        put("serverName", effSni)
-                        put("allowInsecure", parsed.allowInsecure)
-                        if (parsed.fp.isNotEmpty()) {
-                            put("fingerprint", parsed.fp)
+                "wireguard" -> {
+                    put("protocol", "wireguard")
+                    put("settings", JSONObject().apply {
+                        put("secretKey", parsed.idOrPassword)
+                        val addrArr = JSONArray()
+                        parsed.localIp.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addrArr.put(it) }
+                        if (addrArr.length() == 0) addrArr.put("172.16.0.2/32")
+                        put("address", addrArr)
+                        put("mtu", parsed.mtu.coerceIn(576, 1500))
+                        if (parsed.reserved.isNotEmpty()) {
+                            val resArr = JSONArray()
+                            parsed.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }.forEach { resArr.put(it) }
+                            if (resArr.length() == 3) put("reserved", resArr)
                         }
-                        if (parsed.alpn.isNotEmpty()) {
-                            val arr = JSONArray()
-                            parsed.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
-                            put("alpn", arr)
-                        }
-                    })
-                } else if (parsed.security == "reality") {
-                    put("realitySettings", JSONObject().apply {
-                        put("serverName", effSni)
-                        put("fingerprint", parsed.fp.ifEmpty { "chrome" })
-                        put("publicKey", parsed.pbk)
-                        put("shortId", parsed.sid)
-                        put("spiderX", parsed.spx.ifEmpty { "/" })
+                        put("peers", JSONArray().put(JSONObject().apply {
+                            put("publicKey", parsed.peerPublicKey)
+                            put("endpoint", "${parsed.host}:${parsed.port}")
+                            put("keepAlive", 20)
+                        }))
                     })
                 }
-
-                when (normNet) {
-                    "ws" -> put("wsSettings", JSONObject().apply {
-                        put("path", parsed.path.ifEmpty { "/" })
-                        if (effWsHost.isNotEmpty()) {
-                            put("headers", JSONObject().put("Host", effWsHost))
-                        }
-                    })
-                    "grpc" -> put("grpcSettings", JSONObject().apply {
-                        put("serviceName", parsed.serviceName.ifEmpty { parsed.path.trimStart('/') })
-                        put("multiMode", parsed.mode == "multi")
-                    })
-                    "xhttp" -> put("xhttpSettings", JSONObject().apply {
-                        put("path", parsed.path.ifEmpty { "/" })
-                        if (effWsHost.isNotEmpty()) put("host", effWsHost)
-                        if (parsed.mode.isNotEmpty()) put("mode", parsed.mode)
-                    })
-                    "httpupgrade" -> put("httpupgradeSettings", JSONObject().apply {
-                        put("path", parsed.path.ifEmpty { "/" })
-                        if (effWsHost.isNotEmpty()) put("host", effWsHost)
-                    })
-                    "tcp" -> {
-                        if (parsed.headerType == "http") {
-                            put("tcpSettings", JSONObject().put("header", JSONObject().apply {
-                                put("type", "http")
-                                put("request", JSONObject().apply {
-                                    put("path", JSONArray().put(parsed.path.ifEmpty { "/" }))
-                                    if (effWsHost.isNotEmpty()) {
-                                        put("headers", JSONObject().put("Host", JSONArray().put(effWsHost)))
-                                    }
-                                })
+                "socks", "http" -> {
+                    put("protocol", parsed.scheme)
+                    put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
+                        put("address", parsed.host)
+                        put("port", parsed.port)
+                        val u = (parsed.method ?: "").trim()
+                        if (u.isNotEmpty()) {
+                            put("users", JSONArray().put(JSONObject().apply {
+                                put("user", u)
+                                put("pass", parsed.idOrPassword)
                             }))
                         }
-                    }
-                }
-
-                if (useFragment) {
-                    put("sockopt", JSONObject().apply {
-                        put("dialerProxy", "fragment")
-                        put("tcpNoDelay", true)
-                    })
+                    })))
                 }
             }
-            put("streamSettings", stream)
+
+            if (parsed.scheme != "wireguard") {
+                val stream = JSONObject().apply {
+                    put("network", normNet)
+                    put("security", parsed.security.ifEmpty { "none" })
+
+                    if (parsed.security == "tls") {
+                        put("tlsSettings", JSONObject().apply {
+                            put("serverName", effSni)
+                            put("allowInsecure", parsed.allowInsecure)
+                            if (parsed.fp.isNotEmpty()) {
+                                put("fingerprint", parsed.fp)
+                            }
+                            if (parsed.ech.isNotEmpty()) {
+                                put("echConfigList", parsed.ech)
+                            }
+                            if (parsed.alpn.isNotEmpty()) {
+                                val arr = JSONArray()
+                                parsed.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+                                put("alpn", arr)
+                            }
+                        })
+                    } else if (parsed.security == "reality") {
+                        put("realitySettings", JSONObject().apply {
+                            put("serverName", effSni)
+                            put("fingerprint", parsed.fp.ifEmpty { "chrome" })
+                            put("publicKey", normalizeRealityPublicKey(parsed.pbk))
+                            put("shortId", parsed.sid)
+                            put("spiderX", parsed.spx.ifEmpty { "/" })
+                        })
+                    }
+
+                    when (normNet) {
+                        "ws" -> put("wsSettings", JSONObject().apply {
+                            put("path", parsed.path.ifEmpty { "/" })
+                            if (effWsHost.isNotEmpty()) {
+                                put("headers", JSONObject().put("Host", effWsHost))
+                            }
+                        })
+                        "grpc" -> put("grpcSettings", JSONObject().apply {
+                            put("serviceName", parsed.serviceName.ifEmpty { parsed.path.trimStart('/') })
+                            put("multiMode", parsed.mode == "multi")
+                            if (parsed.authority.isNotEmpty()) {
+                                put("authority", parsed.authority)
+                            }
+                        })
+                        "xhttp" -> put("xhttpSettings", JSONObject().apply {
+                            put("path", parsed.path.ifEmpty { "/" })
+                            if (effWsHost.isNotEmpty()) put("host", effWsHost)
+                            if (parsed.mode.isNotEmpty()) put("mode", parsed.mode)
+                            if (parsed.extra.isNotEmpty()) {
+                                try {
+                                    put("extra", JSONObject(parsed.extra))
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        })
+                        "httpupgrade" -> put("httpupgradeSettings", JSONObject().apply {
+                            put("path", parsed.path.ifEmpty { "/" })
+                            if (effWsHost.isNotEmpty()) put("host", effWsHost)
+                        })
+                        "http" -> put("httpSettings", JSONObject().apply {
+                            put("path", parsed.path.ifEmpty { "/" })
+                            if (effWsHost.isNotEmpty()) {
+                                put("host", JSONArray().put(effWsHost))
+                            }
+                        })
+                        "kcp" -> put("kcpSettings", JSONObject().apply {
+                            if (parsed.headerType.isNotEmpty()) {
+                                put("header", JSONObject().put("type", parsed.headerType))
+                            }
+                            if (parsed.seed.isNotEmpty()) {
+                                put("seed", parsed.seed)
+                            }
+                        })
+                        "quic" -> put("quicSettings", JSONObject().apply {
+                            put("security", parsed.method?.ifEmpty { "none" } ?: "none")
+                            if (parsed.path.isNotEmpty() && parsed.path != "/") put("key", parsed.path.trimStart('/'))
+                            if (parsed.headerType.isNotEmpty()) {
+                                put("header", JSONObject().put("type", parsed.headerType))
+                            }
+                        })
+                        "tcp" -> {
+                            if (parsed.headerType == "http") {
+                                put("tcpSettings", JSONObject().put("header", JSONObject().apply {
+                                    put("type", "http")
+                                    put("request", JSONObject().apply {
+                                        put("path", JSONArray().put(parsed.path.ifEmpty { "/" }))
+                                        if (effWsHost.isNotEmpty()) {
+                                            put("headers", JSONObject().put("Host", JSONArray().put(effWsHost)))
+                                        }
+                                    })
+                                }))
+                            }
+                        }
+                    }
+
+                    if (useFragment) {
+                        put("sockopt", JSONObject().apply {
+                            put("dialerProxy", "fragment")
+                            put("tcpNoDelay", true)
+                        })
+                    }
+                }
+                put("streamSettings", stream)
+            }
         }
 
         val outbounds = JSONArray().apply {
             put(outbound)
-            if (useFragment) {
+            if (useFragment && parsed.scheme != "wireguard") {
                 put(JSONObject().apply {
                     put("tag", "fragment")
                     put("protocol", "freedom")
@@ -663,6 +827,12 @@ object RamerConfigEngine {
 
         val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade", "http")
         val rules = JSONArray().apply {
+            // Route internal DNS queries through proxy so ISP DNS tampering cannot hang connections
+            put(JSONObject().apply {
+                put("type", "field")
+                put("inboundTag", JSONArray().put("dns-internal"))
+                put("outboundTag", "proxy")
+            })
             // Route both TCP and UDP port 53 through Xray internal DNS engine
             put(JSONObject().apply {
                 put("type", "field")
@@ -671,7 +841,7 @@ object RamerConfigEngine {
                 put("port", 53)
                 put("outboundTag", "dns-out")
             })
-            // For TCP-only CDN transports (ws/xhttp/httpupgrade), reject UDP/443 QUIC so browsers use TCP HTTPS cleanly with zero hang!
+            // For TCP-only CDN transports (ws/xhttp/httpupgrade/http), reject UDP/443 QUIC so browsers use TCP HTTPS cleanly with zero hang!
             if (isTcpOnlyTransport) {
                 put(JSONObject().apply {
                     put("type", "field")
@@ -692,6 +862,12 @@ object RamerConfigEngine {
                     put("outboundTag", "direct")
                 })
             }
+            // Explicit catch-all default route to proxy outbound
+            put(JSONObject().apply {
+                put("type", "field")
+                put("network", "tcp,udp")
+                put("outboundTag", "proxy")
+            })
         }
 
         // Use tcp://1.1.1.1 + tcp://8.8.8.8 + 1.1.1.1 to avoid DoH TLS-inside-TLS deadlock!
@@ -727,6 +903,7 @@ object RamerConfigEngine {
             put("log", JSONObject().put("loglevel", "error"))
             put("policy", policy)
             put("dns", JSONObject().apply {
+                put("tag", "dns-internal")
                 put("queryStrategy", "UseIPv4")
                 put("servers", dnsServers)
             })
@@ -756,74 +933,18 @@ object RamerConfigEngine {
         })
     }
 
-    fun buildLegacyWrapBundle(
+    fun validateIkev2EapInput(
         host: String,
-        port: Int,
         username: String,
-        psk: String,
-        serverIdentity: String,
-        bridgeDomain: String,
-        bridgePort: Int
-    ): Triple<String?, String, String> {
+        password: String
+    ): String? {
         if (host.trim().isEmpty()) {
-            return Triple("آدرس IP یا دامنه سرور IKEv2 را وارد کنید.", "", "")
+            return "آدرس IP یا دامنه سرور IKEv2 را وارد کنید."
         }
-        if (port !in 1..65535) {
-            return Triple("پورت سرور IKEv2 باید بین ۱ تا ۶۵۵۳۵ باشد.", "", "")
+        if (username.trim().isEmpty() || password.trim().isEmpty()) {
+            return "نام کاربری و رمز عبور EAP الزامی است."
         }
-        if (username.trim().isEmpty() || psk.trim().isEmpty()) {
-            return Triple("نام کاربری و کلید PSK / رمز عبور الزامی است.", "", "")
-        }
-        if (bridgeDomain.trim().isEmpty()) {
-            return Triple("دامنه یا IP پوشش‌دهنده (Bridge) الزامی است.", "", "")
-        }
-
-        val primaryPort = if (port > 0) port else 4500
-        val effIdentity = serverIdentity.trim().ifEmpty { host.trim() }
-
-        val serverScript = """#!/usr/bin/env bash
-set -euo pipefail
-# RAM VPN IKEv2-Wrap Server Bridge (IKEv2 over TLS-XHTTP/KCP)
-mkdir -p /opt/ramer-bridge && cd /opt/ramer-bridge
-
-cat <<'EOF' > bridge.json
-{
-  "listen": "0.0.0.0:$bridgePort",
-  "protocol": "xhttp-udp-wrap",
-  "target_ikev2_host": "127.0.0.1",
-  "target_ikev2_ports": [500,4500],
-  "primary_port": $primaryPort,
-  "server_identity": "$effIdentity",
-  "tls_sni": "${bridgeDomain.trim()}",
-  "padding_bytes": "64-320",
-  "anti_amplification_ratio": 1.0,
-  "max_udp_pps_per_client": 250
-}
-EOF
-echo "Forwarding IKEv2 (500,4500 · Identity: $effIdentity) safely inside TLS port $bridgePort."
-"""
-
-        val clientConfig = JSONObject().apply {
-            put("ramer_mode", "ikev2-wrap")
-            put("legacy_protocol", "ikev2")
-            put("server_identity", effIdentity)
-            put("local_loopback_forward", JSONObject().apply {
-                put("listen_host", "127.0.0.1")
-                put("listen_port", primaryPort)
-                put("remote_ikev2_target", "${host.trim()}:$primaryPort")
-                put("username", username.trim())
-                put("psk_protected", true)
-            })
-            put("outer_camouflage_tunnel", JSONObject().apply {
-                put("transport", "xhttp-tls-fragment")
-                put("bridge_host", bridgeDomain.trim())
-                put("bridge_port", bridgePort)
-                put("alpn", JSONArray().put("h2").put("http/1.1"))
-                put("domestic_split_tunnel", true)
-            })
-        }.toString(2)
-
-        return Triple(null, serverScript, clientConfig)
+        return null
     }
 
     fun evaluateSafetyGuardrails(
@@ -936,7 +1057,8 @@ echo "Forwarding IKEv2 (500,4500 · Identity: $effIdentity) safely inside TLS po
         psiphonRegion: String = "auto",
         psiphonCdnHost: String = "",
         psiphonSshUser: String = "",
-        psiphonSshPass: String = ""
+        psiphonSshPass: String = "",
+        psiphonDataDir: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -988,13 +1110,9 @@ echo "Forwarding IKEv2 (500,4500 · Identity: $effIdentity) safely inside TLS po
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { "cloudflare-dns.com" })
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
+                    if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
                 }
-                "ramer-relay" -> {
-                    if (ikev2ServerIdentity.isNotEmpty()) {
-                        put("ikev2_server_identity", ikev2ServerIdentity)
-                    }
-                }
-                "xray", "vless", "vmess", "trojan", "ss" -> {
+                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> {
                     if (xrayConfigJson.isNotEmpty()) {
                         put("xray_config_json", xrayConfigJson)
                     }

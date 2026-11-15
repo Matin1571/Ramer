@@ -101,31 +101,30 @@
 
                     <LinearLayout
                         android:id="@+id/connectButton"
-                        android:layout_width="152dp"
-                        android:layout_height="152dp"
+                        android:layout_width="168dp"
+                        android:layout_height="168dp"
                         android:background="@drawable/bg_power_idle"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center"
                         android:orientation="vertical">
 
-                        <TextView
-                            android:id="@+id/connectIconText"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="⏻"
-                            android:textColor="#7DD3FC"
-                            android:textSize="40sp"
-                            android:textStyle="bold" />
+                        <ImageView
+                            android:id="@+id/connectIconImage"
+                            android:layout_width="46dp"
+                            android:layout_height="46dp"
+                            android:contentDescription="آیکون اتصال"
+                            android:src="@drawable/ic_power_symbol"
+                            android:tint="#7DD3FC" />
 
                         <TextView
                             android:id="@+id/connectButtonLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
+                            android:layout_marginTop="6dp"
                             android:text="اتصال"
                             android:textColor="#F8FAFC"
-                            android:textSize="15.5sp"
+                            android:textSize="16sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -337,7 +336,7 @@
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="🔐 پل IKEv2"
+                            android:text="🔐 IKEv2 EAP"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -418,6 +417,18 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/regimeMciBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:stateListAnimator="@null"
+                            android:text="همراه اول (MCI)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeStandardBtn"
@@ -578,7 +589,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="پشتیبانی کامل از VLESS، REALITY، VMess، Trojan، Shadowsocks و JSON خام"
+                        android:text="پشتیبانی کامل از VLESS، REALITY، VMess، Trojan، SS، WireGuard، SOCKS/HTTP و JSON"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
@@ -636,7 +647,7 @@
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:gravity="top|start"
-                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا JSON"
+                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا wireguard://... یا JSON"
                         android:inputType="textMultiLine|textNoSuggestions"
                         android:minLines="4"
                         android:padding="12dp"
@@ -704,14 +715,36 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="14dp"
-                        android:text="کانفیگ‌های ذخیره‌شده (ضربه = انتخاب و اتصال):"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="کانفیگ‌های ذخیره‌شده (ضربه = اتصال):"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnTestAllV2rayDelay"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:backgroundTint="#0F2942"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:stateListAnimator="@null"
+                            android:text="تست پینگ همه (Real Delay)"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/savedConfigsContainer"
@@ -1119,7 +1152,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Sub-panel C: IKEv2 Bridge (L2TP removed completely; Server Identity added) -->
+                <!-- Sub-panel C: Native IKEv2 EAP-MSCHAPv2 (Zero TLS Bridge / Zero Port 443 Bridge) -->
                 <LinearLayout
                     android:id="@+id/panelConfigLegacy"
                     android:layout_width="match_parent"
@@ -1140,7 +1173,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="پل رمزنگاری IKEv2 over TLS"
+                            android:text="اتصال IKEv2 EAP (بومی اندروید)"
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -1157,6 +1190,14 @@
                             android:textSize="11sp" />
                     </LinearLayout>
 
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="اتصال مستقیم با نام کاربری و رمز عبور EAP-MSCHAPv2 (بدون نیاز به دامنه یا پورت پل TLS)"
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1171,18 +1212,18 @@
                             android:layout_weight="1.4"
                             android:background="@drawable/bg_input"
                             android:gravity="center"
-                            android:text="IKEv2 · UDP 500/4500"
+                            android:text="IKEv2 EAP-MSCHAPv2 · اندروید ۱۱+"
                             android:textColor="#38BDF8"
-                            android:textSize="12sp"
+                            android:textSize="11.5sp"
                             android:textStyle="bold" />
 
                         <EditText
                             android:id="@+id/legacyPortInput"
                             android:layout_width="0dp"
                             android:layout_height="42dp"
-                            android:layout_weight="1"
+                            android:layout_weight="0.8"
                             android:background="@drawable/bg_input"
-                            android:hint="پورت (4500)"
+                            android:hint="پورت (500/4500)"
                             android:inputType="number"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
@@ -1200,7 +1241,7 @@
                         android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
-                        android:hint="IP یا دامنه سرور IKEv2"
+                        android:hint="آدرس IP یا دامنه سرور IKEv2"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
                         android:singleLine="true"
@@ -1215,7 +1256,7 @@
                         android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
-                        android:hint="Server Identity (مثلاً vpn.example.com - برای IKEv2)"
+                        android:hint="Server Identity (اختیاری - خالی = آدرس سرور)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
                         android:singleLine="true"
@@ -1237,7 +1278,7 @@
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
-                            android:hint="نام کاربری"
+                            android:hint="نام کاربری EAP"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
                             android:singleLine="true"
@@ -1252,50 +1293,11 @@
                             android:layout_height="42dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
-                            android:hint="کلید PSK / رمز"
+                            android:hint="رمز عبور EAP"
+                            android:inputType="textPassword"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
                             android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12.5sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/legacyBridgeDomainInput"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1.8"
-                            android:background="@drawable/bg_input"
-                            android:hint="دامنه پل TLS (Bridge Host)"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12.5sp" />
-
-                        <EditText
-                            android:id="@+id/legacyBridgePortInput"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:hint="پورت پل"
-                            android:inputType="number"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:text="443"
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textDirection="ltr"
@@ -1306,45 +1308,19 @@
                         android:id="@+id/legacyErrorText"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="6dp"
                         android:textColor="#F87171"
                         android:textSize="12sp"
                         android:visibility="gone" />
 
                     <Button
-                        android:id="@+id/btnGenerateLegacy"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:layout_marginTop="8dp"
-                        android:backgroundTint="#1E293B"
-                        android:stateListAnimator="@null"
-                        android:text="ساخت اسکریپت سرور پل IKEv2"
-                        android:textAllCaps="false"
-                        android:textColor="#E2E8F0"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/legacyScriptText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_code_box"
-                        android:fontFamily="monospace"
-                        android:maxLines="6"
-                        android:padding="10dp"
-                        android:text="# اسکریپت سمت سرور IKEv2"
-                        android:textColor="#34D399"
-                        android:textDirection="ltr"
-                        android:textSize="10.5sp" />
-
-                    <Button
                         android:id="@+id/btnApplyLegacy"
                         android:layout_width="match_parent"
                         android:layout_height="46dp"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="12dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال پل IKEv2"
+                        android:text="انتخاب و اتصال IKEv2 EAP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13sp"

@@ -14,9 +14,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	wpPsiphon "github.com/bepass-org/warp-plus/psiphon"
 	"github.com/gorilla/websocket"
 	"github.com/xjasonlyu/tun2socks/v2/engine"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
@@ -39,40 +43,40 @@ import (
 
 // ClientProfile represents a parsed RAM VPN JSON configuration exported from Android.
 type ClientProfile struct {
-	Mode                string   `json:"mode"`
-	Regime              string   `json:"regime"`
-	Endpoint            string   `json:"endpoint"`
-	SavedWarpEndpoint   string   `json:"saved_warp_endpoint"`
-	WarpRegOk           bool     `json:"warp_registration_ok"`
-	ConnectTimeoutSec   int      `json:"connect_timeout_sec"`
-	Sni                 string   `json:"sni"`
-	SharedSecret        string   `json:"shared_secret"`
-	Ikev2ServerIdentity string   `json:"ikev2_server_identity"`
-	MaxQPS              int      `json:"max_qps_per_resolver"`
-	Resolvers           []string `json:"resolvers"`
-	DomesticSuffixes    []string `json:"domestic_suffixes"`
-	EnforceE2E          bool     `json:"enforce_e2e_encryption"`
-	AntiAmpLock         bool     `json:"anti_amplification_lock"`
-	LocalSocksAddr      string   `json:"local_socks_addr"`
-	FragmentSize        int      `json:"fragment_size"`
-	WarpPrivateKey      string   `json:"warp_private_key"`
-	WarpPeerPublicKey   string   `json:"warp_peer_public_key"`
-	WarpLocalIP         string   `json:"warp_local_ip"`
-	WarpReserved        []int    `json:"warp_reserved"`
-	WarpJunkCount       int      `json:"warp_junk_count"`
-	WarpFallbacks       []string `json:"warp_fallbacks"`
-	XrayConfigJSON      string   `json:"xray_config_json"`
-	ProxyUuid           string   `json:"proxy_uuid"`
-	ProxyPassword       string   `json:"proxy_password"`
-	ProxyNetwork        string   `json:"proxy_network"`
-	ProxyPath           string   `json:"proxy_path"`
-	ProxySecurity       string   `json:"proxy_security"`
-	PsiphonMode         string   `json:"psiphon_mode"`
-	PsiphonDirectProto  string   `json:"psiphon_direct_proto"`
-	PsiphonRegion       string   `json:"psiphon_region"`
-	PsiphonCdnHost      string   `json:"psiphon_cdn_host"`
-	PsiphonSshUser      string   `json:"psiphon_ssh_user"`
-	PsiphonSshPass      string   `json:"psiphon_ssh_pass"`
+	Mode               string   `json:"mode"`
+	Regime             string   `json:"regime"`
+	Endpoint           string   `json:"endpoint"`
+	SavedWarpEndpoint  string   `json:"saved_warp_endpoint"`
+	WarpRegOk          bool     `json:"warp_registration_ok"`
+	ConnectTimeoutSec  int      `json:"connect_timeout_sec"`
+	Sni                string   `json:"sni"`
+	SharedSecret       string   `json:"shared_secret"`
+	MaxQPS             int      `json:"max_qps_per_resolver"`
+	Resolvers          []string `json:"resolvers"`
+	DomesticSuffixes   []string `json:"domestic_suffixes"`
+	EnforceE2E         bool     `json:"enforce_e2e_encryption"`
+	AntiAmpLock        bool     `json:"anti_amplification_lock"`
+	LocalSocksAddr     string   `json:"local_socks_addr"`
+	FragmentSize       int      `json:"fragment_size"`
+	WarpPrivateKey     string   `json:"warp_private_key"`
+	WarpPeerPublicKey  string   `json:"warp_peer_public_key"`
+	WarpLocalIP        string   `json:"warp_local_ip"`
+	WarpReserved       []int    `json:"warp_reserved"`
+	WarpJunkCount      int      `json:"warp_junk_count"`
+	WarpFallbacks      []string `json:"warp_fallbacks"`
+	XrayConfigJSON     string   `json:"xray_config_json"`
+	ProxyUuid          string   `json:"proxy_uuid"`
+	ProxyPassword      string   `json:"proxy_password"`
+	ProxyNetwork       string   `json:"proxy_network"`
+	ProxyPath          string   `json:"proxy_path"`
+	ProxySecurity      string   `json:"proxy_security"`
+	PsiphonMode        string   `json:"psiphon_mode"`
+	PsiphonDirectProto string   `json:"psiphon_direct_proto"`
+	PsiphonRegion      string   `json:"psiphon_region"`
+	PsiphonCdnHost     string   `json:"psiphon_cdn_host"`
+	PsiphonSshUser     string   `json:"psiphon_ssh_user"`
+	PsiphonSshPass     string   `json:"psiphon_ssh_pass"`
+	PsiphonDataDir     string   `json:"psiphon_data_dir"`
 }
 
 type WarpAccountInfo struct {
@@ -117,33 +121,37 @@ var (
 )
 
 // Engine orchestrates strict protocol-isolated tunneling:
-// Xray-core (V2Ray), WARP WireGuard netstack, Psiphon Multi-Transport, IKEv2 TLS Bridge, or Telegram-only DNS.
+// Xray-core (V2Ray/REALITY/WG), WARP WireGuard netstack, standalone Psiphon Core, or Telegram-only DNS.
 type Engine struct {
-	running         atomic.Bool
-	tunFd           atomic.Int64
-	profile         ClientProfile
-	timeoutSec      int
-	aead            cipher.AEAD
-	listener        net.Listener
-	xrayServer      *xraycore.Instance
-	httpClient      *http.Client
-	wgDevice        *device.Device
-	wgNet           *netstack.Net
-	sshClient       *ssh.Client
-	warpReady       atomic.Bool
-	psiphonReady    atomic.Bool
-	proxyReady      atomic.Bool
-	connectState    atomic.Value // "connecting" | "connected" | "failed"
-	activeWarpEP    atomic.Value
-	activeTransport atomic.Value
-	lastError       atomic.Value
-	stopCh          chan struct{}
-	stopOnce        sync.Once
-	baseUp          int64
-	baseDown        int64
-	bytesUp         atomic.Int64
-	bytesDown       atomic.Int64
-	tunActive       bool
+	running          atomic.Bool
+	tunFd            atomic.Int64
+	profile          ClientProfile
+	timeoutSec       int
+	aead             cipher.AEAD
+	listener         net.Listener
+	xrayServer       *xraycore.Instance
+	httpClient       *http.Client
+	warpMu           sync.Mutex
+	wgDevice         *device.Device
+	wgNet            *netstack.Net
+	sshClient        *ssh.Client
+	psiphonCancel    context.CancelFunc
+	psiphonBridgeLn  net.Listener
+	psiphonSocksAddr string
+	warpReady        atomic.Bool
+	psiphonReady     atomic.Bool
+	proxyReady       atomic.Bool
+	connectState     atomic.Value // "connecting" | "connected" | "failed"
+	activeWarpEP     atomic.Value
+	activeTransport  atomic.Value
+	lastError        atomic.Value
+	stopCh           chan struct{}
+	stopOnce         sync.Once
+	baseUp           int64
+	baseDown         int64
+	bytesUp          atomic.Int64
+	bytesDown        atomic.Int64
+	tunActive        bool
 }
 
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
@@ -555,7 +563,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	eng.activeTransport.Store("در حال آماده‌سازی هسته اتصال...")
 	eng.running.Store(true)
 
-	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss"
+	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http"
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
@@ -564,7 +572,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			}
 			return errors.New("empty xray config json")
 		}
-		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(prof.XrayConfigJSON))
+		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, 0)
+		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی Xray")
 			if fd := eng.tunFd.Swap(-1); fd > 0 {
@@ -608,8 +617,6 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWarpSession()
 		case "psiphon":
 			go eng.startPsiphonSession()
-		case "ramer-relay":
-			go eng.verifyRelaySession()
 		case "blackout-dns":
 			go eng.verifyDnsSession()
 		default:
@@ -620,10 +627,14 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	activeEngine = eng
 
 	if tunFd > 0 {
+		tunMtu := 1280
+		if prof.Mode == "warp" && (prof.Regime == "mci" || prof.Regime == "severe" || prof.Regime == "blackout") {
+			tunMtu = 1200
+		}
 		key := &engine.Key{
 			Device:   fmt.Sprintf("fd://%d", tunFd),
 			Proxy:    "socks5://" + prof.LocalSocksAddr,
-			MTU:      1280,
+			MTU:      tunMtu,
 			LogLevel: "error",
 		}
 		engine.Insert(key)
@@ -702,24 +713,306 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-func (e *Engine) verifyRelaySession() {
-	if strings.TrimSpace(e.profile.Endpoint) == "" {
-		e.markFailed("آدرس پل IKEv2 تنظیم نشده است.", "خطای پل")
-		return
+// TestProxyDelayJSON spins up an isolated ephemeral Xray-core instance and probes real end-to-end delay in milliseconds.
+func TestProxyDelayJSON(profileJSON string) string {
+	type delayResp struct {
+		Ok      bool   `json:"ok"`
+		DelayMs int64  `json:"delay_ms"`
+		Error   string `json:"error"`
 	}
-	e.activeTransport.Store("در حال اتصال به پل IKEv2 روی TLS...")
-	c, err := e.dialHardenedTransport("1.1.1.1:443")
-	if err != nil {
-		e.markFailed("سرور پل IKEv2 / TLS پاسخ نداد: "+err.Error(), "پل در دسترس نیست")
-		return
+	encodeResp := func(ok bool, ms int64, errStr string) string {
+		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, Error: errStr})
+		return string(b)
 	}
-	_ = c.Close()
-	idLabel := strings.TrimSpace(e.profile.Ikev2ServerIdentity)
-	if idLabel != "" {
-		e.markConnected("پل IKEv2 متصل ("+idLabel+")", false)
+
+	var rawXray string
+	var wrapper struct {
+		XrayConfigJSON string `json:"xray_config_json"`
+	}
+	if err := json.Unmarshal([]byte(profileJSON), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
+		rawXray = wrapper.XrayConfigJSON
 	} else {
-		e.markConnected("پل IKEv2 متصل ("+e.profile.Endpoint+")", false)
+		rawXray = profileJSON
 	}
+	if strings.TrimSpace(rawXray) == "" {
+		return encodeResp(false, -1, "empty xray config")
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return encodeResp(false, -1, err.Error())
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	prepared := prepareXrayConfigForEngine(rawXray, port)
+	xcfg, err := xraycore.LoadConfig("json", strings.NewReader(prepared))
+	if err != nil {
+		return encodeResp(false, -1, err.Error())
+	}
+	xsrv, err := xraycore.New(xcfg)
+	if err != nil {
+		return encodeResp(false, -1, err.Error())
+	}
+	if err := xsrv.Start(); err != nil {
+		_ = xsrv.Close()
+		return encodeResp(false, -1, err.Error())
+	}
+	defer func() { _ = xsrv.Close() }()
+
+	socksAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	start := time.Now()
+	if pErr := probeSocks5Target(socksAddr, "cp.cloudflare.com", 80, "", 6*time.Second); pErr == nil {
+		ms := time.Since(start).Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		return encodeResp(true, ms, "")
+	}
+	start2 := time.Now()
+	if pErr := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr == nil {
+		ms := time.Since(start2).Milliseconds()
+		if ms < 1 {
+			ms = 1
+		}
+		return encodeResp(true, ms, "")
+	} else {
+		return encodeResp(false, -1, pErr.Error())
+	}
+}
+
+func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &cfg); err != nil {
+		return rawJSON
+	}
+
+	if overridePort > 0 {
+		if inbounds, ok := cfg["inbounds"].([]any); ok && len(inbounds) > 0 {
+			if firstIn, ok := inbounds[0].(map[string]any); ok {
+				firstIn["listen"] = "127.0.0.1"
+				firstIn["port"] = overridePort
+			}
+		}
+	}
+
+	primaryTag := "proxy"
+	serverHosts := make([]string, 0, 2)
+	if outbounds, ok := cfg["outbounds"].([]any); ok {
+		for _, obRaw := range outbounds {
+			ob, ok := obRaw.(map[string]any)
+			if !ok {
+				continue
+			}
+			tag, _ := ob["tag"].(string)
+			proto, _ := ob["protocol"].(string)
+			if proto != "freedom" && proto != "blackhole" && proto != "dns" && tag != "" {
+				if primaryTag == "proxy" && tag != "proxy" {
+					primaryTag = tag
+				} else if tag == "proxy" {
+					primaryTag = "proxy"
+				}
+			}
+			settings, _ := ob["settings"].(map[string]any)
+			if settings == nil {
+				continue
+			}
+			extractAddr := func(v any) {
+				if m, ok := v.(map[string]any); ok {
+					if a, ok := m["address"].(string); ok && a != "" {
+						serverHosts = append(serverHosts, a)
+					}
+					if ep, ok := m["endpoint"].(string); ok && ep != "" {
+						h, _, splitErr := net.SplitHostPort(ep)
+						if splitErr == nil && h != "" {
+							serverHosts = append(serverHosts, h)
+						}
+					}
+				}
+			}
+			if vnext, ok := settings["vnext"].([]any); ok {
+				for _, item := range vnext {
+					extractAddr(item)
+				}
+			}
+			if servers, ok := settings["servers"].([]any); ok {
+				for _, item := range servers {
+					extractAddr(item)
+				}
+			}
+			if peers, ok := settings["peers"].([]any); ok {
+				for _, item := range peers {
+					extractAddr(item)
+				}
+			}
+		}
+	}
+
+	// Pre-resolve outbound server hostnames into dns.hosts so Xray never deadlocks on ISP DNS blocks.
+	if len(serverHosts) > 0 {
+		dnsMap, _ := cfg["dns"].(map[string]any)
+		if dnsMap == nil {
+			dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"1.1.1.1", "8.8.8.8"}}
+			cfg["dns"] = dnsMap
+		}
+		if _, exists := dnsMap["tag"]; !exists {
+			dnsMap["tag"] = "dns-internal"
+		}
+		hostsMap, _ := dnsMap["hosts"].(map[string]any)
+		if hostsMap == nil {
+			hostsMap = map[string]any{}
+		}
+		for _, h := range serverHosts {
+			clean := strings.Trim(strings.TrimSpace(h), "[]")
+			if clean == "" || net.ParseIP(clean) != nil {
+				continue
+			}
+			if _, already := hostsMap[clean]; already {
+				continue
+			}
+			if resolvedIP := resolveHostnameIPv4WithFallback(clean); resolvedIP != "" {
+				hostsMap[clean] = resolvedIP
+			}
+		}
+		if len(hostsMap) > 0 {
+			dnsMap["hosts"] = hostsMap
+		}
+	}
+
+	routingMap, _ := cfg["routing"].(map[string]any)
+	if routingMap == nil {
+		routingMap = map[string]any{"domainStrategy": "IPIfNonMatch", "rules": []any{}}
+		cfg["routing"] = routingMap
+	}
+	rulesList, _ := routingMap["rules"].([]any)
+	hasDnsInternalRule := false
+	hasCatchAllProxy := false
+	for _, rRaw := range rulesList {
+		rMap, ok := rRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if inTags, ok := rMap["inboundTag"].([]any); ok {
+			for _, it := range inTags {
+				if it == "dns-internal" {
+					hasDnsInternalRule = true
+				}
+			}
+		}
+		if nw, ok := rMap["network"].(string); ok && nw == "tcp,udp" && rMap["port"] == nil && rMap["inboundTag"] == nil && rMap["ip"] == nil && rMap["domain"] == nil {
+			hasCatchAllProxy = true
+		}
+	}
+	if !hasDnsInternalRule {
+		rulesList = append([]any{map[string]any{
+			"type":        "field",
+			"inboundTag":  []any{"dns-internal"},
+			"outboundTag": primaryTag,
+		}}, rulesList...)
+	}
+	if !hasCatchAllProxy {
+		rulesList = append(rulesList, map[string]any{
+			"type":        "field",
+			"network":     "tcp,udp",
+			"outboundTag": primaryTag,
+		})
+	}
+	routingMap["rules"] = rulesList
+
+	outBytes, err := json.Marshal(cfg)
+	if err != nil {
+		return rawJSON
+	}
+	return string(outBytes)
+}
+
+func resolveHostnameIPv4WithFallback(host string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	defer cancel()
+	if ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host); err == nil && len(ips) > 0 {
+		return ips[0].String()
+	}
+	q := buildDNSQueryPacket(host, 1)
+	if q != nil {
+		tmpEng := &Engine{httpClient: newFragmentedHTTPClient(5)}
+		if resp, err := tmpEng.resolveViaDoH(q); err == nil {
+			if ip := extractFirstARecord(resp); ip != "" {
+				return ip
+			}
+		}
+	}
+	return ""
+}
+
+func buildDNSQueryPacket(domain string, qtype uint16) []byte {
+	labels := strings.Split(strings.TrimSuffix(domain, "."), ".")
+	if len(labels) == 0 {
+		return nil
+	}
+	var buf bytes.Buffer
+	buf.Write([]byte{0x42, 0x19, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+	for _, lb := range labels {
+		if len(lb) == 0 || len(lb) > 63 {
+			return nil
+		}
+		buf.WriteByte(byte(len(lb)))
+		buf.WriteString(lb)
+	}
+	buf.WriteByte(0x00)
+	_ = binary.Write(&buf, binary.BigEndian, qtype)
+	_ = binary.Write(&buf, binary.BigEndian, uint16(1))
+	return buf.Bytes()
+}
+
+func extractFirstARecord(pkt []byte) string {
+	if len(pkt) < 12 {
+		return ""
+	}
+	qdCount := int(binary.BigEndian.Uint16(pkt[4:6]))
+	anCount := int(binary.BigEndian.Uint16(pkt[6:8]))
+	off := 12
+	skipName := func(p int) (int, bool) {
+		for steps := 0; steps < 64 && p < len(pkt); steps++ {
+			l := int(pkt[p])
+			if l == 0 {
+				return p + 1, true
+			}
+			if l&0xc0 == 0xc0 {
+				if p+1 >= len(pkt) {
+					return 0, false
+				}
+				return p + 2, true
+			}
+			p += 1 + l
+		}
+		return 0, false
+	}
+	for i := 0; i < qdCount; i++ {
+		var ok bool
+		off, ok = skipName(off)
+		if !ok || off+4 > len(pkt) {
+			return ""
+		}
+		off += 4
+	}
+	for i := 0; i < anCount; i++ {
+		var ok bool
+		off, ok = skipName(off)
+		if !ok || off+10 > len(pkt) {
+			return ""
+		}
+		rtype := binary.BigEndian.Uint16(pkt[off : off+2])
+		rdlen := int(binary.BigEndian.Uint16(pkt[off+8 : off+10]))
+		off += 10
+		if off+rdlen > len(pkt) {
+			return ""
+		}
+		if rtype == 1 && rdlen == 4 {
+			return net.IP(pkt[off : off+4]).String()
+		}
+		off += rdlen
+	}
+	return ""
 }
 
 func (e *Engine) verifyDnsSession() {
@@ -902,116 +1195,252 @@ func (e *Engine) verifyCdnFrontingPool(cdnHost string) string {
 	return ""
 }
 
-func (e *Engine) establishPsiphonFreeBackbone(deadline time.Time, modeLabel string, hintEp string) {
-	acct := registerWarpAccount()
-	if !acct.RegistrationOk {
+// establishPsiphonFreeBackbone runs Psiphon Tunnel Core completely standalone without Cloudflare WARP.
+func (e *Engine) establishPsiphonFreeBackbone(deadline time.Time, modeLabel string, _ string) {
+	bridgeLn, bridgeAddrPort, err := startDirectSocks5Bridge(e.profile.FragmentSize, e.stopCh)
+	if err != nil {
 		if e.running.Load() {
-			e.markFailed("دریافت مسیر رایگان Psiphon از شبکه میسر نشد؛ اینترنت را بررسی کنید.", "خطای Psiphon")
+			e.markFailed("خطا در آماده‌سازی مسیر مستقیم Psiphon: "+err.Error(), "خطای Psiphon")
 		}
 		return
 	}
-	privRaw, err1 := base64.StdEncoding.DecodeString(acct.PrivateKey)
-	peerRaw, err2 := base64.StdEncoding.DecodeString(acct.PeerPublicKey)
-	localIP := strings.Split(acct.IPv4, "/")[0]
-	localAddr, err3 := netip.ParseAddr(localIP)
-	if err1 != nil || len(privRaw) != 32 || err2 != nil || len(peerRaw) != 32 || err3 != nil {
-		e.markFailed("ساخت کلید تونل Psiphon با خطا مواجه شد.", "خطای کلید Psiphon")
+	e.psiphonBridgeLn = bridgeLn
+
+	psiphonAddrPort, err := allocateFreeLoopbackAddrPort()
+	if err != nil {
+		if e.running.Load() {
+			e.markFailed("خطا در تخصیص پورت داخلی Psiphon: "+err.Error(), "خطای Psiphon")
+		}
 		return
 	}
 
-	privHex := hex.EncodeToString(privRaw)
-	peerHex := hex.EncodeToString(peerRaw)
-	var reserved [3]byte
-	if len(acct.Reserved) >= 3 {
-		reserved = [3]byte{byte(acct.Reserved[0]), byte(acct.Reserved[1]), byte(acct.Reserved[2])}
+	dataDir := strings.TrimSpace(e.profile.PsiphonDataDir)
+	if dataDir == "" {
+		dataDir = filepath.Join(os.TempDir(), "ramvpn-psiphon")
 	}
-
-	junk := 2
-	if e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
-		junk = 4
-	} else if e.profile.Regime == "standard" {
-		junk = 0
-	}
-
-	pool := make([]string, 0, len(defaultWarpFallbackEndpoints)+1)
-	if hintEp != "" {
-		pool = append(pool, normalizeWarpEndpoint(hintEp))
-	}
-	pool = append(pool, defaultWarpFallbackEndpoints...)
-
-	for i := 0; i < len(pool); i += 3 {
-		if !e.running.Load() || !time.Now().Before(deadline) {
-			break
+	if mkErr := os.MkdirAll(dataDir, 0o700); mkErr != nil {
+		if e.running.Load() {
+			e.markFailed("عدم دسترسی به پوشه ذخیره Psiphon: "+mkErr.Error(), "خطای حافظه Psiphon")
 		}
-		end := i + 3
-		if end > len(pool) {
-			end = len(pool)
+		return
+	}
+
+	country := strings.ToUpper(strings.TrimSpace(e.profile.PsiphonRegion))
+	if country == "AUTO" {
+		country = ""
+	}
+
+	pCtx, pCancel := context.WithCancel(context.Background())
+	activeMu.Lock()
+	if !e.running.Load() {
+		activeMu.Unlock()
+		pCancel()
+		_ = bridgeLn.Close()
+		return
+	}
+	e.psiphonCancel = pCancel
+	activeMu.Unlock()
+
+	runErrCh := make(chan error, 1)
+	go func() {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		runErrCh <- wpPsiphon.RunPsiphon(pCtx, logger, bridgeAddrPort, dataDir, psiphonAddrPort, country)
+	}()
+
+	psiphonAddrStr := psiphonAddrPort.String()
+	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): در حال مذاکره با شبکه سایفون...", modeLabel))
+
+	for e.running.Load() && time.Now().Before(deadline) {
+		select {
+		case <-e.stopCh:
+			pCancel()
+			return
+		case rErr := <-runErrCh:
+			if e.running.Load() {
+				msg := "هسته Psiphon متوقف شد"
+				if rErr != nil {
+					msg += ": " + rErr.Error()
+				}
+				e.markFailed(msg, "اتصال Psiphon ناموفق")
+			}
+			return
+		default:
 		}
-		batch := pool[i:end]
-		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اتصال به درگاه %s...", modeLabel, batch[0]))
-		stepBudget := 5 * time.Second
+
+		stepBudget := 3500 * time.Millisecond
 		if rem := time.Until(deadline); rem < stepBudget {
 			stepBudget = rem
 		}
-		bCtx, bCancel := context.WithTimeout(context.Background(), stepBudget)
-		winCh := make(chan *warpProbeWin, len(batch))
-		var wg sync.WaitGroup
-		for idx, ep := range batch {
-			wg.Add(1)
-			go func(candidate string, slot int) {
-				defer wg.Done()
-				jk := junk
-				if slot%3 == 1 {
-					jk = 2
-				} else if slot%3 == 2 {
-					jk = 0
-				}
-				w, err := e.probeWarpEndpoint(bCtx, candidate, privHex, peerHex, localAddr, reserved, jk)
-				if err == nil && w != nil {
-					select {
-					case winCh <- w:
-					default:
-						w.dev.Close()
-					}
-				}
-			}(ep, idx)
-		}
-		go func() {
-			wg.Wait()
-			close(winCh)
-		}()
-
-		winner := <-winCh
-		bCancel()
-		if winner != nil {
-			go func() {
-				for extra := range winCh {
-					if extra != nil && extra.dev != nil {
-						extra.dev.Close()
-					}
-				}
-			}()
+		if probeErr := probeSocks5Target(psiphonAddrStr, "cp.cloudflare.com", 80, "", stepBudget); probeErr == nil {
 			activeMu.Lock()
-			if !e.running.Load() {
-				activeMu.Unlock()
-				winner.dev.Close()
-				return
-			}
-			e.wgDevice = winner.dev
-			e.wgNet = winner.net
+			e.psiphonSocksAddr = psiphonAddrStr
 			activeMu.Unlock()
 			e.psiphonReady.Store(true)
-			e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, winner.ep), false)
+			e.markConnected(fmt.Sprintf("Psiphon متصل (%s · مستقل)", modeLabel), false)
 			return
+		}
+		select {
+		case <-e.stopCh:
+			pCancel()
+			return
+		case <-time.After(450 * time.Millisecond):
 		}
 	}
 
+	pCancel()
 	if e.running.Load() {
 		e.markFailed(
-			fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ حالت شبکه یا روش دیگر Psiphon را انتخاب کنید.", modeLabel, e.timeoutSec),
+			fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً کشور یا حالت دیگری را امتحان کنید.", modeLabel, e.timeoutSec),
 			"اتصال Psiphon ناموفق",
 		)
 	}
+}
+
+func allocateFreeLoopbackAddrPort() (netip.AddrPort, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(port)), nil
+}
+
+// startDirectSocks5Bridge serves a minimal direct TCP SOCKS5 relay for standalone Psiphon (zero WARP).
+func startDirectSocks5Bridge(fragSize int, stopCh <-chan struct{}) (net.Listener, netip.AddrPort, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, netip.AddrPort{}, err
+	}
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	ap := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(tcpAddr.Port))
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				select {
+				case <-stopCh:
+					return
+				default:
+					return
+				}
+			}
+			go serveDirectSocks5Conn(c, fragSize)
+		}
+	}()
+	return ln, ap, nil
+}
+
+func serveDirectSocks5Conn(c net.Conn, fragSize int) {
+	defer c.Close()
+	buf := make([]byte, 512)
+	if _, err := io.ReadFull(c, buf[:2]); err != nil || buf[0] != 0x05 {
+		return
+	}
+	nMethods := int(buf[1])
+	if _, err := io.ReadFull(c, buf[:nMethods]); err != nil {
+		return
+	}
+	_, _ = c.Write([]byte{0x05, 0x00})
+	if _, err := io.ReadFull(c, buf[:4]); err != nil || buf[1] != 0x01 {
+		return
+	}
+	var host string
+	switch buf[3] {
+	case 0x01:
+		if _, err := io.ReadFull(c, buf[:4]); err != nil {
+			return
+		}
+		host = net.IP(buf[:4]).String()
+	case 0x03:
+		if _, err := io.ReadFull(c, buf[:1]); err != nil {
+			return
+		}
+		dLen := int(buf[0])
+		if _, err := io.ReadFull(c, buf[:dLen]); err != nil {
+			return
+		}
+		host = string(buf[:dLen])
+	case 0x04:
+		if _, err := io.ReadFull(c, buf[:16]); err != nil {
+			return
+		}
+		host = net.IP(buf[:16]).String()
+	default:
+		return
+	}
+	if _, err := io.ReadFull(c, buf[:2]); err != nil {
+		return
+	}
+	port := int(buf[0])<<8 | int(buf[1])
+	remote, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 9*time.Second)
+	if err != nil {
+		_, _ = c.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer remote.Close()
+	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	var dst net.Conn = remote
+	if fragSize > 0 {
+		dst = &fragmentingConn{Conn: remote, fragSize: fragSize}
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _, _ = io.Copy(dst, c); _ = dst.Close() }()
+	go func() { defer wg.Done(); _, _ = io.Copy(c, dst); _ = c.Close() }()
+	wg.Wait()
+}
+
+func dialViaSocks5(socksAddr, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return nil, err
+	}
+	pInt, err := strconv.Atoi(portStr)
+	if err != nil {
+		return nil, err
+	}
+	c, err := net.DialTimeout("tcp", socksAddr, 3*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.SetDeadline(time.Now().Add(timeout))
+	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(c, authResp[:]); err != nil || authResp[0] != 0x05 || authResp[1] != 0x00 {
+		_ = c.Close()
+		return nil, errors.New("socks5 auth rejected")
+	}
+	req := make([]byte, 0, 7+len(host))
+	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
+	req = append(req, host...)
+	req = append(req, byte(pInt>>8), byte(pInt&0xff))
+	if _, err := c.Write(req); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	var resp [4]byte
+	if _, err := io.ReadFull(c, resp[:]); err != nil || resp[1] != 0x00 {
+		_ = c.Close()
+		return nil, errors.New("socks5 connect failed")
+	}
+	switch resp[3] {
+	case 0x01:
+		_, _ = io.CopyN(io.Discard, c, 6)
+	case 0x04:
+		_, _ = io.CopyN(io.Discard, c, 18)
+	case 0x03:
+		var l [1]byte
+		if _, err := io.ReadFull(c, l[:]); err == nil {
+			_, _ = io.CopyN(io.Discard, c, int64(l[0])+2)
+		}
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, nil
 }
 
 func probeSocks5Target(socksAddr, host string, port uint16, sni string, timeout time.Duration) error {
@@ -1102,10 +1531,21 @@ func (e *Engine) probeWarpEndpoint(
 	reservedBytes [3]byte,
 	junkCount int,
 ) (*warpProbeWin, error) {
+	isMciOrHeavy := e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout"
+	mtu := 1280
+	keepalive := 35
+	if isMciOrHeavy {
+		mtu = 1200
+		keepalive = 15
+	}
+	if e.profile.Regime == "mci" && junkCount < 5 {
+		junkCount = 5
+	}
+
 	tunDev, tnet, err := netstack.CreateNetTUN(
 		[]netip.Addr{localAddr},
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
-		1280,
+		mtu,
 	)
 	if err != nil {
 		return nil, err
@@ -1119,10 +1559,11 @@ func (e *Engine) probeWarpEndpoint(
 	dev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelSilent, ""))
 
 	ipc := fmt.Sprintf(
-		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=35\n",
+		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=%d\n",
 		privHex,
 		peerHex,
 		ep,
+		keepalive,
 	)
 	if err := dev.IpcSet(ipc); err != nil {
 		dev.Close()
@@ -1135,22 +1576,7 @@ func (e *Engine) probeWarpEndpoint(
 
 	probeDone := make(chan error, 1)
 	go func() {
-		targets := []string{"1.1.1.1:443", "1.0.0.1:443"}
-		var lastErr error
-		for _, tgt := range targets {
-			if ctx.Err() != nil {
-				probeDone <- ctx.Err()
-				return
-			}
-			c, dErr := tnet.DialContext(ctx, "tcp", tgt)
-			if dErr == nil {
-				_ = c.Close()
-				probeDone <- nil
-				return
-			}
-			lastErr = dErr
-		}
-		probeDone <- lastErr
+		probeDone <- probeNetstackTLS(ctx, tnet)
 	}()
 
 	select {
@@ -1164,6 +1590,36 @@ func (e *Engine) probeWarpEndpoint(
 		dev.Close()
 		return nil, ctx.Err()
 	}
+}
+
+func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
+	if tnet == nil {
+		return errors.New("nil netstack")
+	}
+	targets := []string{"1.1.1.1:443", "1.0.0.1:443"}
+	var lastErr error
+	for _, tgt := range targets {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		c, dErr := tnet.DialContext(ctx, "tcp", tgt)
+		if dErr != nil {
+			lastErr = dErr
+			continue
+		}
+		tConn := tls.Client(c, &tls.Config{
+			ServerName:         "cloudflare-dns.com",
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		})
+		hErr := tConn.HandshakeContext(ctx)
+		_ = tConn.Close()
+		if hErr == nil {
+			return nil
+		}
+		lastErr = hErr
+	}
+	return lastErr
 }
 
 func (e *Engine) startWarpSession() {
@@ -1244,8 +1700,8 @@ func (e *Engine) startWarpSession() {
 	}
 
 	baseJunk := e.profile.WarpJunkCount
-	if baseJunk == 0 && (e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
-		baseJunk = 4
+	if baseJunk == 0 && (e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+		baseJunk = 5
 	} else if baseJunk == 0 && e.profile.Regime == "normal" {
 		baseJunk = 2
 	}
@@ -1257,7 +1713,7 @@ func (e *Engine) startWarpSession() {
 			savedDeadline = deadline
 		}
 		e.activeTransport.Store("در حال اتصال به آخرین IP موفق: " + savedEp)
-		junkSequence := []int{baseJunk, 2, 0, baseJunk, 4}
+		junkSequence := []int{baseJunk, 3, 0, baseJunk, 5}
 		attempt := 0
 		for e.running.Load() && time.Now().Before(savedDeadline) {
 			rem := time.Until(savedDeadline)
@@ -1274,7 +1730,7 @@ func (e *Engine) startWarpSession() {
 			win, pErr := e.probeWarpEndpoint(ctx, savedEp, privHex, peerHex, localAddr, reservedBytes, jk)
 			cancel()
 			if pErr == nil && win != nil {
-				e.activateWarpWinner(win)
+				e.activateWarpWinner(win, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 				return
 			}
 			select {
@@ -1294,7 +1750,7 @@ func (e *Engine) startWarpSession() {
 		win, pErr := e.probeWarpEndpoint(ctx, firstEp, privHex, peerHex, localAddr, reservedBytes, baseJunk)
 		cancel()
 		if pErr == nil && win != nil {
-			e.activateWarpWinner(win)
+			e.activateWarpWinner(win, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 			return
 		}
 	}
@@ -1327,10 +1783,10 @@ func (e *Engine) startWarpSession() {
 			go func(candidate string, slot int) {
 				defer wg.Done()
 				jk := baseJunk
-				if e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+				if e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
 					switch slot % 3 {
 					case 1:
-						jk = 2
+						jk = 3
 					case 2:
 						jk = 0
 					}
@@ -1360,7 +1816,7 @@ func (e *Engine) startWarpSession() {
 					}
 				}
 			}()
-			e.activateWarpWinner(winner)
+			e.activateWarpWinner(winner, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 			return
 		}
 	}
@@ -1373,19 +1829,112 @@ func (e *Engine) startWarpSession() {
 	}
 }
 
-func (e *Engine) activateWarpWinner(win *warpProbeWin) {
-	activeMu.Lock()
+func (e *Engine) getWgNet() *netstack.Net {
+	e.warpMu.Lock()
+	defer e.warpMu.Unlock()
+	return e.wgNet
+}
+
+func (e *Engine) activateWarpWinner(
+	win *warpProbeWin,
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	baseJunk int,
+	candidates []string,
+) {
+	e.warpMu.Lock()
 	if !e.running.Load() {
-		activeMu.Unlock()
+		e.warpMu.Unlock()
 		win.dev.Close()
 		return
 	}
 	e.wgDevice = win.dev
 	e.wgNet = win.net
-	activeMu.Unlock()
+	e.warpMu.Unlock()
 
 	e.activeWarpEP.Store(win.ep)
 	e.markConnected("WARP متصل ("+win.ep+")", true)
+	go e.monitorWarpHealth(privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
+}
+
+// monitorWarpHealth detects carrier UDP session drops (common on MCI / Hamrah-e-Aval) and hot-swaps to a fresh port/endpoint.
+func (e *Engine) monitorWarpHealth(
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	baseJunk int,
+	candidates []string,
+) {
+	fails := 0
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for e.running.Load() {
+		select {
+		case <-e.stopCh:
+			return
+		case <-ticker.C:
+		}
+		if !e.running.Load() {
+			return
+		}
+
+		curNet := e.getWgNet()
+		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+		err := probeNetstackTLS(ctx, curNet)
+		cancel()
+		if err == nil {
+			fails = 0
+			continue
+		}
+
+		fails++
+		if fails < 2 {
+			continue
+		}
+
+		e.activeTransport.Store("بازیابی مسیر WARP (تغییر پورت جدید ضد قطع اپراتور)...")
+		recovered := false
+		for _, ep := range candidates {
+			if !e.running.Load() {
+				return
+			}
+			pCtx, pCancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+			win, pErr := e.probeWarpEndpoint(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, baseJunk)
+			pCancel()
+			if pErr == nil && win != nil {
+				e.warpMu.Lock()
+				if !e.running.Load() {
+					e.warpMu.Unlock()
+					win.dev.Close()
+					return
+				}
+				oldDev := e.wgDevice
+				e.wgDevice = win.dev
+				e.wgNet = win.net
+				e.warpMu.Unlock()
+				if oldDev != nil {
+					oldDev.Close()
+				}
+				e.activeWarpEP.Store(win.ep)
+				e.markConnected("WARP متصل ("+win.ep+")", true)
+				fails = 0
+				recovered = true
+				break
+			}
+		}
+
+		if !recovered && e.running.Load() {
+			e.markFailed(
+				"مسیر UDP وارپ توسط اپراتور مسدود یا قطع شد؛ لطفاً دوباره متصل شوید یا از Psiphon / V2Ray استفاده کنید.",
+				"قطع مسیر WARP",
+			)
+			return
+		}
+	}
 }
 
 func normalizeWarpEndpoint(raw string) string {
@@ -1479,6 +2028,14 @@ func (e *Engine) Stop() {
 			_ = syscall.Close(int(fd))
 		}
 
+		if e.psiphonCancel != nil {
+			e.psiphonCancel()
+			e.psiphonCancel = nil
+		}
+		if e.psiphonBridgeLn != nil {
+			_ = e.psiphonBridgeLn.Close()
+			e.psiphonBridgeLn = nil
+		}
 		if e.xrayServer != nil {
 			_ = e.xrayServer.Close()
 			e.xrayServer = nil
@@ -1487,10 +2044,13 @@ func (e *Engine) Stop() {
 			_ = e.sshClient.Close()
 			e.sshClient = nil
 		}
+		e.warpMu.Lock()
 		if e.wgDevice != nil {
 			e.wgDevice.Close()
 			e.wgDevice = nil
 		}
+		e.wgNet = nil
+		e.warpMu.Unlock()
 		if e.listener != nil {
 			_ = e.listener.Close()
 		}
@@ -1585,12 +2145,13 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 
 	switch e.profile.Mode {
 	case "warp":
-		if e.wgNet == nil || !e.warpReady.Load() {
+		curNet := e.getWgNet()
+		if curNet == nil || !e.warpReady.Load() {
 			_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		wgConn, err := e.wgNet.DialContext(ctx, "tcp", targetAddr)
+		wgConn, err := curNet.DialContext(ctx, "tcp", targetAddr)
 		cancel()
 		if err != nil {
 			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -1617,31 +2178,18 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 			e.pipeBidirectional(conn, sConn)
 			return
 		}
-		if e.wgNet != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			wgConn, err := e.wgNet.DialContext(ctx, "tcp", targetAddr)
-			cancel()
+		if e.psiphonSocksAddr != "" {
+			pConn, err := dialViaSocks5(e.psiphonSocksAddr, targetAddr, 12*time.Second)
 			if err != nil {
 				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 				return
 			}
-			defer wgConn.Close()
+			defer pConn.Close()
 			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, wgConn)
+			e.pipeBidirectional(conn, pConn)
 			return
 		}
 		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
-
-	case "ramer-relay":
-		remote, err := e.dialHardenedTransport(targetAddr)
-		if err != nil {
-			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			return
-		}
-		defer remote.Close()
-		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		e.pipeBidirectional(conn, remote)
 		return
 
 	default:
@@ -1757,10 +2305,10 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
-	useNetstack := (e.profile.Mode == "warp" && e.warpReady.Load()) || (e.profile.Mode == "psiphon" && e.psiphonReady.Load())
-	if useNetstack && e.wgNet != nil {
+	curNet := e.getWgNet()
+	if e.profile.Mode == "warp" && e.warpReady.Load() && curNet != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		wgUDP, err := e.wgNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
+		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
 		if err == nil {
 			defer wgUDP.Close()
@@ -2109,43 +2657,4 @@ func (e *Engine) SealPacket(plain []byte) ([]byte, error) {
 		return nil, err
 	}
 	return e.aead.Seal(nonce, nonce, plain, nil), nil
-}
-
-func (e *Engine) dialHardenedTransport(targetAddr string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 9 * time.Second}
-	rawConn, err := dialer.Dial("tcp", e.profile.Endpoint)
-	if err != nil {
-		return nil, err
-	}
-	var base net.Conn = rawConn
-	if e.profile.FragmentSize > 0 {
-		base = &fragmentingConn{Conn: rawConn, fragSize: e.profile.FragmentSize}
-	}
-	sni := strings.TrimSpace(e.profile.Ikev2ServerIdentity)
-	if sni == "" {
-		sni = strings.TrimSpace(e.profile.Sni)
-	}
-	conf := &tls.Config{
-		ServerName: sni,
-		MinVersion: tls.VersionTLS12,
-		NextProtos: []string{"h2", "http/1.1"},
-	}
-	conn := tls.Client(base, conf)
-	if err := conn.Handshake(); err != nil {
-		_ = rawConn.Close()
-		return nil, err
-	}
-
-	sealed, err := e.SealPacket([]byte(targetAddr))
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	var hdr [2]byte
-	binary.BigEndian.PutUint16(hdr[:], uint16(len(sealed)))
-	if _, err := conn.Write(append(hdr[:], sealed...)); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("write target frame: %w", err)
-	}
-	return conn, nil
 }

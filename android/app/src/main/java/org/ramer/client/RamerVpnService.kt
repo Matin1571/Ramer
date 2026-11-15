@@ -56,16 +56,17 @@ class RamerVpnService : VpnService() {
             ?: """{"mode":"warp","regime":"normal","endpoint":"162.159.192.1:2408","connect_timeout_sec":60,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "warp"
+        var tunnelRegime = "normal"
         var modeLabel = "WARP رایگان"
         var timeoutSec = 60
         try {
             val obj = JSONObject(profileJson)
             timeoutSec = obj.optInt("connect_timeout_sec", 60).coerceIn(15, 120)
             tunnelMode = obj.optString("mode", "warp")
+            tunnelRegime = obj.optString("regime", "normal")
             modeLabel = when (tunnelMode) {
-                "xray", "vless", "vmess", "trojan", "ss" -> "V2Ray / Xray"
+                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> "Psiphon رایگان"
-                "ramer-relay" -> "پل IKEv2"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
                 else -> "WARP رایگان"
             }
@@ -78,9 +79,15 @@ class RamerVpnService : VpnService() {
         // Call startForeground immediately to comply with Android OS foreground service timing
         updateNotification("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
 
+        val tunMtu = if (tunnelMode == "warp" && tunnelRegime in listOf("mci", "severe", "blackout")) {
+            1200
+        } else {
+            1280
+        }
+
         val builder = Builder()
             .setSession("RAM VPN")
-            .setMtu(1280)
+            .setMtu(tunMtu)
             .addAddress("172.19.0.1", 30)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")

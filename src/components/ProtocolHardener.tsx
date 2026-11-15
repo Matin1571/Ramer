@@ -3,7 +3,7 @@ import { Check, Copy, RefreshCw, Shield } from 'lucide-react';
 import type { HardenerOptions, LegacyServerInput, ThreatRegime } from '../types/ramer';
 import {
   buildHardenedProxyConfig,
-  buildLegacyWrapBundle,
+  buildLegacyIkev2EapProfile,
   parseProxyUri,
   validateLegacyServerInput,
 } from '../utils/protocolEngine';
@@ -28,7 +28,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
   const [v2rayError, setV2rayError] = useState<string | null>(null);
   const [hardenedJson, setHardenedJson] = useState<string>('');
 
-  // IKEv2 state (L2TP removed completely)
+  // IKEv2 EAP state (Direct Android 11+ VpnManager, bridge removed)
   const [legacyInput, setLegacyInput] = useState<LegacyServerInput>({
     protocol: 'ikev2',
     host: '',
@@ -36,12 +36,10 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
     serverIdentity: '',
     username: '',
     psk: '',
-    bridgeDomain: 'cdn.ramer-bridge.org',
-    bridgePort: 443,
   });
   const [legacyError, setLegacyError] = useState<string | null>(null);
   const [legacyOutput, setLegacyOutput] = useState<{
-    serverScript: string;
+    androidApiTarget: string;
     clientConfig: string;
   } | null>(null);
 
@@ -71,7 +69,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
     setV2rayError(null);
   };
 
-  const handleGenerateLegacyWrap = () => {
+  const handleGenerateLegacyEap = () => {
     const err = validateLegacyServerInput(legacyInput);
     if (err) {
       setLegacyError(err);
@@ -79,10 +77,10 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       return;
     }
     setLegacyError(null);
-    const bundle = buildLegacyWrapBundle(legacyInput);
+    const bundle = buildLegacyIkev2EapProfile(legacyInput);
     setLegacyOutput({
-      serverScript: bundle.serverScript,
-      clientConfig: JSON.stringify(bundle.clientBridgeConfig, null, 2),
+      androidApiTarget: bundle.androidApiTarget,
+      clientConfig: JSON.stringify(bundle.clientConfig, null, 2),
     });
   };
 
@@ -93,9 +91,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       port: 4500,
       serverIdentity: 'vpn.ramer-bridge.org',
       username: 'ramer_user',
-      psk: 'RamerStrongPSK#2026',
-      bridgeDomain: 'assets.ramer-bridge.org',
-      bridgePort: 443,
+      psk: 'RamerStrongEAP#2026',
     });
     setLegacyError(null);
   };
@@ -111,10 +107,10 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="hardener-heading" className="text-2xl font-bold text-slate-900">
-            مبدل مقاوم‌سازی V2Ray و پل سرورهای IKEv2
+            مبدل مقاوم‌سازی V2Ray و پیکربندی IKEv2 EAP
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            لینک‌های عادی VLESS/VMess/Trojan را به کانال نامتقارن Split-Plane و XHTTP تبدیل کنید یا سرورهای IKEv2 را با Server Identity مشخص در پوشش نامرئی TLS بسته‌بندی کنید.
+            لینک‌های VLESS، REALITY، VMess، Trojan، Shadowsocks، WireGuard و SOCKS/HTTP را به کانال مقاوم تبدیل کنید یا مشخصات IKEv2 EAP-MSCHAPv2 (بومی اندروید ۱۱+) را تنظیم کنید.
           </p>
         </div>
 
@@ -135,7 +131,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               subMode === 'ikev2' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            پل IKEv2
+            IKEv2 EAP
           </button>
         </div>
       </div>
@@ -156,7 +152,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
 
             <div>
               <label htmlFor="proxy-uri-input" className="block text-xs font-medium text-slate-700 mb-1.5">
-                لینک ورودی (<span dir="ltr" className="font-mono">vless / vmess / trojan / ss</span>)
+                لینک ورودی (<span dir="ltr" className="font-mono">vless / vmess / trojan / ss / wireguard / socks</span>)
               </label>
               <textarea
                 id="proxy-uri-input"
@@ -353,7 +349,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label htmlFor="legacy-user" className="block text-xs font-medium text-slate-700 mb-1">
-                  نام کاربری
+                  نام کاربری EAP
                 </label>
                 <input
                   id="legacy-user"
@@ -366,7 +362,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               </div>
               <div>
                 <label htmlFor="legacy-psk" className="block text-xs font-medium text-slate-700 mb-1">
-                  کلید PSK / رمز
+                  رمز عبور EAP
                 </label>
                 <input
                   id="legacy-psk"
@@ -379,37 +375,6 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 border-t border-slate-100 pt-3">
-              <div className="col-span-2">
-                <label htmlFor="bridge-domain" className="block text-xs font-medium text-slate-700 mb-1">
-                  دامنه پوشش TLS (Bridge)
-                </label>
-                <input
-                  id="bridge-domain"
-                  type="text"
-                  dir="ltr"
-                  value={legacyInput.bridgeDomain}
-                  onChange={(e) => setLegacyInput((prev) => ({ ...prev, bridgeDomain: e.target.value }))}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="bridge-port" className="block text-xs font-medium text-slate-700 mb-1">
-                  پورت پل
-                </label>
-                <input
-                  id="bridge-port"
-                  type="number"
-                  dir="ltr"
-                  value={legacyInput.bridgePort}
-                  onChange={(e) =>
-                    setLegacyInput((prev) => ({ ...prev, bridgePort: Number(e.target.value) || 443 }))
-                  }
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-            </div>
-
             {legacyError && (
               <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
                 {legacyError}
@@ -418,49 +383,37 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
 
             <button
               type="button"
-              onClick={handleGenerateLegacyWrap}
+              onClick={handleGenerateLegacyEap}
               className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors"
             >
-              ساخت پل پوششی IKEv2-Wrap
+              ساخت پروفایل IKEv2 EAP
             </button>
           </div>
 
           <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
             <div className="border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">خروجی اسکریپت سرور و کلاینت IKEv2-Wrap</h2>
+              <h2 className="text-base font-semibold text-slate-900">خروجی پروفایل استاندارد IKEv2 EAP-MSCHAPv2</h2>
               <p className="text-xs text-slate-500">
-                هدرهای IKEv2 روی شبکه دیده نمی‌شوند و با Server Identity دلخواه داخل XHTTP-TLS روی پورت ۴۴۳ منتقل می‌شوند.
+                بدون نیاز به پل TLS یا پورت ۴۴۳؛ مستقیماً از طریق Ikev2VpnProfile و VpnManager بومی اندروید ۱۱+ اجرا می‌شود.
               </p>
             </div>
 
             {!legacyOutput ? (
               <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-14 text-center space-y-2">
-                <p className="text-sm font-medium text-slate-800">مشخصات سرور IKEv2 و Server Identity را وارد کنید</p>
+                <p className="text-sm font-medium text-slate-800">مشخصات سرور، Server Identity، نام کاربری و رمز عبور EAP را وارد کنید</p>
                 <p className="text-xs text-slate-500">
-                  این ماژول هم اسکریپت ایمن نصب پل روی سرور و هم فایل تنظیم کلاینت را بدون نیاز به تغییر کرنل تولید می‌کند.
+                  اپلیکیشن اندروید RAM VPN پروفایل رسمی IKEv2 EAP-MSCHAPv2 را مستقیماً در هسته سیستم ثبت و متصل می‌کند.
                 </p>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">۱. اسکریپت پل سمت سرور (install-ikev2-wrap.sh)</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('legacy-srv', legacyOutput.serverScript)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
-                    >
-                      {copiedKey === 'legacy-srv' ? 'کپی شد' : 'کپی اسکریپت'}
-                    </button>
-                  </div>
-                  <pre dir="ltr" className="max-h-52 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 text-xs text-slate-100 font-mono">
-                    <code>{legacyOutput.serverScript}</code>
-                  </pre>
+                <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3 py-2 text-xs font-medium text-teal-900">
+                  بستر اجرا در اپ اندروید: <span dir="ltr" className="font-mono">{legacyOutput.androidApiTarget}</span>
                 </div>
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">۲. تنظیمات کلاینت Ramer (ikev2-client.json)</span>
+                    <span className="text-xs font-semibold text-slate-800">تنظیمات کلاینت IKEv2 EAP (ikev2-eap-profile.json)</span>
                     <button
                       type="button"
                       onClick={() => copyText('legacy-cli', legacyOutput.clientConfig)}
@@ -469,7 +422,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
                       {copiedKey === 'legacy-cli' ? 'کپی شد' : 'کپی JSON'}
                     </button>
                   </div>
-                  <pre dir="ltr" className="max-h-52 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 text-xs text-slate-100 font-mono">
+                  <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 text-xs text-slate-100 font-mono">
                     <code>{legacyOutput.clientConfig}</code>
                   </pre>
                 </div>
