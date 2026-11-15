@@ -88,6 +88,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var cachedCoreVersion = "3.1.1"
     @Volatile
+    private var coreVersionLoaded = false
+    @Volatile
     private var connectAttemptId = 0L
     private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
     private var qpsPerResolver = 8
@@ -308,62 +310,67 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            statsExecutor.execute {
-                val raw = try {
-                    RamerNative.getStatsJson()
-                } catch (_: Throwable) {
-                    return@execute
-                }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@runOnUiThread
-                    try {
-                        val obj = JSONObject(raw)
-                        val bytesUp = obj.optLong("bytes_up", 0L)
-                        val bytesDown = obj.optLong("bytes_down", 0L)
-                        val cstate = obj.optString("connect_state", "connecting")
-                        val warpOk = obj.optBoolean("warp_ready", false)
-                        val activeEp = obj.optString("active_warp_endpoint", "")
-                        val transport = obj.optString("transport", "در حال بررسی...")
-                        val xrayVer = obj.optString("xray_version", "")
-
-                        upTrafficText.text = formatTrafficBytes(bytesUp)
-                        downTrafficText.text = formatTrafficBytes(bytesDown)
-                        if (xrayVer.isNotEmpty()) {
-                            coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+            if (!statsExecutor.isShutdown) {
+                try {
+                    statsExecutor.execute {
+                        val raw = try {
+                            RamerNative.getStatsJson()
+                        } catch (_: Throwable) {
+                            return@execute
                         }
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@runOnUiThread
+                            try {
+                                val obj = JSONObject(raw)
+                                val bytesUp = obj.optLong("bytes_up", 0L)
+                                val bytesDown = obj.optLong("bytes_down", 0L)
+                                val cstate = obj.optString("connect_state", "connecting")
+                                val warpOk = obj.optBoolean("warp_ready", false)
+                                val activeEp = obj.optString("active_warp_endpoint", "")
+                                val transport = obj.optString("transport", "در حال بررسی...")
+                                val xrayVer = obj.optString("xray_version", "")
 
-                        // Auto-cache working WARP endpoint so next connect uses it FIRST!
-                        if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
-                            saveWorkingWarpEndpoint(activeEp)
-                        }
+                                upTrafficText.text = formatTrafficBytes(bytesUp)
+                                downTrafficText.text = formatTrafficBytes(bytesDown)
+                                if (xrayVer.isNotEmpty()) {
+                                    coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+                                }
 
-                        if (cstate == "connected" && connectionState != "connected") {
-                            connectionState = "connected"
-                            if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                            hideHomeError()
-                            renderHeroState()
-                        }
+                                // Auto-cache working WARP endpoint so next connect uses it FIRST!
+                                if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
+                                    saveWorkingWarpEndpoint(activeEp)
+                                }
 
-                        if (connectionState == "connecting") {
-                            // Never show countdown timer while connecting!
-                            statusText.text = "در حال برقراری اتصال..."
-                            connectionTimerText.visibility = View.GONE
-                            statsSubText.text = transport
-                            transportChipText.text = "در حال اتصال"
-                            transportChipText.setTextColor(Color.parseColor("#FBBF24"))
-                        } else if (connectionState == "connected") {
-                            val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                            val hh = secTotal / 3600
-                            val mm = (secTotal % 3600) / 60
-                            val ss = secTotal % 60
-                            connectionTimerText.visibility = View.VISIBLE
-                            connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
-                            statsSubText.text = transport
-                            transportChipText.text = "متصل"
-                            transportChipText.setTextColor(Color.parseColor("#34D399"))
+                                if (cstate == "connected" && connectionState != "connected") {
+                                    connectionState = "connected"
+                                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                                    hideHomeError()
+                                    renderHeroState()
+                                }
+
+                                if (connectionState == "connecting") {
+                                    // Never show countdown timer while connecting!
+                                    statusText.text = "در حال برقراری اتصال..."
+                                    connectionTimerText.visibility = View.GONE
+                                    statsSubText.text = transport
+                                    transportChipText.text = "در حال اتصال"
+                                    transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                                } else if (connectionState == "connected") {
+                                    val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                                    val hh = secTotal / 3600
+                                    val mm = (secTotal % 3600) / 60
+                                    val ss = secTotal % 60
+                                    connectionTimerText.visibility = View.VISIBLE
+                                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                                    statsSubText.text = transport
+                                    transportChipText.text = "متصل"
+                                    transportChipText.setTextColor(Color.parseColor("#34D399"))
+                                }
+                            } catch (_: Throwable) {
+                            }
                         }
-                    } catch (_: Throwable) {
                     }
+                } catch (_: Throwable) {
                 }
             }
             // Relaxed 1200ms poll interval to keep battery usage and phone temperature low
@@ -387,13 +394,17 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == Activity.RESULT_OK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val prof = pendingIkev2ProfileObj as? Ikev2VpnProfile
                 pendingIkev2ProfileObj = null
-                if (prof != null) {
-                    val vm = getSystemService(VpnManager::class.java)
+                val vm = getSystemService(VpnManager::class.java)
+                if (prof != null && vm != null) {
                     try {
                         vm.provisionVpnProfile(prof)
                     } catch (_: Throwable) {
                     }
                     startProvisionedIkev2(vm)
+                } else {
+                    ikev2VpnActive = false
+                    connectionState = "disconnected"
+                    renderHeroState()
                 }
             } else {
                 pendingIkev2ProfileObj = null
@@ -808,6 +819,24 @@ class MainActivity : AppCompatActivity() {
         }
         if (idx == 1) {
             switchConfigSubTab(selectedProtocol)
+        } else if (idx == 2 && !coreVersionLoaded && !statsExecutor.isShutdown) {
+            coreVersionLoaded = true
+            try {
+                statsExecutor.execute {
+                    val v = try {
+                        RamerNative.version()
+                    } catch (_: Throwable) {
+                        cachedCoreVersion
+                    }
+                    cachedCoreVersion = v
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            coreVersionText.text = "Go v$cachedCoreVersion · Xray-core + Psiphon · arm64-v8a"
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -982,6 +1011,7 @@ class MainActivity : AppCompatActivity() {
                     spinnerReady = true
                     if (savedWarpEndpoint.isNotEmpty()) return
                 }
+                if (pos !in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) return
                 val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[pos]
                 warpIpInput.setText(chosen.ip)
                 warpPortInput.setText(chosen.port.toString())
@@ -1074,6 +1104,7 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectProtoSpinner.setSelection(initialDirectIdx)
         psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
                 psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
                 savePsiphonPrefs()
                 updatePsiphonUI()
@@ -1092,6 +1123,7 @@ class MainActivity : AppCompatActivity() {
         psiphonRegionSpinner.setSelection(initialRegionIdx)
         psiphonRegionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (pos !in RamerConfigEngine.PSIPHON_REGIONS.indices) return
                 psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[pos].first
                 savePsiphonPrefs()
             }
@@ -1185,12 +1217,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupSettingsTab() {
-        try {
-            cachedCoreVersion = RamerNative.version()
-            coreVersionText.text = "Go v$cachedCoreVersion · Xray-core + Psiphon · arm64-v8a"
-        } catch (_: Throwable) {
-            coreVersionText.text = "هسته بومی Go + Xray-core + Psiphon"
-        }
+        coreVersionText.text = "Go v$cachedCoreVersion · Xray-core + Psiphon · arm64-v8a"
 
         val setTimeout = { sec: Int ->
             connectTimeoutSec = sec
@@ -1222,8 +1249,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pasteV2rayFromClipboard(autoSelect: Boolean) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = try {
+            cm?.primaryClip
+        } catch (_: Throwable) {
+            null
+        }
+        val clipText = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
         if (clipText.isEmpty()) {
             Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
             return
@@ -1280,23 +1316,27 @@ class MainActivity : AppCompatActivity() {
             resolvers = resolversList
         )
         val payload = JSONObject().put("xray_config_json", xrayJson).toString()
-        delayTestExecutor.execute {
-            var label = "خطا"
-            try {
-                val resRaw = RamerNative.testProxyDelay(payload)
-                val obj = JSONObject(resRaw)
-                val ok = obj.optBoolean("ok", false)
-                val ms = obj.optLong("delay_ms", -1L)
-                label = if (ok && ms > 0L) "$ms ms" else "خطا"
-            } catch (_: Throwable) {
-                label = "خطا"
-            }
-            v2rayDelayCache[uriStr] = label
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed) {
-                    renderSavedV2rayList()
+        if (delayTestExecutor.isShutdown) return
+        try {
+            delayTestExecutor.execute {
+                var label = "خطا"
+                try {
+                    val resRaw = RamerNative.testProxyDelay(payload)
+                    val obj = JSONObject(resRaw)
+                    val ok = obj.optBoolean("ok", false)
+                    val ms = obj.optLong("delay_ms", -1L)
+                    label = if (ok && ms > 0L) "$ms ms" else "خطا"
+                } catch (_: Throwable) {
+                    label = "خطا"
+                }
+                v2rayDelayCache[uriStr] = label
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        renderSavedV2rayList()
+                    }
                 }
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -1601,7 +1641,8 @@ class MainActivity : AppCompatActivity() {
         saveLegacyInputs()
 
         // Ensure custom VpnService is stopped before starting system IKEv2 VPN
-        if (RamerVpnService.isServiceRunning) {
+        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
+            RamerVpnService.cancelledBeforeStart = true
             try {
                 startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
             } catch (_: Throwable) {
@@ -1625,6 +1666,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val vm = getSystemService(VpnManager::class.java)
+        if (vm == null) {
+            showHomeError("سرویس IKEv2 سیستم روی این دستگاه در دسترس نیست.")
+            return
+        }
         val consentIntent = try {
             vm.provisionVpnProfile(profile)
         } catch (t: Throwable) {
@@ -1754,7 +1799,7 @@ class MainActivity : AppCompatActivity() {
     private fun startVpnWithProfile(nativeJson: String) {
         if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                getSystemService(VpnManager::class.java).stopProvisionedVpnProfile()
+                getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
             } catch (_: Throwable) {
             }
             ikev2VpnActive = false
@@ -1784,9 +1829,19 @@ class MainActivity : AppCompatActivity() {
             action = RamerVpnService.ACTION_CONNECT
             putExtra(RamerVpnService.EXTRA_PROFILE_JSON, currentNativeProfileJson)
         }
-        ContextCompat.startForegroundService(this, intent)
-        uiHandler.removeCallbacks(statsTicker)
-        uiHandler.post(statsTicker)
+        try {
+            RamerVpnService.cancelledBeforeStart = false
+            RamerVpnService.pendingStartRequest = true
+            ContextCompat.startForegroundService(this, intent)
+            uiHandler.removeCallbacks(statsTicker)
+            uiHandler.post(statsTicker)
+        } catch (t: Throwable) {
+            RamerVpnService.pendingStartRequest = false
+            connectionState = "disconnected"
+            connectedSinceMs = 0L
+            showHomeError("اجرای سرویس VPN با خطا مواجه شد: ${t.message ?: "خطای سیستمی"}")
+            renderHeroState()
+        }
     }
 
     private fun disconnectVpn(showToast: Boolean) {
@@ -1796,13 +1851,14 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(statsTicker)
         if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                getSystemService(VpnManager::class.java).stopProvisionedVpnProfile()
+                getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
             } catch (_: Throwable) {
             }
         }
         ikev2VpnActive = false
         unregisterIkev2NetworkCallback()
-        if (RamerVpnService.isServiceRunning) {
+        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
+            RamerVpnService.cancelledBeforeStart = true
             try {
                 startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
             } catch (_: Throwable) {
@@ -1810,11 +1866,6 @@ class MainActivity : AppCompatActivity() {
                     stopService(Intent(this, RamerVpnService::class.java))
                 } catch (_: Throwable) {
                 }
-            }
-        } else {
-            try {
-                stopService(Intent(this, RamerVpnService::class.java))
-            } catch (_: Throwable) {
             }
         }
         renderHeroState()
@@ -2041,8 +2092,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun copyToClipboard(label: String, text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(this, "در حافظه کپی شد.", Toast.LENGTH_SHORT).show()
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+            Toast.makeText(this, "در حافظه کپی شد.", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+        }
     }
 }

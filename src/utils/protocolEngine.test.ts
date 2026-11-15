@@ -284,6 +284,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(workflow.content, /actions\/setup-java@v5/);
   assert.match(workflow.content, /go-version: '1\.24\.4'/);
   assert.match(workflow.content, /buildmode=c-shared/);
+  assert.match(workflow.content, /max-page-size=16384/);
+  assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
   assert.match(workflow.content, /name: Ramer-Android-Debug/);
@@ -299,6 +301,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_registerWarp/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_testProxyDelay/);
+  assert.match(jniGo.content, /NewString\(/);
+  assert.doesNotMatch(jniGo.content, /NewStringUTF/);
   assert.match(jniGo.content, /recover\(\)/);
   assert.doesNotMatch(jniGo.content, /func Java_.*(?:\(\s*_|,\s*_)\s/);
 
@@ -325,14 +329,20 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(transportGo.content, /verifyDnsSession/);
   assert.match(transportGo.content, /startWarpSession/);
   assert.match(transportGo.content, /startPsiphonSession/);
+  assert.match(transportGo.content, /syscall\.Fstat/);
   assert.match(transportGo.content, /connect_state/);
   assert.match(transportGo.content, /lifecycleMu/);
 
   assert.equal(files.length, 38);
+  const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
+  assert.ok(appBuildGradle);
+  assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
+
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
   assert.ok(manifestXml);
   assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
   assert.match(manifestXml.content, /android:label="RAM VPN"/);
+  assert.match(manifestXml.content, /android:extractNativeLibs="true"/);
 
   const drawablePaths = [
     'android/app/src/main/res/drawable/bg_error_box.xml',
@@ -367,6 +377,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(vpnServiceKt.content, /detachFd\(\)/);
   assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
   assert.match(vpnServiceKt.content, /promoteToForegroundSafely/);
+  assert.match(vpnServiceKt.content, /cancelledBeforeStart/);
   assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
   assert.match(vpnServiceKt.content, /EXTRA_STATE/);
   assert.match(vpnServiceKt.content, /addAllowedApplication/);
@@ -401,7 +412,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   // Byte-for-byte parity between repository disk files and template generator output
   assert.equal(workflow.content, fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8'));
   assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
+  assert.equal(jniGo.content, fs.readFileSync('core/ramer_jni.go', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
+  assert.equal(appBuildGradle.content, fs.readFileSync('android/app/build.gradle', 'utf8'));
   assert.equal(manifestXml.content, fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8'));
   assert.equal(layoutXml.content, fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8'));
   assert.equal(

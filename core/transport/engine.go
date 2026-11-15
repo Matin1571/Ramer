@@ -580,7 +580,15 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			}
 			return errors.New("empty xray config json")
 		}
-		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, 0)
+		overridePort := 0
+		if testLn, testErr := net.Listen("tcp", prof.LocalSocksAddr); testErr == nil {
+			_ = testLn.Close()
+		} else if ap, apErr := allocateFreeLoopbackAddrPort(); apErr == nil {
+			overridePort = int(ap.Port())
+			prof.LocalSocksAddr = ap.String()
+			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
+		}
+		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی Xray")
@@ -611,11 +619,16 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	} else {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
-			eng.running.Store(false)
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
+			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
+			if lErr != nil {
+				eng.running.Store(false)
+				if fd := eng.tunFd.Swap(-1); fd > 0 {
+					_ = syscall.Close(int(fd))
+				}
+				return fmt.Errorf("socks listener failed: %w", lErr)
 			}
-			return fmt.Errorf("socks listener failed: %w", lErr)
+			prof.LocalSocksAddr = ln.Addr().String()
+			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
 		eng.listener = ln
 		go eng.serveSocksLoop()
@@ -637,6 +650,20 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	activeMu.Unlock()
 
 	if tunFd > 0 {
+		var st syscall.Stat_t
+		if fErr := syscall.Fstat(int(tunFd), &st); fErr != nil {
+			activeMu.Lock()
+			if activeEngine == eng {
+				activeEngine = nil
+			}
+			activeMu.Unlock()
+			eng.tunFd.Store(-1)
+			eng.Stop()
+			return fmt.Errorf("invalid tun fd %d: %w", tunFd, fErr)
+		}
+		if _, _, hpErr := net.SplitHostPort(prof.LocalSocksAddr); hpErr != nil {
+			prof.LocalSocksAddr = "127.0.0.1:10808"
+		}
 		tunMtu := 1280
 		if prof.Mode == "warp" && (prof.Regime == "mci" || prof.Regime == "severe" || prof.Regime == "blackout") {
 			tunMtu = 1200

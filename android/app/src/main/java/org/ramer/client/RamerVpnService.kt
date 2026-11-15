@@ -44,6 +44,12 @@ class RamerVpnService : VpnService() {
         var isServiceRunning: Boolean = false
 
         @Volatile
+        var pendingStartRequest: Boolean = false
+
+        @Volatile
+        var cancelledBeforeStart: Boolean = false
+
+        @Volatile
         var currentConnectionState: String = "disconnected"
     }
 
@@ -56,7 +62,9 @@ class RamerVpnService : VpnService() {
     private var cachedLargeIcon: Bitmap? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        pendingStartRequest = false
         if (intent?.action == ACTION_DISCONNECT) {
+            cancelledBeforeStart = false
             if (!foregroundPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 promoteToForegroundSafely("RAM VPN", "در حال قطع اتصال...")
             }
@@ -90,6 +98,12 @@ class RamerVpnService : VpnService() {
 
         // Guarantee foreground promotion IMMEDIATELY before any return path
         promoteToForegroundSafely("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
+
+        if (cancelledBeforeStart) {
+            cancelledBeforeStart = false
+            shutdownTunnelAndService(null, "disconnected")
+            return START_NOT_STICKY
+        }
 
         val tunMtu = if (tunnelMode == "warp" && tunnelRegime in listOf("mci", "severe", "blackout")) {
             1200
@@ -284,17 +298,23 @@ class RamerVpnService : VpnService() {
         try {
             nativeExecutor.execute {
                 synchronized(nativeLifecycleLock) {
-                    stopActiveCoreLocked()
+                    if (sessionToken == 0L) {
+                        stopActiveCoreLocked()
+                    }
                 }
+                if (sessionToken == 0L && !pendingStartRequest) {
+                    try {
+                        stopSelf()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            if (sessionToken == 0L && !pendingStartRequest) {
                 try {
                     stopSelf()
                 } catch (_: Throwable) {
                 }
-            }
-        } catch (_: Throwable) {
-            try {
-                stopSelf()
-            } catch (_: Throwable) {
             }
         }
     }

@@ -15,21 +15,40 @@ static void ramerReleaseJstr(JNIEnv* env, jstring s, const char* c) {
     }
 }
 
-static jstring ramerCToJstr(JNIEnv* env, const char* c) {
-    return (*env)->NewStringUTF(env, c != NULL ? c : "");
+static jstring ramerCToJstrUTF16(JNIEnv* env, const jchar* chars, jsize len) {
+    if (chars == NULL || len <= 0) {
+        jchar empty = 0;
+        return (*env)->NewString(env, &empty, 0);
+    }
+    return (*env)->NewString(env, chars, len);
 }
 */
 import "C"
 import (
+	"strings"
+	"unicode/utf16"
 	"unsafe"
 
 	"github.com/ramer-net/ramer-core/transport"
 )
 
 func returnCStringToJava(env *C.JNIEnv, val string) C.jstring {
-	cs := C.CString(val)
-	defer C.free(unsafe.Pointer(cs))
-	return C.ramerCToJstr(env, cs)
+	if env == nil {
+		return nil
+	}
+	clean := strings.ToValidUTF8(val, "\uFFFD")
+	u16 := utf16.Encode([]rune(clean))
+	if len(u16) == 0 {
+		return C.ramerCToJstrUTF16(env, nil, 0)
+	}
+	buf := C.malloc(C.size_t(len(u16) * 2))
+	if buf == nil {
+		return C.ramerCToJstrUTF16(env, nil, 0)
+	}
+	defer C.free(buf)
+	dst := unsafe.Slice((*uint16)(buf), len(u16))
+	copy(dst, u16)
+	return C.ramerCToJstrUTF16(env, (*C.jchar)(buf), C.jsize(len(u16)))
 }
 
 //export Java_org_ramer_client_RamerNative_startTunnel
