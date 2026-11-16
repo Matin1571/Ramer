@@ -25,11 +25,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Resolve Go Core Dependencies
+      - name: Resolve & Verify Go Core Dependencies
         working-directory: core
         run: |
           go mod tidy
           go mod download
+          go test -v -ldflags="-checklinkname=0" ./transport
 
       - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)
         working-directory: core

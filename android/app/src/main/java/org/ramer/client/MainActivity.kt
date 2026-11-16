@@ -1095,15 +1095,20 @@ class MainActivity : AppCompatActivity() {
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
+        var psiphonDirectSpinnerReady = false
         psiphonDirectProtoSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
         )
         val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
-        psiphonDirectProtoSpinner.setSelection(initialDirectIdx)
+        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
         psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (!psiphonDirectSpinnerReady) {
+                    psiphonDirectSpinnerReady = true
+                    return
+                }
                 if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
                 psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
                 savePsiphonPrefs()
@@ -1114,15 +1119,20 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
+        var psiphonRegionSpinnerReady = false
         psiphonRegionSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_REGIONS.map { it.second }
         )
         val initialRegionIdx = RamerConfigEngine.PSIPHON_REGIONS.indexOfFirst { it.first == psiphonRegion }.coerceAtLeast(0)
-        psiphonRegionSpinner.setSelection(initialRegionIdx)
+        psiphonRegionSpinner.setSelection(initialRegionIdx, false)
         psiphonRegionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (!psiphonRegionSpinnerReady) {
+                    psiphonRegionSpinnerReady = true
+                    return
+                }
                 if (pos !in RamerConfigEngine.PSIPHON_REGIONS.indices) return
                 psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[pos].first
                 savePsiphonPrefs()

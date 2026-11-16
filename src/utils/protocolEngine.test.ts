@@ -268,7 +268,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -283,6 +283,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(workflow.content, /name: Build Android APK/);
   assert.match(workflow.content, /actions\/setup-java@v5/);
   assert.match(workflow.content, /go-version: '1\.24\.4'/);
+  assert.match(workflow.content, /go test -v -ldflags="-checklinkname=0" \.\/transport/);
   assert.match(workflow.content, /buildmode=c-shared/);
   assert.match(workflow.content, /max-page-size=16384/);
   assert.match(workflow.content, /common-page-size=16384/);
@@ -313,6 +314,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(goMod.content, /github\.com\/bepass-org\/warp-plus/);
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
   assert.match(goMod.content, /^go 1\.24\.0$/m);
+  assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tls v0\.0\.0-20250318183125-2a2fae2db378/);
   assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.250803\.0/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20250521234502-f333402bd9cb/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.6\.0/);
@@ -335,16 +337,20 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.match(transportGo.content, /connect_state/);
   assert.match(transportGo.content, /lifecycleMu/);
 
-  assert.equal(files.length, 38);
+  const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
+  assert.ok(transportTestGo);
+  assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
+
+  assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
+  assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
   assert.ok(manifestXml);
   assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
   assert.match(manifestXml.content, /android:label="RAM VPN"/);
-  assert.match(manifestXml.content, /android:extractNativeLibs="true"/);
+  assert.match(manifestXml.content, /android:extractNativeLibs="false"/);
 
   const drawablePaths = [
     'android/app/src/main/res/drawable/bg_error_box.xml',
@@ -416,6 +422,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 38-file Android r
   assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
   assert.equal(jniGo.content, fs.readFileSync('core/ramer_jni.go', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
+  assert.equal(transportTestGo.content, fs.readFileSync('core/transport/engine_test.go', 'utf8'));
   assert.equal(appBuildGradle.content, fs.readFileSync('android/app/build.gradle', 'utf8'));
   assert.equal(manifestXml.content, fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8'));
   assert.equal(layoutXml.content, fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8'));

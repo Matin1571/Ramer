@@ -45,11 +45,12 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          distribution: 'temurin'`,
       `          java-version: '17'`,
       ``,
-      `      - name: Resolve Go Core Dependencies`,
+      `      - name: Resolve & Verify Go Core Dependencies`,
       `        working-directory: core`,
       `        run: |`,
       `          go mod tidy`,
       `          go mod download`,
+      `          go test -v -ldflags="-checklinkname=0" ./transport`,
       ``,
       `      - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)`,
       `        working-directory: core`,
@@ -111,6 +112,10 @@ require (
 	github.com/xtls/xray-core v1.250803.0
 	golang.org/x/crypto v0.40.0
 	golang.zx2c4.com/wireguard v0.0.0-20250521234502-f333402bd9cb
+)
+
+require (
+	github.com/Psiphon-Labs/psiphon-tls v0.0.0-20250318183125-2a2fae2db378 // indirect
 )
 `;
 
@@ -3016,6 +3021,62 @@ func (e *Engine) SealPacket(plain []byte) ([]byte, error) {
 }
 `;
 
+  const goTransportEngineTest = `package transport
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	wpPsiphon "github.com/bepass-org/warp-plus/psiphon"
+)
+
+func TestTransportInitAndLifecycle(t *testing.T) {
+	stats := GetStatsJSON()
+	if !strings.Contains(stats, \`"xray_version"\`) {
+		t.Fatalf("unexpected GetStatsJSON output: %s", stats)
+	}
+
+	priv, pub, err := GenerateX25519KeyPair()
+	if err != nil || priv == "" || pub == "" {
+		t.Fatalf("GenerateX25519KeyPair failed: %v", err)
+	}
+
+	xrayCfg, _ := json.Marshal(map[string]any{
+		"inbounds":  []any{map[string]any{"port": 10808, "listen": "127.0.0.1", "protocol": "socks"}},
+		"outbounds": []any{map[string]any{"protocol": "freedom"}},
+	})
+	payload, _ := json.Marshal(map[string]any{
+		"mode":             "xray",
+		"xray_config_json": string(xrayCfg),
+	})
+	delayOut := TestProxyDelayJSON(string(payload))
+	var delayParsed map[string]any
+	if err := json.Unmarshal([]byte(delayOut), &delayParsed); err != nil {
+		t.Fatalf("TestProxyDelayJSON returned invalid json: %s (%v)", delayOut, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	_ = wpPsiphon.RunPsiphon(
+		ctx,
+		logger,
+		netip.MustParseAddrPort("127.0.0.1:1"),
+		t.TempDir(),
+		netip.MustParseAddrPort("127.0.0.1:0"),
+		"",
+	)
+
+	StopTunnel()
+}
+`;
+
   const rootGradle = `plugins {
     id 'com.android.application' version '8.6.1' apply false
     id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
@@ -3082,7 +3143,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
     }
 
@@ -3113,7 +3174,7 @@ dependencies {
 
     <application
         android:allowBackup="false"
-        android:extractNativeLibs="true"
+        android:extractNativeLibs="false"
         android:icon="@mipmap/ic_launcher"
         android:label="${manifestLabel}"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -7334,15 +7395,20 @@ class MainActivity : AppCompatActivity() {
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
+        var psiphonDirectSpinnerReady = false
         psiphonDirectProtoSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
         )
         val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
-        psiphonDirectProtoSpinner.setSelection(initialDirectIdx)
+        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
         psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (!psiphonDirectSpinnerReady) {
+                    psiphonDirectSpinnerReady = true
+                    return
+                }
                 if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
                 psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
                 savePsiphonPrefs()
@@ -7353,15 +7419,20 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
+        var psiphonRegionSpinnerReady = false
         psiphonRegionSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_REGIONS.map { it.second }
         )
         val initialRegionIdx = RamerConfigEngine.PSIPHON_REGIONS.indexOfFirst { it.first == psiphonRegion }.coerceAtLeast(0)
-        psiphonRegionSpinner.setSelection(initialRegionIdx)
+        psiphonRegionSpinner.setSelection(initialRegionIdx, false)
         psiphonRegionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (!psiphonRegionSpinnerReady) {
+                    psiphonRegionSpinnerReady = true
+                    return
+                }
                 if (pos !in RamerConfigEngine.PSIPHON_REGIONS.indices) return
                 psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[pos].first
                 savePsiphonPrefs()
@@ -8803,6 +8874,12 @@ class RamerVpnService : VpnService() {
       language: "go",
       description: "موتور واقعی Go: تونل WireGuard-Chaos با تست صبورانه ۱۵ ثانیه‌ای IP ذخیره، Xray VLESS/VMess/Trojan بهینه، Psiphon چندحالته و قطع امن بدون کرش",
       content: goTransportEngine,
+    },
+    {
+      path: "core/transport/engine_test.go",
+      language: "go",
+      description: "تست خودکار Go 1.24 برای اطمینان از عدم وقوع panic در مقداردهی psiphon-tls، Xray و WARP",
+      content: goTransportEngineTest,
     },
     ...(cfg.includeAndroidApk
       ? [
