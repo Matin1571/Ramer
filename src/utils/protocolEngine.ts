@@ -9,6 +9,7 @@ import type {
   ThreatRegime,
   WarpAccountCredentials,
   WarpProfileRequest,
+  WarpTransportProtocol,
 } from '../types/ramer';
 
 export const CLEAN_WARP_ENDPOINTS = [
@@ -41,8 +42,8 @@ export const REGIME_PROFILES: Record<
   mci: {
     id: 'mci',
     title: 'بهینه همراه اول (MCI Anti-DPI)',
-    summary: 'مقابله با افت سرعت و قطع ناگهانی پس از اتصال در اینترنت همراه اول با MTU 1200 و پایش زنده نشست.',
-    transportStrategy: 'MTU 1200 + TLS Probe + سوئیچ خودکار IP هنگام افت',
+    summary: 'عبور از DPI همراه اول با بسته ترفند t2 (شبیه‌سازی QUIC) و t1 + Keepalive 5s و قابلیت WARP in WARP.',
+    transportStrategy: 't2 QUIC-Mimicry + t1 Burst + MTU 1200 + Keepalive 5s',
     expectedThroughput: 'پایدار روی اینترنت همراه اول',
   },
   standard: {
@@ -113,8 +114,16 @@ export function buildWarpMasqueConfig(
   req: WarpProfileRequest
 ): Record<string, unknown> {
   const safeRegime = normalizeRegimeForProtocol('warp', req.regime);
+  const warpProtocol: WarpTransportProtocol = req.warpProtocol ?? 'warp';
   const useTcpH2 = safeRegime === 'severe' && req.enableH2Fallback;
-  const mtu = safeRegime === 'mci' || safeRegime === 'severe' || safeRegime === 'blackout' ? 1200 : 1280;
+  const mtu =
+    warpProtocol === 'warp-in-warp' ||
+    safeRegime === 'mci' ||
+    safeRegime === 'severe' ||
+    safeRegime === 'blackout'
+      ? 1200
+      : 1280;
+  const trickMode = safeRegime === 'mci' || safeRegime === 'severe' || safeRegime === 'blackout' ? 't2' : 't1';
   const routeRules: Array<Record<string, unknown>> = [
     { protocol: 'dns', action: 'hijack-dns' },
     { ip_is_private: true, outbound: 'direct' },
@@ -129,6 +138,7 @@ export function buildWarpMasqueConfig(
 
   return {
     log: { level: 'error' },
+    warp_protocol: warpProtocol,
     dns: {
       servers: [
         {
@@ -162,6 +172,7 @@ export function buildWarpMasqueConfig(
       {
         type: 'masque',
         tag: 'ramer-warp-masque',
+        warp_protocol: warpProtocol,
         server: req.endpointIp.trim(),
         server_port: req.endpointPort,
         local_address: [creds.ipv4, creds.ipv6],
@@ -174,12 +185,29 @@ export function buildWarpMasqueConfig(
           alpn: useTcpH2 ? ['h2'] : ['h3'],
         },
         ramer_obfuscation: {
+          trick_mode: trickMode,
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
           keepalive_interval_sec:
-            safeRegime === 'mci' || safeRegime === 'severe' || safeRegime === 'blackout' ? 15 : 35,
+            warpProtocol === 'warp-in-warp' ||
+            safeRegime === 'mci' ||
+            safeRegime === 'severe' ||
+            safeRegime === 'blackout'
+              ? 5
+              : 25,
           junk_packet_count: safeRegime === 'mci' ? 6 : safeRegime === 'normal' ? 2 : 4,
+          ...(warpProtocol === 'warp-in-warp'
+            ? {
+                warp_in_warp: {
+                  enabled: true,
+                  outer_trick: trickMode,
+                  inner_mtu: 1120,
+                  exit_region: 'DE',
+                  double_encapsulation: true,
+                },
+              }
+            : {}),
         },
       },
       { type: 'direct', tag: 'direct' },

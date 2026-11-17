@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, KeyRound, ShieldCheck } from 'lucide-react';
-import type { ThreatRegime, WarpAccountCredentials, WarpProfileRequest } from '../types/ramer';
+import type {
+  ThreatRegime,
+  WarpAccountCredentials,
+  WarpProfileRequest,
+  WarpTransportProtocol,
+} from '../types/ramer';
 import {
   allowedRegimesForProtocol,
   buildWarpMasqueConfig,
@@ -26,6 +31,7 @@ export function WarpStudio({
   isGenerating,
   generationError,
 }: WarpStudioProps) {
+  const [warpProtocol, setWarpProtocol] = useState<WarpTransportProtocol>('warp');
   const [endpointIp, setEndpointIp] = useState<string>(CLEAN_WARP_ENDPOINTS[0].ip);
   const [endpointPort, setEndpointPort] = useState<number>(443);
   const [preferIpv6, setPreferIpv6] = useState<boolean>(false);
@@ -43,6 +49,7 @@ export function WarpStudio({
     if (!credentials) return '';
     const req: WarpProfileRequest = {
       regime: effectiveRegime,
+      warpProtocol,
       endpointIp,
       endpointPort,
       preferIpv6,
@@ -55,6 +62,7 @@ export function WarpStudio({
   }, [
     credentials,
     effectiveRegime,
+    warpProtocol,
     endpointIp,
     endpointPort,
     preferIpv6,
@@ -78,7 +86,7 @@ export function WarpStudio({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ramer-warp-${effectiveRegime}.json`;
+    a.download = `ramer-${warpProtocol}-${effectiveRegime}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -93,7 +101,7 @@ export function WarpStudio({
             حالت شبکه و اتصال رایگان WARP MASQUE-Chaos
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای WARP چهار حالت ضد فیلتر (بهینه همراه اول MCI، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) به همراه پایش سلامت نشست و MTU 1200 فعال است و آخرین آی‌پی موفق دست‌کم ۱۵ ثانیه با حوصله تست می‌شود.
+            برای WARP چهار حالت ضد فیلتر (بهینه همراه اول MCI با بسته‌های t2/t1، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) به همراه انتخاب پروتکل WARP معمولی یا WARP in WARP (لوکیشن آلمان/اروپا) فعال است.
           </p>
         </div>
         <button
@@ -155,9 +163,50 @@ export function WarpStudio({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-5">
           <div className="space-y-1 border-b border-slate-100 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات ضدفیلتر WARP MASQUE</h2>
+            <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات پروتکل و ضدفیلتر WARP</h2>
             <p className="text-xs text-slate-500">
-              جایگزین پروتکل WireGuard (پکت ۱۴۸ بایتی مسدودشده) با ترافیک استتارشده HTTP/3 و HTTP/2.
+              انتخاب بین WARP معمولی (تک‌لایه سریع) یا WARP in WARP (دولایه Gool با لوکیشن آلمان/اروپا).
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-slate-700">
+              نوع پروتکل WARP
+            </span>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="نوع پروتکل WARP">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={warpProtocol === 'warp'}
+                onClick={() => setWarpProtocol('warp')}
+                className={`rounded-lg border px-3 py-2.5 text-right transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                  warpProtocol === 'warp'
+                    ? 'border-teal-700 bg-teal-50/60 text-teal-950'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                <div className="text-xs font-semibold">WARP معمولی (سریع)</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">امکان نمایش IP ایران</div>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={warpProtocol === 'warp-in-warp'}
+                onClick={() => setWarpProtocol('warp-in-warp')}
+                className={`rounded-lg border px-3 py-2.5 text-right transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                  warpProtocol === 'warp-in-warp'
+                    ? 'border-teal-700 bg-teal-50/60 text-teal-950'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                <div className="text-xs font-semibold">WARP in WARP (آلمان)</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">تونل دولایه · خروج آلمان/اروپا</div>
+              </button>
+            </div>
+            <p className="rounded-md border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+              {warpProtocol === 'warp-in-warp'
+                ? 'WARP in WARP: ترافیک از لایه دوم تونل Gool با الگوی t2 عبور کرده و IP خروجی آلمان/اروپا نمایش داده می‌شود (MTU 1200 / Keepalive 5s).'
+                : 'WARP معمولی: اتصال مستقیم تک‌لایه با ترفند t2/t1 برای عبور از فیلترینگ همراه اول و پینگ کمتر (ممکن است لوکیشن ایران نمایش داده شود).'}
             </p>
           </div>
 

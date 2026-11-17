@@ -188,6 +188,11 @@ object RamerConfigEngine {
         else -> "WARP رایگان"
     }
 
+    fun warpModeTitle(warpMode: String): String = when (warpMode) {
+        "warp-in-warp" -> "WARP in WARP (لوکیشن آلمان/اروپا)"
+        else -> "WARP معمولی (مستقیم)"
+    }
+
     fun registerWarpCredentials(): WarpCredentials {
         try {
             val raw = RamerNative.registerWarp()
@@ -243,6 +248,40 @@ object RamerConfigEngine {
         )
     }
 
+    fun scanCleanEndpointsNative(privKey: String = "", peerPubKey: String = ""): List<EndpointScanResult> {
+        try {
+            val raw = RamerNative.scanWarpEndpoints(privKey, peerPubKey)
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("endpoints")
+            if (arr != null && arr.length() > 0) {
+                val out = mutableListOf<EndpointScanResult>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val epStr = item.optString("endpoint", "").trim()
+                    val rtt = item.optInt("rtt_ms", 9999)
+                    val trick = item.optString("trick", "t2").uppercase(Locale.US)
+                    val lastColon = epStr.lastIndexOf(':')
+                    if (lastColon > 0 && lastColon < epStr.length - 1) {
+                        val ip = epStr.substring(0, lastColon).trim('[', ']')
+                        val port = epStr.substring(lastColon + 1).toIntOrNull() ?: 2408
+                        out.add(
+                            EndpointScanResult(
+                                endpoint = CleanEndpoint(ip, port, "WARP-$trick", "Verified Noise-IK $trick"),
+                                latencyMs = max(1, rtt),
+                                reachable = true
+                            )
+                        )
+                    }
+                }
+                if (out.isNotEmpty()) {
+                    return out.sortedBy { it.latencyMs }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return emptyList()
+    }
+
     fun scanCleanEndpoints(): List<EndpointScanResult> {
         return CLEAN_WARP_ENDPOINTS.map { ep ->
             var latency = 9999
@@ -255,18 +294,7 @@ object RamerConfigEngine {
                     ok = true
                 }
             } catch (_: Throwable) {
-                try {
-                    DatagramSocket().use { udp ->
-                        udp.soTimeout = 900
-                        val probe = ByteArray(48)
-                        SecureRandom().nextBytes(probe)
-                        udp.send(DatagramPacket(probe, probe.size, InetAddress.getByName(ep.ip), ep.port))
-                        latency = max(1, (System.currentTimeMillis() - start).toInt())
-                        ok = true
-                    }
-                } catch (_: Throwable) {
-                    ok = false
-                }
+                ok = false
             }
             EndpointScanResult(ep, latency, ok)
         }.sortedWith(compareBy<EndpointScanResult> { !it.reachable }.thenBy { it.latencyMs })
@@ -1058,7 +1086,8 @@ object RamerConfigEngine {
         psiphonCdnHost: String = "",
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
-        psiphonDataDir: String = ""
+        psiphonDataDir: String = "",
+        warpMode: String = "warp"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -1092,6 +1121,7 @@ object RamerConfigEngine {
                         val ep = "${it.ip}:${it.port}"
                         if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
                     }
+                    put("warp_mode", warpMode)
                     if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
                     put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                     put("warp_fallbacks", fallbacksArr)
