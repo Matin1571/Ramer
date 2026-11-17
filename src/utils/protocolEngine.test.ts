@@ -137,6 +137,39 @@ test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP 
   assert.equal(wiwSub.inner_mtu, 1120);
   assert.equal(wiwSub.double_encapsulation, true);
 
+  const normalCfg = buildWarpMasqueConfig(creds, {
+    regime: 'normal',
+    endpointIp: '162.159.198.1',
+    endpointPort: 443,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: false,
+    domesticSplitTunnel: true,
+  });
+  const normalInbounds = normalCfg.inbounds as Array<Record<string, unknown>>;
+  assert.equal(normalInbounds[0].mtu, 1280);
+  const normalOut = normalCfg.outbounds as Array<Record<string, unknown>>;
+  const normalObf = normalOut[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(normalObf.trick_mode, 't0');
+  assert.equal(normalObf.keepalive_interval_sec, 25);
+
+  const wiwNormalCfg = buildWarpMasqueConfig(creds, {
+    regime: 'normal',
+    warpProtocol: 'warp-in-warp',
+    endpointIp: '162.159.192.1',
+    endpointPort: 2408,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: false,
+    domesticSplitTunnel: true,
+  });
+  const wiwNormalOut = wiwNormalCfg.outbounds as Array<Record<string, unknown>>;
+  const wiwNormalObf = wiwNormalOut[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(wiwNormalObf.trick_mode, 't0');
+  assert.equal((wiwNormalObf.warp_in_warp as Record<string, unknown>).inner_mtu, 1160);
+
   const severeCfg = buildWarpMasqueConfig(creds, {
     regime: 'severe',
     endpointIp: '162.159.198.1',
@@ -147,8 +180,13 @@ test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP 
     enableH2Fallback: true,
     domesticSplitTunnel: true,
   });
+  const severeInbounds = severeCfg.inbounds as Array<Record<string, unknown>>;
+  assert.equal(severeInbounds[0].mtu, 1280);
   const outbounds = severeCfg.outbounds as Array<Record<string, unknown>>;
   assert.equal(outbounds[0].transport_mode, 'h2-fallback');
+  const severeObf = outbounds[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(severeObf.trick_mode, 't0');
+  assert.equal(severeObf.keepalive_interval_sec, 15);
   const tls = outbounds[0].tls as Record<string, unknown>;
   assert.deepEqual(tls.alpn, ['h2']);
 });

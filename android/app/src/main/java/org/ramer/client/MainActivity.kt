@@ -2043,9 +2043,9 @@ class MainActivity : AppCompatActivity() {
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
         warpModeSummaryText.text = if (warpMode == "warp-in-warp") {
-            "WARP in WARP فعال است: تونل دو‌لایه با لایه اول t2/t1 مخصوص همراه اول و خروج لایه دوم از آلمان/اروپا."
+            "WARP in WARP فعال است: تونل دو‌لایه با خروج لایه دوم از آلمان/اروپا (در همراه اول با الگوی t2/t1 و در سایر شبکه‌ها با اتصال سریع کلاسیک)."
         } else {
-            "WARP معمولی فعال است: اتصال تک‌لایه سریع با الگوی t2/t1 (لوکیشن می‌تواند ایران نمایش داده شود)."
+            "WARP معمولی فعال است: در عادی/اختلال شدید با پروتکل اصلی و سریع کلاسیک و در حالت همراه اول (MCI) با الگوی t2/t1 متصل می‌شود."
         }
         warpModeSummaryText.setTextColor(
             Color.parseColor(if (warpMode == "warp-in-warp") "#34D399" else "#94A3B8")

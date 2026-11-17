@@ -98,7 +98,10 @@ func TestSafeNetTunConcurrentCloseNoPanic(t *testing.T) {
 
 func TestRapidStartStopLifecycleAcrossModes(t *testing.T) {
 	modes := []map[string]any{
+		{"mode": "warp", "warp_mode": "warp", "regime": "normal", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp", "regime": "severe", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 		{"mode": "warp", "warp_mode": "warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp-in-warp", "regime": "normal", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 		{"mode": "warp", "warp_mode": "warp-in-warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 		{"mode": "blackout-dns", "regime": "blackout", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 	}
@@ -117,6 +120,11 @@ func TestRapidStartStopLifecycleAcrossModes(t *testing.T) {
 		if expectedWarpMode, ok := m["warp_mode"]; ok {
 			if stats["warp_mode"] != expectedWarpMode {
 				t.Fatalf("expected warp_mode %v, got %v", expectedWarpMode, stats["warp_mode"])
+			}
+		}
+		if expectedRegime, ok := m["regime"]; ok {
+			if stats["regime"] != expectedRegime {
+				t.Fatalf("expected regime %v, got %v", expectedRegime, stats["regime"])
 			}
 		}
 		StopTunnel()
@@ -143,7 +151,7 @@ func TestWarpEndpointGeneratorAndScanSchema(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	priv, _, _ := GenerateX25519KeyPair()
-	hits := scanWarpEndpointsParallel(ctx, priv, defaultWarpPeerPubKey, []string{"127.0.0.1:1"}, 1, 2)
+	hits := scanWarpEndpointsParallel(ctx, priv, defaultWarpPeerPubKey, [3]byte{}, []string{"127.0.0.1:1"}, 1, 2, nil)
 	if len(hits) > 1 {
 		t.Fatalf("unexpected hit count: %d", len(hits))
 	}

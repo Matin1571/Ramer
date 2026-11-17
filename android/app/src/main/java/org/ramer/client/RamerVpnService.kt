@@ -118,7 +118,7 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = if (tunnelMode == "warp" && (tunnelRegime in listOf("mci", "severe", "blackout") || warpMode == "warp-in-warp")) {
+        val tunMtu = if (tunnelMode == "warp" && (tunnelRegime == "mci" || warpMode == "warp-in-warp")) {
             1200
         } else {
             1280

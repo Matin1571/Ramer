@@ -116,14 +116,11 @@ export function buildWarpMasqueConfig(
   const safeRegime = normalizeRegimeForProtocol('warp', req.regime);
   const warpProtocol: WarpTransportProtocol = req.warpProtocol ?? 'warp';
   const useTcpH2 = safeRegime === 'severe' && req.enableH2Fallback;
-  const mtu =
-    warpProtocol === 'warp-in-warp' ||
-    safeRegime === 'mci' ||
-    safeRegime === 'severe' ||
-    safeRegime === 'blackout'
-      ? 1200
-      : 1280;
-  const trickMode = safeRegime === 'mci' || safeRegime === 'severe' || safeRegime === 'blackout' ? 't2' : 't1';
+  const isMci = safeRegime === 'mci';
+  const mtu = isMci || warpProtocol === 'warp-in-warp' ? 1200 : 1280;
+  const trickMode = isMci ? 't2' : 't0';
+  const keepaliveSec = isMci ? 5 : safeRegime === 'normal' ? 25 : 15;
+  const innerMtu = isMci ? 1120 : 1160;
   const routeRules: Array<Record<string, unknown>> = [
     { protocol: 'dns', action: 'hijack-dns' },
     { ip_is_private: true, outbound: 'direct' },
@@ -189,20 +186,14 @@ export function buildWarpMasqueConfig(
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
-          keepalive_interval_sec:
-            warpProtocol === 'warp-in-warp' ||
-            safeRegime === 'mci' ||
-            safeRegime === 'severe' ||
-            safeRegime === 'blackout'
-              ? 5
-              : 25,
+          keepalive_interval_sec: keepaliveSec,
           junk_packet_count: safeRegime === 'mci' ? 6 : safeRegime === 'normal' ? 2 : 4,
           ...(warpProtocol === 'warp-in-warp'
             ? {
                 warp_in_warp: {
                   enabled: true,
                   outer_trick: trickMode,
-                  inner_mtu: 1120,
+                  inner_mtu: innerMtu,
                   exit_region: 'DE',
                   double_encapsulation: true,
                 },
