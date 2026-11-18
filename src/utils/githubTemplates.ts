@@ -558,6 +558,7 @@ func (tun *safeNetTun) Read(buf [][]byte, sizes []int, offset int) (int, error) 
 			return 0, os.ErrClosed
 		}
 		n, err := view.Read(buf[0][offset:])
+		view.Release()
 		if err != nil {
 			return 0, err
 		}
@@ -886,7 +887,12 @@ func registerWarpAccount(tunnelNet *safeNet) WarpAccountInfo {
 		{"https://api.cloudflareclient.com/v0a2158/reg", 5},
 	}
 
-	for _, att := range attempts {
+	scanAttempts := attempts
+	if tunnelNet != nil && len(scanAttempts) > 2 {
+		scanAttempts = scanAttempts[:2]
+	}
+
+	for _, att := range scanAttempts {
 		var client *http.Client
 		if tunnelNet != nil {
 			client = newTunnelCloudflareHTTPClient(tunnelNet)
@@ -1012,7 +1018,7 @@ func ScanWarpEndpointsJSON(privKeyB64, peerPubKeyB64 string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	hits := scanWarpEndpointsParallel(ctx, priv, peer, defaultWarpFallbackEndpoints[:4], 5, 20)
+	hits := scanWarpEndpointsParallel(ctx, priv, peer, [3]byte{}, defaultWarpFallbackEndpoints[:4], 5, 20, nil)
 	resp := WarpScanResponse{
 		Ok:        len(hits) > 0,
 		Endpoints: hits,
@@ -1085,6 +1091,7 @@ func probeWarpNoiseHandshake(
 	ep string,
 	privKeyB64 string,
 	peerPubKeyB64 string,
+	reserved [3]byte,
 	trick string,
 ) (time.Duration, error) {
 	privRaw, err := base64.StdEncoding.DecodeString(privKeyB64)
@@ -1138,7 +1145,7 @@ func probeWarpNoiseHandshake(
 		return 0, err
 	}
 	var initPkt bytes.Buffer
-	initPkt.Write([]byte{1, 0, 0, 0})
+	initPkt.Write([]byte{1, reserved[0], reserved[1], reserved[2]})
 	_ = binary.Write(&initPkt, binary.LittleEndian, uint32(28))
 	initPkt.Write(msg)
 
@@ -1225,10 +1232,15 @@ func scanWarpEndpointsParallel(
 	ctx context.Context,
 	privKeyB64 string,
 	peerPubKeyB64 string,
+	reserved [3]byte,
 	seeded []string,
 	maxHits int,
 	totalCandidates int,
+	trickSet []string,
 ) []WarpScanHit {
+	if len(trickSet) == 0 {
+		trickSet = []string{"t2", "t1"}
+	}
 	pool := make([]string, 0, len(seeded)+totalCandidates)
 	seen := make(map[string]bool)
 	for _, s := range seeded {
@@ -1254,11 +1266,7 @@ func scanWarpEndpointsParallel(
 	}
 	jobs := make(chan job, len(pool))
 	for idx, ep := range pool {
-		tr := "t2"
-		if idx%2 == 1 {
-			tr = "t1"
-		}
-		jobs <- job{ep: ep, trick: tr}
+		jobs <- job{ep: ep, trick: trickSet[idx%len(trickSet)]}
 	}
 	close(jobs)
 
@@ -1284,7 +1292,7 @@ func scanWarpEndpointsParallel(
 					return
 				}
 				stepCtx, stepCancel := context.WithTimeout(scanCtx, 5500*time.Millisecond)
-				rtt, err := probeWarpNoiseHandshake(stepCtx, j.ep, privKeyB64, peerPubKeyB64, j.trick)
+				rtt, err := probeWarpNoiseHandshake(stepCtx, j.ep, privKeyB64, peerPubKeyB64, reserved, j.trick)
 				stepCancel()
 				if err == nil {
 					mu.Lock()
@@ -1588,7 +1596,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
 		tunMtu := 1280
-		if prof.Mode == "warp" && (prof.Regime == "mci" || prof.Regime == "severe" || prof.Regime == "blackout") {
+		if prof.Mode == "warp" && (strings.EqualFold(prof.Regime, "mci") || strings.EqualFold(prof.WarpMode, "warp-in-warp") || strings.EqualFold(prof.WarpMode, "gool")) {
 			tunMtu = 1200
 		}
 
@@ -2808,16 +2816,16 @@ func (e *Engine) startWarpSession() {
 		addCand(def)
 	}
 
+	isMci := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "mci")
 	outerMTU := 1280
-	keepalive := 15
-	tricks := []string{"t1", "t2"}
-	if e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+	keepalive := 25
+	tricks := []string{"t0"}
+	if isMci {
 		outerMTU = 1200
 		keepalive = 5
 		tricks = []string{"t2", "t1"}
-	} else if e.profile.WarpJunkCount == 0 {
-		tricks = []string{"t0"}
-		keepalive = 25
+	} else if e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+		keepalive = 15
 	}
 
 	tryEstablishOuter := func(win *warpProbeWin) bool {
@@ -2838,21 +2846,146 @@ func (e *Engine) startWarpSession() {
 		return true
 	}
 
-	// Step 1: Test Saved Working IP first (with t2 QUIC mimicry + t1 random trick)
-	if savedEp != "" && e.running.Load() && time.Now().Before(deadline) {
-		savedDeadline := time.Now().Add(15 * time.Second)
-		if deadline.Before(savedDeadline) {
-			savedDeadline = deadline
-		}
-		e.activeTransport.Store("در حال اتصال به آخرین IP موفق: " + savedEp)
-		for idx := 0; e.running.Load() && time.Now().Before(savedDeadline); idx++ {
-			tr := tricks[idx%len(tricks)]
-			rem := time.Until(savedDeadline)
-			stepDur := 9500 * time.Millisecond
+	if !isMci {
+		// Classic fast WireGuard path for normal, severe, blackout (including outer hop of non-MCI WARP-in-WARP).
+		// Step 1: Saved working IP first with standard fast WireGuard (t0).
+		if savedEp != "" && e.running.Load() && time.Now().Before(deadline) {
+			rem := time.Until(deadline)
+			stepDur := 9 * time.Second
 			if rem < stepDur {
 				stepDur = rem
 			}
-			if stepDur < 700*time.Millisecond {
+			if stepDur >= 700*time.Millisecond {
+				e.activeTransport.Store("در حال اتصال به آخرین IP موفق: " + savedEp)
+				ctx, cancel := context.WithTimeout(context.Background(), stepDur)
+				win, pErr := e.probeWarpEndpointWithTrick(ctx, savedEp, privHex, peerHex, localAddr, reservedBytes, "t0", outerMTU, keepalive)
+				cancel()
+				if pErr == nil && win != nil {
+					if tryEstablishOuter(win) {
+						return
+					}
+				}
+			}
+		}
+
+		// Step 2: Classic 12-port parallel rotation with standard fast WireGuard (t0).
+		for i := 0; i < len(candidates) && e.running.Load() && time.Now().Before(deadline); i += 3 {
+			end := i + 3
+			if end > len(candidates) {
+				end = len(candidates)
+			}
+			batch := candidates[i:end]
+			e.activeTransport.Store(fmt.Sprintf("در حال برقراری WARP (%s...)", batch[0]))
+			stepBudget := 8 * time.Second
+			if rem := time.Until(deadline); rem < stepBudget {
+				stepBudget = rem
+			}
+			if stepBudget < 800*time.Millisecond {
+				break
+			}
+			batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
+			winCh := make(chan *warpProbeWin, len(batch))
+			var wg sync.WaitGroup
+			for _, ep := range batch {
+				wg.Add(1)
+				go func(candidate string) {
+					defer func() { _ = recover() }()
+					defer wg.Done()
+					w, err := e.probeWarpEndpointWithTrick(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, "t0", outerMTU, keepalive)
+					if err == nil && w != nil {
+						select {
+						case winCh <- w:
+						default:
+							w.dev.BindClose()
+							w.dev.Close()
+						}
+					}
+				}(ep)
+			}
+			go func() {
+				wg.Wait()
+				close(winCh)
+			}()
+
+			winner := <-winCh
+			batchCancel()
+			if winner != nil {
+				go func() {
+					for extra := range winCh {
+						if extra != nil && extra.dev != nil {
+							extra.dev.BindClose()
+							extra.dev.Close()
+						}
+					}
+				}()
+				if tryEstablishOuter(winner) {
+					return
+				}
+			}
+		}
+
+		// Step 3: Dynamic CIDR scan fallback ONLY if all 12 static endpoints failed.
+		if e.running.Load() && time.Now().Before(deadline) {
+			e.activeTransport.Store("اسکن کمکی رنج کلودفلر...")
+			scanBudget := 9 * time.Second
+			if rem := time.Until(deadline); rem < scanBudget {
+				scanBudget = rem
+			}
+			if scanBudget >= 1500*time.Millisecond {
+				scanCtx, scanCancel := context.WithTimeout(context.Background(), scanBudget)
+				hits := scanWarpEndpointsParallel(scanCtx, privB64, peerPubB64, reservedBytes, nil, 4, 16, []string{"t0", "t2", "t1"})
+				scanCancel()
+				for _, hit := range hits {
+					if !e.running.Load() || !time.Now().Before(deadline) {
+						break
+					}
+					stepBudget := 14 * time.Second
+					if hit.Trick == "t0" {
+						stepBudget = 8 * time.Second
+					}
+					if rem := time.Until(deadline); rem < stepBudget {
+						stepBudget = rem
+					}
+					if stepBudget < 800*time.Millisecond {
+						break
+					}
+					pCtx, pCancel := context.WithTimeout(context.Background(), stepBudget)
+					win, pErr := e.probeWarpEndpointWithTrick(pCtx, hit.Endpoint, privHex, peerHex, localAddr, reservedBytes, hit.Trick, outerMTU, keepalive)
+					pCancel()
+					if pErr == nil && win != nil {
+						if tryEstablishOuter(win) {
+							return
+						}
+					}
+				}
+			}
+		}
+
+		if e.running.Load() {
+			e.markFailed(
+				fmt.Sprintf("اتصال WARP برقرار نشد (تایم‌اوت %d ثانیه). با «اسکن و ذخیره IP تمیز» یک IP جدید پیدا کنید یا از Psiphon / V2Ray استفاده نمایید.", e.timeoutSec),
+				"اتصال WARP ناموفق",
+			)
+		}
+		return
+	}
+
+	// MCI (Hamrah-e-Aval) Anti-DPI path: t2 QUIC mimicry + t1 random burst + Keepalive 5s + MTU 1200 + live 55-port scan
+	// Step 1: Test Saved Working IP first (14s per trick so 2-7.5s t2/t1 burst never gets cut off mid-handshake)
+	if savedEp != "" && e.running.Load() && time.Now().Before(deadline) {
+		savedDeadline := time.Now().Add(24 * time.Second)
+		if deadline.Before(savedDeadline) {
+			savedDeadline = deadline
+		}
+		e.activeTransport.Store("در حال اتصال به آخرین IP موفق (همراه اول): " + savedEp)
+		for idx := 0; idx < len(tricks) && e.running.Load() && time.Now().Before(savedDeadline); idx++ {
+			tr := tricks[idx]
+			rem := time.Until(savedDeadline)
+			stepDur := 14 * time.Second
+			if rem < stepDur {
+				stepDur = rem
+			}
+			if stepDur < 1200*time.Millisecond {
 				break
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), stepDur)
@@ -2871,9 +3004,9 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
-	// Step 2: Live Noise+t1/t2 scan across Cloudflare WARP CIDRs (warp.WarpPrefixes) & 55 ports + curated pool!
+	// Step 2: Live Noise+t1/t2 scan across Cloudflare WARP CIDRs & 55 WARP ports
 	for round := 0; round < 3 && e.running.Load() && time.Now().Before(deadline); round++ {
-		e.activeTransport.Store(fmt.Sprintf("اسکن زنده IPهای تمیز WARP (مرحله %d از ۳)...", round+1))
+		e.activeTransport.Store(fmt.Sprintf("اسکن زنده همراه اول t2/t1 روی ۵۵ پورت (مرحله %d از ۳)...", round+1))
 		scanBudget := 9 * time.Second
 		if rem := time.Until(deadline); rem < scanBudget {
 			scanBudget = rem
@@ -2886,7 +3019,7 @@ func (e *Engine) startWarpSession() {
 		if round == 0 {
 			seeded = candidates
 		}
-		hits := scanWarpEndpointsParallel(scanCtx, privB64, peerPubB64, seeded, 4, 18)
+		hits := scanWarpEndpointsParallel(scanCtx, privB64, peerPubB64, reservedBytes, seeded, 4, 18, tricks)
 		scanCancel()
 
 		for _, hit := range hits {
@@ -2902,11 +3035,11 @@ func (e *Engine) startWarpSession() {
 				}
 				triedTrick[tr] = true
 				rem := time.Until(deadline)
-				stepBudget := 9500 * time.Millisecond
+				stepBudget := 14 * time.Second
 				if rem < stepBudget {
 					stepBudget = rem
 				}
-				if stepBudget < 800*time.Millisecond {
+				if stepBudget < 1200*time.Millisecond {
 					break
 				}
 				pCtx, pCancel := context.WithTimeout(context.Background(), stepBudget)
@@ -2922,17 +3055,20 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
-	// Step 3: Final parallel fallback across curated endpoints using full trick burst
+	// Step 3: Final parallel fallback across curated endpoints using full t2/t1 trick burst
 	for i := 0; i < len(candidates) && e.running.Load() && time.Now().Before(deadline); i += 3 {
 		end := i + 3
 		if end > len(candidates) {
 			end = len(candidates)
 		}
 		batch := candidates[i:end]
-		e.activeTransport.Store(fmt.Sprintf("تلاش نهایی با الگوی t2/t1 (%s...)", batch[0]))
-		stepBudget := 9500 * time.Millisecond
+		e.activeTransport.Store(fmt.Sprintf("تلاش نهایی همراه اول با الگوی t2/t1 (%s...)", batch[0]))
+		stepBudget := 14 * time.Second
 		if rem := time.Until(deadline); rem < stepBudget {
 			stepBudget = rem
+		}
+		if stepBudget < 1200*time.Millisecond {
+			break
 		}
 		batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
 		winCh := make(chan *warpProbeWin, len(batch))
@@ -3022,9 +3158,14 @@ func (e *Engine) establishInnerWarpAndActivate(
 		}
 	}
 
-	innerTargets := []string{"162.159.193.10:2408", "162.159.192.1:2408", "188.114.97.3:894"}
-	if outerWin.ep != "" && outerWin.ep != innerTargets[0] && outerWin.ep != innerTargets[1] && outerWin.ep != innerTargets[2] {
+	innerTargets := make([]string, 0, 4)
+	if outerWin.ep != "" {
 		innerTargets = append(innerTargets, outerWin.ep)
+	}
+	for _, base := range []string{"162.159.193.10:2408", "162.159.192.1:2408", "188.114.97.3:894"} {
+		if base != outerWin.ep {
+			innerTargets = append(innerTargets, base)
+		}
 	}
 	innerMTU := 1120
 	if outerMTU >= 1280 {
@@ -3113,6 +3254,8 @@ func (e *Engine) activateWarpWinner(
 	e.activeWarpEP.Store(win.ep)
 	if outerDev != nil {
 		e.markConnected(fmt.Sprintf("WARP in WARP متصل (%s · آلمان/اروپا)", win.ep), true)
+	} else if win.trick == "t0" || win.trick == "" {
+		e.markConnected(fmt.Sprintf("WARP متصل (%s)", win.ep), true)
 	} else {
 		e.markConnected(fmt.Sprintf("WARP متصل (%s · %s)", win.ep, strings.ToUpper(win.trick)), true)
 	}
@@ -3136,6 +3279,13 @@ func (e *Engine) monitorWarpHealth(
 
 	isInWarp := strings.EqualFold(strings.TrimSpace(e.profile.WarpMode), "warp-in-warp") ||
 		strings.EqualFold(strings.TrimSpace(e.profile.WarpMode), "gool")
+	isMci := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "mci")
+	recoveryTrick := "t0"
+	recoveryBudget := 7500 * time.Millisecond
+	if isMci {
+		recoveryTrick = "t2"
+		recoveryBudget = 13 * time.Second
+	}
 
 	for e.running.Load() {
 		select {
@@ -3171,15 +3321,15 @@ func (e *Engine) monitorWarpHealth(
 			return
 		}
 
-		e.activeTransport.Store("بازیابی مسیر WARP (اسکن پورت جدید ضد قطع اپراتور)...")
+		e.activeTransport.Store("بازیابی مسیر WARP (تست مجدد پورت/اندپوینت)...")
 		recovered := false
 		probePool := append(append([]string(nil), candidates...), generateRandomWarpEndpoints(8)...)
 		for _, ep := range probePool {
 			if !e.running.Load() {
 				return
 			}
-			pCtx, pCancel := context.WithTimeout(context.Background(), 5000*time.Millisecond)
-			win, pErr := e.probeWarpEndpointWithTrick(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, "t2", outerMTU, keepalive)
+			pCtx, pCancel := context.WithTimeout(context.Background(), recoveryBudget)
+			win, pErr := e.probeWarpEndpointWithTrick(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, recoveryTrick, outerMTU, keepalive)
 			pCancel()
 			if pErr == nil && win != nil {
 				e.closeTrackedConns()
@@ -4126,7 +4276,10 @@ func TestSafeNetTunConcurrentCloseNoPanic(t *testing.T) {
 
 func TestRapidStartStopLifecycleAcrossModes(t *testing.T) {
 	modes := []map[string]any{
+		{"mode": "warp", "warp_mode": "warp", "regime": "normal", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp", "regime": "severe", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 		{"mode": "warp", "warp_mode": "warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp-in-warp", "regime": "normal", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 		{"mode": "warp", "warp_mode": "warp-in-warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 		{"mode": "blackout-dns", "regime": "blackout", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
 	}
@@ -4145,6 +4298,11 @@ func TestRapidStartStopLifecycleAcrossModes(t *testing.T) {
 		if expectedWarpMode, ok := m["warp_mode"]; ok {
 			if stats["warp_mode"] != expectedWarpMode {
 				t.Fatalf("expected warp_mode %v, got %v", expectedWarpMode, stats["warp_mode"])
+			}
+		}
+		if expectedRegime, ok := m["regime"]; ok {
+			if stats["regime"] != expectedRegime {
+				t.Fatalf("expected regime %v, got %v", expectedRegime, stats["regime"])
 			}
 		}
 		StopTunnel()
@@ -4171,7 +4329,7 @@ func TestWarpEndpointGeneratorAndScanSchema(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	priv, _, _ := GenerateX25519KeyPair()
-	hits := scanWarpEndpointsParallel(ctx, priv, defaultWarpPeerPubKey, []string{"127.0.0.1:1"}, 1, 2)
+	hits := scanWarpEndpointsParallel(ctx, priv, defaultWarpPeerPubKey, [3]byte{}, []string{"127.0.0.1:1"}, 1, 2, nil)
 	if len(hits) > 1 {
 		t.Fatalf("unexpected hit count: %d", len(hits))
 	}
@@ -9526,9 +9684,9 @@ class MainActivity : AppCompatActivity() {
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
         warpModeSummaryText.text = if (warpMode == "warp-in-warp") {
-            "WARP in WARP فعال است: تونل دو‌لایه با لایه اول t2/t1 مخصوص همراه اول و خروج لایه دوم از آلمان/اروپا."
+            "WARP in WARP فعال است: تونل دو‌لایه با خروج لایه دوم از آلمان/اروپا (در همراه اول با الگوی t2/t1 و در سایر شبکه‌ها با اتصال سریع کلاسیک)."
         } else {
-            "WARP معمولی فعال است: اتصال تک‌لایه سریع با الگوی t2/t1 (لوکیشن می‌تواند ایران نمایش داده شود)."
+            "WARP معمولی فعال است: در عادی/اختلال شدید با پروتکل اصلی و سریع کلاسیک و در حالت همراه اول (MCI) با الگوی t2/t1 متصل می‌شود."
         }
         warpModeSummaryText.setTextColor(
             Color.parseColor(if (warpMode == "warp-in-warp") "#34D399" else "#94A3B8")
@@ -9766,7 +9924,7 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = if (tunnelMode == "warp" && (tunnelRegime in listOf("mci", "severe", "blackout") || warpMode == "warp-in-warp")) {
+        val tunMtu = if (tunnelMode == "warp" && (tunnelRegime == "mci" || warpMode == "warp-in-warp")) {
             1200
         } else {
             1280
