@@ -10,6 +10,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -69,6 +71,7 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var foregroundPromoted: Boolean = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var cachedLargeIcon: Bitmap? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -118,7 +121,7 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = if (tunnelMode == "warp" && (tunnelRegime == "mci" || warpMode == "warp-in-warp")) {
+        val tunMtu = if (tunnelMode == "warp") {
             1200
         } else {
             1280
@@ -304,13 +307,26 @@ class RamerVpnService : VpnService() {
         currentConnectionState = finalState
         notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
 
-        try {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        } catch (_: Throwable) {
+        val finishServiceStop = {
+            mainHandler.post {
+                if (sessionToken == 0L && !pendingStartRequest) {
+                    if (foregroundPromoted) {
+                        try {
+                            ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        } catch (_: Throwable) {
+                        }
+                        foregroundPromoted = false
+                    }
+                    try {
+                        stopSelf()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
         }
-        foregroundPromoted = false
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
+        // and remove foreground notification atomically with stopSelf() on mainHandler right after teardown.
         try {
             nativeExecutor.execute {
                 synchronized(nativeLifecycleLock) {
@@ -318,20 +334,10 @@ class RamerVpnService : VpnService() {
                         stopActiveCoreLocked()
                     }
                 }
-                if (sessionToken == 0L && !pendingStartRequest) {
-                    try {
-                        stopSelf()
-                    } catch (_: Throwable) {
-                    }
-                }
+                finishServiceStop()
             }
         } catch (_: Throwable) {
-            if (sessionToken == 0L && !pendingStartRequest) {
-                try {
-                    stopSelf()
-                } catch (_: Throwable) {
-                }
-            }
+            finishServiceStop()
         }
     }
 

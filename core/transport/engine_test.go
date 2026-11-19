@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -154,5 +155,70 @@ func TestWarpEndpointGeneratorAndScanSchema(t *testing.T) {
 	hits := scanWarpEndpointsParallel(ctx, priv, defaultWarpPeerPubKey, [3]byte{}, []string{"127.0.0.1:1"}, 1, 2, nil)
 	if len(hits) > 1 {
 		t.Fatalf("unexpected hit count: %d", len(hits))
+	}
+}
+
+func TestSafeWarpBindIPv4AndParse(t *testing.T) {
+	bind := newSafeWarpBind()
+	if bind.BatchSize() != 1 {
+		t.Fatalf("expected BatchSize == 1, got %d", bind.BatchSize())
+	}
+	fns, port, err := bind.Open(0)
+	if err != nil {
+		t.Fatalf("safeWarpBind.Open(0) failed: %v", err)
+	}
+	if len(fns) == 0 || port == 0 {
+		t.Fatalf("expected non-empty receive funcs and bound port, got fns=%d port=%d", len(fns), port)
+	}
+	ep, err := bind.ParseEndpoint("162.159.192.1:2408")
+	if err != nil {
+		t.Fatalf("ParseEndpoint failed: %v", err)
+	}
+	if !ep.DstIP().Is4() || ep.DstToString() != "162.159.192.1:2408" {
+		t.Fatalf("unexpected parsed endpoint: %s (is4=%v)", ep.DstToString(), ep.DstIP().Is4())
+	}
+	if err := bind.Close(); err != nil {
+		t.Fatalf("safeWarpBind.Close() failed: %v", err)
+	}
+}
+
+func TestSafeNetTunMultiPacketDrainAndRealFdLifecycle(t *testing.T) {
+	modes := []map[string]any{
+		{"mode": "warp", "warp_mode": "warp", "regime": "normal", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp-in-warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+	}
+	for i := 0; i < 6; i++ {
+		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			t.Fatalf("Socketpair failed: %v", err)
+		}
+		raw, _ := json.Marshal(modes[i%len(modes)])
+		if sErr := StartTunnel(int64(fds[0]), string(raw)); sErr != nil {
+			_ = syscall.Close(fds[0])
+			_ = syscall.Close(fds[1])
+			t.Fatalf("StartTunnel(real fd) cycle %d failed: %v", i, sErr)
+		}
+		time.Sleep(35 * time.Millisecond)
+		StopTunnel()
+		_ = syscall.Close(fds[1])
+	}
+}
+
+func TestWarpInitiationMac1BeforeReserved(t *testing.T) {
+	priv, _, err := GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatalf("GenerateX25519KeyPair failed: %v", err)
+	}
+	res := [3]byte{148, 120, 148}
+	pkt, hs, err := buildWarpInitiationPacket(priv, defaultWarpPeerPubKey, res)
+	if err != nil || hs == nil {
+		t.Fatalf("buildWarpInitiationPacket failed: %v", err)
+	}
+	if len(pkt) != 148 {
+		t.Fatalf("expected 148-byte WireGuard initiation packet, got %d", len(pkt))
+	}
+	if pkt[0] != 1 || pkt[1] != res[0] || pkt[2] != res[1] || pkt[3] != res[2] {
+		t.Fatalf("unexpected header reserved bytes: %v", pkt[:4])
 	}
 }

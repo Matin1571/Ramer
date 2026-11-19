@@ -465,6 +465,8 @@ type Engine struct {
 	activeWarpEP      atomic.Value
 	activeTransport   atomic.Value
 	lastError         atomic.Value
+	stopCtx           context.Context
+	stopCancel        context.CancelFunc
 	stopCh            chan struct{}
 	stopOnce          sync.Once
 	baseUp            int64
@@ -593,21 +595,24 @@ func (tun *safeNetTun) Write(buf [][]byte, offset int) (int, error) {
 }
 
 func (tun *safeNetTun) WriteNotify() {
-	select {
-	case <-tun.closedCh:
-		return
-	default:
-	}
-	pkt := tun.ep.Read()
-	if pkt == nil {
-		return
-	}
-	view := pkt.ToView()
-	pkt.DecRef()
-	select {
-	case tun.incomingPacket <- view:
-	case <-tun.closedCh:
-		view.Release()
+	for {
+		select {
+		case <-tun.closedCh:
+			return
+		default:
+		}
+		pkt := tun.ep.Read()
+		if pkt == nil {
+			return
+		}
+		view := pkt.ToView()
+		pkt.DecRef()
+		select {
+		case tun.incomingPacket <- view:
+		case <-tun.closedCh:
+			view.Release()
+			return
+		}
 	}
 }
 
@@ -783,6 +788,164 @@ func (netw *safeNet) DialContext(ctx context.Context, network, address string) (
 		return nil, net.UnknownNetworkError(network)
 	}
 }
+
+// safeWarpBind implements wpConn.Bind with IPv4-first binding so IPv6/GSO socket restrictions
+// on Android or restricted networks never close or disable the IPv4 WireGuard UDP socket.
+type safeWarpBind struct {
+	mu   sync.Mutex
+	v4   *net.UDPConn
+	v6   *net.UDPConn
+	port uint16
+}
+
+type safeWarpEndpoint netip.AddrPort
+
+func (e safeWarpEndpoint) ClearSrc()           {}
+func (e safeWarpEndpoint) SrcToString() string { return "" }
+func (e safeWarpEndpoint) DstToString() string { return netip.AddrPort(e).String() }
+func (e safeWarpEndpoint) DstToBytes() []byte {
+	b, _ := netip.AddrPort(e).MarshalBinary()
+	return b
+}
+func (e safeWarpEndpoint) DstIP() netip.Addr { return netip.AddrPort(e).Addr() }
+func (e safeWarpEndpoint) SrcIP() netip.Addr { return netip.Addr{} }
+
+func newSafeWarpBind() wpConn.Bind {
+	return &safeWarpBind{}
+}
+
+func (b *safeWarpBind) Open(uport uint16) ([]wpConn.ReceiveFunc, uint16, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.v4 != nil || b.v6 != nil {
+		return nil, 0, wpConn.ErrBindAlreadyOpen
+	}
+
+	var err4, err6 error
+	b.v4, err4 = net.ListenUDP("udp4", &net.UDPAddr{Port: int(uport)})
+	if err4 == nil {
+		b.port = uint16(b.v4.LocalAddr().(*net.UDPAddr).Port)
+		uport = b.port
+	}
+	// IPv6 is strictly best-effort; never fail or close v4 if udp6 returns EOPNOTSUPP/EAFNOSUPPORT/EACCES.
+	b.v6, err6 = net.ListenUDP("udp6", &net.UDPAddr{Port: int(uport)})
+	if err4 != nil && err6 != nil {
+		return nil, 0, fmt.Errorf("udp bind failed: v4=%v, v6=%v", err4, err6)
+	}
+	if b.v6 != nil && b.port == 0 {
+		b.port = uint16(b.v6.LocalAddr().(*net.UDPAddr).Port)
+	}
+
+	fns := make([]wpConn.ReceiveFunc, 0, 2)
+	if b.v4 != nil {
+		c := b.v4
+		fns = append(fns, func(bufs [][]byte, sizes []int, eps []wpConn.Endpoint) (int, error) {
+			n, addr, err := c.ReadFromUDPAddrPort(bufs[0])
+			if addr.IsValid() {
+				eps[0] = safeWarpEndpoint(netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port()))
+			}
+			sizes[0] = n
+			if err != nil {
+				return 0, err
+			}
+			return 1, nil
+		})
+	}
+	if b.v6 != nil {
+		c := b.v6
+		fns = append(fns, func(bufs [][]byte, sizes []int, eps []wpConn.Endpoint) (int, error) {
+			n, addr, err := c.ReadFromUDPAddrPort(bufs[0])
+			if addr.IsValid() {
+				eps[0] = safeWarpEndpoint(netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port()))
+			}
+			sizes[0] = n
+			if err != nil {
+				return 0, err
+			}
+			return 1, nil
+		})
+	}
+	return fns, b.port, nil
+}
+
+func (b *safeWarpBind) Close() error {
+	b.mu.Lock()
+	v4, v6 := b.v4, b.v6
+	b.v4, b.v6 = nil, nil
+	b.mu.Unlock()
+	var err error
+	if v4 != nil {
+		if cErr := v4.Close(); cErr != nil {
+			err = cErr
+		}
+	}
+	if v6 != nil {
+		if cErr := v6.Close(); cErr != nil && err == nil {
+			err = cErr
+		}
+	}
+	return err
+}
+
+func (b *safeWarpBind) SetMark(mark uint32) error { return nil }
+
+func (b *safeWarpBind) Send(bufs [][]byte, ep wpConn.Endpoint) error {
+	b.mu.Lock()
+	v4, v6 := b.v4, b.v6
+	b.mu.Unlock()
+
+	se, ok := ep.(safeWarpEndpoint)
+	if !ok {
+		return errors.New("invalid endpoint type")
+	}
+	ap := netip.AddrPort(se)
+	if ap.Addr().Is4() {
+		if v4 == nil {
+			return syscall.EAFNOSUPPORT
+		}
+		for _, buf := range bufs {
+			if _, err := v4.WriteToUDPAddrPort(buf, ap); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if v6 == nil {
+		return syscall.EAFNOSUPPORT
+	}
+	for _, buf := range bufs {
+		if _, err := v6.WriteToUDPAddrPort(buf, ap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *safeWarpBind) ParseEndpoint(s string) (wpConn.Endpoint, error) {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil {
+		host, portStr, splitErr := net.SplitHostPort(s)
+		if splitErr != nil {
+			return nil, err
+		}
+		p, pErr := strconv.Atoi(portStr)
+		if pErr != nil || p < 0 || p > 65535 {
+			return nil, err
+		}
+		ips, lErr := net.LookupIP(host)
+		if lErr != nil || len(ips) == 0 {
+			return nil, err
+		}
+		ip, ok := netip.AddrFromSlice(ips[0])
+		if !ok {
+			return nil, err
+		}
+		ap = netip.AddrPortFrom(ip.Unmap(), uint16(p))
+	}
+	return safeWarpEndpoint(netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())), nil
+}
+
+func (b *safeWarpBind) BatchSize() int { return 1 }
 
 // Tracked connection helpers prevent orphaned netstack sockets from panicking during disconnect.
 func (e *Engine) trackConn(c io.Closer) {
@@ -995,8 +1158,9 @@ func newTunnelCloudflareHTTPClient(tunnelNet *safeNet) *http.Client {
 			return tunnelNet.DialContext(ctx, network, addr)
 		},
 		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: "api.cloudflareclient.com",
+			MinVersion:       tls.VersionTLS12,
+			ServerName:       "api.cloudflareclient.com",
+			CurvePreferences: []tls.CurveID{tls.X25519},
 		},
 		DisableKeepAlives: true,
 	}
@@ -1086,21 +1250,18 @@ func sendTrickPacketBurst(ctx context.Context, udpConn net.Conn, trick string, c
 	return nil
 }
 
-func probeWarpNoiseHandshake(
-	ctx context.Context,
-	ep string,
+func buildWarpInitiationPacket(
 	privKeyB64 string,
 	peerPubKeyB64 string,
 	reserved [3]byte,
-	trick string,
-) (time.Duration, error) {
+) ([]byte, *noise.HandshakeState, error) {
 	privRaw, err := base64.StdEncoding.DecodeString(privKeyB64)
 	if err != nil || len(privRaw) != 32 {
-		return 0, errors.New("invalid private key")
+		return nil, nil, errors.New("invalid private key")
 	}
 	peerRaw, err := base64.StdEncoding.DecodeString(peerPubKeyB64)
 	if err != nil || len(peerRaw) != 32 {
-		return 0, errors.New("invalid peer key")
+		return nil, nil, errors.New("invalid peer key")
 	}
 	var privArr, pubArr [32]byte
 	copy(privArr[:], privRaw)
@@ -1109,11 +1270,11 @@ func probeWarpNoiseHandshake(
 
 	ephPriv := make([]byte, 32)
 	if _, err := rand.Read(ephPriv); err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	ephPub, err := curve25519.X25519(ephPriv, curve25519.Basepoint)
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	ephKP := noise.DHKey{Private: ephPriv, Public: ephPub}
 
@@ -1131,7 +1292,7 @@ func probeWarpNoiseHandshake(
 		Random:                rand.Reader,
 	})
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 
 	now := time.Now().UTC()
@@ -1142,22 +1303,40 @@ func probeWarpNoiseHandshake(
 
 	msg, _, _, err := hs.WriteMessage(nil, tai[:])
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	var initPkt bytes.Buffer
-	initPkt.Write([]byte{1, reserved[0], reserved[1], reserved[2]})
+	initPkt.Write([]byte{1, 0, 0, 0})
 	_ = binary.Write(&initPkt, binary.LittleEndian, uint32(28))
 	initPkt.Write(msg)
 
 	macKeyHash := blake2s.Sum256(append([]byte("mac1----"), peerRaw...))
 	macHasher, err := blake2s.New128(macKeyHash[:])
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
 	_, _ = macHasher.Write(initPkt.Bytes())
 	mac1 := macHasher.Sum(nil)
 	initPkt.Write(mac1[:16])
 	initPkt.Write(make([]byte, 16))
+	// Mirror wireguard/device peer.SendBuffers: stamp Cloudflare reserved bytes AFTER mac1 computation.
+	pktBytes := append([]byte(nil), initPkt.Bytes()...)
+	copy(pktBytes[1:4], reserved[:])
+	return pktBytes, hs, nil
+}
+
+func probeWarpNoiseHandshake(
+	ctx context.Context,
+	ep string,
+	privKeyB64 string,
+	peerPubKeyB64 string,
+	reserved [3]byte,
+	trick string,
+) (time.Duration, error) {
+	pktBytes, hs, err := buildWarpInitiationPacket(privKeyB64, peerPubKeyB64, reserved)
+	if err != nil {
+		return 0, err
+	}
 
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "udp", ep)
@@ -1173,7 +1352,7 @@ func probeWarpNoiseHandshake(
 	}
 
 	t0 := time.Now()
-	if _, err := conn.Write(initPkt.Bytes()); err != nil {
+	if _, err := conn.Write(pktBytes); err != nil {
 		return 0, err
 	}
 	dl := time.Now().Add(2600 * time.Millisecond)
@@ -1378,7 +1557,7 @@ func (c *fragmentingConn) Write(p []byte) (int, error) {
 }
 
 func newCleanCloudflareHTTPClient(fragSize int) *http.Client {
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	dialer := &net.Dialer{Timeout: 3200 * time.Millisecond}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			rawConn, err := dialer.DialContext(ctx, network, addr)
@@ -1391,12 +1570,13 @@ func newCleanCloudflareHTTPClient(fragSize int) *http.Client {
 			return rawConn, nil
 		},
 		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: "api.cloudflareclient.com",
+			MinVersion:       tls.VersionTLS12,
+			ServerName:       "api.cloudflareclient.com",
+			CurvePreferences: []tls.CurveID{tls.X25519},
 		},
 		IdleConnTimeout: 15 * time.Second,
 	}
-	return &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 3800 * time.Millisecond}
 }
 
 func newFragmentedHTTPClient(fragSize int) *http.Client {
@@ -1413,8 +1593,9 @@ func newFragmentedHTTPClient(fragSize int) *http.Client {
 			return rawConn, nil
 		},
 		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: "cloudflare-dns.com",
+			MinVersion:       tls.VersionTLS12,
+			ServerName:       "cloudflare-dns.com",
+			CurvePreferences: []tls.CurveID{tls.X25519},
 		},
 		IdleConnTimeout: 15 * time.Second,
 	}
@@ -1485,11 +1666,14 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	}
 
 	snap := statistic.DefaultManager.Snapshot()
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	eng := &Engine{
 		profile:      prof,
 		timeoutSec:   prof.ConnectTimeoutSec,
 		aead:         aead,
 		httpClient:   newFragmentedHTTPClient(prof.FragmentSize),
+		stopCtx:      stopCtx,
+		stopCancel:   stopCancel,
 		stopCh:       make(chan struct{}),
 		trackedConns: make(map[io.Closer]struct{}),
 		baseUp:       int64(snap.UploadTotal),
@@ -1596,7 +1780,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
 		tunMtu := 1280
-		if prof.Mode == "warp" && (strings.EqualFold(prof.Regime, "mci") || strings.EqualFold(prof.WarpMode, "warp-in-warp") || strings.EqualFold(prof.WarpMode, "gool")) {
+		if prof.Mode == "warp" {
 			tunMtu = 1200
 		}
 
@@ -2590,7 +2774,7 @@ func (e *Engine) probeWarpEndpointWithTrick(
 		return nil, err
 	}
 
-	bind := wpConn.NewDefaultBind()
+	bind := newSafeWarpBind()
 	dev := wpDevice.NewDevice(tunDev, bind, wpDevice.NewLogger(wpDevice.LogLevelSilent, ""))
 
 	ipc := fmt.Sprintf(
@@ -2651,7 +2835,10 @@ func startWarpUDPForwarder(ctx context.Context, dest string, outerNet *safeNet, 
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
-	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if ip4 := destAddr.IP.To4(); ip4 != nil {
+		destAddr = &net.UDPAddr{IP: ip4, Port: destAddr.Port, Zone: destAddr.Zone}
+	}
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		return netip.AddrPort{}, err
 	}
@@ -2680,7 +2867,8 @@ func startWarpUDPForwarder(ctx context.Context, dest string, outerNet *safeNet, 
 				cp := *cAddr
 				clientAddr.Store(&cp)
 			}
-			if _, wErr := rconn.WriteTo(buf[:n], destAddr); wErr != nil {
+			// rconn is connected to destAddr via unmapped AddrPort; calling Write skips gonet's WriteTo IPv6 slice ambiguity.
+			if _, wErr := rconn.Write(buf[:n]); wErr != nil {
 				if ctx.Err() != nil {
 					return
 				}
@@ -2709,28 +2897,48 @@ func probeNetstackTLS(ctx context.Context, tnet *safeNet) error {
 	if tnet == nil {
 		return errors.New("nil netstack")
 	}
-	targets := []string{"1.1.1.1:443", "1.0.0.1:443"}
+	subBudget := func() time.Duration {
+		d := 3000 * time.Millisecond
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem < d {
+				d = rem
+			}
+		}
+		if d < 500*time.Millisecond {
+			d = 500 * time.Millisecond
+		}
+		return d
+	}
+
 	var lastErr error
-	for _, tgt := range targets {
+	for _, tgt := range []string{"1.1.1.1:443", "1.0.0.1:443"} {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		c, dErr := tnet.DialContext(ctx, "tcp", tgt)
+		sCtx, sCancel := context.WithTimeout(ctx, subBudget())
+		c, dErr := tnet.DialContext(sCtx, "tcp", tgt)
 		if dErr != nil {
+			sCancel()
 			lastErr = dErr
 			continue
 		}
+		// Use default TLS config (including PQ X25519MLKEM768) so MTU blackholes are caught before marking connected.
 		tConn := tls.Client(c, &tls.Config{
 			ServerName:         "cloudflare-dns.com",
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: true,
 		})
-		hErr := tConn.HandshakeContext(ctx)
+		hErr := tConn.HandshakeContext(sCtx)
 		_ = tConn.Close()
+		sCancel()
 		if hErr == nil {
 			return nil
 		}
 		lastErr = hErr
+	}
+
+	if lastErr == nil {
+		lastErr = ctx.Err()
 	}
 	return lastErr
 }
@@ -2817,11 +3025,11 @@ func (e *Engine) startWarpSession() {
 	}
 
 	isMci := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "mci")
-	outerMTU := 1280
+	// 1200B inner MTU + WireGuard/UDP overhead stays <= 1280B outer UDP (prevents PQ TLS blackholes on LTE/IPv6/carrier links).
+	outerMTU := 1200
 	keepalive := 25
 	tricks := []string{"t0"}
 	if isMci {
-		outerMTU = 1200
 		keepalive = 5
 		tricks = []string{"t2", "t1"}
 	} else if e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
@@ -2846,18 +3054,23 @@ func (e *Engine) startWarpSession() {
 		return true
 	}
 
+	baseCtx := e.stopCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
 	if !isMci {
 		// Classic fast WireGuard path for normal, severe, blackout (including outer hop of non-MCI WARP-in-WARP).
 		// Step 1: Saved working IP first with standard fast WireGuard (t0).
 		if savedEp != "" && e.running.Load() && time.Now().Before(deadline) {
 			rem := time.Until(deadline)
-			stepDur := 9 * time.Second
+			stepDur := 7 * time.Second
 			if rem < stepDur {
 				stepDur = rem
 			}
 			if stepDur >= 700*time.Millisecond {
 				e.activeTransport.Store("در حال اتصال به آخرین IP موفق: " + savedEp)
-				ctx, cancel := context.WithTimeout(context.Background(), stepDur)
+				ctx, cancel := context.WithTimeout(baseCtx, stepDur)
 				win, pErr := e.probeWarpEndpointWithTrick(ctx, savedEp, privHex, peerHex, localAddr, reservedBytes, "t0", outerMTU, keepalive)
 				cancel()
 				if pErr == nil && win != nil {
@@ -2876,14 +3089,14 @@ func (e *Engine) startWarpSession() {
 			}
 			batch := candidates[i:end]
 			e.activeTransport.Store(fmt.Sprintf("در حال برقراری WARP (%s...)", batch[0]))
-			stepBudget := 8 * time.Second
+			stepBudget := 6 * time.Second
 			if rem := time.Until(deadline); rem < stepBudget {
 				stepBudget = rem
 			}
 			if stepBudget < 800*time.Millisecond {
 				break
 			}
-			batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
+			batchCtx, batchCancel := context.WithTimeout(baseCtx, stepBudget)
 			winCh := make(chan *warpProbeWin, len(batch))
 			var wg sync.WaitGroup
 			for _, ep := range batch {
@@ -2927,21 +3140,21 @@ func (e *Engine) startWarpSession() {
 		// Step 3: Dynamic CIDR scan fallback ONLY if all 12 static endpoints failed.
 		if e.running.Load() && time.Now().Before(deadline) {
 			e.activeTransport.Store("اسکن کمکی رنج کلودفلر...")
-			scanBudget := 9 * time.Second
+			scanBudget := 8 * time.Second
 			if rem := time.Until(deadline); rem < scanBudget {
 				scanBudget = rem
 			}
 			if scanBudget >= 1500*time.Millisecond {
-				scanCtx, scanCancel := context.WithTimeout(context.Background(), scanBudget)
+				scanCtx, scanCancel := context.WithTimeout(baseCtx, scanBudget)
 				hits := scanWarpEndpointsParallel(scanCtx, privB64, peerPubB64, reservedBytes, nil, 4, 16, []string{"t0", "t2", "t1"})
 				scanCancel()
 				for _, hit := range hits {
 					if !e.running.Load() || !time.Now().Before(deadline) {
 						break
 					}
-					stepBudget := 14 * time.Second
+					stepBudget := 13 * time.Second
 					if hit.Trick == "t0" {
-						stepBudget = 8 * time.Second
+						stepBudget = 7 * time.Second
 					}
 					if rem := time.Until(deadline); rem < stepBudget {
 						stepBudget = rem
@@ -2949,7 +3162,7 @@ func (e *Engine) startWarpSession() {
 					if stepBudget < 800*time.Millisecond {
 						break
 					}
-					pCtx, pCancel := context.WithTimeout(context.Background(), stepBudget)
+					pCtx, pCancel := context.WithTimeout(baseCtx, stepBudget)
 					win, pErr := e.probeWarpEndpointWithTrick(pCtx, hit.Endpoint, privHex, peerHex, localAddr, reservedBytes, hit.Trick, outerMTU, keepalive)
 					pCancel()
 					if pErr == nil && win != nil {
@@ -2971,9 +3184,9 @@ func (e *Engine) startWarpSession() {
 	}
 
 	// MCI (Hamrah-e-Aval) Anti-DPI path: t2 QUIC mimicry + t1 random burst + Keepalive 5s + MTU 1200 + live 55-port scan
-	// Step 1: Test Saved Working IP first (14s per trick so 2-7.5s t2/t1 burst never gets cut off mid-handshake)
+	// Step 1: Test Saved Working IP first (13s per trick so 2-7.5s t2/t1 burst never gets cut off mid-handshake)
 	if savedEp != "" && e.running.Load() && time.Now().Before(deadline) {
-		savedDeadline := time.Now().Add(24 * time.Second)
+		savedDeadline := time.Now().Add(22 * time.Second)
 		if deadline.Before(savedDeadline) {
 			savedDeadline = deadline
 		}
@@ -2981,14 +3194,14 @@ func (e *Engine) startWarpSession() {
 		for idx := 0; idx < len(tricks) && e.running.Load() && time.Now().Before(savedDeadline); idx++ {
 			tr := tricks[idx]
 			rem := time.Until(savedDeadline)
-			stepDur := 14 * time.Second
+			stepDur := 13 * time.Second
 			if rem < stepDur {
 				stepDur = rem
 			}
 			if stepDur < 1200*time.Millisecond {
 				break
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), stepDur)
+			ctx, cancel := context.WithTimeout(baseCtx, stepDur)
 			win, pErr := e.probeWarpEndpointWithTrick(ctx, savedEp, privHex, peerHex, localAddr, reservedBytes, tr, outerMTU, keepalive)
 			cancel()
 			if pErr == nil && win != nil {
@@ -2999,14 +3212,14 @@ func (e *Engine) startWarpSession() {
 			select {
 			case <-e.stopCh:
 				return
-			case <-time.After(200 * time.Millisecond):
+			case <-time.After(150 * time.Millisecond):
 			}
 		}
 	}
 
 	// Step 2: Live Noise+t1/t2 scan across Cloudflare WARP CIDRs & 55 WARP ports
-	for round := 0; round < 3 && e.running.Load() && time.Now().Before(deadline); round++ {
-		e.activeTransport.Store(fmt.Sprintf("اسکن زنده همراه اول t2/t1 روی ۵۵ پورت (مرحله %d از ۳)...", round+1))
+	for round := 0; round < 2 && e.running.Load() && time.Now().Before(deadline); round++ {
+		e.activeTransport.Store(fmt.Sprintf("اسکن زنده همراه اول t2/t1 روی ۵۵ پورت (مرحله %d از ۲)...", round+1))
 		scanBudget := 9 * time.Second
 		if rem := time.Until(deadline); rem < scanBudget {
 			scanBudget = rem
@@ -3014,7 +3227,7 @@ func (e *Engine) startWarpSession() {
 		if scanBudget < 1500*time.Millisecond {
 			break
 		}
-		scanCtx, scanCancel := context.WithTimeout(context.Background(), scanBudget)
+		scanCtx, scanCancel := context.WithTimeout(baseCtx, scanBudget)
 		var seeded []string
 		if round == 0 {
 			seeded = candidates
@@ -3035,14 +3248,14 @@ func (e *Engine) startWarpSession() {
 				}
 				triedTrick[tr] = true
 				rem := time.Until(deadline)
-				stepBudget := 14 * time.Second
+				stepBudget := 13 * time.Second
 				if rem < stepBudget {
 					stepBudget = rem
 				}
 				if stepBudget < 1200*time.Millisecond {
 					break
 				}
-				pCtx, pCancel := context.WithTimeout(context.Background(), stepBudget)
+				pCtx, pCancel := context.WithTimeout(baseCtx, stepBudget)
 				win, pErr := e.probeWarpEndpointWithTrick(pCtx, hit.Endpoint, privHex, peerHex, localAddr, reservedBytes, tr, outerMTU, keepalive)
 				pCancel()
 				if pErr == nil && win != nil {
@@ -3063,14 +3276,14 @@ func (e *Engine) startWarpSession() {
 		}
 		batch := candidates[i:end]
 		e.activeTransport.Store(fmt.Sprintf("تلاش نهایی همراه اول با الگوی t2/t1 (%s...)", batch[0]))
-		stepBudget := 14 * time.Second
+		stepBudget := 13 * time.Second
 		if rem := time.Until(deadline); rem < stepBudget {
 			stepBudget = rem
 		}
 		if stepBudget < 1200*time.Millisecond {
 			break
 		}
-		batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
+		batchCtx, batchCancel := context.WithTimeout(baseCtx, stepBudget)
 		winCh := make(chan *warpProbeWin, len(batch))
 		var wg sync.WaitGroup
 		for idx, ep := range batch {
@@ -3131,6 +3344,10 @@ func (e *Engine) establishInnerWarpAndActivate(
 	keepalive int,
 	candidates []string,
 ) bool {
+	baseCtx := e.stopCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	e.activeTransport.Store("WARP in WARP: لایه اول متصل شد؛ ثبت نشست لایه دوم (آلمان/اروپا)...")
 	innerPrivHex := outerPrivHex
 	innerPeerHex := outerPeerHex
@@ -3158,11 +3375,11 @@ func (e *Engine) establishInnerWarpAndActivate(
 		}
 	}
 
-	innerTargets := make([]string, 0, 4)
+	innerTargets := make([]string, 0, 5)
 	if outerWin.ep != "" {
 		innerTargets = append(innerTargets, outerWin.ep)
 	}
-	for _, base := range []string{"162.159.193.10:2408", "162.159.192.1:2408", "188.114.97.3:894"} {
+	for _, base := range []string{"162.159.192.1:2408", "188.114.97.3:894", "162.159.195.1:4500", "162.159.193.1:500"} {
 		if base != outerWin.ep {
 			innerTargets = append(innerTargets, base)
 		}
@@ -3176,7 +3393,7 @@ func (e *Engine) establishInnerWarpAndActivate(
 		if !e.running.Load() || !time.Now().Before(deadline) {
 			break
 		}
-		fwdCtx, fwdCancel := context.WithCancel(context.Background())
+		fwdCtx, fwdCancel := context.WithCancel(baseCtx)
 		localFwd, fErr := startWarpUDPForwarder(fwdCtx, targetEp, outerWin.net, outerMTU)
 		if fErr != nil {
 			fwdCancel()
@@ -3187,7 +3404,7 @@ func (e *Engine) establishInnerWarpAndActivate(
 		if rem < stepBudget {
 			stepBudget = rem
 		}
-		pCtx, pCancel := context.WithTimeout(context.Background(), stepBudget)
+		pCtx, pCancel := context.WithTimeout(baseCtx, stepBudget)
 		innerWin, pErr := e.probeWarpEndpointWithTrick(
 			pCtx,
 			localFwd.String(),
@@ -3298,9 +3515,16 @@ func (e *Engine) monitorWarpHealth(
 		}
 
 		curNet := e.getWgNet()
-		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+		baseCtx := e.stopCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, 4500*time.Millisecond)
 		err := probeNetstackTLS(ctx, curNet)
 		cancel()
+		if !e.running.Load() {
+			return
+		}
 		if err == nil {
 			fails = 0
 			continue
@@ -3328,7 +3552,7 @@ func (e *Engine) monitorWarpHealth(
 			if !e.running.Load() {
 				return
 			}
-			pCtx, pCancel := context.WithTimeout(context.Background(), recoveryBudget)
+			pCtx, pCancel := context.WithTimeout(baseCtx, recoveryBudget)
 			win, pErr := e.probeWarpEndpointWithTrick(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, recoveryTrick, outerMTU, keepalive)
 			pCancel()
 			if pErr == nil && win != nil {
@@ -3464,6 +3688,9 @@ func (e *Engine) Stop() {
 		e.psiphonReady.Store(false)
 		e.proxyReady.Store(false)
 		close(e.stopCh)
+		if e.stopCancel != nil {
+			e.stopCancel()
+		}
 
 		// 1. Stop tun2socks stack & Wait() BEFORE closing tunDevice/tunFd!
 		e.stopTunStack()
@@ -4186,6 +4413,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -4332,6 +4560,71 @@ func TestWarpEndpointGeneratorAndScanSchema(t *testing.T) {
 	hits := scanWarpEndpointsParallel(ctx, priv, defaultWarpPeerPubKey, [3]byte{}, []string{"127.0.0.1:1"}, 1, 2, nil)
 	if len(hits) > 1 {
 		t.Fatalf("unexpected hit count: %d", len(hits))
+	}
+}
+
+func TestSafeWarpBindIPv4AndParse(t *testing.T) {
+	bind := newSafeWarpBind()
+	if bind.BatchSize() != 1 {
+		t.Fatalf("expected BatchSize == 1, got %d", bind.BatchSize())
+	}
+	fns, port, err := bind.Open(0)
+	if err != nil {
+		t.Fatalf("safeWarpBind.Open(0) failed: %v", err)
+	}
+	if len(fns) == 0 || port == 0 {
+		t.Fatalf("expected non-empty receive funcs and bound port, got fns=%d port=%d", len(fns), port)
+	}
+	ep, err := bind.ParseEndpoint("162.159.192.1:2408")
+	if err != nil {
+		t.Fatalf("ParseEndpoint failed: %v", err)
+	}
+	if !ep.DstIP().Is4() || ep.DstToString() != "162.159.192.1:2408" {
+		t.Fatalf("unexpected parsed endpoint: %s (is4=%v)", ep.DstToString(), ep.DstIP().Is4())
+	}
+	if err := bind.Close(); err != nil {
+		t.Fatalf("safeWarpBind.Close() failed: %v", err)
+	}
+}
+
+func TestSafeNetTunMultiPacketDrainAndRealFdLifecycle(t *testing.T) {
+	modes := []map[string]any{
+		{"mode": "warp", "warp_mode": "warp", "regime": "normal", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+		{"mode": "warp", "warp_mode": "warp-in-warp", "regime": "mci", "local_socks_addr": "127.0.0.1:0", "connect_timeout_sec": 15},
+	}
+	for i := 0; i < 6; i++ {
+		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			t.Fatalf("Socketpair failed: %v", err)
+		}
+		raw, _ := json.Marshal(modes[i%len(modes)])
+		if sErr := StartTunnel(int64(fds[0]), string(raw)); sErr != nil {
+			_ = syscall.Close(fds[0])
+			_ = syscall.Close(fds[1])
+			t.Fatalf("StartTunnel(real fd) cycle %d failed: %v", i, sErr)
+		}
+		time.Sleep(35 * time.Millisecond)
+		StopTunnel()
+		_ = syscall.Close(fds[1])
+	}
+}
+
+func TestWarpInitiationMac1BeforeReserved(t *testing.T) {
+	priv, _, err := GenerateX25519KeyPair()
+	if err != nil {
+		t.Fatalf("GenerateX25519KeyPair failed: %v", err)
+	}
+	res := [3]byte{148, 120, 148}
+	pkt, hs, err := buildWarpInitiationPacket(priv, defaultWarpPeerPubKey, res)
+	if err != nil || hs == nil {
+		t.Fatalf("buildWarpInitiationPacket failed: %v", err)
+	}
+	if len(pkt) != 148 {
+		t.Fatalf("expected 148-byte WireGuard initiation packet, got %d", len(pkt))
+	}
+	if pkt[0] != 1 || pkt[1] != res[0] || pkt[2] != res[1] || pkt[3] != res[2] {
+		t.Fatalf("unexpected header reserved bytes: %v", pkt[:4])
 	}
 }
 `;
@@ -9816,6 +10109,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -9875,6 +10170,7 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var foregroundPromoted: Boolean = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var cachedLargeIcon: Bitmap? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -9924,7 +10220,7 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = if (tunnelMode == "warp" && (tunnelRegime == "mci" || warpMode == "warp-in-warp")) {
+        val tunMtu = if (tunnelMode == "warp") {
             1200
         } else {
             1280
@@ -10110,13 +10406,26 @@ class RamerVpnService : VpnService() {
         currentConnectionState = finalState
         notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
 
-        try {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        } catch (_: Throwable) {
+        val finishServiceStop = {
+            mainHandler.post {
+                if (sessionToken == 0L && !pendingStartRequest) {
+                    if (foregroundPromoted) {
+                        try {
+                            ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        } catch (_: Throwable) {
+                        }
+                        foregroundPromoted = false
+                    }
+                    try {
+                        stopSelf()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
         }
-        foregroundPromoted = false
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
+        // and remove foreground notification atomically with stopSelf() on mainHandler right after teardown.
         try {
             nativeExecutor.execute {
                 synchronized(nativeLifecycleLock) {
@@ -10124,20 +10433,10 @@ class RamerVpnService : VpnService() {
                         stopActiveCoreLocked()
                     }
                 }
-                if (sessionToken == 0L && !pendingStartRequest) {
-                    try {
-                        stopSelf()
-                    } catch (_: Throwable) {
-                    }
-                }
+                finishServiceStop()
             }
         } catch (_: Throwable) {
-            if (sessionToken == 0L && !pendingStartRequest) {
-                try {
-                    stopSelf()
-                } catch (_: Throwable) {
-                }
-            }
+            finishServiceStop()
         }
     }
 
