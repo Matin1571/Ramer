@@ -99,28 +99,6 @@ func Java_org_ramer_client_RamerNative_registerWarp(env *C.JNIEnv, cls C.jclass)
 	return returnCStringToJava(env, transport.RegisterWarpAccountJSON())
 }
 
-//export Java_org_ramer_client_RamerNative_scanWarpEndpoints
-func Java_org_ramer_client_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jclass, privJ C.jstring, peerPubJ C.jstring) (out C.jstring) {
-	defer func() {
-		if r := recover(); r != nil {
-			out = returnCStringToJava(env, `{"ok":false,"endpoints":[],"error":"native panic recovered"}`)
-		}
-	}()
-	privC := C.ramerJstrToC(env, privJ)
-	privStr := ""
-	if privC != nil {
-		privStr = C.GoString(privC)
-		C.ramerReleaseJstr(env, privJ, privC)
-	}
-	peerC := C.ramerJstrToC(env, peerPubJ)
-	peerStr := ""
-	if peerC != nil {
-		peerStr = C.GoString(peerC)
-		C.ramerReleaseJstr(env, peerPubJ, peerC)
-	}
-	return returnCStringToJava(env, transport.ScanWarpEndpointsJSON(privStr, peerStr))
-}
-
 //export Java_org_ramer_client_RamerNative_testProxyDelay
 func Java_org_ramer_client_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
 	defer func() {
@@ -141,10 +119,10 @@ func Java_org_ramer_client_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclas
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {
 		if r := recover(); r != nil {
-			out = returnCStringToJava(env, "3.2.0")
+			out = returnCStringToJava(env, "3.1.1")
 		}
 	}()
-	return returnCStringToJava(env, "3.2.0")
+	return returnCStringToJava(env, "3.1.1")
 }
 
 func main() {}

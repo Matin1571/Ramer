@@ -113,62 +113,8 @@ test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP 
   assert.equal(mciInbounds[0].mtu, 1200);
   const mciOut = mciCfg.outbounds as Array<Record<string, unknown>>;
   const obf = mciOut[0].ramer_obfuscation as Record<string, unknown>;
-  assert.equal(obf.keepalive_interval_sec, 5);
-  assert.equal(obf.trick_mode, 't2');
+  assert.equal(obf.keepalive_interval_sec, 15);
   assert.equal(obf.junk_packet_count, 6);
-
-  const wiwCfg = buildWarpMasqueConfig(creds, {
-    regime: 'mci',
-    warpProtocol: 'warp-in-warp',
-    endpointIp: '162.159.192.1',
-    endpointPort: 2408,
-    preferIpv6: false,
-    enableCryptoSplit: true,
-    paddingRange: [64, 256],
-    enableH2Fallback: false,
-    domesticSplitTunnel: true,
-  });
-  assert.equal(wiwCfg.warp_protocol, 'warp-in-warp');
-  const wiwOut = wiwCfg.outbounds as Array<Record<string, unknown>>;
-  const wiwObf = wiwOut[0].ramer_obfuscation as Record<string, unknown>;
-  const wiwSub = wiwObf.warp_in_warp as Record<string, unknown>;
-  assert.equal(wiwSub.enabled, true);
-  assert.equal(wiwSub.exit_region, 'DE');
-  assert.equal(wiwSub.inner_mtu, 1120);
-  assert.equal(wiwSub.double_encapsulation, true);
-
-  const normalCfg = buildWarpMasqueConfig(creds, {
-    regime: 'normal',
-    endpointIp: '162.159.198.1',
-    endpointPort: 443,
-    preferIpv6: false,
-    enableCryptoSplit: true,
-    paddingRange: [64, 256],
-    enableH2Fallback: false,
-    domesticSplitTunnel: true,
-  });
-  const normalInbounds = normalCfg.inbounds as Array<Record<string, unknown>>;
-  assert.equal(normalInbounds[0].mtu, 1280);
-  const normalOut = normalCfg.outbounds as Array<Record<string, unknown>>;
-  const normalObf = normalOut[0].ramer_obfuscation as Record<string, unknown>;
-  assert.equal(normalObf.trick_mode, 't0');
-  assert.equal(normalObf.keepalive_interval_sec, 25);
-
-  const wiwNormalCfg = buildWarpMasqueConfig(creds, {
-    regime: 'normal',
-    warpProtocol: 'warp-in-warp',
-    endpointIp: '162.159.192.1',
-    endpointPort: 2408,
-    preferIpv6: false,
-    enableCryptoSplit: true,
-    paddingRange: [64, 256],
-    enableH2Fallback: false,
-    domesticSplitTunnel: true,
-  });
-  const wiwNormalOut = wiwNormalCfg.outbounds as Array<Record<string, unknown>>;
-  const wiwNormalObf = wiwNormalOut[0].ramer_obfuscation as Record<string, unknown>;
-  assert.equal(wiwNormalObf.trick_mode, 't0');
-  assert.equal((wiwNormalObf.warp_in_warp as Record<string, unknown>).inner_mtu, 1160);
 
   const severeCfg = buildWarpMasqueConfig(creds, {
     regime: 'severe',
@@ -180,13 +126,8 @@ test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP 
     enableH2Fallback: true,
     domesticSplitTunnel: true,
   });
-  const severeInbounds = severeCfg.inbounds as Array<Record<string, unknown>>;
-  assert.equal(severeInbounds[0].mtu, 1280);
   const outbounds = severeCfg.outbounds as Array<Record<string, unknown>>;
   assert.equal(outbounds[0].transport_mode, 'h2-fallback');
-  const severeObf = outbounds[0].ramer_obfuscation as Record<string, unknown>;
-  assert.equal(severeObf.trick_mode, 't0');
-  assert.equal(severeObf.keepalive_interval_sec, 15);
   const tls = outbounds[0].tls as Record<string, unknown>;
   assert.deepEqual(tls.alpn, ['h2']);
 });
@@ -360,7 +301,6 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.ok(jniGo);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_registerWarp/);
-  assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_scanWarpEndpoints/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_testProxyDelay/);
   assert.match(jniGo.content, /NewString\(/);
   assert.doesNotMatch(jniGo.content, /NewStringUTF/);
@@ -381,12 +321,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
 
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go');
   assert.ok(transportGo);
-  assert.match(transportGo.content, /tun2socks\/v2\/core/);
-  assert.match(transportGo.content, /safeNetTun/);
-  assert.match(transportGo.content, /establishInnerWarpAndActivate/);
-  assert.match(transportGo.content, /probeWarpNoiseHandshake/);
-  assert.match(transportGo.content, /ScanWarpEndpointsJSON/);
-  assert.match(transportGo.content, /stopTunStack/);
+  assert.match(transportGo.content, /tun2socks\/v2\/engine/);
+  assert.match(transportGo.content, /warpChaosBind/);
+  assert.match(transportGo.content, /netstack\.CreateNetTUN/);
   assert.match(transportGo.content, /TestProxyDelayJSON/);
   assert.match(transportGo.content, /startDirectSocks5Bridge/);
   assert.match(transportGo.content, /monitorWarpHealth/);
@@ -403,8 +340,6 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
   assert.ok(transportTestGo);
   assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
-  assert.match(transportTestGo.content, /TestSafeNetTunConcurrentCloseNoPanic/);
-  assert.match(transportTestGo.content, /TestRapidStartStopLifecycleAcrossModes/);
 
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
@@ -449,7 +384,6 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.ok(vpnServiceKt);
   assert.match(vpnServiceKt.content, /detachFd\(\)/);
   assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
-  assert.match(vpnServiceKt.content, /disconnectActive/);
   assert.match(vpnServiceKt.content, /promoteToForegroundSafely/);
   assert.match(vpnServiceKt.content, /cancelledBeforeStart/);
   assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
@@ -460,8 +394,6 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.ok(mainActivityKt);
   assert.match(mainActivityKt.content, /ACTION_DISCONNECT/);
   assert.match(mainActivityKt.content, /KEY_SAVED_WARP_EP/);
-  assert.match(mainActivityKt.content, /KEY_WARP_MODE/);
-  assert.match(mainActivityKt.content, /scanCleanEndpointsNative/);
   assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
   assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
@@ -477,8 +409,6 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(layoutXml.content, /id\/protoV2rayBtn/);
   assert.match(layoutXml.content, /id\/protoLegacyBtn/);
   assert.match(layoutXml.content, /id\/protoDnsBtn/);
-  assert.match(layoutXml.content, /id\/warpProtocolSingleBtn/);
-  assert.match(layoutXml.content, /id\/warpProtocolInWarpBtn/);
   assert.match(layoutXml.content, /id\/regimeMciBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);

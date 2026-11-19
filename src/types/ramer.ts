@@ -1,12 +1,9 @@
 export type ThreatRegime = 'mci' | 'standard' | 'normal' | 'severe' | 'blackout';
 
-export type WarpTransportProtocol = 'warp' | 'warp-in-warp';
-
 export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
 
 export interface WarpProfileRequest {
   regime: ThreatRegime;
-  warpProtocol?: WarpTransportProtocol;
   endpointIp: string;
   endpointPort: number;
   preferIpv6: boolean;

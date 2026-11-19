@@ -71,12 +71,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
-        private const val KEY_WARP_MODE = "active_warp_mode"
     }
 
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
-    private var warpMode = "warp" // "warp" | "warp-in-warp"
     private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
     private var connectTimeoutSec = 60
     private var connectedSinceMs = 0L
@@ -88,7 +86,7 @@ class MainActivity : AppCompatActivity() {
     private val delayTestExecutor = Executors.newFixedThreadPool(3)
     private val statsExecutor = Executors.newSingleThreadExecutor()
     @Volatile
-    private var cachedCoreVersion = "3.2.0"
+    private var cachedCoreVersion = "3.1.1"
     @Volatile
     private var coreVersionLoaded = false
     @Volatile
@@ -175,9 +173,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var savedConfigsContainer: LinearLayout
 
     // Tab 1B: WARP
-    private lateinit var warpProtocolSingleBtn: Button
-    private lateinit var warpProtocolInWarpBtn: Button
-    private lateinit var warpModeSummaryText: TextView
     private lateinit var savedWarpBox: LinearLayout
     private lateinit var savedWarpIpText: TextView
     private lateinit var btnClearSavedWarpIp: Button
@@ -444,7 +439,6 @@ class MainActivity : AppCompatActivity() {
 
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
         updateProtocolUI()
-        updateWarpModeUI()
         updateRegimeUI()
         updateTimeoutUI()
         updatePsiphonUI()
@@ -576,9 +570,6 @@ class MainActivity : AppCompatActivity() {
         btnTestAllV2rayDelay = findViewById(R.id.btnTestAllV2rayDelay)
         savedConfigsContainer = findViewById(R.id.savedConfigsContainer)
 
-        warpProtocolSingleBtn = findViewById(R.id.warpProtocolSingleBtn)
-        warpProtocolInWarpBtn = findViewById(R.id.warpProtocolInWarpBtn)
-        warpModeSummaryText = findViewById(R.id.warpModeSummaryText)
         savedWarpBox = findViewById(R.id.savedWarpBox)
         savedWarpIpText = findViewById(R.id.savedWarpIpText)
         btnClearSavedWarpIp = findViewById(R.id.btnClearSavedWarpIp)
@@ -642,7 +633,6 @@ class MainActivity : AppCompatActivity() {
     private fun restoreState() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
-        warpMode = prefs.getString(KEY_WARP_MODE, "warp") ?: "warp"
         val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
         connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 60).coerceIn(15, 120)
@@ -730,7 +720,6 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PROTOCOL, selectedProtocol)
-            .putString(KEY_WARP_MODE, warpMode)
             .putString(KEY_REGIME, currentRegime)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
@@ -1011,15 +1000,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         // WARP Config Manager
-        val pickWarpMode = { wm: String ->
-            warpMode = wm
-            saveSelectionPrefs()
-            updateWarpModeUI()
-            updateProtocolUI()
-        }
-        warpProtocolSingleBtn.setOnClickListener { pickWarpMode("warp") }
-        warpProtocolInWarpBtn.setOnClickListener { pickWarpMode("warp-in-warp") }
-
         val epLabels = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
             "${it.ip}:${it.port} · ${it.label}"
         }
@@ -1072,14 +1052,11 @@ class MainActivity : AppCompatActivity() {
 
         btnScanIps.setOnClickListener {
             btnScanIps.isEnabled = false
-            scanResultsText.text = "در حال اسکن واقعی هندشیک Noise-IK + الگوی t1/t2 روی ۵۵ پورت کلودفلر..."
+            scanResultsText.text = "در حال تست پینگ ۱۲ پورت کلودفلر..."
             Thread({
-                val results = RamerConfigEngine.scanCleanEndpointsNative(
-                    warpCreds?.privateKey ?: "",
-                    warpCreds?.peerPublicKey ?: ""
-                )
+                val results = RamerConfigEngine.scanCleanEndpoints()
                 val top3 = results.take(3).joinToString(" | ") { r ->
-                    "${r.endpoint.ip}:${r.endpoint.port} (${r.latencyMs}ms · ${r.endpoint.family})"
+                    if (r.reachable) "${r.endpoint.ip}:${r.endpoint.port} (${r.latencyMs}ms)" else "${r.endpoint.ip} (بسته)"
                 }
                 val best = results.firstOrNull { it.reachable }
                 runOnUiThread {
@@ -1088,9 +1065,9 @@ class MainActivity : AppCompatActivity() {
                     if (best != null) {
                         val bestEp = "${best.endpoint.ip}:${best.endpoint.port}"
                         saveWorkingWarpEndpoint(bestEp)
-                        scanResultsText.text = "سریع‌ترین IP واقعی انتخاب و ذخیره شد: $bestEp (${best.latencyMs}ms)\n$top3"
+                        scanResultsText.text = "سریع‌ترین انتخاب و ذخیره شد: $bestEp (${best.latencyMs}ms)\n$top3"
                     } else {
-                        scanResultsText.text = "نتیجه اسکن: هنوز پورت پاسخ‌گو پیدا نشد؛ هنگام اتصال کل رنج کلودفلر با t2/t1 تست می‌شود."
+                        scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش موازی حین اتصال فعال است)"
                     }
                 }
             }, "ramvpn-warp-scan").start()
@@ -1101,7 +1078,6 @@ class MainActivity : AppCompatActivity() {
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("warp", currentRegime)
             saveSelectionPrefs()
             updateProtocolUI()
-            updateWarpModeUI()
             updateRegimeUI()
             switchMainTab(0)
             connectSelectedProtocol()
@@ -1572,8 +1548,7 @@ class MainActivity : AppCompatActivity() {
             connectTimeoutSec = connectTimeoutSec,
             warpCreds = creds,
             savedWarpEndpoint = savedWarpEndpoint,
-            warpJunkCount = junkCount,
-            warpMode = warpMode
+            warpJunkCount = junkCount
         )
         startVpnWithProfile(nativeJson)
     }
@@ -1894,15 +1869,12 @@ class MainActivity : AppCompatActivity() {
         unregisterIkev2NetworkCallback()
         if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
             RamerVpnService.cancelledBeforeStart = true
-            val handledInProcess = RamerVpnService.disconnectActive()
-            if (!handledInProcess) {
+            try {
+                startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
+            } catch (_: Throwable) {
                 try {
-                    startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
+                    stopService(Intent(this, RamerVpnService::class.java))
                 } catch (_: Throwable) {
-                    try {
-                        stopService(Intent(this, RamerVpnService::class.java))
-                    } catch (_: Throwable) {
-                    }
                 }
             }
         }
@@ -2013,43 +1985,20 @@ class MainActivity : AppCompatActivity() {
                 btnHomeQuickAction.text = "ریزالورها"
             }
             else -> {
-                val wmTitle = RamerConfigEngine.warpModeTitle(warpMode)
                 if (savedWarpEndpoint.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "⚡ $wmTitle · IP: $savedWarpEndpoint"
+                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده آماده: $savedWarpEndpoint (تست صبورانه ۱۵ ثانیه‌ای اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
                 } else {
-                    homeProtocolSummaryText.text = "$wmTitle · اسکن هوشمند پورت‌ها و رنج کلودفلر"
+                    homeProtocolSummaryText.text = "کلودفلر WARP (تست هوشمند ۱۲ پورت تمیز)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor("#CBD5E1"))
                 }
-                btnHomeQuickAction.text = "تنظیمات WARP"
+                btnHomeQuickAction.text = "مدیریت IP"
             }
         }
 
         if (connectionState == "disconnected") {
             renderHeroState()
         }
-    }
-
-    private fun updateWarpModeUI() {
-        val btns = listOf(
-            "warp" to warpProtocolSingleBtn,
-            "warp-in-warp" to warpProtocolInWarpBtn
-        )
-        btns.forEach { (key, btn) ->
-            val active = warpMode == key
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#162238")
-            )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
-        }
-        warpModeSummaryText.text = if (warpMode == "warp-in-warp") {
-            "WARP in WARP فعال است: تونل دو‌لایه با خروج لایه دوم از آلمان/اروپا (در همراه اول با الگوی t2/t1 و در سایر شبکه‌ها با اتصال سریع کلاسیک)."
-        } else {
-            "WARP معمولی فعال است: در عادی/اختلال شدید با پروتکل اصلی و سریع کلاسیک و در حالت همراه اول (MCI) با الگوی t2/t1 متصل می‌شود."
-        }
-        warpModeSummaryText.setTextColor(
-            Color.parseColor(if (warpMode == "warp-in-warp") "#34D399" else "#94A3B8")
-        )
     }
 
     private fun updatePsiphonUI() {

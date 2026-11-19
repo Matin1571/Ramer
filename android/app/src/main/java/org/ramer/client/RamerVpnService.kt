@@ -10,13 +10,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import org.json.JSONObject
-import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
 /**
@@ -41,9 +38,6 @@ class RamerVpnService : VpnService() {
         private val nativeLifecycleLock = Any()
 
         @Volatile
-        private var activeServiceRef: WeakReference<RamerVpnService>? = null
-
-        @Volatile
         private var nativeCoreStarted: Boolean = false
 
         @Volatile
@@ -57,12 +51,6 @@ class RamerVpnService : VpnService() {
 
         @Volatile
         var currentConnectionState: String = "disconnected"
-
-        fun disconnectActive(): Boolean {
-            val svc = activeServiceRef?.get() ?: return false
-            svc.shutdownTunnelAndService(null, "disconnected")
-            return true
-        }
     }
 
     @Volatile
@@ -71,11 +59,9 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var foregroundPromoted: Boolean = false
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var cachedLargeIcon: Bitmap? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        activeServiceRef = WeakReference(this)
         pendingStartRequest = false
         if (intent?.action == ACTION_DISCONNECT) {
             cancelledBeforeStart = false
@@ -87,10 +73,9 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","warp_mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":60,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":60,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "warp"
-        var warpMode = "warp"
         var tunnelRegime = "mci"
         var modeLabel = "WARP رایگان"
         var timeoutSec = 60
@@ -98,13 +83,12 @@ class RamerVpnService : VpnService() {
             val obj = JSONObject(profileJson)
             timeoutSec = obj.optInt("connect_timeout_sec", 60).coerceIn(15, 120)
             tunnelMode = obj.optString("mode", "warp")
-            warpMode = obj.optString("warp_mode", "warp")
             tunnelRegime = obj.optString("regime", "mci")
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> "Psiphon رایگان"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
-                else -> if (warpMode == "warp-in-warp") "WARP in WARP (آلمان)" else "WARP رایگان"
+                else -> "WARP رایگان"
             }
         } catch (_: Throwable) {
         }
@@ -121,7 +105,7 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = if (tunnelMode == "warp") {
+        val tunMtu = if (tunnelMode == "warp" && tunnelRegime in listOf("mci", "severe", "blackout")) {
             1200
         } else {
             1280
@@ -283,9 +267,6 @@ class RamerVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        if (activeServiceRef?.get() === this) {
-            activeServiceRef = null
-        }
         sessionToken = 0L
         isServiceRunning = false
         foregroundPromoted = false
@@ -307,26 +288,13 @@ class RamerVpnService : VpnService() {
         currentConnectionState = finalState
         notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
 
-        val finishServiceStop = {
-            mainHandler.post {
-                if (sessionToken == 0L && !pendingStartRequest) {
-                    if (foregroundPromoted) {
-                        try {
-                            ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                        } catch (_: Throwable) {
-                        }
-                        foregroundPromoted = false
-                    }
-                    try {
-                        stopSelf()
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
         }
+        foregroundPromoted = false
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
-        // and remove foreground notification atomically with stopSelf() on mainHandler right after teardown.
         try {
             nativeExecutor.execute {
                 synchronized(nativeLifecycleLock) {
@@ -334,10 +302,20 @@ class RamerVpnService : VpnService() {
                         stopActiveCoreLocked()
                     }
                 }
-                finishServiceStop()
+                if (sessionToken == 0L && !pendingStartRequest) {
+                    try {
+                        stopSelf()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         } catch (_: Throwable) {
-            finishServiceStop()
+            if (sessionToken == 0L && !pendingStartRequest) {
+                try {
+                    stopSelf()
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -401,22 +379,12 @@ class RamerVpnService : VpnService() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val disconnectSvcIntent = Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT)
-            val disconnectIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    this,
-                    1,
-                    disconnectSvcIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            } else {
-                PendingIntent.getService(
-                    this,
-                    1,
-                    disconnectSvcIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            }
+            val disconnectIntent = PendingIntent.getService(
+                this,
+                1,
+                Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
 
             if (cachedLargeIcon == null) {
                 cachedLargeIcon = try {
