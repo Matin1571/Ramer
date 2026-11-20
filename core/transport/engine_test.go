@@ -62,6 +62,10 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 	if len(quicFull) != 1200 || quicFull[0] != 0xc3 {
 		t.Fatalf("unexpected 1200B QUIC Initial decoy length: %d", len(quicFull))
 	}
+	quicShort := buildMciQuicShortDecoy(96)
+	if len(quicShort) != 96 || (quicShort[0]&0x40) == 0 {
+		t.Fatalf("unexpected QUIC short decoy: len=%d head=%x", len(quicShort), quicShort[0])
+	}
 
 	dnsPkt := buildMciDnsDecoy()
 	if len(dnsPkt) < 32 {
