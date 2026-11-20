@@ -278,7 +278,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.0',
+    version: '1.0.1',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -342,6 +342,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /lifecycleMu/);
   assert.match(transportGo.content, /mciMultiBind/);
   assert.match(transportGo.content, /probeMciHTTPData/);
+  assert.match(transportGo.content, /probeMciThroughput/);
+  assert.match(transportGo.content, /resolveDnsOverSocks5TCP/);
   assert.match(transportGo.content, /startMciWarpSession/);
   assert.match(transportGo.content, /startMciRescueBridge/);
   assert.match(transportGo.content, /resolveMciFastDNS/);
@@ -354,6 +356,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
+  assert.match(appBuildGradle.content, /versionCode 2/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.1'/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
@@ -424,6 +428,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
   assert.match(layoutXml.content, /id\/heroCard/);
+  assert.doesNotMatch(layoutXml.content, /id\/warpProtocolSingleBtn/);
+  assert.doesNotMatch(layoutXml.content, /id\/warpProtocolInWarpBtn/);
+  assert.doesNotMatch(layoutXml.content, /id\/warpModeSummaryText/);
   assert.doesNotMatch(layoutXml.content, /<SeekBar[^>]*android:min=/);
   assert.doesNotMatch(layoutXml.content, /&(?!amp;|lt;|gt;|quot;|apos;|#)/);
 

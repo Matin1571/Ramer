@@ -37,7 +37,7 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
-  version: '1.0.0',
+  version: '1.0.1',
   includeAndroidApk: true,
   defaultRegime: 'mci',
 };
@@ -63,7 +63,11 @@ export default function App() {
       if (parsed.credentials) setCredentials(parsed.credentials);
       if (parsed.guardrails) setGuardrails(parsed.guardrails);
       if (parsed.buildConfig) {
-        setBuildConfig({ ...DEFAULT_BUILD_CONFIG, ...parsed.buildConfig });
+        const nextVersion =
+          !parsed.buildConfig.version || parsed.buildConfig.version === '1.0.0'
+            ? '1.0.1'
+            : parsed.buildConfig.version;
+        setBuildConfig({ ...DEFAULT_BUILD_CONFIG, ...parsed.buildConfig, version: nextVersion });
       }
     } catch {
       // Ignore corrupted local storage
