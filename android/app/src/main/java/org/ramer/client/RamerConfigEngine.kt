@@ -1095,6 +1095,7 @@ object RamerConfigEngine {
                     if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
                     put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                     put("warp_fallbacks", fallbacksArr)
+                    if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
                     if (warpCreds != null) {
                         put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
                         put("warp_private_key", warpCreds.privateKey)

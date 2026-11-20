@@ -105,10 +105,10 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = if (tunnelMode == "warp" && tunnelRegime in listOf("mci", "severe", "blackout")) {
-            1200
-        } else {
-            1280
+        val tunMtu = when {
+            tunnelMode == "warp" && tunnelRegime == "mci" -> 1120
+            tunnelMode == "warp" && tunnelRegime in listOf("severe", "blackout") -> 1200
+            else -> 1280
         }
 
         val builder = Builder()

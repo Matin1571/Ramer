@@ -52,3 +52,24 @@ func TestTransportInitAndLifecycle(t *testing.T) {
 
 	StopTunnel()
 }
+
+func TestMciWarpAntiDpiHelpers(t *testing.T) {
+	quicPkt := buildMciQuicInitialDecoy(96)
+	if len(quicPkt) != 96 || quicPkt[0] != 0xc3 || quicPkt[4] != 0x01 {
+		t.Fatalf("unexpected QUIC Initial decoy packet: len=%d head=%x", len(quicPkt), quicPkt[:5])
+	}
+
+	dnsPkt := buildMciDnsDecoy()
+	if len(dnsPkt) < 32 {
+		t.Fatalf("unexpected DNS decoy packet length: %d", len(dnsPkt))
+	}
+
+	bind := newMciMultiBind([3]byte{1, 2, 3}, true)
+	if bind == nil || len(bind.slots) != 4 {
+		t.Fatalf("expected 4 UDP slots in mciMultiBind")
+	}
+
+	if got := normalizeWarpEndpoint("162.159.198.1:443"); got != "162.159.192.1:2408" {
+		t.Fatalf("unexpected normalized endpoint: %s", got)
+	}
+}

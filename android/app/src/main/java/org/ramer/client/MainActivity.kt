@@ -1533,6 +1533,11 @@ class MainActivity : AppCompatActivity() {
             currentRegime == "normal" -> 2
             else -> 4
         }
+        val mciDataDir = if (currentRegime == "mci") {
+            File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
+        } else {
+            ""
+        }
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "warp",
             regime = currentRegime,
@@ -1548,7 +1553,8 @@ class MainActivity : AppCompatActivity() {
             connectTimeoutSec = connectTimeoutSec,
             warpCreds = creds,
             savedWarpEndpoint = savedWarpEndpoint,
-            warpJunkCount = junkCount
+            warpJunkCount = junkCount,
+            psiphonDataDir = mciDataDir
         )
         startVpnWithProfile(nativeJson)
     }

@@ -87,7 +87,7 @@ test('parseProxyUri parses VLESS, REALITY (preserving + in pbk), VMess, WireGuar
   }
 });
 
-test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP blockage', () => {
+test('buildWarpMasqueConfig supports mci MTU 1120 with Anti-DPI flags and h2-fallback on severe UDP blockage', () => {
   const creds = {
     deviceId: 'dev-123',
     privateKey: 'priv-abc',
@@ -106,15 +106,19 @@ test('buildWarpMasqueConfig supports mci MTU 1200 and h2-fallback on severe UDP 
     preferIpv6: false,
     enableCryptoSplit: true,
     paddingRange: [64, 256],
-    enableH2Fallback: false,
+    enableH2Fallback: true,
     domesticSplitTunnel: true,
   });
   const mciInbounds = mciCfg.inbounds as Array<Record<string, unknown>>;
-  assert.equal(mciInbounds[0].mtu, 1200);
+  assert.equal(mciInbounds[0].mtu, 1120);
   const mciOut = mciCfg.outbounds as Array<Record<string, unknown>>;
   const obf = mciOut[0].ramer_obfuscation as Record<string, unknown>;
-  assert.equal(obf.keepalive_interval_sec, 15);
+  assert.equal(obf.keepalive_interval_sec, 12);
   assert.equal(obf.junk_packet_count, 6);
+  assert.equal(obf.mci_multi_port_roaming, true);
+  assert.equal(obf.mci_cps_mimicry, 'quic-dns');
+  assert.equal(obf.mci_http_data_probe, true);
+  assert.equal(obf.mci_tls_frag_rescue, true);
 
   const severeCfg = buildWarpMasqueConfig(creds, {
     regime: 'severe',
@@ -336,10 +340,16 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /syscall\.Fstat/);
   assert.match(transportGo.content, /connect_state/);
   assert.match(transportGo.content, /lifecycleMu/);
+  assert.match(transportGo.content, /mciMultiBind/);
+  assert.match(transportGo.content, /probeMciHTTPData/);
+  assert.match(transportGo.content, /startMciWarpSession/);
+  assert.match(transportGo.content, /startMciRescueBridge/);
+  assert.match(transportGo.content, /resolveMciFastDNS/);
 
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
   assert.ok(transportTestGo);
   assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
+  assert.match(transportTestGo.content, /TestMciWarpAntiDpiHelpers/);
 
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
