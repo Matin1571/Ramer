@@ -2859,6 +2859,153 @@ func (e *Engine) resolveMciFastDNS(query []byte) ([]byte, error) {
 	}
 }
 
+type WarpScannedEndpoint struct {
+	Endpoint  string `json:"endpoint"`
+	LatencyMs int64  `json:"latency_ms"`
+	Ok        bool   `json:"ok"`
+}
+
+type warpScanResponse struct {
+	Ok        bool                  `json:"ok"`
+	Endpoints []WarpScannedEndpoint `json:"endpoints"`
+	Best      string                `json:"best,omitempty"`
+	Error     string                `json:"error"`
+}
+
+// ScanWarpEndpointsJSON probes candidate Cloudflare WARP endpoints and returns reachable ones sorted by latency.
+func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
+	encodeScan := func(resp warpScanResponse) string {
+		if resp.Endpoints == nil {
+			resp.Endpoints = []WarpScannedEndpoint{}
+		}
+		b, err := json.Marshal(resp)
+		if err != nil {
+			return `{"ok":false,"endpoints":[],"error":"marshal error"}`
+		}
+		return string(b)
+	}
+
+	privRaw, err1 := base64.StdEncoding.DecodeString(strings.TrimSpace(privB64))
+	if err1 != nil || len(privRaw) != 32 {
+		return encodeScan(warpScanResponse{
+			Ok:        false,
+			Endpoints: []WarpScannedEndpoint{},
+			Error:     "کلید خصوصی WARP نامعتبر است",
+		})
+	}
+
+	peerStr := strings.TrimSpace(peerPubB64)
+	if peerStr == "" {
+		peerStr = defaultWarpPeerPubKey
+	}
+	peerRaw, err2 := base64.StdEncoding.DecodeString(peerStr)
+	if err2 != nil || len(peerRaw) != 32 {
+		return encodeScan(warpScanResponse{
+			Ok:        false,
+			Endpoints: []WarpScannedEndpoint{},
+			Error:     "کلید عمومی سرور WARP نامعتبر است",
+		})
+	}
+
+	privHex := hex.EncodeToString(privRaw)
+	peerHex := hex.EncodeToString(peerRaw)
+	localAddr := netip.MustParseAddr("172.16.0.2")
+
+	candidates := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints))
+	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints))
+	addCand := func(raw string) {
+		nep := normalizeWarpEndpoint(raw)
+		if nep != "" && !seen[nep] {
+			seen[nep] = true
+			candidates = append(candidates, nep)
+		}
+	}
+	for _, ep := range defaultWarpFallbackEndpoints {
+		addCand(ep)
+	}
+	for _, ep := range mciWarpExtraEndpoints {
+		addCand(ep)
+	}
+
+	scanCtx, scanCancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer scanCancel()
+
+	tmpEng := &Engine{
+		profile: ClientProfile{
+			Mode:   "warp",
+			Regime: "mci",
+		},
+	}
+
+	var mu sync.Mutex
+	results := make([]WarpScannedEndpoint, 0, len(candidates))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+
+	for _, ep := range candidates {
+		if scanCtx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(candidate string) {
+			defer func() { _ = recover() }()
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-scanCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			epCtx, epCancel := context.WithTimeout(scanCtx, 3500*time.Millisecond)
+			t0 := time.Now()
+			win, pErr := tmpEng.probeMciWarpEndpoint(epCtx, candidate, privHex, peerHex, localAddr, [3]byte{}, true)
+			epCancel()
+			if pErr == nil && win != nil {
+				ms := time.Since(t0).Milliseconds()
+				if ms < 1 {
+					ms = 1
+				}
+				if win.dev != nil {
+					win.dev.Close()
+				}
+				mu.Lock()
+				results = append(results, WarpScannedEndpoint{
+					Endpoint:  win.ep,
+					LatencyMs: ms,
+					Ok:        true,
+				})
+				mu.Unlock()
+			}
+		}(ep)
+	}
+	wg.Wait()
+
+	for i := 1; i < len(results); i++ {
+		cur := results[i]
+		j := i - 1
+		for j >= 0 && results[j].LatencyMs > cur.LatencyMs {
+			results[j+1] = results[j]
+			j--
+		}
+		results[j+1] = cur
+	}
+
+	if len(results) == 0 {
+		return encodeScan(warpScanResponse{
+			Ok:        false,
+			Endpoints: []WarpScannedEndpoint{},
+			Error:     "هیچ اندپوینت WARP پاسخ نداد",
+		})
+	}
+	return encodeScan(warpScanResponse{
+		Ok:        true,
+		Endpoints: results,
+		Best:      results[0].Endpoint,
+		Error:     "",
+	})
+}
+
 func StopTunnel() {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()

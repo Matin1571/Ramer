@@ -72,4 +72,13 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 	if got := normalizeWarpEndpoint("162.159.198.1:443"); got != "162.159.192.1:2408" {
 		t.Fatalf("unexpected normalized endpoint: %s", got)
 	}
+
+	scanRaw := ScanWarpEndpointsJSON("", "")
+	var scanParsed map[string]any
+	if err := json.Unmarshal([]byte(scanRaw), &scanParsed); err != nil {
+		t.Fatalf("ScanWarpEndpointsJSON returned invalid json: %s (%v)", scanRaw, err)
+	}
+	if okVal, _ := scanParsed["ok"].(bool); okVal {
+		t.Fatalf("expected ScanWarpEndpointsJSON with empty key to return ok=false")
+	}
 }
