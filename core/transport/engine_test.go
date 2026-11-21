@@ -147,6 +147,81 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected normalized endpoint: %s", got)
 	}
 
+	// Test sliding-window trickle detection in mciMultiBind even when tiny RX packets trickle back
+	bindTrickle := newMciMultiBind([3]byte{0, 0, 0}, false)
+	if _, _, bErr := bindTrickle.Open(0); bErr == nil {
+		defer bindTrickle.Close()
+		if ep, epErr := bindTrickle.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
+			bindTrickle.lastRotateNano.Store(time.Now().Add(-1500 * time.Millisecond).UnixNano())
+			bindTrickle.winStartNano.Store(time.Now().Add(-700 * time.Millisecond).UnixNano())
+			bigData := make([]byte, 1024)
+			bigData[0] = 4
+			for i := 0; i < 9; i++ {
+				bindTrickle.recordRxBytes(64) // trickle RX must not reset window rotation
+				_ = bindTrickle.Send([][]byte{bigData}, ep)
+			}
+			if bindTrickle.activeIdx.Load() == 0 {
+				t.Fatalf("expected sliding-window trickle detector to rotate UDP slot despite small RX")
+			}
+		}
+	}
+
+	// Test protocol-agnostic non-TLS (OSSH/SSH) initial fragmentation across multiple writes
+	nCli, nSrv := net.Pipe()
+	nFrag := &mciFragmentingConn{Conn: nCli, fragMin: 7, fragMax: 12, maxFragWrites: 2, fragLimitBytes: 120}
+	osshHdr := []byte("SSH-2.0-Psiphon_OSSH_Stealth_Handshake_Payload_For_MCI_DPI_Bypass")
+	var nChunks []int
+	var nGot bytes.Buffer
+	nDone := make(chan struct{})
+	go func() {
+		defer close(nDone)
+		buf := make([]byte, 256)
+		for nGot.Len() < len(osshHdr) {
+			n, rErr := nSrv.Read(buf)
+			if n > 0 {
+				nChunks = append(nChunks, n)
+				nGot.Write(buf[:n])
+			}
+			if rErr != nil {
+				break
+			}
+		}
+	}()
+	if nw, wErr := nFrag.Write(osshHdr); wErr != nil || nw != len(osshHdr) {
+		t.Fatalf("non-TLS mciFragmentingConn write failed: n=%d err=%v", nw, wErr)
+	}
+	_ = nFrag.Close()
+	<-nDone
+	_ = nSrv.Close()
+	if !bytes.Equal(nGot.Bytes(), osshHdr) || len(nChunks) < 4 {
+		t.Fatalf("expected non-TLS OSSH payload split into >=4 chunks, got %v len=%d", nChunks, nGot.Len())
+	}
+
+	// Test mciDialGuard quarantines recent relay IPs while preserving core Cloudflare probes
+	guard := newMciDialGuard()
+	guard.recordRecent("203.0.113.55")
+	guard.recordRecent("104.16.123.96")
+	guard.quarantineRecent(30 * time.Second)
+	if !guard.isBad("203.0.113.55") {
+		t.Fatalf("expected recent non-probe relay IP to be quarantined")
+	}
+	if guard.isBad("104.16.123.96") {
+		t.Fatalf("expected core Cloudflare speed probe IP to never be quarantined")
+	}
+
+	// Test MCI swarm leg round-robin & penalty demotion
+	eng := &Engine{stopCh: make(chan struct{})}
+	eng.running.Store(true)
+	legA := &mciSwarmLeg{id: "leg-a", kind: "wg", ep: "162.159.192.2:942"}
+	legB := &mciSwarmLeg{id: "leg-b", kind: "socks", socksAddr: "127.0.0.1:19999"}
+	eng.mciLegs = []*mciSwarmLeg{legA, legB}
+	legA.penalize(10 * time.Second)
+	ordered := eng.getOrderedMciLegs()
+	if len(ordered) != 2 || ordered[0].id != "leg-b" {
+		t.Fatalf("expected penalized leg-a to be demoted behind healthy leg-b, got %+v", ordered)
+	}
+	eng.closeAllMciLegs()
+
 	scanRaw := ScanWarpEndpointsJSON("", "")
 	var scanParsed map[string]any
 	if err := json.Unmarshal([]byte(scanRaw), &scanParsed); err != nil {
