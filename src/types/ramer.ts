@@ -1,4 +1,4 @@
-export type ThreatRegime = 'mci' | 'standard' | 'normal' | 'severe' | 'blackout';
+export type ThreatRegime = 'mci' | 'extreme' | 'standard' | 'normal' | 'severe' | 'blackout';
 
 export type WarpTransportProtocol = 'warp' | 'warp-in-warp';
 

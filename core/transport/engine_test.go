@@ -324,6 +324,26 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 	if len(orderedPenalized) != 3 || orderedPenalized[2].id != "masq1" {
 		t.Fatalf("expected penalized masque leg to be demoted last, got %+v", orderedPenalized)
 	}
+
+	// 6. Extreme & MCI regime classification + MTU parity + carrier trickle shaping detection
+	if !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
+		t.Fatalf("unexpected isMciWarpRegime routing classification")
+	}
+	engMci := &Engine{profile: ClientProfile{Regime: "mci"}}
+	engExt := &Engine{profile: ClientProfile{Regime: "extreme"}}
+	if engMci.mciNetMTU() != 1280 || engExt.mciNetMTU() != 1200 {
+		t.Fatalf("unexpected mciNetMTU: mci=%d extreme=%d", engMci.mciNetMTU(), engExt.mciNetMTU())
+	}
+	if !evaluateMciStreamTrickle(16384, 128, 4*time.Second, 0, 0) {
+		t.Fatalf("expected TX-without-RX stall to trigger trickle demotion")
+	}
+	if !evaluateMciStreamTrickle(2048, 8192, time.Second, 8192, 4*time.Second) {
+		t.Fatalf("expected MCI 2 KB/s active trickle (8KB over 4s) to trigger demotion")
+	}
+	if evaluateMciStreamTrickle(2048, 65536, time.Second, 65536, 1*time.Second) {
+		t.Fatalf("healthy 64 KB/s stream must not be flagged as trickle")
+	}
 	eng.closeAllMciLegs()
 }
+
 

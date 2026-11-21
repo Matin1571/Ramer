@@ -41,9 +41,16 @@ export const REGIME_PROFILES: Record<
   mci: {
     id: 'mci',
     title: 'بهینه همراه اول (MCI Anti-DPI)',
-    summary: 'روش جدید ضدقطع همراه اول: MTU 1120، استتار QUIC-CPS، چرخش ۴ پورت محلی هنگام افت rx، تایید دیتای واقعی HTTP و مسیر نجات TLS-Frag.',
-    transportStrategy: 'MTU 1120 + 4-Port Roam + QUIC-CPS + HTTP Probe + TLS-Frag Rescue',
-    expectedThroughput: 'پایدار بدون قطع شدن اینترنت روی همراه اول',
+    summary: 'ضدتراتل همراه اول: Ghost-MASQUE H2، تست سرعت واقعی پس از انفجار اولیه، چرخش ۸ پورت، و سوییچ خودکار به مسیر نجات TLS-Frag.',
+    transportStrategy: 'Ghost-MASQUE H2 + Speed Gate + 8-Port Roam + TLS-Frag Rescue',
+    expectedThroughput: 'پایدار بدون افت سرعت مصنوعی روی همراه اول',
+  },
+  extreme: {
+    id: 'extreme',
+    title: 'فیلترینگ شدید (ترکیب همراه اول + اختلال شدید)',
+    summary: 'ترکیب کامل روش‌های همراه اول و اختلال شدید: اجرای همزمان ۳لایه Ghost-MASQUE H2، چرخش ۱۲ پورت با MTU 1200 و مسیر نجات TLS-Frag.',
+    transportStrategy: '۳لایه همزمان: MASQUE H2 + 12P WG MTU 1200 + TLS-Frag',
+    expectedThroughput: 'حداکثر پایداری در شدیدترین محدودیت و تراتل اپراتور',
   },
   standard: {
     id: 'standard',
@@ -79,7 +86,7 @@ export function allowedRegimesForProtocol(
   protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
 ): ThreatRegime[] {
   if (protocol === 'warp') {
-    return ['mci', 'normal', 'severe', 'blackout'];
+    return ['mci', 'extreme', 'normal', 'severe', 'blackout'];
   }
   if (protocol === 'dns') {
     return ['severe', 'blackout'];
@@ -113,8 +120,8 @@ export function buildWarpMasqueConfig(
   req: WarpProfileRequest
 ): Record<string, unknown> {
   const safeRegime = normalizeRegimeForProtocol('warp', req.regime);
-  const useTcpH2 = safeRegime === 'severe' && req.enableH2Fallback;
-  const mtu = safeRegime === 'mci' ? 1120 : safeRegime === 'severe' || safeRegime === 'blackout' ? 1200 : 1280;
+  const useTcpH2 = (safeRegime === 'severe' || safeRegime === 'extreme') && req.enableH2Fallback;
+  const mtu = safeRegime === 'mci' ? 1120 : safeRegime === 'severe' || safeRegime === 'extreme' || safeRegime === 'blackout' ? 1200 : 1280;
   const routeRules: Array<Record<string, unknown>> = [
     { protocol: 'dns', action: 'hijack-dns' },
     { ip_is_private: true, outbound: 'direct' },
@@ -178,14 +185,20 @@ export function buildWarpMasqueConfig(
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
           keepalive_interval_sec:
-            safeRegime === 'mci' ? 12 : safeRegime === 'severe' || safeRegime === 'blackout' ? 15 : 35,
-          junk_packet_count: safeRegime === 'mci' ? 6 : safeRegime === 'normal' ? 2 : 4,
-          ...(safeRegime === 'mci'
+            safeRegime === 'mci' || safeRegime === 'extreme'
+              ? 12
+              : safeRegime === 'severe' || safeRegime === 'blackout'
+              ? 15
+              : 35,
+          junk_packet_count:
+            safeRegime === 'mci' || safeRegime === 'extreme' ? 6 : safeRegime === 'normal' ? 2 : 4,
+          ...(safeRegime === 'mci' || safeRegime === 'extreme'
             ? {
                 mci_multi_port_roaming: true,
                 mci_cps_mimicry: 'quic-dns',
                 mci_http_data_probe: true,
                 mci_tls_frag_rescue: req.enableH2Fallback,
+                ...(safeRegime === 'extreme' ? { extreme_twelve_port_mesh: true } : {}),
               }
             : {}),
         },

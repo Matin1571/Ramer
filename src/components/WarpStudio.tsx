@@ -93,7 +93,7 @@ export function WarpStudio({
             حالت شبکه و اتصال رایگان WARP MASQUE-Chaos
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای WARP چهار حالت ضد فیلتر (روش جدید همراه اول MCI با MTU 1120، استتار QUIC-CPS، چرخش پورت و مسیر نجات TLS-Frag، به‌همراه DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) فعال است و پروفایل با پایش دیتای واقعی ساخته می‌شود.
+            برای WARP پنج حالت ضد فیلتر (همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی MCI+شدید، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) فعال است و پروفایل با تست سرعت واقعی ساخته می‌شود.
           </p>
         </div>
         <button
@@ -107,14 +107,14 @@ export function WarpStudio({
         </button>
       </div>
 
-      {/* WARP Threat Regime Selector: 4 Anti-DPI Modes (MCI, Normal, Severe, Blackout) */}
+      {/* WARP Threat Regime Selector: 5 Anti-DPI Modes (MCI, Extreme, Normal, Severe, Blackout) */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ WARP (۴ حالت)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ WARP (۵ حالت)</h2>
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="وضعیت شبکه WARP">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-5" role="radiogroup" aria-label="وضعیت شبکه WARP">
           {warpRegimes.map((key) => {
             const item = REGIME_PROFILES[key];
             const selected = effectiveRegime === key;

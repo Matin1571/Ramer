@@ -143,6 +143,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeMciBtn: Button
+    private lateinit var regimeExtremeBtn: Button
     private lateinit var regimeStandardBtn: Button
     private lateinit var regimeNormalBtn: Button
     private lateinit var regimeSevereBtn: Button
@@ -551,6 +552,7 @@ class MainActivity : AppCompatActivity() {
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
+        regimeExtremeBtn = findViewById(R.id.regimeExtremeBtn)
         regimeStandardBtn = findViewById(R.id.regimeStandardBtn)
         regimeNormalBtn = findViewById(R.id.regimeNormalBtn)
         regimeSevereBtn = findViewById(R.id.regimeSevereBtn)
@@ -938,6 +940,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
+        regimeExtremeBtn.setOnClickListener { pickRegime("extreme") }
         regimeStandardBtn.setOnClickListener { pickRegime("standard") }
         regimeNormalBtn.setOnClickListener { pickRegime("normal") }
         regimeSevereBtn.setOnClickListener { pickRegime("severe") }
@@ -1537,11 +1540,11 @@ class MainActivity : AppCompatActivity() {
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime == "mci" -> 6
+            currentRegime == "mci" || currentRegime == "extreme" -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime == "mci") {
+        val mciDataDir = if (currentRegime == "mci" || currentRegime == "extreme") {
             File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
         } else {
             ""
@@ -2043,6 +2046,7 @@ class MainActivity : AppCompatActivity() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
         val btns = listOf(
             "mci" to regimeMciBtn,
+            "extreme" to regimeExtremeBtn,
             "standard" to regimeStandardBtn,
             "normal" to regimeNormalBtn,
             "severe" to regimeSevereBtn,
@@ -2052,7 +2056,7 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeColor = if (key == "mci") "#0D9488" else "#0284C7"
+                val activeColor = if (key == "mci" || key == "extreme") "#0D9488" else "#0284C7"
                 btn.backgroundTintList = ColorStateList.valueOf(
                     Color.parseColor(if (active) activeColor else "#162238")
                 )
@@ -2062,7 +2066,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         homeRegimeHintText.text = when (selectedProtocol) {
-            "warp" -> "WARP با ۴ حالت ضد فیلتر (بهینه همراه اول MCI، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            "warp" -> "WARP با ۵ حالت ضد فیلتر (همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             else -> when (currentRegime) {
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."

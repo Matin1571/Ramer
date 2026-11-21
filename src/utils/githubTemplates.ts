@@ -4,7 +4,7 @@ import { ANDROID_BRAND_PNG_BASE64 } from './androidBrandIcons';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.0.4';
+  const safeVersion = cfg.version.trim() || '1.0.5';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -849,6 +849,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.WarpJunkCount = 0
 		case "normal":
 			prof.WarpJunkCount = 2
+		case "extreme", "mci":
+			prof.WarpJunkCount = 6
 		default:
 			prof.WarpJunkCount = 4
 		}
@@ -975,7 +977,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
 		tunMtu := 1280
-		if prof.Mode == "warp" && (prof.Regime == "severe" || prof.Regime == "blackout") {
+		if prof.Mode == "warp" && (prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
 			tunMtu = 1200
 		}
 		key := &engine.Key{
@@ -1917,14 +1919,14 @@ func (e *Engine) probeWarpEndpoint(
 	reservedBytes [3]byte,
 	junkCount int,
 ) (*warpProbeWin, error) {
-	isMciOrHeavy := e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout"
+	isMciOrHeavy := e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout"
 	mtu := 1280
 	keepalive := 35
 	if isMciOrHeavy {
 		mtu = 1200
 		keepalive = 15
 	}
-	if e.profile.Regime == "mci" && junkCount < 5 {
+	if (e.profile.Regime == "mci" || e.profile.Regime == "extreme") && junkCount < 5 {
 		junkCount = 5
 	}
 
@@ -2087,13 +2089,13 @@ func (e *Engine) startWarpSession() {
 	}
 
 	baseJunk := e.profile.WarpJunkCount
-	if baseJunk == 0 && (e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+	if baseJunk == 0 && (e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
 		baseJunk = 5
 	} else if baseJunk == 0 && e.profile.Regime == "normal" {
 		baseJunk = 2
 	}
 
-	if e.profile.Regime == "mci" {
+	if isMciWarpRegime(e.profile.Regime) {
 		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, baseJunk, savedEp, candidates)
 		return
 	}
@@ -2176,7 +2178,7 @@ func (e *Engine) startWarpSession() {
 				defer func() { _ = recover() }()
 				defer wg.Done()
 				jk := baseJunk
-				if e.profile.Regime == "mci" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+				if e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
 					switch slot % 3 {
 					case 1:
 						jk = 3
@@ -2346,7 +2348,18 @@ func normalizeWarpEndpoint(raw string) string {
 	return ep
 }
 
-// --- Dedicated MCI (Hamrah-e-Aval) Ghost-MASQUE HTTP/2 & Adaptive Mesh Engine ---
+// --- Dedicated MCI (Hamrah-e-Aval) & Extreme (فیلترینگ شدید) Ghost-MASQUE HTTP/2 & Adaptive Mesh Engine ---
+
+func isMciWarpRegime(regime string) bool {
+	return regime == "mci" || regime == "extreme"
+}
+
+func (e *Engine) mciNetMTU() int {
+	if e != nil && e.profile.Regime == "extreme" {
+		return 1200
+	}
+	return mciWarpMTU
+}
 
 const (
 	mciWarpMTU          = 1280
@@ -2860,6 +2873,17 @@ func measureMciConnSpeed(ctx context.Context, raw net.Conn, pr mciSpeedProbeTarg
 			if sawHTTP && tWarmup.IsZero() && total >= warmupCutoff {
 				tWarmup = time.Now()
 			}
+			// Fail fast if carrier chokes post-warmup flow to extreme trickle (< 4 KB/s over >= 1.8s)
+			if sawHTTP && !tWarmup.IsZero() && total > warmupCutoff && minTrailingBps > 0 {
+				elapsedWarm := time.Since(tWarmup)
+				if elapsedWarm >= 1800*time.Millisecond {
+					curRate := int64(float64(total-warmupCutoff) / elapsedWarm.Seconds())
+					if curRate < minTrailingBps/2 {
+						_ = tConn.Close()
+						return curRate, fmt.Errorf("mci early carrier throttle (%d B/s < %d B/s)", curRate, minTrailingBps)
+					}
+				}
+			}
 			if sawHTTP && total >= minBytes {
 				_ = tConn.Close()
 				totalDur := time.Since(reqStart).Seconds()
@@ -2897,16 +2921,23 @@ func probeMciNetstackSpeed(ctx context.Context, tnet *netstack.Net, minBytes int
 		return 0, errors.New("nil netstack")
 	}
 	var lastErr error
-	for _, pr := range mciSpeedProbeTargets {
+	for idx, pr := range mciSpeedProbeTargets {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		c, dErr := tnet.DialContext(ctx, "tcp", pr.addr)
+		subCtx, subCancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+		if idx == len(mciSpeedProbeTargets)-1 {
+			subCancel()
+			subCtx, subCancel = context.WithTimeout(ctx, 3500*time.Millisecond)
+		}
+		c, dErr := tnet.DialContext(subCtx, "tcp", pr.addr)
 		if dErr != nil {
+			subCancel()
 			lastErr = dErr
 			continue
 		}
-		bps, err := measureMciConnSpeed(ctx, c, pr, minBytes, minTrailingBps)
+		bps, err := measureMciConnSpeed(subCtx, c, pr, minBytes, minTrailingBps)
+		subCancel()
 		if err == nil {
 			return bps, nil
 		}
@@ -2927,7 +2958,7 @@ func probeMciSocks5Speed(ctx context.Context, socksAddr string, minBytes int, mi
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
-		dialTimeout := 4 * time.Second
+		dialTimeout := 2800 * time.Millisecond
 		if dl, ok := ctx.Deadline(); ok {
 			if rem := time.Until(dl); rem < dialTimeout {
 				dialTimeout = rem
@@ -2941,7 +2972,9 @@ func probeMciSocks5Speed(ctx context.Context, socksAddr string, minBytes int, mi
 			lastErr = dErr
 			continue
 		}
-		bps, err := measureMciConnSpeed(ctx, c, pr, minBytes, minTrailingBps)
+		subCtx, subCancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+		bps, err := measureMciConnSpeed(subCtx, c, pr, minBytes, minTrailingBps)
+		subCancel()
 		if err == nil {
 			return bps, nil
 		}
@@ -2994,7 +3027,7 @@ func (e *Engine) probeMciWarpEndpointWithSpeed(
 	tunDev, tnet, err := netstack.CreateNetTUN(
 		[]netip.Addr{localAddr},
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
-		mciWarpMTU,
+		e.mciNetMTU(),
 	)
 	if err != nil {
 		return nil, 0, err
@@ -3119,8 +3152,24 @@ func (l *mciSwarmLeg) penalize(dur time.Duration) {
 	l.penaltyUntilNano.Store(time.Now().Add(dur).UnixNano())
 }
 
-// mciTrackedConn observes live app TCP streams through a swarm leg so
-// post-connect TX-without-RX throttling immediately demotes that leg.
+// evaluateMciStreamTrickle flags both hard blackholes (TX without RX) and
+// MCI's signature slow-trickle shaping (active reading throttled below 6 KB/s
+// for >= 3.2s) while resetting across idle keepalive pauses.
+func evaluateMciStreamTrickle(txBytes, rxBytes int64, txAge time.Duration, winRx int64, winAge time.Duration) bool {
+	if txBytes >= 12288 && rxBytes < 512 && txAge > 3500*time.Millisecond {
+		return true
+	}
+	if winRx >= 4096 && winAge >= 3200*time.Millisecond {
+		bps := (winRx * int64(time.Second)) / int64(winAge)
+		if bps < 6144 {
+			return true
+		}
+	}
+	return false
+}
+
+// mciTrackedConn observes live app TCP streams through a swarm leg so both
+// TX-without-RX stalls and MCI slow-trickle throttling immediately trigger failover.
 type mciTrackedConn struct {
 	net.Conn
 	leg          *mciSwarmLeg
@@ -3128,24 +3177,40 @@ type mciTrackedConn struct {
 	txBytes      atomic.Int64
 	rxBytes      atomic.Int64
 	firstTxNano  atomic.Int64
+	winStartNano atomic.Int64
+	winRxBytes   atomic.Int64
+	lastRxNano   atomic.Int64
 	stalledOnce  atomic.Bool
 	closeOnce    sync.Once
 }
 
+func (c *mciTrackedConn) triggerLegDemotion() {
+	if c.stalledOnce.CompareAndSwap(false, true) && c.leg != nil {
+		c.leg.penalize(20 * time.Second)
+		if c.eng != nil {
+			c.eng.triggerMciStall()
+		}
+	}
+}
+
 func (c *mciTrackedConn) Write(p []byte) (int, error) {
 	if len(p) > 0 {
-		c.firstTxNano.CompareAndSwap(0, time.Now().UnixNano())
+		now := time.Now().UnixNano()
+		c.firstTxNano.CompareAndSwap(0, now)
 		tx := c.txBytes.Add(int64(len(p)))
-		if tx >= 12288 && c.rxBytes.Load() < 512 {
-			ft := c.firstTxNano.Load()
-			if ft > 0 && time.Now().UnixNano()-ft > int64(3600*time.Millisecond) {
-				if c.stalledOnce.CompareAndSwap(false, true) && c.leg != nil {
-					c.leg.penalize(16 * time.Second)
-					if c.eng != nil {
-						c.eng.triggerMciStall()
-					}
-				}
-			}
+		rx := c.rxBytes.Load()
+		ft := c.firstTxNano.Load()
+		txAge := time.Duration(0)
+		if ft > 0 && now > ft {
+			txAge = time.Duration(now - ft)
+		}
+		ws := c.winStartNano.Load()
+		winAge := time.Duration(0)
+		if ws > 0 && now > ws {
+			winAge = time.Duration(now - ws)
+		}
+		if evaluateMciStreamTrickle(tx, rx, txAge, c.winRxBytes.Load(), winAge) {
+			c.triggerLegDemotion()
 		}
 	}
 	return c.Conn.Write(p)
@@ -3154,7 +3219,23 @@ func (c *mciTrackedConn) Write(p []byte) (int, error) {
 func (c *mciTrackedConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
-		c.rxBytes.Add(int64(n))
+		now := time.Now().UnixNano()
+		rx := c.rxBytes.Add(int64(n))
+		prev := c.lastRxNano.Swap(now)
+		// Reset rolling window across idle pauses > 2s so keepalive sockets don't false-trigger
+		if prev == 0 || now-prev > int64(2*time.Second) {
+			c.winStartNano.Store(now)
+			c.winRxBytes.Store(int64(n))
+		} else {
+			winRx := c.winRxBytes.Add(int64(n))
+			ws := c.winStartNano.Load()
+			if ws > 0 && now > ws {
+				winAge := time.Duration(now - ws)
+				if evaluateMciStreamTrickle(c.txBytes.Load(), rx, 0, winRx, winAge) {
+					c.triggerLegDemotion()
+				}
+			}
+		}
 	}
 	return n, err
 }
@@ -3382,24 +3463,34 @@ func (e *Engine) refreshMciConnectedBanner() {
 	} else {
 		e.activeWarpEP.Store("")
 	}
-	if masqueCnt >= 2 {
-		e.markConnected(fmt.Sprintf("WARP همراه اول متصل · Ghost-MASQUE H2 چندمسیره (%d جریان TLS)", masqueCnt), true)
+	modeTitle := "همراه اول"
+	if e.profile.Regime == "extreme" {
+		modeTitle = "فیلترینگ شدید"
+	}
+	if masqueCnt >= 2 && socksCnt > 0 {
+		e.markConnected(fmt.Sprintf("WARP %s متصل · مش ترکیبی (%d MASQUE + TLS-Frag)", modeTitle, masqueCnt), true)
+	} else if masqueCnt >= 2 {
+		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 چندمسیره (%d جریان TLS)", modeTitle, masqueCnt), true)
+	} else if masqueCnt >= 1 && wgCnt > 0 && socksCnt > 0 {
+		e.markConnected(fmt.Sprintf("WARP %s متصل · ۳لایه (MASQUE + WG + TLS-Frag)", modeTitle), true)
+	} else if masqueCnt == 1 && socksCnt > 0 {
+		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE + TLS-Frag (%s)", modeTitle, firstEp), true)
 	} else if masqueCnt == 1 && wgCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP همراه اول متصل · Ghost-MASQUE H2 + WireGuard (%s)", firstEp), true)
+		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 + WireGuard (%s)", modeTitle, firstEp), true)
 	} else if masqueCnt == 1 {
-		e.markConnected(fmt.Sprintf("WARP همراه اول متصل · Ghost-MASQUE H2 (%s)", firstEp), true)
+		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 (%s)", modeTitle, firstEp), true)
 	} else if wgCnt > 0 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP همراه اول متصل · شبکه ترکیبی (%d مسیر)", wgCnt+socksCnt), true)
+		e.markConnected(fmt.Sprintf("WARP %s متصل · شبکه ترکیبی (%d مسیر)", modeTitle, wgCnt+socksCnt), true)
 	} else if socksCnt > 0 {
-		e.markConnected("WARP همراه اول متصل · استتار TLS-Fragment", true)
+		e.markConnected(fmt.Sprintf("WARP %s متصل · استتار TLS-Fragment", modeTitle), true)
 	} else if firstEp != "" {
 		if bestBps > 0 {
-			e.markConnected(fmt.Sprintf("WARP همراه اول متصل (%s · %d KB/s)", firstEp, bestBps/1024), true)
+			e.markConnected(fmt.Sprintf("WARP %s متصل (%s · %d KB/s)", modeTitle, firstEp, bestBps/1024), true)
 		} else {
-			e.markConnected(fmt.Sprintf("WARP همراه اول متصل (%s)", firstEp), true)
+			e.markConnected(fmt.Sprintf("WARP %s متصل (%s)", modeTitle, firstEp), true)
 		}
 	} else {
-		e.markConnected("WARP همراه اول متصل", true)
+		e.markConnected(fmt.Sprintf("WARP %s متصل", modeTitle), true)
 	}
 }
 
@@ -3827,7 +3918,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 	tunDev, tnet, err := netstack.CreateNetTUN(
 		[]netip.Addr{localAddr},
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
-		mciWarpMTU,
+		e.mciNetMTU(),
 	)
 	if err != nil {
 		return nil, err
@@ -4051,7 +4142,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
 	pErr := probeMciHTTPData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -4059,14 +4150,25 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		return nil, pErr
 	}
 
-	return &mciSwarmLeg{
+	// Verify real post-warmup speed so MCI carrier shaping cannot pass via 200-byte trace bursts
+	speedCtx, speedCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, mciProbeTargetBytes, mciMinSustainedBps)
+	speedCancel()
+	if sErr != nil {
+		closeSession()
+		return nil, sErr
+	}
+
+	leg := &mciSwarmLeg{
 		id:          legID,
 		kind:        "masque",
 		ep:          epAddr,
 		net:         tnet,
 		masqueClose: closeSession,
 		createdAt:   time.Now(),
-	}, nil
+	}
+	leg.lastSpeedBps.Store(bps)
+	return leg, nil
 }
 
 func (e *Engine) startMciWarpSession(
@@ -4080,9 +4182,10 @@ func (e *Engine) startMciWarpSession(
 	baseCandidates []string,
 ) {
 	_ = baseJunk
+	isExtreme := e.profile.Regime == "extreme"
 	sendDecoys := true
-	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints))
-	mciCandidates := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints))
+	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
+	mciCandidates := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
 	addMci := func(raw string) {
 		nep := normalizeWarpEndpoint(raw)
 		if nep != "" && !seen[nep] {
@@ -4099,10 +4202,17 @@ func (e *Engine) startMciWarpSession(
 	for _, ex := range mciWarpExtraEndpoints {
 		addMci(ex)
 	}
+	for _, def := range defaultWarpFallbackEndpoints {
+		addMci(def)
+	}
 
-	e.activeTransport.Store("همراه اول: برقراری Ghost-MASQUE H2 ضدThrottle...")
+	if isExtreme {
+		e.activeTransport.Store("فیلترینگ شدید: اجرای همزمان ۳لایه (Ghost-MASQUE + 12P WG + TLS-Frag)...")
+	} else {
+		e.activeTransport.Store("همراه اول: تست سرعت Ghost-MASQUE H2 ضدThrottle...")
+	}
 
-	// Plane 1 (Primary): Ghost-MASQUE HTTP/2 over TLS-Fragmented TCP
+	// Plane 1 (Primary): Ghost-MASQUE HTTP/2 over TLS-Fragmented TCP (with post-warmup speed gate)
 	masqueWinCh := make(chan *mciSwarmLeg, 1)
 	masqueCtx, masqueCancel := context.WithCancel(context.Background())
 	defer masqueCancel()
@@ -4114,7 +4224,7 @@ func (e *Engine) startMciWarpSession(
 				close(masqueWinCh)
 			}
 		}()
-		mCtx, mCancel := context.WithTimeout(masqueCtx, 14*time.Second)
+		mCtx, mCancel := context.WithTimeout(masqueCtx, 12*time.Second)
 		id, err := e.getOrEnrollMciMasque(mCtx)
 		mCancel()
 		if err != nil || id == nil || len(id.endpoints) == 0 {
@@ -4129,7 +4239,7 @@ func (e *Engine) startMciWarpSession(
 				end = len(id.endpoints)
 			}
 			batch := id.endpoints[i:end]
-			bCtx, bCancel := context.WithTimeout(masqueCtx, 4800*time.Millisecond)
+			bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
 			gotCh := make(chan *mciSwarmLeg, len(batch))
 			var bwg sync.WaitGroup
 			for j, ep := range batch {
@@ -4172,7 +4282,7 @@ func (e *Engine) startMciWarpSession(
 		}
 	}()
 
-	// Plane 2 (Parallel): Clean WireGuard UDP with HTTP/TLS readiness check
+	// Plane 2 (Parallel): WireGuard UDP with MultiBind 8-socket hopping & sustained throughput gate
 	wgWinCh := make(chan *warpProbeWin, 1)
 	wgCtx, wgCancel := context.WithCancel(context.Background())
 	defer wgCancel()
@@ -4185,8 +4295,8 @@ func (e *Engine) startMciWarpSession(
 			}
 		}()
 		if savedEp != "" && e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline) {
-			stepCtx, stepCancel := context.WithTimeout(wgCtx, 3800*time.Millisecond)
-			win, _, pErr := e.probeMciWarpEndpointWithSpeed(stepCtx, savedEp, privHex, peerHex, localAddr, reservedBytes, sendDecoys, false)
+			stepCtx, stepCancel := context.WithTimeout(wgCtx, 5500*time.Millisecond)
+			win, _, pErr := e.probeMciWarpEndpointWithSpeed(stepCtx, savedEp, privHex, peerHex, localAddr, reservedBytes, sendDecoys, true)
 			stepCancel()
 			if pErr == nil && win != nil {
 				select {
@@ -4207,7 +4317,7 @@ func (e *Engine) startMciWarpSession(
 				end = len(mciCandidates)
 			}
 			batch := mciCandidates[i:end]
-			bCtx, bCancel := context.WithTimeout(wgCtx, 4200*time.Millisecond)
+			bCtx, bCancel := context.WithTimeout(wgCtx, 5800*time.Millisecond)
 			gotCh := make(chan *warpProbeWin, len(batch))
 			var bwg sync.WaitGroup
 			for _, ep := range batch {
@@ -4215,7 +4325,7 @@ func (e *Engine) startMciWarpSession(
 				go func(epAddr string) {
 					defer func() { _ = recover() }()
 					defer bwg.Done()
-					w, _, err := e.probeMciWarpEndpointWithSpeed(bCtx, epAddr, privHex, peerHex, localAddr, reservedBytes, true, false)
+					w, _, err := e.probeMciWarpEndpointWithSpeed(bCtx, epAddr, privHex, peerHex, localAddr, reservedBytes, true, true)
 					if err == nil && w != nil {
 						select {
 						case gotCh <- w:
@@ -4250,91 +4360,22 @@ func (e *Engine) startMciWarpSession(
 		}
 	}()
 
-	var promotedWg *mciSwarmLeg
-	raceTimer := time.NewTimer(6500 * time.Millisecond)
-	defer raceTimer.Stop()
-	raceDone := false
-
-	for e.running.Load() && !raceDone && time.Now().Before(deadline) {
-		if masqueWinCh == nil && wgWinCh == nil {
-			break
+	// In 'extreme' mode launch Plane 3 (Stealth Rescue TLS-Fragmented multi-relay) immediately at t=0;
+	// in 'mci' mode race MASQUE + WG briefly (2.6s) before bringing Plane 3 in so carrier throttling never stalls connect.
+	rescueWinCh := make(chan bool, 1)
+	rescueCtx, rescueCancel := context.WithCancel(context.Background())
+	rescueWon := false
+	rescueStarted := false
+	defer func() {
+		if !rescueWon {
+			rescueCancel()
 		}
-		remTimer := time.NewTimer(time.Until(deadline))
-		select {
-		case <-e.stopCh:
-			remTimer.Stop()
+	}()
+	startPlane3 := func() {
+		if rescueStarted {
 			return
-		case mLeg, ok := <-masqueWinCh:
-			remTimer.Stop()
-			if !ok {
-				masqueWinCh = nil
-				if promotedWg != nil {
-					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
-					return
-				}
-				continue
-			}
-			if mLeg != nil {
-				wgCancel()
-				e.addMciSwarmLeg(mLeg)
-				go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
-				return
-			}
-		case wWin, ok := <-wgWinCh:
-			remTimer.Stop()
-			if !ok {
-				wgWinCh = nil
-				continue
-			}
-			if wWin != nil && promotedWg == nil {
-				promotedWg = &mciSwarmLeg{
-					id:        "wg-primary",
-					kind:      "wg",
-					ep:        wWin.ep,
-					dev:       wWin.dev,
-					net:       wWin.net,
-					createdAt: time.Now(),
-				}
-				e.addMciSwarmLeg(promotedWg)
-				if masqueWinCh == nil {
-					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
-					return
-				}
-				select {
-				case mLeg, ok2 := <-masqueWinCh:
-					if ok2 && mLeg != nil {
-						e.addMciSwarmLeg(mLeg)
-					}
-				case <-time.After(3500 * time.Millisecond):
-				case <-e.stopCh:
-					return
-				}
-				go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
-				return
-			}
-		case <-raceTimer.C:
-			remTimer.Stop()
-			if promotedWg != nil {
-				go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
-				return
-			}
-			raceDone = true
-		case <-remTimer.C:
-			raceDone = true
 		}
-	}
-
-	// Plane 3: Finish racing Ghost-MASQUE + WireGuard alongside Last-Resort Fragmented Stealth Rescue
-	if e.running.Load() && time.Now().Before(deadline) {
-		e.activeTransport.Store("همراه اول: تلاش موازی Ghost-MASQUE H2 و مسیر نجات TLS-Fragment...")
-		rescueCtx, rescueCancel := context.WithCancel(context.Background())
-		rescueWon := false
-		defer func() {
-			if !rescueWon {
-				rescueCancel()
-			}
-		}()
-		rescueWinCh := make(chan bool, 1)
+		rescueStarted = true
 		go func() {
 			defer func() { _ = recover() }()
 			ok := e.startMciRescueBridgeWithContext(rescueCtx, deadline)
@@ -4343,9 +4384,16 @@ func (e *Engine) startMciWarpSession(
 			default:
 			}
 		}()
+	}
 
-		for e.running.Load() && time.Now().Before(deadline) {
-			if masqueWinCh == nil && wgWinCh == nil && rescueWinCh == nil {
+	if isExtreme {
+		startPlane3()
+	} else {
+		raceTimer := time.NewTimer(2600 * time.Millisecond)
+		defer raceTimer.Stop()
+		waitEarly := true
+		for waitEarly && e.running.Load() && time.Now().Before(deadline) {
+			if masqueWinCh == nil && wgWinCh == nil {
 				break
 			}
 			remTimer := time.NewTimer(time.Until(deadline))
@@ -4361,7 +4409,6 @@ func (e *Engine) startMciWarpSession(
 				}
 				if mLeg != nil {
 					wgCancel()
-					rescueCancel()
 					e.addMciSwarmLeg(mLeg)
 					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
 					return
@@ -4373,8 +4420,6 @@ func (e *Engine) startMciWarpSession(
 					continue
 				}
 				if wWin != nil {
-					masqueCancel()
-					rescueCancel()
 					wgLeg := &mciSwarmLeg{
 						id:        "wg-primary",
 						kind:      "wg",
@@ -4384,32 +4429,115 @@ func (e *Engine) startMciWarpSession(
 						createdAt: time.Now(),
 					}
 					e.addMciSwarmLeg(wgLeg)
+					if masqueWinCh != nil {
+						select {
+						case mLeg, ok2 := <-masqueWinCh:
+							if ok2 && mLeg != nil {
+								e.addMciSwarmLeg(mLeg)
+							}
+						case <-time.After(1500 * time.Millisecond):
+						case <-e.stopCh:
+							return
+						}
+					}
 					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
 					return
 				}
-			case ok := <-rescueWinCh:
+			case <-raceTimer.C:
 				remTimer.Stop()
-				if ok {
+				waitEarly = false
+			case <-remTimer.C:
+				waitEarly = false
+			}
+		}
+		if e.running.Load() && time.Now().Before(deadline) {
+			e.activeTransport.Store("همراه اول: تلاش همزمان Ghost-MASQUE + WG + مسیر نجات TLS-Fragment...")
+			startPlane3()
+		}
+	}
+
+	// Full 3-plane race (MASQUE H2 vs WG 12P vs Stealth Rescue TLS-Frag)
+	var promotedFirst bool
+	for e.running.Load() && time.Now().Before(deadline) {
+		if masqueWinCh == nil && wgWinCh == nil && rescueWinCh == nil {
+			break
+		}
+		remTimer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-e.stopCh:
+			remTimer.Stop()
+			return
+		case mLeg, ok := <-masqueWinCh:
+			remTimer.Stop()
+			if !ok {
+				masqueWinCh = nil
+				continue
+			}
+			if mLeg != nil {
+				e.addMciSwarmLeg(mLeg)
+				if !isExtreme {
+					wgCancel()
+					rescueCancel()
+				} else {
+					// In extreme keep Stealth Rescue running too so 3-layer mesh operates concurrently!
 					rescueWon = true
+				}
+				promotedFirst = true
+			}
+		case wWin, ok := <-wgWinCh:
+			remTimer.Stop()
+			if !ok {
+				wgWinCh = nil
+				continue
+			}
+			if wWin != nil {
+				wgLeg := &mciSwarmLeg{
+					id:        "wg-primary",
+					kind:      "wg",
+					ep:        wWin.ep,
+					dev:       wWin.dev,
+					net:       wWin.net,
+					createdAt: time.Now(),
+				}
+				e.addMciSwarmLeg(wgLeg)
+				if !isExtreme {
+					masqueCancel()
+					rescueCancel()
+				} else {
+					rescueWon = true
+				}
+				promotedFirst = true
+			}
+		case ok := <-rescueWinCh:
+			remTimer.Stop()
+			rescueWinCh = nil
+			if ok {
+				rescueWon = true
+				if !isExtreme {
 					masqueCancel()
 					wgCancel()
-					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
-					return
 				}
-				rescueWinCh = nil
-			case <-remTimer.C:
-				masqueWinCh = nil
-				wgWinCh = nil
-				rescueWinCh = nil
+				promotedFirst = true
 			}
+		case <-remTimer.C:
+			masqueWinCh = nil
+			wgWinCh = nil
+			rescueWinCh = nil
+		}
+		if promotedFirst {
+			go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
+			return
 		}
 	}
 
 	if e.running.Load() {
-		e.markFailed(
-			fmt.Sprintf("اتصال WARP همراه اول (Ghost-MASQUE / WireGuard) تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec),
-			"اتصال WARP همراه اول ناموفق",
-		)
+		failMsg := fmt.Sprintf("اتصال WARP همراه اول تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		failTitle := "اتصال WARP همراه اول ناموفق"
+		if isExtreme {
+			failMsg = fmt.Sprintf("اتصال WARP فیلترینگ شدید تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+			failTitle = "اتصال فیلترینگ شدید ناموفق"
+		}
+		e.markFailed(failMsg, failTitle)
 	}
 }
 
@@ -4452,8 +4580,7 @@ func (e *Engine) mciSwarmSupervisor(
 ) {
 	defer func() { _ = recover() }()
 
-	// Spin up a second independent Ghost-MASQUE H2 leg on a distinct IP:port so user connections
-	// stripe cleanly across 2 TLS 1.3 HTTP/2 flows with instant failover if either throttles.
+	isExtreme := e.profile.Regime == "extreme"
 	masqueCursor := 1
 	tryAddSecondMasqueLeg := func() {
 		if !e.running.Load() {
@@ -4471,19 +4598,19 @@ func (e *Engine) mciSwarmSupervisor(
 		if masqueCnt >= 2 {
 			return
 		}
-		idCtx, idCancel := context.WithTimeout(context.Background(), 6*time.Second)
+		idCtx, idCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		id, err := e.getOrEnrollMciMasque(idCtx)
 		idCancel()
 		if err != nil || id == nil || len(id.endpoints) == 0 {
 			return
 		}
-		for tried := 0; tried < 4 && e.running.Load(); tried++ {
+		for tried := 0; tried < 3 && e.running.Load(); tried++ {
 			ep := id.endpoints[masqueCursor%len(id.endpoints)]
 			masqueCursor++
 			if ep == usedEp {
 				continue
 			}
-			dCtx, dCancel := context.WithTimeout(context.Background(), 4800*time.Millisecond)
+			dCtx, dCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
 			leg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-sec-%d", time.Now().UnixNano()))
 			dCancel()
 			if dErr == nil && leg != nil {
@@ -4493,43 +4620,46 @@ func (e *Engine) mciSwarmSupervisor(
 		}
 	}
 
+	// Fast initial post-connect anti-trickle audit at +3s so carrier shaping is caught immediately
 	select {
 	case <-e.stopCh:
 		return
-	case <-time.After(1200 * time.Millisecond):
+	case <-time.After(3 * time.Second):
 	}
 	tryAddSecondMasqueLeg()
 
-	ticker := time.NewTicker(9500 * time.Millisecond)
+	ticker := time.NewTicker(8 * time.Second)
 	defer ticker.Stop()
 
-	tickNum := 0
 	candCursor := 0
-	for e.running.Load() {
-		deepCheck := false
-		select {
-		case <-e.stopCh:
-			return
-		case <-e.mciStallSig:
-			deepCheck = true
-		case <-ticker.C:
-			tickNum++
-			tryAddSecondMasqueLeg()
-			if tickNum%3 == 0 {
-				deepCheck = true
+	for firstAudit := true; e.running.Load(); firstAudit = false {
+		if !firstAudit {
+			select {
+			case <-e.stopCh:
+				return
+			case <-e.mciStallSig:
+			case <-ticker.C:
+				tryAddSecondMasqueLeg()
 			}
 		}
 		if !e.running.Load() {
 			return
 		}
 
+		// ALWAYS perform true post-warmup sustained speed validation (deepCheck = true)
+		// because MCI passes 200-byte trace probes even when shaping speeds down to 1-3 KB/s!
+		deepCheck := true
 		legs := e.snapshotMciLegs()
 		healthyCount := 0
+		hasSocks := false
 		for _, leg := range legs {
 			if leg.retired.Load() {
 				continue
 			}
-			spd, err := e.probeLegHealth(leg, 4500*time.Millisecond, deepCheck)
+			if leg.kind == "socks" {
+				hasSocks = true
+			}
+			spd, err := e.probeLegHealth(leg, 5*time.Second, deepCheck)
 			if err == nil {
 				if spd > 0 {
 					leg.lastSpeedBps.Store(spd)
@@ -4542,9 +4672,10 @@ func (e *Engine) mciSwarmSupervisor(
 			select {
 			case <-e.stopCh:
 				return
-			case <-time.After(400 * time.Millisecond):
+			case <-time.After(350 * time.Millisecond):
 			}
-			spd2, err2 := e.probeLegHealth(leg, 4500*time.Millisecond, false)
+			// CRITICAL: retry MUST preserve deepCheck=true so throttled MCI legs are never falsely marked healthy!
+			spd2, err2 := e.probeLegHealth(leg, 5*time.Second, deepCheck)
 			if err2 == nil {
 				if spd2 > 0 {
 					leg.lastSpeedBps.Store(spd2)
@@ -4564,13 +4695,13 @@ func (e *Engine) mciSwarmSupervisor(
 			id, idErr := e.getOrEnrollMciMasque(idCtx)
 			idCancel()
 			if idErr == nil && id != nil && len(id.endpoints) > 0 {
-				for tried := 0; tried < 4 && e.running.Load(); tried++ {
+				for tried := 0; tried < 3 && e.running.Load(); tried++ {
 					ep := id.endpoints[masqueCursor%len(id.endpoints)]
 					masqueCursor++
 					if ep == leg.ep && len(id.endpoints) > 1 {
 						continue
 					}
-					dCtx, dCancel := context.WithTimeout(context.Background(), 4800*time.Millisecond)
+					dCtx, dCancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
 					newLeg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()))
 					dCancel()
 					if dErr == nil && newLeg != nil {
@@ -4587,8 +4718,8 @@ func (e *Engine) mciSwarmSupervisor(
 				for tried := 0; tried < 3 && len(candidates) > 0 && e.running.Load(); tried++ {
 					ep := candidates[candCursor%len(candidates)]
 					candCursor++
-					pCtx, pCancel := context.WithTimeout(context.Background(), 4200*time.Millisecond)
-					win, newBps, pErr := e.probeMciWarpEndpointWithSpeed(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, true, false)
+					pCtx, pCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
+					win, newBps, pErr := e.probeMciWarpEndpointWithSpeed(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, true, true)
 					pCancel()
 					if pErr == nil && win != nil {
 						newLeg := &mciSwarmLeg{
@@ -4610,13 +4741,26 @@ func (e *Engine) mciSwarmSupervisor(
 			}
 
 			if !recovered && e.running.Load() {
-				e.activeTransport.Store("همراه اول: تعویض خودکار مسیر با تونل Ghost-MASQUE / TLS-Frag...")
 				e.retireMciLeg(leg)
-				if e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(28*time.Second)) {
-					recovered = true
-					healthyCount++
+				if leg.kind == "socks" || (!hasSocks && !e.isMciRescueBusyOrReady()) {
+					e.activeTransport.Store("مسیر کند یا محدود شد؛ تعویض به مسیر نجات چندگانه TLS-Fragment...")
+					if e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(26*time.Second)) {
+						recovered = true
+						healthyCount++
+						hasSocks = true
+					}
 				}
 			}
+		}
+
+		// In 'extreme' mode (or whenever primary path has no multi-plane backup), keep Stealth Rescue warm alongside MASQUE/WG
+		if (isExtreme || healthyCount <= 1) && !hasSocks && !e.isMciRescueBusyOrReady() && e.running.Load() {
+			go func() {
+				defer func() { _ = recover() }()
+				if e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(18*time.Second)) {
+					e.refreshMciConnectedBanner()
+				}
+			}()
 		}
 
 		if healthyCount > 0 {
@@ -4625,18 +4769,24 @@ func (e *Engine) mciSwarmSupervisor(
 		}
 
 		if e.running.Load() {
-			e.activeTransport.Store("همراه اول: بازیابی مسیر پرسرعت Ghost-MASQUE H2...")
+			e.activeTransport.Store("تلاش برای بازیابی مسیر پرسرعت ۳لایه...")
 			if !e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(25*time.Second)) {
 				if e.running.Load() {
 					e.markFailed(
-						"مسیر WARP همراه اول قطع یا کند شد؛ لطفاً دوباره متصل شوید.",
-						"قطع مسیر WARP همراه اول",
+						"مسیر اتصال WARP به‌دلیل محدودیت شدید اپراتور قطع یا کند شد؛ لطفاً دوباره متصل شوید.",
+						"قطع مسیر WARP",
 					)
 					return
 				}
 			}
 		}
 	}
+}
+
+func (e *Engine) isMciRescueBusyOrReady() bool {
+	e.mciRescueMu.Lock()
+	defer e.mciRescueMu.Unlock()
+	return e.mciRescueCancel != nil || e.mciRescueSocksAddr != ""
 }
 
 func (e *Engine) getMciRescueSocks() string {
@@ -5685,7 +5835,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 
 	switch e.profile.Mode {
 	case "warp":
-		if e.profile.Regime == "mci" {
+		if isMciWarpRegime(e.profile.Regime) {
 			e.handleMciWarpStream(conn, targetAddr)
 			return
 		}
@@ -5861,7 +6011,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
-	if port == 53 && e.profile.Mode == "warp" && e.profile.Regime == "mci" {
+	if port == 53 && e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
 			out := append(append([]byte(nil), hdr...), resp...)
@@ -5870,13 +6020,13 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	// Prevent QUIC UDP:443 leaks & UDP goroutine stalling on MCI (browsers cleanly use TCP TLS/HTTP2)
-	if e.profile.Mode == "warp" && e.profile.Regime == "mci" && (port == 443 || e.getMciRescueSocks() != "") {
+	// Prevent QUIC UDP:443 leaks & UDP goroutine stalling on MCI / Extreme (browsers cleanly use TCP TLS/HTTP2)
+	if e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) && (port == 443 || e.getMciRescueSocks() != "") {
 		return
 	}
 
 	curNet := e.getWgNet()
-	if e.profile.Mode == "warp" && e.profile.Regime == "mci" {
+	if e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) {
 		curNet = e.getActiveMciWgNet()
 	}
 	if e.profile.Mode == "warp" && e.warpReady.Load() && curNet != nil {
@@ -6559,8 +6709,28 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 	if len(orderedPenalized) != 3 || orderedPenalized[2].id != "masq1" {
 		t.Fatalf("expected penalized masque leg to be demoted last, got %+v", orderedPenalized)
 	}
+
+	// 6. Extreme & MCI regime classification + MTU parity + carrier trickle shaping detection
+	if !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
+		t.Fatalf("unexpected isMciWarpRegime routing classification")
+	}
+	engMci := &Engine{profile: ClientProfile{Regime: "mci"}}
+	engExt := &Engine{profile: ClientProfile{Regime: "extreme"}}
+	if engMci.mciNetMTU() != 1280 || engExt.mciNetMTU() != 1200 {
+		t.Fatalf("unexpected mciNetMTU: mci=%d extreme=%d", engMci.mciNetMTU(), engExt.mciNetMTU())
+	}
+	if !evaluateMciStreamTrickle(16384, 128, 4*time.Second, 0, 0) {
+		t.Fatalf("expected TX-without-RX stall to trigger trickle demotion")
+	}
+	if !evaluateMciStreamTrickle(2048, 8192, time.Second, 8192, 4*time.Second) {
+		t.Fatalf("expected MCI 2 KB/s active trickle (8KB over 4s) to trigger demotion")
+	}
+	if evaluateMciStreamTrickle(2048, 65536, time.Second, 65536, 1*time.Second) {
+		t.Fatalf("healthy 64 KB/s stream must not be flagged as trickle")
+	}
 	eng.closeAllMciLegs()
 }
+
 
 `;
 
@@ -6607,7 +6777,7 @@ android {
         applicationId '${safePkg}'
         minSdk 24
         targetSdk 34
-        versionCode 5
+        versionCode 6
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'
@@ -7329,26 +7499,45 @@ dependencies {
                         android:orientation="horizontal">
 
                         <Button
+                            android:id="@+id/regimeExtremeBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="فیلترینگ شدید"
+                            android:textAllCaps="false"
+                            android:textSize="10.5sp"
+                            android:visibility="gone" />
+
+                        <Button
                             android:id="@+id/regimeSevereBtn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="اختلال شدید"
                             android:textAllCaps="false"
-                            android:textSize="11sp" />
+                            android:textSize="10.5sp" />
 
                         <Button
                             android:id="@+id/regimeBlackoutBtn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
+                            android:layout_marginStart="3dp"
                             android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="قطعی ۱۸-۱۹ دی"
                             android:textAllCaps="false"
-                            android:textSize="11sp" />
+                            android:textSize="10.5sp" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
@@ -8817,7 +9006,7 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "warp" -> listOf("mci", "normal", "severe", "blackout")
+        "warp" -> listOf("mci", "extreme", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
     }
@@ -8834,6 +9023,7 @@ object RamerConfigEngine {
 
     fun regimeTitle(regime: String): String = when (regime) {
         "mci" -> "بهینه همراه اول (MCI Anti-DPI)"
+        "extreme" -> "فیلترینگ شدید (همراه اول + اختلال شدید)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
@@ -9934,6 +10124,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeMciBtn: Button
+    private lateinit var regimeExtremeBtn: Button
     private lateinit var regimeStandardBtn: Button
     private lateinit var regimeNormalBtn: Button
     private lateinit var regimeSevereBtn: Button
@@ -10342,6 +10533,7 @@ class MainActivity : AppCompatActivity() {
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
+        regimeExtremeBtn = findViewById(R.id.regimeExtremeBtn)
         regimeStandardBtn = findViewById(R.id.regimeStandardBtn)
         regimeNormalBtn = findViewById(R.id.regimeNormalBtn)
         regimeSevereBtn = findViewById(R.id.regimeSevereBtn)
@@ -10729,6 +10921,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
+        regimeExtremeBtn.setOnClickListener { pickRegime("extreme") }
         regimeStandardBtn.setOnClickListener { pickRegime("standard") }
         regimeNormalBtn.setOnClickListener { pickRegime("normal") }
         regimeSevereBtn.setOnClickListener { pickRegime("severe") }
@@ -11328,11 +11521,11 @@ class MainActivity : AppCompatActivity() {
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime == "mci" -> 6
+            currentRegime == "mci" || currentRegime == "extreme" -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime == "mci") {
+        val mciDataDir = if (currentRegime == "mci" || currentRegime == "extreme") {
             File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
         } else {
             ""
@@ -11834,6 +12027,7 @@ class MainActivity : AppCompatActivity() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
         val btns = listOf(
             "mci" to regimeMciBtn,
+            "extreme" to regimeExtremeBtn,
             "standard" to regimeStandardBtn,
             "normal" to regimeNormalBtn,
             "severe" to regimeSevereBtn,
@@ -11843,7 +12037,7 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeColor = if (key == "mci") "#0D9488" else "#0284C7"
+                val activeColor = if (key == "mci" || key == "extreme") "#0D9488" else "#0284C7"
                 btn.backgroundTintList = ColorStateList.valueOf(
                     Color.parseColor(if (active) activeColor else "#162238")
                 )
@@ -11853,7 +12047,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         homeRegimeHintText.text = when (selectedProtocol) {
-            "warp" -> "WARP با ۴ حالت ضد فیلتر (بهینه همراه اول MCI، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            "warp" -> "WARP با ۵ حالت ضد فیلتر (همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             else -> when (currentRegime) {
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."

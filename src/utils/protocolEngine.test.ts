@@ -134,6 +134,25 @@ test('buildWarpMasqueConfig supports mci MTU 1120 with Anti-DPI flags and h2-fal
   assert.equal(outbounds[0].transport_mode, 'h2-fallback');
   const tls = outbounds[0].tls as Record<string, unknown>;
   assert.deepEqual(tls.alpn, ['h2']);
+
+  const extremeCfg = buildWarpMasqueConfig(creds, {
+    regime: 'extreme',
+    endpointIp: '162.159.198.1',
+    endpointPort: 443,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: true,
+    domesticSplitTunnel: true,
+  });
+  const extInbounds = extremeCfg.inbounds as Array<Record<string, unknown>>;
+  assert.equal(extInbounds[0].mtu, 1200);
+  const extOutbounds = extremeCfg.outbounds as Array<Record<string, unknown>>;
+  assert.equal(extOutbounds[0].transport_mode, 'h2-fallback');
+  const extObf = extOutbounds[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(extObf.extreme_twelve_port_mesh, true);
+  assert.equal(extObf.mci_multi_port_roaming, true);
+  assert.equal(extObf.junk_packet_count, 6);
 });
 
 test('buildHardenedProxyConfig builds asymmetric split-plane transport with TLS fragment', () => {
@@ -188,7 +207,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce bridge-fr
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
-  assert.deepEqual(allowedRegimesForProtocol('warp'), ['mci', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('warp'), ['mci', 'extreme', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['standard', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['standard', 'normal', 'severe', 'blackout']);
@@ -278,7 +297,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.4',
+    version: '1.0.5',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -366,6 +385,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /cf-connect-ip/);
   assert.match(transportGo.content, /x\/net\/http2/);
 
+  assert.match(transportGo.content, /evaluateMciStreamTrickle/);
+  assert.match(transportGo.content, /isMciWarpRegime/);
+  assert.match(transportGo.content, /isMciRescueBusyOrReady/);
+
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
   assert.ok(transportTestGo);
   assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
@@ -375,8 +398,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 5/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.4'/);
+  assert.match(appBuildGradle.content, /versionCode 6/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.5'/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
@@ -443,6 +466,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(layoutXml.content, /id\/protoLegacyBtn/);
   assert.match(layoutXml.content, /id\/protoDnsBtn/);
   assert.match(layoutXml.content, /id\/regimeMciBtn/);
+  assert.match(layoutXml.content, /id\/regimeExtremeBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);

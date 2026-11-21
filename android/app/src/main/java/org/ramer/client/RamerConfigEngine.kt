@@ -157,7 +157,7 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "warp" -> listOf("mci", "normal", "severe", "blackout")
+        "warp" -> listOf("mci", "extreme", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
     }
@@ -174,6 +174,7 @@ object RamerConfigEngine {
 
     fun regimeTitle(regime: String): String = when (regime) {
         "mci" -> "بهینه همراه اول (MCI Anti-DPI)"
+        "extreme" -> "فیلترینگ شدید (همراه اول + اختلال شدید)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
