@@ -6489,8 +6489,11 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 	stream = append(stream, buildMciDatagramCapsule(pkt1)...)
 	stream = append(stream, buildMciDatagramCapsule(pkt2)...)
 
-	if _, _, _, ok, err := parseMciCapsule(stream[:len(ctrlCap)+3]); err != nil || ok {
-		t.Fatalf("expected truncated capsule to wait for more bytes, ok=%v err=%v", ok, err)
+	if _, _, _, ok, err := parseMciCapsule(ctrlCap[:len(ctrlCap)-1]); err != nil || ok {
+		t.Fatalf("expected truncated control capsule to wait for more bytes, ok=%v err=%v", ok, err)
+	}
+	if _, _, _, ok, err := parseMciCapsule(stream[len(ctrlCap) : len(ctrlCap)+5]); err != nil || ok {
+		t.Fatalf("expected truncated datagram capsule to wait for more bytes, ok=%v err=%v", ok, err)
 	}
 
 	var decodedDatagrams [][]byte
