@@ -278,7 +278,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.3',
+    version: '1.0.4',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -358,17 +358,25 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /mciDialGuard/);
   assert.match(transportGo.content, /mciTrackedConn/);
   assert.match(transportGo.content, /pipeMciBidirectional/);
+  assert.match(transportGo.content, /dialMciMasqueLeg/);
+  assert.match(transportGo.content, /enrollMciMasqueIdentity/);
+  assert.match(transportGo.content, /buildMciDatagramCapsule/);
+  assert.match(transportGo.content, /parseMciCapsule/);
+  assert.match(transportGo.content, /mciMasqueEndpoints/);
+  assert.match(transportGo.content, /cf-connect-ip/);
+  assert.match(transportGo.content, /x\/net\/http2/);
 
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
   assert.ok(transportTestGo);
   assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
   assert.match(transportTestGo.content, /TestMciWarpAntiDpiHelpers/);
+  assert.match(transportTestGo.content, /TestMciGhostMasqueHelpers/);
 
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 4/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.3'/);
+  assert.match(appBuildGradle.content, /versionCode 5/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.4'/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');

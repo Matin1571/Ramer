@@ -3,6 +3,9 @@ package transport
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -231,3 +234,93 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("expected ScanWarpEndpointsJSON with empty key to return ok=false")
 	}
 }
+
+func TestMciGhostMasqueHelpers(t *testing.T) {
+	// 1. QUIC varint round-trip across 1, 2, 4, and 8 byte encodings
+	for _, v := range []uint64{0, 1, 63, 64, 16383, 16384, 1073741823, 1073741824} {
+		enc := appendMciVarint(nil, v)
+		got, n, ok := parseMciVarint(enc)
+		if !ok || n != len(enc) || got != v {
+			t.Fatalf("varint round-trip failed for %d: got=%d n=%d ok=%v enc=%x", v, got, n, ok, enc)
+		}
+	}
+
+	// 2. RFC 9484 CONNECT-IP DATAGRAM capsule framing & partial-buffer reassembly
+	pkt1 := bytes.Repeat([]byte{0x45, 0x00}, 20)
+	pkt2 := bytes.Repeat([]byte{0x60, 0x11}, 24)
+	ctrlCap := append(appendMciVarint(nil, 1), appendMciVarint(nil, 2)...)
+	ctrlCap = append(ctrlCap, 0xaa, 0xbb)
+	stream := append([]byte{}, ctrlCap...)
+	stream = append(stream, buildMciDatagramCapsule(pkt1)...)
+	stream = append(stream, buildMciDatagramCapsule(pkt2)...)
+
+	if _, _, _, ok, err := parseMciCapsule(stream[:len(ctrlCap)+3]); err != nil || ok {
+		t.Fatalf("expected truncated capsule to wait for more bytes, ok=%v err=%v", ok, err)
+	}
+
+	var decodedDatagrams [][]byte
+	rest := stream
+	for len(rest) > 0 {
+		capType, payload, consumed, ok, err := parseMciCapsule(rest)
+		if err != nil || !ok {
+			t.Fatalf("parseMciCapsule failed: ok=%v err=%v", ok, err)
+		}
+		if capType == 0 {
+			decodedDatagrams = append(decodedDatagrams, append([]byte(nil), payload...))
+		}
+		rest = rest[consumed:]
+	}
+	if len(decodedDatagrams) != 2 || !bytes.Equal(decodedDatagrams[0], pkt1) || !bytes.Equal(decodedDatagrams[1], pkt2) {
+		t.Fatalf("decoded MASQUE capsules mismatch: count=%d", len(decodedDatagrams))
+	}
+
+	// 3. Ephemeral P-256 client identity & SPKI DER key encoding
+	cert, spkiB64, err := generateMciMasqueClientCert()
+	if err != nil || len(cert.Certificate) == 0 || spkiB64 == "" {
+		t.Fatalf("generateMciMasqueClientCert failed: %v", err)
+	}
+	spkiBytes, err := base64.StdEncoding.DecodeString(spkiB64)
+	if err != nil {
+		t.Fatalf("invalid SPKI base64: %v", err)
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(spkiBytes)
+	if err != nil {
+		t.Fatalf("ParsePKIXPublicKey failed: %v", err)
+	}
+	ecPub, ok := pubAny.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("expected *ecdsa.PublicKey, got %T", pubAny)
+	}
+	ecPriv, ok := cert.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || !ecPub.Equal(&ecPriv.PublicKey) {
+		t.Fatalf("MASQUE client private/public key mismatch")
+	}
+
+	// 4. Multi-port MASQUE candidate ordering
+	cands := buildMciMasqueCandidateList("162.159.198.9")
+	joined := strings.Join(cands, ",")
+	for _, want := range []string{"162.159.198.9:443", "162.159.198.2:443", "162.159.198.3:8443", "162.159.198.4:4443", "162.159.198.2:8095"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected MASQUE candidates to contain %s, got %s", want, joined)
+		}
+	}
+
+	// 5. Swarm ordering prioritizes healthy Ghost-MASQUE H2 legs above WG/SOCKS and demotes penalized ones
+	eng := &Engine{stopCh: make(chan struct{})}
+	eng.running.Store(true)
+	legWg := &mciSwarmLeg{id: "wg1", kind: "wg", ep: "162.159.192.1:2408"}
+	legSocks := &mciSwarmLeg{id: "sock1", kind: "socks", socksAddr: "127.0.0.1:19998"}
+	legMasque := &mciSwarmLeg{id: "masq1", kind: "masque", ep: "162.159.198.2:443"}
+	eng.mciLegs = []*mciSwarmLeg{legWg, legSocks, legMasque}
+	ordered := eng.getOrderedMciLegs()
+	if len(ordered) != 3 || ordered[0].id != "masq1" {
+		t.Fatalf("expected healthy masque leg to be prioritized first, got %+v", ordered)
+	}
+	legMasque.penalize(10 * time.Second)
+	orderedPenalized := eng.getOrderedMciLegs()
+	if len(orderedPenalized) != 3 || orderedPenalized[2].id != "masq1" {
+		t.Fatalf("expected penalized masque leg to be demoted last, got %+v", orderedPenalized)
+	}
+	eng.closeAllMciLegs()
+}
+
