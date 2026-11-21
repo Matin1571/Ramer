@@ -1,10 +1,12 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -67,14 +69,78 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected QUIC short decoy: len=%d head=%x", len(quicShort), quicShort[0])
 	}
 
+	stunPkt := buildMciStunDecoy(45)
+	if len(stunPkt) != 48 || stunPkt[0] != 0x00 || stunPkt[1] != 0x01 ||
+		stunPkt[4] != 0x21 || stunPkt[5] != 0x12 || stunPkt[6] != 0xa4 || stunPkt[7] != 0x42 {
+		t.Fatalf("unexpected STUN decoy packet: len=%d head=%x", len(stunPkt), stunPkt[:8])
+	}
+
 	dnsPkt := buildMciDnsDecoy()
 	if len(dnsPkt) < 32 {
 		t.Fatalf("unexpected DNS decoy packet length: %d", len(dnsPkt))
 	}
 
-	bind := newMciMultiBind([3]byte{1, 2, 3}, true)
-	if bind == nil || len(bind.slots) != 4 {
-		t.Fatalf("expected 4 UDP slots in mciMultiBind")
+	if !isIranSinkholeIP(net.ParseIP("10.10.34.35")) || !isIranSinkholeIP(net.ParseIP("10.10.34.36")) {
+		t.Fatalf("expected 10.10.34.x to be flagged as Iran DPI sinkhole")
+	}
+	if isIranSinkholeIP(net.ParseIP("1.1.1.1")) || isIranSinkholeIP(net.ParseIP("162.159.192.1")) {
+		t.Fatalf("clean Cloudflare IP falsely flagged as sinkhole")
+	}
+
+	// Test mciFragmentingConn splits initial TLS ClientHello (0x16 0x03 ...) cleanly
+	cli, srv := net.Pipe()
+	frag := &mciFragmentingConn{Conn: cli, fragMin: 18, fragMax: 24}
+	hello := make([]byte, 75)
+	hello[0] = 0x16
+	hello[1] = 0x03
+	hello[2] = 0x01
+	for i := 3; i < len(hello); i++ {
+		hello[i] = byte(i)
+	}
+	var chunkSizes []int
+	var received bytes.Buffer
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 128)
+		for received.Len() < len(hello) {
+			n, rErr := srv.Read(buf)
+			if n > 0 {
+				chunkSizes = append(chunkSizes, n)
+				received.Write(buf[:n])
+			}
+			if rErr != nil {
+				break
+			}
+		}
+	}()
+	if nw, wErr := frag.Write(hello); wErr != nil || nw != len(hello) {
+		t.Fatalf("mciFragmentingConn write failed: n=%d err=%v", nw, wErr)
+	}
+	_ = frag.Close()
+	<-readDone
+	_ = srv.Close()
+	if !bytes.Equal(received.Bytes(), hello) || len(chunkSizes) < 3 {
+		t.Fatalf("expected fragmented reassembly across >=3 writes, got chunks=%v len=%d", chunkSizes, received.Len())
+	}
+
+	bind := newMciMultiBind([3]byte{1, 2, 3}, false)
+	if bind == nil || len(bind.slots) != 8 {
+		t.Fatalf("expected 8 UDP slots in mciMultiBind")
+	}
+	if _, _, err := bind.Open(0); err == nil {
+		defer bind.Close()
+		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
+			bind.lastRotateNano.Store(time.Now().Add(-2 * time.Second).UnixNano())
+			dataPkt := make([]byte, 64)
+			dataPkt[0] = 4
+			for i := 0; i < 15; i++ {
+				_ = bind.Send([][]byte{dataPkt}, ep)
+			}
+			if bind.activeIdx.Load() == 0 {
+				t.Fatalf("expected mciMultiBind to rotate slot after txSinceRx >= 14 asymmetric streak")
+			}
+		}
 	}
 
 	if got := normalizeWarpEndpoint("162.159.198.1:443"); got != "162.159.192.1:2408" {

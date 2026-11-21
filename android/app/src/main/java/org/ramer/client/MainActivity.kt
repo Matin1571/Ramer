@@ -328,12 +328,20 @@ class MainActivity : AppCompatActivity() {
                                 val warpOk = obj.optBoolean("warp_ready", false)
                                 val activeEp = obj.optString("active_warp_endpoint", "")
                                 val transport = obj.optString("transport", "در حال بررسی...")
+                                val lastErr = obj.optString("last_error", "")
                                 val xrayVer = obj.optString("xray_version", "")
 
                                 upTrafficText.text = formatTrafficBytes(bytesUp)
                                 downTrafficText.text = formatTrafficBytes(bytesDown)
                                 if (xrayVer.isNotEmpty()) {
                                     coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+                                }
+
+                                if (cstate == "failed") {
+                                    val errMsg = lastErr.ifEmpty { transport.ifEmpty { "اتصال برقرار نشد." } }
+                                    disconnectVpn(false)
+                                    showHomeError(errMsg)
+                                    return@runOnUiThread
                                 }
 
                                 // Auto-cache working WARP endpoint so next connect uses it FIRST!

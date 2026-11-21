@@ -4,7 +4,7 @@ import { ANDROID_BRAND_PNG_BASE64 } from './androidBrandIcons';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.0.1';
+  const safeVersion = cfg.version.trim() || '1.0.2';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -388,6 +388,12 @@ var mciWarpExtraEndpoints = []string{
 	"188.114.98.12:8642",
 	"162.159.195.8:2371",
 	"188.114.97.7:5279",
+	"162.159.192.3:1701",
+	"162.159.193.2:894",
+	"188.114.96.7:854",
+	"188.114.98.5:928",
+	"162.159.195.5:7156",
+	"188.114.99.3:4500",
 }
 
 var defaultCdnFrontingIps = []string{
@@ -2324,15 +2330,16 @@ func normalizeWarpEndpoint(raw string) string {
 
 const mciWarpMTU = 1120
 
-// mciMultiBind keeps 4 UDP sockets for reactive stall failover, emits QUIC Initial +
-// DNS decoys ahead of WireGuard handshakes, and periodically interleaves lightweight
-// QUIC 1-RTT short-header chaff packets during data bursts so carrier DPI does not see
-// a uniform WireGuard-only UDP stream.
+// mciMultiBind keeps 8 UDP sockets for proactive 5-tuple source-port hopping and
+// reactive asymmetric-throttling failover, emits QUIC/STUN/DNS mimicry bursts ahead
+// of WireGuard handshakes and hops, and interleaves continuous cover chaff so
+// MCI DPI/shapers cannot lock onto a single WireGuard UDP flow.
 type mciMultiBind struct {
 	slots          []conn.Bind
 	reserved       [3]byte
 	sendDecoys     bool
 	activeIdx      atomic.Int32
+	txSinceRx      atomic.Int64
 	txDataCount    atomic.Uint64
 	lastRxNano     atomic.Int64
 	awaitingRxNano atomic.Int64
@@ -2340,7 +2347,7 @@ type mciMultiBind struct {
 }
 
 func newMciMultiBind(reserved [3]byte, sendDecoys bool) *mciMultiBind {
-	slots := make([]conn.Bind, 4)
+	slots := make([]conn.Bind, 8)
 	for i := range slots {
 		slots[i] = conn.NewDefaultBind()
 	}
@@ -2387,6 +2394,7 @@ func (b *mciMultiBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 				if n > 0 {
 					b.lastRxNano.Store(time.Now().UnixNano())
 					b.awaitingRxNano.Store(0)
+					b.txSinceRx.Store(0)
 				}
 				for j := 0; j < n; j++ {
 					if sizes[j] >= 4 && packets[j][0] >= 1 && packets[j][0] <= 4 {
@@ -2459,7 +2467,7 @@ func buildMciQuicInitialDecoy(size int) []byte {
 	pkt[2] = 0x00
 	pkt[3] = 0x00
 	pkt[4] = 0x01
-	pkt[5] = 0x08 // DCID len 8
+	pkt[5] = 0x08  // DCID len 8
 	pkt[14] = 0x08 // SCID len 8
 	pkt[23] = 0x00 // Token len 0
 	return pkt
@@ -2476,6 +2484,32 @@ func buildMciQuicShortDecoy(size int) []byte {
 	return pkt
 }
 
+func buildMciStunDecoy(size int) []byte {
+	if size < 36 {
+		size = 36
+	}
+	if size%4 != 0 {
+		size += 4 - (size % 4)
+	}
+	pkt := make([]byte, size)
+	_, _ = rand.Read(pkt)
+	// RFC 5389 STUN Binding Request (0x0001) + Magic Cookie 0x2112A442 (WebRTC voice mimicry)
+	pkt[0] = 0x00
+	pkt[1] = 0x01
+	attrLen := uint16(size - 20)
+	binary.BigEndian.PutUint16(pkt[2:4], attrLen)
+	pkt[4] = 0x21
+	pkt[5] = 0x12
+	pkt[6] = 0xa4
+	pkt[7] = 0x42
+	if attrLen >= 4 {
+		// SOFTWARE attribute (0x8022)
+		binary.BigEndian.PutUint16(pkt[20:22], 0x8022)
+		binary.BigEndian.PutUint16(pkt[22:24], attrLen-4)
+	}
+	return pkt
+}
+
 func buildMciDnsDecoy() []byte {
 	pkt := []byte{
 		0x3a, 0x7c, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -2489,22 +2523,59 @@ func buildMciDnsDecoy() []byte {
 	return pkt
 }
 
+func mciRandByte() byte {
+	var b [1]byte
+	_, _ = rand.Read(b[:])
+	return b[0]
+}
+
 func (b *mciMultiBind) sendDecoyBurst(slot conn.Bind, ep conn.Endpoint, full bool) {
 	if slot == nil || ep == nil || !b.sendDecoys {
 		return
 	}
 	if !full {
-		_ = slot.Send([][]byte{buildMciQuicShortDecoy(96)}, ep)
+		// Lightweight warmup on newly rotated ephemeral socket (STUN + QUIC)
+		warm := [][]byte{
+			buildMciStunDecoy(48 + int(mciRandByte()%36)),
+			buildMciQuicInitialDecoy(1200 + int(mciRandByte()%44)),
+			buildMciQuicShortDecoy(76 + int(mciRandByte()%72)),
+			buildMciQuicShortDecoy(64 + int(mciRandByte()%48)),
+		}
+		for _, p := range warm {
+			_ = slot.Send([][]byte{p}, ep)
+			time.Sleep(time.Duration(300+int(mciRandByte()%120)*4) * time.Microsecond)
+		}
 		return
 	}
-	decoys := [][]byte{
-		buildMciQuicInitialDecoy(1200),
+
+	// Rich randomized WebRTC-STUN + QUIC + DNS handshake camouflage (10..15 packets)
+	extraCount := int(mciRandByte() % 6)
+	decoys := make([][]byte, 0, 10+extraCount)
+	decoys = append(decoys,
 		buildMciDnsDecoy(),
-		buildMciQuicShortDecoy(112),
+		buildMciQuicInitialDecoy(1200+int(mciRandByte()%48)),
+		buildMciStunDecoy(44+int(mciRandByte()%40)),
+		buildMciQuicShortDecoy(88+int(mciRandByte()%96)),
+		buildMciStunDecoy(52+int(mciRandByte()%36)),
+		buildMciQuicInitialDecoy(1200+int(mciRandByte()%36)),
+		buildMciDnsDecoy(),
+		buildMciQuicShortDecoy(64+int(mciRandByte()%84)),
+		buildMciStunDecoy(40+int(mciRandByte()%44)),
+		buildMciQuicShortDecoy(72+int(mciRandByte()%104)),
+	)
+	for i := 0; i < extraCount; i++ {
+		switch i % 3 {
+		case 0:
+			decoys = append(decoys, buildMciStunDecoy(44+int(mciRandByte()%48)))
+		case 1:
+			decoys = append(decoys, buildMciQuicShortDecoy(64+int(mciRandByte()%120)))
+		default:
+			decoys = append(decoys, buildMciDnsDecoy())
+		}
 	}
 	for _, d := range decoys {
 		_ = slot.Send([][]byte{d}, ep)
-		time.Sleep(1200 * time.Microsecond)
+		time.Sleep(time.Duration(350+int(mciRandByte()%180)*4) * time.Microsecond)
 	}
 }
 
@@ -2535,15 +2606,24 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	now := time.Now().UnixNano()
 	if hasData && nSlots > 1 {
 		b.awaitingRxNano.CompareAndSwap(0, now)
+		txStreak := b.txSinceRx.Add(1)
 		awaiting := b.awaitingRxNano.Load()
 		lastRx := b.lastRxNano.Load()
 		lastRot := b.lastRotateNano.Load()
-		// Reactive failover only when RX stalls despite active TX (never disturb healthy flows)
-		if awaiting > 0 && now-awaiting > int64(1800*time.Millisecond) && now-lastRx > int64(1800*time.Millisecond) && now-lastRot > int64(2500*time.Millisecond) {
+
+		// Rotate UDP source port on asymmetric downlink drop, RX stall, or every 14s
+		// of active traffic so MCI 5-tuple DPI cannot pin and throttle the flow.
+		asymmetricDrop := txStreak >= 14 && (now-lastRot) > int64(700*time.Millisecond)
+		rxStall := awaiting > 0 && (now-awaiting) > int64(1100*time.Millisecond) &&
+			(now-lastRx) > int64(1100*time.Millisecond) && (now-lastRot) > int64(900*time.Millisecond)
+		periodicHop := txStreak >= 3 && (now-lastRot) > int64(14*time.Second)
+
+		if asymmetricDrop || rxStall || periodicHop {
 			nextIdx := (idx + 1) % nSlots
 			if b.lastRotateNano.CompareAndSwap(lastRot, now) {
 				b.activeIdx.Store(nextIdx)
 				b.awaitingRxNano.Store(0)
+				b.txSinceRx.Store(0)
 				idx = nextIdx
 				b.sendDecoyBurst(b.slots[idx], ep, false)
 			}
@@ -2555,10 +2635,12 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 		b.sendDecoyBurst(activeSlot, ep, true)
 	} else if hasData && b.sendDecoys {
 		cnt := b.txDataCount.Add(1)
-		if cnt%12 == 0 {
-			var szBuf [1]byte
-			_, _ = rand.Read(szBuf[:])
-			_ = activeSlot.Send([][]byte{buildMciQuicShortDecoy(72 + int(szBuf[0]%68))}, ep)
+		if cnt%8 == 0 {
+			if (cnt/8)%2 == 0 {
+				_ = activeSlot.Send([][]byte{buildMciStunDecoy(44 + int(mciRandByte()%44))}, ep)
+			} else {
+				_ = activeSlot.Send([][]byte{buildMciQuicShortDecoy(64 + int(mciRandByte()%116))}, ep)
+			}
 		}
 	}
 
@@ -2587,8 +2669,7 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	return err
 }
 
-// probeMciHTTPData runs a fast, reliable v1.0.0-style HTTP/TLS connectivity check
-// over WireGuard so healthy connections are accepted quickly without false timeouts.
+// probeMciHTTPData runs a fast HTTP/TLS reachability check over WireGuard.
 func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	if tnet == nil {
 		return errors.New("nil netstack")
@@ -2645,29 +2726,39 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	return nil
 }
 
-// probeMciThroughput checks post-connect sustained payload delivery (>= minBytes)
-// in the background so MCI post-handshake bandwidth choking is detected accurately.
+// probeMciThroughput verifies sustained multi-kilobyte downlink delivery over the
+// active WireGuard netstack so MCI post-handshake bandwidth choking is caught early.
 func probeMciThroughput(ctx context.Context, tnet *netstack.Net, minBytes int) error {
 	if tnet == nil {
 		return errors.New("nil netstack")
 	}
 	if minBytes <= 0 {
-		minBytes = 8192
+		minBytes = 6144
 	}
-	targets := []string{"1.1.1.1:443", "1.0.0.1:443"}
+	probes := []struct {
+		addr string
+		sni  string
+		path string
+		host string
+	}{
+		{"104.16.123.96:443", "speed.cloudflare.com", "/__down?bytes=16384", "speed.cloudflare.com"},
+		{"1.1.1.1:443", "one.one.one.one", "/", "one.one.one.one"},
+		{"1.0.0.1:443", "one.one.one.one", "/", "one.one.one.one"},
+	}
 	var lastErr error
 
-	for _, tgt := range targets {
+	for _, pr := range probes {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		c, dErr := tnet.DialContext(ctx, "tcp", tgt)
+		start := time.Now()
+		c, dErr := tnet.DialContext(ctx, "tcp", pr.addr)
 		if dErr != nil {
 			lastErr = dErr
 			continue
 		}
 		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "one.one.one.one",
+			ServerName:         pr.sni,
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: true,
 		})
@@ -2676,13 +2767,13 @@ func probeMciThroughput(ctx context.Context, tnet *netstack.Net, minBytes int) e
 			lastErr = hErr
 			continue
 		}
-		dl := time.Now().Add(4200 * time.Millisecond)
+		dl := time.Now().Add(4000 * time.Millisecond)
 		if ctxDl, ok := ctx.Deadline(); ok && ctxDl.Before(dl) {
 			dl = ctxDl
 		}
 		_ = tConn.SetDeadline(dl)
 
-		httpReq := "GET / HTTP/1.1\\r\\nHost: one.one.one.one\\r\\nAccept-Encoding: identity\\r\\nUser-Agent: Mozilla/5.0\\r\\nConnection: close\\r\\n\\r\\n"
+		httpReq := fmt.Sprintf("GET %s HTTP/1.1\\r\\nHost: %s\\r\\nAccept-Encoding: identity\\r\\nUser-Agent: Mozilla/5.0\\r\\nConnection: close\\r\\n\\r\\n", pr.path, pr.host)
 		if _, wErr := tConn.Write([]byte(httpReq)); wErr != nil {
 			_ = tConn.Close()
 			lastErr = wErr
@@ -2692,6 +2783,7 @@ func probeMciThroughput(ctx context.Context, tnet *netstack.Net, minBytes int) e
 		buf := make([]byte, 4096)
 		total := 0
 		sawHTTP := false
+		cleanEOF := false
 		for {
 			n, rErr := tConn.Read(buf)
 			if n > 0 {
@@ -2705,10 +2797,17 @@ func probeMciThroughput(ctx context.Context, tnet *netstack.Net, minBytes int) e
 				}
 			}
 			if rErr != nil {
+				if errors.Is(rErr, io.EOF) {
+					cleanEOF = true
+				}
 				break
 			}
 		}
 		_ = tConn.Close()
+		// Accept complete unthrottled small HTTP responses delivered quickly with clean EOF
+		if cleanEOF && sawHTTP && total >= 1024 && time.Since(start) < 2800*time.Millisecond {
+			return nil
+		}
 		lastErr = fmt.Errorf("mci udp throttled (%d/%d bytes)", total, minBytes)
 	}
 
@@ -2741,7 +2840,7 @@ func (e *Engine) probeMciWarpEndpoint(
 	dev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelSilent, ""))
 
 	ipc := fmt.Sprintf(
-		"private_key=%s\\npublic_key=%s\\nendpoint=%s\\nallowed_ip=0.0.0.0/0\\nallowed_ip=::/0\\npersistent_keepalive_interval=12\\n",
+		"private_key=%s\\npublic_key=%s\\nendpoint=%s\\nallowed_ip=0.0.0.0/0\\nallowed_ip=::/0\\npersistent_keepalive_interval=8\\n",
 		privHex,
 		peerHex,
 		ep,
@@ -2758,7 +2857,7 @@ func (e *Engine) probeMciWarpEndpoint(
 	probeDone := make(chan error, 1)
 	go func() {
 		if requireThroughput {
-			probeDone <- probeMciThroughput(ctx, tnet, 8192)
+			probeDone <- probeMciThroughput(ctx, tnet, 6144)
 		} else {
 			probeDone <- probeMciHTTPData(ctx, tnet)
 		}
@@ -2787,7 +2886,7 @@ func (e *Engine) startMciWarpSession(
 	savedEp string,
 	baseCandidates []string,
 ) {
-	sendDecoys := baseJunk > 0
+	sendDecoys := true
 	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints))
 	mciCandidates := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints))
 	addMci := func(raw string) {
@@ -2797,7 +2896,6 @@ func (e *Engine) startMciWarpSession(
 			mciCandidates = append(mciCandidates, nep)
 		}
 	}
-	// On MCI, prefer randomized/non-2408 UDP ports ahead of heavily throttled port 2408
 	for _, ex := range mciWarpExtraEndpoints {
 		addMci(ex)
 	}
@@ -2810,56 +2908,63 @@ func (e *Engine) startMciWarpSession(
 		addMci(c)
 	}
 
-	// Reserve last ~16s for TLS-Frag Rescue Bridge only if every UDP endpoint fails
-	udpPhaseDeadline := deadline.Add(-16 * time.Second)
-	if totalRem := time.Until(deadline); totalRem < 28*time.Second {
-		udpPhaseDeadline = time.Now().Add(totalRem / 2)
-	}
-
-	// Step 1: Fast, patient check on saved working IP first
-	if savedEp != "" && e.running.Load() && time.Now().Before(udpPhaseDeadline) {
-		savedDeadline := time.Now().Add(10 * time.Second)
-		if udpPhaseDeadline.Before(savedDeadline) {
-			savedDeadline = udpPhaseDeadline
+	// Step 1: Fast throughput-verified check on saved working IP first (~4.5s)
+	if savedEp != "" && e.running.Load() && time.Now().Before(deadline) {
+		stepDur := 4500 * time.Millisecond
+		if rem := time.Until(deadline); rem < stepDur {
+			stepDur = rem
 		}
-		e.activeTransport.Store("همراه اول: اتصال سریع به آخرین IP موفق (" + savedEp + ")...")
-		for attempt := 0; attempt < 2 && e.running.Load() && time.Now().Before(savedDeadline); attempt++ {
-			stepDur := 4500 * time.Millisecond
-			if rem := time.Until(savedDeadline); rem < stepDur {
-				stepDur = rem
-			}
-			if stepDur < 700*time.Millisecond {
-				break
-			}
+		e.activeTransport.Store("همراه اول: تست سرعت و اتصال به آخرین IP موفق (" + savedEp + ")...")
+		if stepDur >= 700*time.Millisecond {
 			ctx, cancel := context.WithTimeout(context.Background(), stepDur)
-			win, pErr := e.probeMciWarpEndpoint(ctx, savedEp, privHex, peerHex, localAddr, reservedBytes, sendDecoys, false)
+			win, pErr := e.probeMciWarpEndpoint(ctx, savedEp, privHex, peerHex, localAddr, reservedBytes, sendDecoys, true)
 			cancel()
 			if pErr == nil && win != nil {
 				e.activateMciWarpWinner(win, privHex, peerHex, localAddr, reservedBytes, sendDecoys, mciCandidates)
 				return
 			}
-			select {
-			case <-e.stopCh:
-				return
-			case <-time.After(250 * time.Millisecond):
-			}
 		}
 	}
 
-	// Step 2: Parallel batches of 3 across all MCI + Cloudflare endpoints
-	for i := 0; i < len(mciCandidates); i += 3 {
-		if !e.running.Load() || !time.Now().Before(udpPhaseDeadline) {
+	// Step 2: Early-warm TLS-Camouflaged Rescue Bridge in parallel while racing UDP batches
+	// so even if MCI chokes every WireGuard UDP port, the TLS bridge finishes cleanly without stalling.
+	rescueCtx, rescueCancel := context.WithCancel(context.Background())
+	defer rescueCancel()
+	rescueWinCh := make(chan bool, 1)
+	go func() {
+		defer func() { _ = recover() }()
+		ok := e.startMciRescueBridgeWithContext(rescueCtx, deadline)
+		select {
+		case rescueWinCh <- ok:
+		default:
+		}
+	}()
+
+	udpBudget := time.Now().Add(18 * time.Second)
+	if totalRem := time.Until(deadline); totalRem < 28*time.Second {
+		udpBudget = time.Now().Add(totalRem / 2)
+	}
+
+	for i := 0; i < len(mciCandidates); i += 4 {
+		select {
+		case ok := <-rescueWinCh:
+			if ok {
+				return
+			}
+		default:
+		}
+		if !e.running.Load() || !time.Now().Before(udpBudget) {
 			break
 		}
-		end := i + 3
+		end := i + 4
 		if end > len(mciCandidates) {
 			end = len(mciCandidates)
 		}
 		batch := mciCandidates[i:end]
-		e.activeTransport.Store(fmt.Sprintf("همراه اول: اتصال و استتار WARP (%s...)", batch[0]))
+		e.activeTransport.Store(fmt.Sprintf("همراه اول: استتار چندپورته WARP و تست سرعت (%s...)", batch[0]))
 
-		stepBudget := 4800 * time.Millisecond
-		if rem := time.Until(udpPhaseDeadline); rem < stepBudget {
+		stepBudget := 4400 * time.Millisecond
+		if rem := time.Until(udpBudget); rem < stepBudget {
 			stepBudget = rem
 		}
 		if stepBudget < 800*time.Millisecond {
@@ -2873,8 +2978,8 @@ func (e *Engine) startMciWarpSession(
 			go func(candidate string, slot int) {
 				defer func() { _ = recover() }()
 				defer wg.Done()
-				useDecoy := sendDecoys && (slot%3 != 2)
-				w, err := e.probeMciWarpEndpoint(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, useDecoy, false)
+				_ = slot
+				w, err := e.probeMciWarpEndpoint(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, true, true)
 				if err == nil && w != nil {
 					select {
 					case winCh <- w:
@@ -2889,9 +2994,27 @@ func (e *Engine) startMciWarpSession(
 			close(winCh)
 		}()
 
-		winner := <-winCh
-		batchCancel()
+		var winner *warpProbeWin
+		select {
+		case ok := <-rescueWinCh:
+			batchCancel()
+			if ok {
+				go func() {
+					for extra := range winCh {
+						if extra != nil && extra.dev != nil {
+							extra.dev.Close()
+						}
+					}
+				}()
+				return
+			}
+			winner = <-winCh
+		case winner = <-winCh:
+			batchCancel()
+		}
+
 		if winner != nil {
+			rescueCancel()
 			go func() {
 				for extra := range winCh {
 					if extra != nil && extra.dev != nil {
@@ -2904,11 +3027,17 @@ func (e *Engine) startMciWarpSession(
 		}
 	}
 
-	// Step 3: Automatic fallback to TLS-Fragmented camouflage bridge if UDP is completely blocked
+	// Step 3: Wait for already-warming TLS-Camouflaged Rescue Bridge to complete
 	if e.running.Load() && time.Now().Before(deadline) {
-		e.activeTransport.Store("همراه اول: فعال‌سازی مسیر استتار TLS ضدقطعی...")
-		if e.startMciRescueBridge(deadline) {
+		e.activeTransport.Store("همراه اول: تکمیل تونل استتار TLS-Frag (بدون محدودیت UDP)...")
+		select {
+		case <-e.stopCh:
 			return
+		case ok := <-rescueWinCh:
+			if ok {
+				return
+			}
+		case <-time.After(time.Until(deadline)):
 		}
 	}
 
@@ -2954,11 +3083,10 @@ func (e *Engine) monitorMciWarpHealth(
 ) {
 	defer func() { _ = recover() }()
 
-	// Wait briefly after initial connect before running background throughput check
 	select {
 	case <-e.stopCh:
 		return
-	case <-time.After(2200 * time.Millisecond):
+	case <-time.After(3000 * time.Millisecond):
 	}
 
 	ticker := time.NewTicker(9 * time.Second)
@@ -2981,7 +3109,7 @@ func (e *Engine) monitorMciWarpHealth(
 
 		curNet := e.getWgNet()
 		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
-		err := probeMciThroughput(ctx, curNet, 8192)
+		err := probeMciThroughput(ctx, curNet, 6144)
 		cancel()
 		if err == nil {
 			continue
@@ -2994,21 +3122,49 @@ func (e *Engine) monitorMciWarpHealth(
 		case <-time.After(400 * time.Millisecond):
 		}
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 4500*time.Millisecond)
-		err2 := probeMciThroughput(ctx2, curNet, 8192)
+		err2 := probeMciThroughput(ctx2, curNet, 6144)
 		cancel2()
 		if err2 == nil {
 			continue
 		}
 
-		e.activeTransport.Store("شناسایی افت سرعت UDP همراه اول؛ یافتن مسیر پرسرعت جایگزین...")
+		e.activeTransport.Store("شناسایی افت سرعت UDP همراه اول؛ جایگزینی مسیر پرسرعت ضدقطعی...")
+
+		// Race alternative UDP endpoints simultaneously WITH TLS-Camouflaged Rescue Bridge
+		rescueCtx, rescueCancel := context.WithCancel(context.Background())
+		rescueCh := make(chan bool, 1)
+		go func() {
+			defer func() { _ = recover() }()
+			ok := e.startMciRescueBridgeWithContext(rescueCtx, time.Now().Add(50*time.Second))
+			select {
+			case rescueCh <- ok:
+			default:
+			}
+		}()
+
 		curEp, _ := e.activeWarpEP.Load().(string)
 		recovered := false
 		tried := 0
 		for _, ep := range candidates {
+			select {
+			case ok := <-rescueCh:
+				if ok {
+					e.warpMu.Lock()
+					oldDev := e.wgDevice
+					e.wgDevice = nil
+					e.wgNet = nil
+					e.warpMu.Unlock()
+					if oldDev != nil {
+						oldDev.Close()
+					}
+					return
+				}
+			default:
+			}
 			if ep == curEp {
 				continue
 			}
-			if !e.running.Load() || tried >= 3 {
+			if !e.running.Load() || tried >= 4 {
 				break
 			}
 			tried++
@@ -3016,6 +3172,7 @@ func (e *Engine) monitorMciWarpHealth(
 			win, pErr := e.probeMciWarpEndpoint(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, sendDecoys, true)
 			pCancel()
 			if pErr == nil && win != nil {
+				rescueCancel()
 				e.warpMu.Lock()
 				if !e.running.Load() {
 					e.warpMu.Unlock()
@@ -3036,20 +3193,32 @@ func (e *Engine) monitorMciWarpHealth(
 			}
 		}
 
-		if !recovered && e.running.Load() {
+		if recovered {
+			continue
+		}
+
+		if e.running.Load() {
 			e.activeTransport.Store("همراه اول: انتقال خودکار به تونل استتارشده TLS (بدون محدودیت UDP)...")
-			if e.startMciRescueBridge(time.Now().Add(40 * time.Second)) {
-				e.warpMu.Lock()
-				oldDev := e.wgDevice
-				e.wgDevice = nil
-				e.wgNet = nil
-				e.warpMu.Unlock()
-				if oldDev != nil {
-					oldDev.Close()
-				}
+			select {
+			case <-e.stopCh:
+				rescueCancel()
 				return
+			case ok := <-rescueCh:
+				if ok {
+					e.warpMu.Lock()
+					oldDev := e.wgDevice
+					e.wgDevice = nil
+					e.wgNet = nil
+					e.warpMu.Unlock()
+					if oldDev != nil {
+						oldDev.Close()
+					}
+					return
+				}
+			case <-time.After(52 * time.Second):
 			}
-			// Only fail if basic HTTP connectivity over the active tunnel also vanished
+			rescueCancel()
+
 			bCtx, bCancel := context.WithTimeout(context.Background(), 3*time.Second)
 			basicErr := probeMciHTTPData(bCtx, e.getWgNet())
 			bCancel()
@@ -3060,6 +3229,8 @@ func (e *Engine) monitorMciWarpHealth(
 				)
 				return
 			}
+		} else {
+			rescueCancel()
 		}
 	}
 }
@@ -3118,8 +3289,247 @@ func resolveDnsOverSocks5TCP(socksAddr string, query []byte, timeout time.Durati
 	return nil, lastErr
 }
 
+// mciFragmentingConn splits initial TLS 1.2/1.3 ClientHello writes into medium
+// SNI-breaking chunks (18..28 bytes) with tiny randomized delays so MCI 5G CGNAT
+// middleboxes pass the stream reliably without dropping tiny 4-byte segments.
+type mciFragmentingConn struct {
+	net.Conn
+	fragMin  int
+	fragMax  int
+	doneOnce sync.Once
+}
+
+func (c *mciFragmentingConn) Write(p []byte) (int, error) {
+	didFrag := false
+	var fragErr error
+	var fragWritten int
+
+	c.doneOnce.Do(func() {
+		if c.fragMin > 0 && c.fragMax >= c.fragMin && len(p) > c.fragMin && len(p) >= 3 && p[0] == 0x16 && p[1] == 0x03 {
+			didFrag = true
+			span := c.fragMax - c.fragMin + 1
+			for off := 0; off < len(p); {
+				step := c.fragMin + (int(mciRandByte()) % span)
+				end := off + step
+				if end > len(p) {
+					end = len(p)
+				}
+				n, err := c.Conn.Write(p[off:end])
+				fragWritten += n
+				if err != nil {
+					fragErr = err
+					return
+				}
+				off = end
+				if off < len(p) {
+					time.Sleep(time.Duration(2+(int(mciRandByte())%5)) * time.Millisecond)
+				}
+			}
+		}
+	})
+	if didFrag {
+		return fragWritten, fragErr
+	}
+	return c.Conn.Write(p)
+}
+
+type mciDnsCacheEntry struct {
+	ip        string
+	expiresAt time.Time
+}
+
+var (
+	mciDnsCacheMu sync.Mutex
+	mciDnsCache   = make(map[string]mciDnsCacheEntry)
+)
+
+func isIranSinkholeIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	// MCI / Iran DPI DNS hijacking subnet (10.10.34.0/24)
+	return ip4[0] == 10 && ip4[1] == 10 && ip4[2] == 34
+}
+
+func resolveMciCleanIPv4(host string) string {
+	clean := strings.TrimSpace(host)
+	if clean == "" {
+		return ""
+	}
+	mciDnsCacheMu.Lock()
+	if ent, ok := mciDnsCache[clean]; ok && time.Now().Before(ent.expiresAt) {
+		mciDnsCacheMu.Unlock()
+		return ent.ip
+	}
+	mciDnsCacheMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	defer cancel()
+	if ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", clean); err == nil {
+		for _, ip := range ips {
+			if ip4 := ip.To4(); ip4 != nil && !isIranSinkholeIP(ip4) {
+				resolved := ip4.String()
+				mciDnsCacheMu.Lock()
+				mciDnsCache[clean] = mciDnsCacheEntry{ip: resolved, expiresAt: time.Now().Add(3 * time.Minute)}
+				mciDnsCacheMu.Unlock()
+				return resolved
+			}
+		}
+	}
+
+	// Fallback to TLS-fragmented Cloudflare DoH if carrier DNS failed or sinkholed to 10.10.34.*
+	if q := buildDNSQueryPacket(clean, 1); q != nil {
+		tmpEng := &Engine{httpClient: newFragmentedHTTPClient(16)}
+		if resp, err := tmpEng.resolveViaDoH(q); err == nil {
+			if ipStr := extractFirstARecord(resp); ipStr != "" {
+				if parsed := net.ParseIP(ipStr); parsed != nil && !isIranSinkholeIP(parsed) {
+					mciDnsCacheMu.Lock()
+					mciDnsCache[clean] = mciDnsCacheEntry{ip: ipStr, expiresAt: time.Now().Add(3 * time.Minute)}
+					mciDnsCacheMu.Unlock()
+					return ipStr
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func startMciSocks5Bridge(stopCh <-chan struct{}) (net.Listener, netip.AddrPort, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, netip.AddrPort{}, err
+	}
+	tcpAddr := ln.Addr().(*net.TCPAddr)
+	ap := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(tcpAddr.Port))
+
+	go func() {
+		defer func() { _ = recover() }()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				select {
+				case <-stopCh:
+					return
+				default:
+					return
+				}
+			}
+			go serveMciSocks5Conn(c)
+		}
+	}()
+	return ln, ap, nil
+}
+
+func closeMciWriteHalf(w any) {
+	switch c := w.(type) {
+	case *net.TCPConn:
+		_ = c.CloseWrite()
+	case *mciFragmentingConn:
+		if tc, ok := c.Conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+	}
+}
+
+func serveMciSocks5Conn(c net.Conn) {
+	defer func() { _ = recover() }()
+	defer c.Close()
+	buf := make([]byte, 512)
+	if _, err := io.ReadFull(c, buf[:2]); err != nil || buf[0] != 0x05 {
+		return
+	}
+	nMethods := int(buf[1])
+	if _, err := io.ReadFull(c, buf[:nMethods]); err != nil {
+		return
+	}
+	_, _ = c.Write([]byte{0x05, 0x00})
+	if _, err := io.ReadFull(c, buf[:4]); err != nil || buf[1] != 0x01 {
+		return
+	}
+	var host string
+	switch buf[3] {
+	case 0x01:
+		if _, err := io.ReadFull(c, buf[:4]); err != nil {
+			return
+		}
+		host = net.IP(buf[:4]).String()
+	case 0x03:
+		if _, err := io.ReadFull(c, buf[:1]); err != nil {
+			return
+		}
+		dLen := int(buf[0])
+		if _, err := io.ReadFull(c, buf[:dLen]); err != nil {
+			return
+		}
+		host = string(buf[:dLen])
+	case 0x04:
+		if _, err := io.ReadFull(c, buf[:16]); err != nil {
+			return
+		}
+		host = net.IP(buf[:16]).String()
+	default:
+		return
+	}
+	if _, err := io.ReadFull(c, buf[:2]); err != nil {
+		return
+	}
+	port := int(buf[0])<<8 | int(buf[1])
+
+	dialNet := "tcp4"
+	dialHost := host
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() == nil {
+			dialNet = "tcp6"
+		}
+	} else if resolved := resolveMciCleanIPv4(host); resolved != "" {
+		dialHost = resolved
+	} else {
+		dialNet = "tcp"
+	}
+
+	remote, err := net.DialTimeout(dialNet, net.JoinHostPort(dialHost, strconv.Itoa(port)), 7*time.Second)
+	if err != nil {
+		_, _ = c.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer remote.Close()
+	if tc, ok := remote.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetKeepAlive(true)
+	}
+	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+
+	dst := &mciFragmentingConn{Conn: remote, fragMin: 18, fragMax: 28}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cpBuf := make([]byte, 16*1024)
+		_, _ = io.CopyBuffer(dst, c, cpBuf)
+		closeMciWriteHalf(dst)
+	}()
+	go func() {
+		defer wg.Done()
+		cpBuf := make([]byte, 16*1024)
+		_, _ = io.CopyBuffer(c, dst, cpBuf)
+		closeMciWriteHalf(c)
+	}()
+	wg.Wait()
+}
+
 func (e *Engine) startMciRescueBridge(deadline time.Time) bool {
-	bridgeLn, bridgeAddrPort, err := startDirectSocks5Bridge(4, e.stopCh)
+	return e.startMciRescueBridgeWithContext(context.Background(), deadline)
+}
+
+func (e *Engine) startMciRescueBridgeWithContext(ctx context.Context, deadline time.Time) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	bridgeLn, bridgeAddrPort, err := startMciSocks5Bridge(e.stopCh)
 	if err != nil {
 		return false
 	}
@@ -3134,13 +3544,17 @@ func (e *Engine) startMciRescueBridge(deadline time.Time) bool {
 		dataDir = filepath.Join(os.TempDir(), "ramvpn-mci-warp")
 	}
 	if mkErr := os.MkdirAll(dataDir, 0o700); mkErr != nil {
-		_ = bridgeLn.Close()
-		return false
+		tmpDir, tmpErr := os.MkdirTemp("", "ramvpn-mci-*")
+		if tmpErr != nil {
+			_ = bridgeLn.Close()
+			return false
+		}
+		dataDir = tmpDir
 	}
 
-	pCtx, pCancel := context.WithCancel(context.Background())
+	pCtx, pCancel := context.WithCancel(ctx)
 	e.mciRescueMu.Lock()
-	if !e.running.Load() {
+	if !e.running.Load() || e.mciRescueSocksAddr != "" {
 		e.mciRescueMu.Unlock()
 		pCancel()
 		_ = bridgeLn.Close()
@@ -3149,6 +3563,17 @@ func (e *Engine) startMciRescueBridge(deadline time.Time) bool {
 	e.mciRescueCancel = pCancel
 	e.mciRescueBridgeLn = bridgeLn
 	e.mciRescueMu.Unlock()
+
+	cleanupLocal := func() {
+		pCancel()
+		e.mciRescueMu.Lock()
+		if e.mciRescueBridgeLn == bridgeLn {
+			e.mciRescueBridgeLn = nil
+			e.mciRescueCancel = nil
+		}
+		e.mciRescueMu.Unlock()
+		_ = bridgeLn.Close()
+	}
 
 	runErrCh := make(chan error, 1)
 	go func() {
@@ -3165,49 +3590,61 @@ func (e *Engine) startMciRescueBridge(deadline time.Time) bool {
 	}()
 
 	rescueAddrStr := rescueAddrPort.String()
-	for e.running.Load() && time.Now().Before(deadline) {
+	attempt := 0
+	for e.running.Load() && ctx.Err() == nil && time.Now().Before(deadline) {
 		select {
 		case <-e.stopCh:
-			pCancel()
+			cleanupLocal()
+			return false
+		case <-ctx.Done():
+			cleanupLocal()
 			return false
 		case <-runErrCh:
-			pCancel()
+			cleanupLocal()
 			return false
 		default:
 		}
 
-		stepBudget := 3800 * time.Millisecond
+		stepBudget := 3200 * time.Millisecond
 		if rem := time.Until(deadline); rem < stepBudget {
 			stepBudget = rem
 		}
 		if stepBudget < 700*time.Millisecond {
 			break
 		}
-		ready := probeSocks5Target(rescueAddrStr, "cp.cloudflare.com", 80, "", stepBudget) == nil ||
-			probeSocks5Target(rescueAddrStr, "1.1.1.1", 443, "cloudflare-dns.com", stepBudget) == nil
+		var ready bool
+		if attempt%3 == 2 {
+			ready = probeSocks5Target(rescueAddrStr, "cp.cloudflare.com", 80, "", stepBudget) == nil
+		} else {
+			ready = probeSocks5Target(rescueAddrStr, "1.1.1.1", 443, "cloudflare-dns.com", stepBudget) == nil
+		}
+		attempt++
 		if ready {
 			e.mciRescueMu.Lock()
-			if !e.running.Load() {
+			if !e.running.Load() || ctx.Err() != nil {
 				e.mciRescueMu.Unlock()
-				pCancel()
+				cleanupLocal()
 				return false
 			}
 			e.mciRescueSocksAddr = rescueAddrStr
 			e.mciRescueMu.Unlock()
 			e.activeWarpEP.Store("")
-			e.markConnected("WARP همراه اول متصل (استتار TLS-Frag بدون افت سرعت)", true)
+			e.markConnected("WARP همراه اول متصل (تونل استتار TLS ضدقطعی)", true)
 			return true
 		}
 
 		select {
 		case <-e.stopCh:
-			pCancel()
+			cleanupLocal()
 			return false
-		case <-time.After(350 * time.Millisecond):
+		case <-ctx.Done():
+			cleanupLocal()
+			return false
+		case <-time.After(550 * time.Millisecond):
 		}
 	}
 
-	pCancel()
+	cleanupLocal()
 	return false
 }
 
@@ -4203,10 +4640,12 @@ func (e *Engine) SealPacket(plain []byte) ([]byte, error) {
   const goTransportEngineTest = `package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -4269,14 +4708,78 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected QUIC short decoy: len=%d head=%x", len(quicShort), quicShort[0])
 	}
 
+	stunPkt := buildMciStunDecoy(45)
+	if len(stunPkt) != 48 || stunPkt[0] != 0x00 || stunPkt[1] != 0x01 ||
+		stunPkt[4] != 0x21 || stunPkt[5] != 0x12 || stunPkt[6] != 0xa4 || stunPkt[7] != 0x42 {
+		t.Fatalf("unexpected STUN decoy packet: len=%d head=%x", len(stunPkt), stunPkt[:8])
+	}
+
 	dnsPkt := buildMciDnsDecoy()
 	if len(dnsPkt) < 32 {
 		t.Fatalf("unexpected DNS decoy packet length: %d", len(dnsPkt))
 	}
 
-	bind := newMciMultiBind([3]byte{1, 2, 3}, true)
-	if bind == nil || len(bind.slots) != 4 {
-		t.Fatalf("expected 4 UDP slots in mciMultiBind")
+	if !isIranSinkholeIP(net.ParseIP("10.10.34.35")) || !isIranSinkholeIP(net.ParseIP("10.10.34.36")) {
+		t.Fatalf("expected 10.10.34.x to be flagged as Iran DPI sinkhole")
+	}
+	if isIranSinkholeIP(net.ParseIP("1.1.1.1")) || isIranSinkholeIP(net.ParseIP("162.159.192.1")) {
+		t.Fatalf("clean Cloudflare IP falsely flagged as sinkhole")
+	}
+
+	// Test mciFragmentingConn splits initial TLS ClientHello (0x16 0x03 ...) cleanly
+	cli, srv := net.Pipe()
+	frag := &mciFragmentingConn{Conn: cli, fragMin: 18, fragMax: 24}
+	hello := make([]byte, 75)
+	hello[0] = 0x16
+	hello[1] = 0x03
+	hello[2] = 0x01
+	for i := 3; i < len(hello); i++ {
+		hello[i] = byte(i)
+	}
+	var chunkSizes []int
+	var received bytes.Buffer
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		buf := make([]byte, 128)
+		for received.Len() < len(hello) {
+			n, rErr := srv.Read(buf)
+			if n > 0 {
+				chunkSizes = append(chunkSizes, n)
+				received.Write(buf[:n])
+			}
+			if rErr != nil {
+				break
+			}
+		}
+	}()
+	if nw, wErr := frag.Write(hello); wErr != nil || nw != len(hello) {
+		t.Fatalf("mciFragmentingConn write failed: n=%d err=%v", nw, wErr)
+	}
+	_ = frag.Close()
+	<-readDone
+	_ = srv.Close()
+	if !bytes.Equal(received.Bytes(), hello) || len(chunkSizes) < 3 {
+		t.Fatalf("expected fragmented reassembly across >=3 writes, got chunks=%v len=%d", chunkSizes, received.Len())
+	}
+
+	bind := newMciMultiBind([3]byte{1, 2, 3}, false)
+	if bind == nil || len(bind.slots) != 8 {
+		t.Fatalf("expected 8 UDP slots in mciMultiBind")
+	}
+	if _, _, err := bind.Open(0); err == nil {
+		defer bind.Close()
+		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
+			bind.lastRotateNano.Store(time.Now().Add(-2 * time.Second).UnixNano())
+			dataPkt := make([]byte, 64)
+			dataPkt[0] = 4
+			for i := 0; i < 15; i++ {
+				_ = bind.Send([][]byte{dataPkt}, ep)
+			}
+			if bind.activeIdx.Load() == 0 {
+				t.Fatalf("expected mciMultiBind to rotate slot after txSinceRx >= 14 asymmetric streak")
+			}
+		}
 	}
 
 	if got := normalizeWarpEndpoint("162.159.198.1:443"); got != "162.159.192.1:2408" {
@@ -4337,7 +4840,7 @@ android {
         applicationId '${safePkg}'
         minSdk 24
         targetSdk 34
-        versionCode 2
+        versionCode 3
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'
@@ -7849,12 +8352,20 @@ class MainActivity : AppCompatActivity() {
                                 val warpOk = obj.optBoolean("warp_ready", false)
                                 val activeEp = obj.optString("active_warp_endpoint", "")
                                 val transport = obj.optString("transport", "در حال بررسی...")
+                                val lastErr = obj.optString("last_error", "")
                                 val xrayVer = obj.optString("xray_version", "")
 
                                 upTrafficText.text = formatTrafficBytes(bytesUp)
                                 downTrafficText.text = formatTrafficBytes(bytesDown)
                                 if (xrayVer.isNotEmpty()) {
                                     coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+                                }
+
+                                if (cstate == "failed") {
+                                    val errMsg = lastErr.ifEmpty { transport.ifEmpty { "اتصال برقرار نشد." } }
+                                    disconnectVpn(false)
+                                    showHomeError(errMsg)
+                                    return@runOnUiThread
                                 }
 
                                 // Auto-cache working WARP endpoint so next connect uses it FIRST!
