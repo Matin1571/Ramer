@@ -223,7 +223,9 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
       tunnelMode: 'cdn-fronting',
       directProto: 'tls-ossh',
       region: 'DE',
-      cdnHost: 'cdn.cloudflare.net',
+      cdnProvider: 'cloudfront',
+      cdnHost: '',
+      cdnEdgeIps: '13.224.161.90, 151.101.1.57:8443',
       sshEndpoint: '',
       sshUser: '',
       sshPass: '',
@@ -234,8 +236,27 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(psi.mode, 'psiphon');
   assert.equal(psi.psiphon_mode, 'cdn-fronting');
   assert.equal(psi.psiphon_region, 'DE');
-  assert.equal(psi.psiphon_cdn_host, 'cdn.cloudflare.net');
+  assert.equal(psi.psiphon_cdn_provider, 'cloudfront');
+  assert.equal(psi.psiphon_cdn_host, 'd1.cloudfront.net');
+  assert.equal(psi.psiphon_cdn_edge_ips, '13.224.161.90, 151.101.1.57:8443');
   assert.equal(psi.connect_timeout_sec, 120);
+
+  const psiFastly = buildPsiphonProfile(
+    {
+      tunnelMode: 'auto',
+      directProto: 'auto',
+      region: 'auto',
+      cdnProvider: 'fastly',
+      cdnHost: '',
+      sshEndpoint: '',
+      sshUser: '',
+      sshPass: '',
+      domesticSplitTunnel: true,
+    },
+    'blackout'
+  );
+  assert.equal(psiFastly.psiphon_cdn_provider, 'fastly');
+  assert.equal(psiFastly.psiphon_cdn_host, 'global.fastly.net');
 });
 
 test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', () => {
@@ -297,7 +318,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.6',
+    version: '1.0.7',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -324,6 +345,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.ok(jniGo);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_startTunnel/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_registerWarp/);
+  assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_scanPsiphonCdn/);
   assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_testProxyDelay/);
   assert.match(jniGo.content, /NewString\(/);
   assert.doesNotMatch(jniGo.content, /NewStringUTF/);
@@ -393,6 +415,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /sanitizePsiphonFragParams/);
   assert.match(transportGo.content, /probePsiphonSocks5Ready/);
   assert.match(transportGo.content, /ensurePsiphonMasqueLeg/);
+  assert.match(transportGo.content, /ScanPsiphonCdnJSON/);
+  assert.match(transportGo.content, /splitTLSClientHelloToRecords/);
+  assert.match(transportGo.content, /isPsiphonSinkholeIP/);
   assert.match(transportGo.content, /psiphonDone/);
 
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
@@ -405,8 +430,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 7/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.6'/);
+  assert.match(appBuildGradle.content, /versionCode 8/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.7'/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
@@ -447,6 +472,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.ok(vpnServiceKt);
   assert.match(vpnServiceKt.content, /detachFd\(\)/);
   assert.match(vpnServiceKt.content, /shutdownTunnelAndService/);
+  assert.match(vpnServiceKt.content, /requestDisconnectFromUi/);
   assert.match(vpnServiceKt.content, /promoteToForegroundSafely/);
   assert.match(vpnServiceKt.content, /cancelledBeforeStart/);
   assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
@@ -455,7 +481,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
 
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
   assert.ok(mainActivityKt);
-  assert.match(mainActivityKt.content, /ACTION_DISCONNECT/);
+  assert.match(mainActivityKt.content, /requestDisconnectFromUi/);
+  assert.match(mainActivityKt.content, /scanPsiphonCdn/);
   assert.match(mainActivityKt.content, /KEY_SAVED_WARP_EP/);
   assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
   assert.match(mainActivityKt.content, /testProxyDelay/);
@@ -477,6 +504,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(layoutXml.content, /id\/regimeMciBtn/);
   assert.match(layoutXml.content, /id\/regimeExtremeBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
+  assert.match(layoutXml.content, /id\/psiphonCdnProviderSpinner/);
+  assert.match(layoutXml.content, /id\/psiphonCdnEdgeIpInput/);
+  assert.match(layoutXml.content, /id\/btnScanPsiphonCdn/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
   assert.match(layoutXml.content, /id\/timeout120Btn/);

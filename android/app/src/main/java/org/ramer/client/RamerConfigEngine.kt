@@ -153,6 +153,24 @@ object RamerConfigEngine {
         "jp" to "ژاپن (Japan)"
     )
 
+    val PSIPHON_CDN_PROVIDERS = listOf(
+        "auto" to "Auto Multi-CDN (CloudFront + Fastly + CF + Azure)",
+        "cloudfront" to "Amazon CloudFront (سبک شیر و خورشید)",
+        "fastly" to "Fastly CDN (آیپی‌های پرسرعت)",
+        "cloudflare" to "Cloudflare CDN Edge",
+        "azure" to "Microsoft Azure CDN (Edge)",
+        "google" to "Google Front / Cloud CDN"
+    )
+
+    fun defaultSniForPsiphonProvider(provider: String): String = when (provider.lowercase(Locale.US)) {
+        "cloudfront" -> "d1.cloudfront.net"
+        "fastly" -> "global.fastly.net"
+        "azure" -> "ajax.aspnetcdn.com"
+        "google" -> "fonts.googleapis.com"
+        "cloudflare" -> "cloudflare-dns.com"
+        else -> "d1.cloudfront.net"
+    }
+
     const val SAMPLE_VLESS_URI =
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
@@ -1056,7 +1074,9 @@ object RamerConfigEngine {
         psiphonMode: String = "auto",
         psiphonDirectProto: String = "auto",
         psiphonRegion: String = "auto",
+        psiphonCdnProvider: String = "auto",
         psiphonCdnHost: String = "",
+        psiphonCdnEdgeIps: String = "",
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = ""
@@ -1106,10 +1126,13 @@ object RamerConfigEngine {
                     }
                 }
                 "psiphon" -> {
+                    val effCdnProvider = psiphonCdnProvider.ifEmpty { "auto" }
                     put("psiphon_mode", psiphonMode)
                     put("psiphon_direct_proto", psiphonDirectProto)
                     put("psiphon_region", psiphonRegion)
-                    put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { "cloudflare-dns.com" })
+                    put("psiphon_cdn_provider", effCdnProvider)
+                    put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
+                    if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)

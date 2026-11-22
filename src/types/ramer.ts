@@ -29,12 +29,15 @@ export interface WarpAccountCredentials {
 
 export type PsiphonTunnelMode = 'auto' | 'direct' | 'conduit' | 'cdn-fronting';
 export type PsiphonDirectProto = 'auto' | 'ssh' | 'ossh' | 'tls-ossh' | 'meek' | 'quic-obfs';
+export type PsiphonCdnProvider = 'auto' | 'cloudfront' | 'fastly' | 'cloudflare' | 'azure' | 'google';
 
 export interface PsiphonConfig {
   tunnelMode: PsiphonTunnelMode;
   directProto: PsiphonDirectProto;
   region: string;
+  cdnProvider?: PsiphonCdnProvider;
   cdnHost: string;
+  cdnEdgeIps?: string;
   sshEndpoint: string;
   sshUser: string;
   sshPass: string;

@@ -68,7 +68,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
         private const val KEY_PSIPHON_REGION = "psiphon_region"
+        private const val KEY_PSIPHON_CDN_PROVIDER = "psiphon_cdn_provider"
         private const val KEY_PSIPHON_CDN_HOST = "psiphon_cdn_host"
+        private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -87,7 +89,7 @@ class MainActivity : AppCompatActivity() {
     private val delayTestExecutor = Executors.newFixedThreadPool(3)
     private val statsExecutor = Executors.newSingleThreadExecutor()
     @Volatile
-    private var cachedCoreVersion = "3.1.1"
+    private var cachedCoreVersion = "3.3.0"
     @Volatile
     private var coreVersionLoaded = false
     @Volatile
@@ -100,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     private var psiphonMode = "auto" // "auto" | "direct" | "conduit" | "cdn-fronting"
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
+    private var psiphonCdnProvider = "auto"
 
     private var ikev2VpnActive = false
     private var ikev2StartedAtMs = 0L
@@ -195,7 +198,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonDirectSection: LinearLayout
     private lateinit var psiphonDirectProtoSpinner: Spinner
     private lateinit var psiphonRegionSpinner: Spinner
+    private lateinit var psiphonCdnProviderSpinner: Spinner
     private lateinit var psiphonCdnHostInput: EditText
+    private lateinit var psiphonCdnEdgeIpInput: EditText
+    private lateinit var btnScanPsiphonCdn: Button
+    private lateinit var psiphonScanStatusText: TextView
     private lateinit var psiphonSshEndpointInput: EditText
     private lateinit var psiphonSshUserInput: EditText
     private lateinit var psiphonSshPassInput: EditText
@@ -342,8 +349,13 @@ class MainActivity : AppCompatActivity() {
 
                                 if (cstate == "failed") {
                                     val errMsg = lastErr.ifEmpty { transport.ifEmpty { "اتصال برقرار نشد." } }
-                                    disconnectVpn(false)
+                                    connectAttemptId++
+                                    connectionState = "disconnected"
+                                    connectedSinceMs = 0L
+                                    uiHandler.removeCallbacks(statsTicker)
+                                    RamerVpnService.requestDisconnectFromUi(this@MainActivity)
                                     showHomeError(errMsg)
+                                    renderHeroState()
                                     return@runOnUiThread
                                 }
 
@@ -601,7 +613,11 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
         psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
         psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
+        psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
         psiphonCdnHostInput = findViewById(R.id.psiphonCdnHostInput)
+        psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
+        btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
+        psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
         psiphonSshEndpointInput = findViewById(R.id.psiphonSshEndpointInput)
         psiphonSshUserInput = findViewById(R.id.psiphonSshUserInput)
         psiphonSshPassInput = findViewById(R.id.psiphonSshPassInput)
@@ -720,7 +736,10 @@ class MainActivity : AppCompatActivity() {
         psiphonMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
         psiphonDirectProto = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
-        psiphonCdnHostInput.setText(prefs.getString(KEY_PSIPHON_CDN_HOST, "cloudflare-dns.com") ?: "cloudflare-dns.com")
+        psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
+        val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
+        psiphonCdnHostInput.setText(prefs.getString(KEY_PSIPHON_CDN_HOST, defCdnSni) ?: defCdnSni)
+        psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
         psiphonSshEndpointInput.setText(prefs.getString(KEY_PSIPHON_SSH_EP, "") ?: "")
         psiphonSshUserInput.setText(prefs.getString(KEY_PSIPHON_SSH_USER, "") ?: "")
         psiphonSshPassInput.setText(prefs.getString(KEY_PSIPHON_SSH_PASS, "") ?: "")
@@ -756,7 +775,9 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_MODE, psiphonMode)
             .putString(KEY_PSIPHON_DIRECT_PROTO, psiphonDirectProto)
             .putString(KEY_PSIPHON_REGION, psiphonRegion)
+            .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
+            .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
             .putString(KEY_PSIPHON_SSH_EP, psiphonSshEndpointInput.text.toString().trim())
             .putString(KEY_PSIPHON_SSH_USER, psiphonSshUserInput.text.toString().trim())
             .putString(KEY_PSIPHON_SSH_PASS, psiphonSshPassInput.text.toString())
@@ -1161,6 +1182,88 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        var psiphonCdnProviderReady = false
+        psiphonCdnProviderSpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            RamerConfigEngine.PSIPHON_CDN_PROVIDERS.map { it.second }
+        )
+        val initialCdnIdx = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indexOfFirst { it.first == psiphonCdnProvider }.coerceAtLeast(0)
+        psiphonCdnProviderSpinner.setSelection(initialCdnIdx, false)
+        psiphonCdnProviderSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (!psiphonCdnProviderReady) {
+                    psiphonCdnProviderReady = true
+                    return
+                }
+                if (pos !in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) return
+                psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
+                val currentSni = psiphonCdnHostInput.text.toString().trim()
+                val standardSnis = setOf("", "cloudflare-dns.com", "d1.cloudfront.net", "global.fastly.net", "ajax.aspnetcdn.com", "fonts.googleapis.com")
+                if (currentSni in standardSnis) {
+                    psiphonCdnHostInput.setText(RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider))
+                }
+                savePsiphonPrefs()
+                updatePsiphonUI()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        btnScanPsiphonCdn.setOnClickListener {
+            val sniNow = psiphonCdnHostInput.text.toString().trim().ifEmpty {
+                RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
+            }
+            btnScanPsiphonCdn.isEnabled = false
+            psiphonScanStatusText.text = "در حال اسکن واقعی HTTPS و TLS Split روی CDNها..."
+            psiphonScanStatusText.setTextColor(Color.parseColor("#FBBF24"))
+            Thread({
+                val raw = try {
+                    RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow)
+                } catch (_: Throwable) {
+                    "{}"
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    btnScanPsiphonCdn.isEnabled = true
+                    try {
+                        val obj = JSONObject(raw)
+                        val ok = obj.optBoolean("ok", false)
+                        val eps = obj.optJSONArray("endpoints")
+                        if (ok && eps != null && eps.length() > 0) {
+                            val topList = mutableListOf<String>()
+                            val previewList = mutableListOf<String>()
+                            val maxAdd = minOf(3, eps.length())
+                            for (i in 0 until maxAdd) {
+                                val item = eps.optJSONObject(i) ?: continue
+                                val ep = item.optString("endpoint", "")
+                                val prov = item.optString("provider", "")
+                                val rtt = item.optLong("latency_ms", 0L)
+                                if (ep.isNotEmpty()) {
+                                    topList.add(ep)
+                                    previewList.add("$ep ($prov · ${rtt}ms)")
+                                }
+                            }
+                            if (topList.isNotEmpty()) {
+                                psiphonCdnEdgeIpInput.setText(topList.joinToString(", "))
+                                savePsiphonPrefs()
+                                updatePsiphonUI()
+                                psiphonScanStatusText.text = "✓ ${eps.length()} آیپی سالم پیدا شد: ${previewList.joinToString(" | ")}"
+                                psiphonScanStatusText.setTextColor(Color.parseColor("#34D399"))
+                                return@runOnUiThread
+                            }
+                        }
+                        val errMsg = obj.optString("error", "هیچ IP تمیز CDN پاسخ نداد؛ از حالت Auto یا IP دلخواه استفاده کنید.")
+                        psiphonScanStatusText.text = errMsg
+                        psiphonScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                    } catch (_: Throwable) {
+                        psiphonScanStatusText.text = "اسکن ناموفق بود؛ می‌توانید IP را دستی وارد کنید."
+                        psiphonScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                    }
+                }
+            }, "ramvpn-psiphon-cdn-scan").start()
         }
 
         btnApplyPsiphon.setOnClickListener {
@@ -1584,7 +1687,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun startIsolatedPsiphonConnection() {
         savePsiphonPrefs()
-        val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty { "cloudflare-dns.com" }
+        val effProvider = psiphonCdnProvider.ifEmpty { "auto" }
+        val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty {
+            RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
+        }
+        val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val sshEp = psiphonSshEndpointInput.text.toString().trim()
         val sshUser = psiphonSshUserInput.text.toString().trim()
         val sshPass = psiphonSshPassInput.text.toString()
@@ -1606,7 +1713,9 @@ class MainActivity : AppCompatActivity() {
             psiphonMode = psiphonMode,
             psiphonDirectProto = psiphonDirectProto,
             psiphonRegion = psiphonRegion,
+            psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
+            psiphonCdnEdgeIps = cdnEdgeIps,
             psiphonSshUser = sshUser,
             psiphonSshPass = sshPass,
             psiphonDataDir = psiphonDataDir
@@ -1679,17 +1788,9 @@ class MainActivity : AppCompatActivity() {
         }
         saveLegacyInputs()
 
-        // Ensure custom VpnService is stopped before starting system IKEv2 VPN
+        // Ensure custom VpnService is stopped cleanly before starting system IKEv2 VPN
         if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
-            RamerVpnService.cancelledBeforeStart = true
-            try {
-                startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
-            } catch (_: Throwable) {
-                try {
-                    stopService(Intent(this, RamerVpnService::class.java))
-                } catch (_: Throwable) {
-                }
-            }
+            RamerVpnService.requestDisconnectFromUi(this)
         }
 
         val effIdentity = serverIdentity.ifEmpty { host }
@@ -1896,16 +1997,8 @@ class MainActivity : AppCompatActivity() {
         }
         ikev2VpnActive = false
         unregisterIkev2NetworkCallback()
-        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
-            RamerVpnService.cancelledBeforeStart = true
-            try {
-                startService(Intent(this, RamerVpnService::class.java).setAction(RamerVpnService.ACTION_DISCONNECT))
-            } catch (_: Throwable) {
-                try {
-                    stopService(Intent(this, RamerVpnService::class.java))
-                } catch (_: Throwable) {
-                }
-            }
+        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
+            RamerVpnService.requestDisconnectFromUi(this)
         }
         renderHeroState()
         if (showToast) {
@@ -2047,10 +2140,10 @@ class MainActivity : AppCompatActivity() {
         // Show Direct sub-mode options (SSH, OSSH, TLS-OSSH, MEEK, QUIC-OBFS) for both "direct" and "auto"
         psiphonDirectSection.visibility = if (psiphonMode == "direct" || psiphonMode == "auto") View.VISIBLE else View.GONE
         psiphonSummaryText.text = when (psiphonMode) {
-            "direct" -> "حالت مستقیم Psiphon · زیرپروتکل انتخابی: ${psiphonDirectProto.uppercase(Locale.US)}"
-            "conduit" -> "حالت اشتراکی Conduit · مناسب زمان اختلال و مسدودسازی شدید"
-            "cdn-fronting" -> "حالت CDN Fronting · عبور نامرئی از پشت دامنه کلودفلر"
-            else -> "حالت خودکار Psiphon · انتخاب بهترین روش از میان Direct / Conduit / Fronting"
+            "direct" -> "حالت مستقیم Psiphon · زیرپروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · CDN: ${psiphonCdnProvider.uppercase(Locale.US)}"
+            "conduit" -> "حالت Conduit · عبور همتا + Ghost-MASQUE در اختلال شدید"
+            "cdn-fronting" -> "حالت CDN Fronting (سبک شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} روی پورت‌های وب"
+            else -> "حالت خودکار Multi-CDN (شیر و خورشید) · اسکن CloudFront/Fastly/CF + TLS Record Split"
         }
     }
 
@@ -2080,6 +2173,12 @@ class MainActivity : AppCompatActivity() {
         homeRegimeHintText.text = when (selectedProtocol) {
             "warp" -> "WARP با ۵ حالت ضد فیلتر (همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
+            "psiphon" -> when (currentRegime) {
+                "standard" -> "Psiphon عادی: اتصال سریع با Multi-CDN بدون تقطیع سنگین."
+                "normal" -> "Psiphon فیلترینگ عادی: DoH ضد مسموم‌سازی + تقطیع رکورد TLS."
+                "severe" -> "Psiphon اختلال شدید: اسکن خودکار CloudFront/Fastly/CF + TLS Record Split + پیش‌گرمایش Ghost-MASQUE."
+                else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN + پناهگاه Ghost-MASQUE."
+            }
             else -> when (currentRegime) {
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."
                 "normal" -> "DPI عادی: پکت گمراه‌کننده + تقطیع ملایم در صورت نیاز."

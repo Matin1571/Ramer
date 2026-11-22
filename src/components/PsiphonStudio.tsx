@@ -1,7 +1,18 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, Globe } from 'lucide-react';
-import type { PsiphonConfig, PsiphonDirectProto, PsiphonTunnelMode, ThreatRegime } from '../types/ramer';
-import { buildPsiphonProfile, normalizeRegimeForProtocol, REGIME_PROFILES } from '../utils/protocolEngine';
+import type {
+  PsiphonCdnProvider,
+  PsiphonConfig,
+  PsiphonDirectProto,
+  PsiphonTunnelMode,
+  ThreatRegime,
+} from '../types/ramer';
+import {
+  buildPsiphonProfile,
+  defaultSniForPsiphonCdnProvider,
+  normalizeRegimeForProtocol,
+  REGIME_PROFILES,
+} from '../utils/protocolEngine';
 
 interface PsiphonStudioProps {
   regime: ThreatRegime;
@@ -9,10 +20,10 @@ interface PsiphonStudioProps {
 }
 
 const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }> = [
-  { id: 'auto', title: 'خودکار (Auto)', desc: 'انتخاب خودکار پایدارترین روش بین Direct و Fronting' },
+  { id: 'auto', title: 'خودکار (Multi-CDN Auto)', desc: 'اسکن خودکار CloudFront/Fastly/CF + تقطیع رکورد TLS و Ghost-MASQUE' },
   { id: 'direct', title: 'مستقیم (Direct)', desc: 'اتصال با زیرپروتکل‌های SSH / OSSH / TLS-OSSH / MEEK / QUIC' },
-  { id: 'conduit', title: 'کاندویت (Conduit)', desc: 'استفاده از رله‌های همتا در زمان محدودیت شدید' },
-  { id: 'cdn-fronting', title: 'CDN Fronting', desc: 'عبور از پشت دامنه‌های سفید کلودفلر روی پورت ۴۴۳' },
+  { id: 'conduit', title: 'کاندویت (Conduit)', desc: 'استفاده از رله‌های همتا و Ghost-MASQUE H2 در محدودیت شدید' },
+  { id: 'cdn-fronting', title: 'CDN Fronting (شیر و خورشید)', desc: 'فیلتر سخت‌گیرانه پورت وب + عبور از Edge تمیز CloudFront/Fastly/CF' },
 ];
 
 const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
@@ -24,12 +35,30 @@ const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
   { id: 'quic-obfs', label: 'QUIC-OBFS (مبتنی بر UDP مخفی)' },
 ];
 
+const CDN_PROVIDERS: Array<{ id: PsiphonCdnProvider; label: string }> = [
+  { id: 'auto', label: 'Auto Multi-CDN (CloudFront + Fastly + CF + Azure)' },
+  { id: 'cloudfront', label: 'Amazon CloudFront (سبک شیر و خورشید)' },
+  { id: 'fastly', label: 'Fastly CDN' },
+  { id: 'cloudflare', label: 'Cloudflare CDN Edge' },
+  { id: 'azure', label: 'Microsoft Azure CDN' },
+  { id: 'google', label: 'Google Front CDN' },
+];
+
+const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
+  standard: 'اتصال مستقیم Multi-CDN بدون تقطیع سنگین و با DoH رزرو.',
+  normal: 'Multi-DoH ضد مسموم‌سازی DNS + تقطیع ملایم رکوردهای TLS برای دور زدن SNI.',
+  severe: 'تقطیع پویای TLS Record Split + اسکن آیپی تمیز CloudFront/Fastly/CF + پیش‌گرمایش Ghost-MASQUE.',
+  blackout: 'حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs روی ۵ شبکه CDN + تداوم BoltDB و Ghost-MASQUE H2.',
+};
+
 export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
   const [config, setConfig] = useState<PsiphonConfig>({
     tunnelMode: 'auto',
     directProto: 'auto',
     region: 'auto',
-    cdnHost: 'cloudflare-dns.com',
+    cdnProvider: 'auto',
+    cdnHost: 'd1.cloudfront.net',
+    cdnEdgeIps: '',
     sshEndpoint: '',
     sshUser: '',
     sshPass: '',
@@ -65,21 +94,21 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="psiphon-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل رایگان و چندحالته Psiphon (سایفون)
+            پروتکل رایگان و چندحالته Psiphon (سایفون Multi-CDN)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            پیکربندی کامل سایفون با هسته ۳ مرحله‌ای ضد DPI (تقطیع پویای TLS/OSSH، فیلتر DNS مسموم با DoH، چرخش خودکار کشور و مسیر کمکی Ghost-MASQUE) و تایم‌اوت پیش‌فرض ۱۲۰ ثانیه.
+            بازطراحی کامل هسته سایفون برای کارکرد واقعی CDN Fronting (مشابه شیر و خورشید): اسکنر آیپی تمیز CloudFront/Fastly/CF/Azure، تقطیع استاندارد TLS Record Split، فیلتر DNS مسموم با Multi-DoH و تایم‌اوت ۱۲۰ ثانیه.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>سرویس رایگان ۳ مرحله‌ای + امکان سرور SSH شخصی</span>
+          <span>Multi-CDN Fronting + Ghost-MASQUE H2</span>
         </div>
       </div>
 
       {/* All 4 Threat Regimes supported for Psiphon */}
       <div className="space-y-3">
-        <h2 className="text-sm font-semibold text-slate-900">۱. وضعیت شبکه برای Psiphon (۴ حالت)</h2>
+        <h2 className="text-sm font-semibold text-slate-900">۱. وضعیت شبکه برای Psiphon (۴ حالت ضد DPI)</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {(['standard', 'normal', 'severe', 'blackout'] as ThreatRegime[]).map((key) => {
             const item = REGIME_PROFILES[key];
@@ -99,7 +128,9 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
                     {selected ? 'فعال' : 'انتخاب'}
                   </span>
                 </div>
-                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">{item.summary}</p>
+                <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                  {PSIPHON_REGIME_NOTES[key] || item.summary}
+                </p>
               </button>
             );
           })}
@@ -109,7 +140,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-6 rounded-lg border border-slate-200 bg-white p-5 space-y-5">
           <h2 className="text-base font-semibold text-slate-900 border-b border-slate-100 pb-3">
-            ۲. انتخاب حالت تونل و زیرپروتکل‌های Direct
+            ۲. انتخاب حالت تونل و CDN Fronting (سبک شیر و خورشید)
           </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -153,6 +184,31 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             </div>
           )}
 
+          <div>
+            <label htmlFor="psiphon-cdn-provider" className="block text-xs font-medium text-slate-700 mb-1.5">
+              تامین‌کننده CDN Fronting (موتور CloudFront / Fastly / CF)
+            </label>
+            <select
+              id="psiphon-cdn-provider"
+              value={config.cdnProvider || 'auto'}
+              onChange={(e) => {
+                const nextProv = e.target.value as PsiphonCdnProvider;
+                setConfig((prev) => ({
+                  ...prev,
+                  cdnProvider: nextProv,
+                  cdnHost: defaultSniForPsiphonCdnProvider(nextProv),
+                }));
+              }}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+            >
+              {CDN_PROVIDERS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="psiphon-region" className="block text-xs font-medium text-slate-700 mb-1">
@@ -175,7 +231,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             </div>
             <div>
               <label htmlFor="psiphon-cdn" className="block text-xs font-medium text-slate-700 mb-1">
-                دامنه CDN Fronting
+                SNI / دامنه CDN Fronting
               </label>
               <input
                 id="psiphon-cdn"
@@ -186,6 +242,21 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="psiphon-cdn-edges" className="block text-xs font-medium text-slate-700 mb-1">
+              آیپی‌های تمیز CDN Fronting (اختیاری، با کاما جدا کنید)
+            </label>
+            <input
+              id="psiphon-cdn-edges"
+              type="text"
+              dir="ltr"
+              value={config.cdnEdgeIps || ''}
+              onChange={(e) => setConfig((prev) => ({ ...prev, cdnEdgeIps: e.target.value }))}
+              placeholder="13.224.161.90, 151.101.1.57"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+            />
           </div>
 
           <div className="space-y-3 border-t border-slate-100 pt-4">

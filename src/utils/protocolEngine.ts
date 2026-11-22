@@ -213,17 +213,38 @@ export function buildWarpMasqueConfig(
   };
 }
 
+export function defaultSniForPsiphonCdnProvider(provider?: string): string {
+  switch ((provider || 'auto').toLowerCase()) {
+    case 'cloudfront':
+      return 'd1.cloudfront.net';
+    case 'fastly':
+      return 'global.fastly.net';
+    case 'azure':
+      return 'ajax.aspnetcdn.com';
+    case 'google':
+      return 'fonts.googleapis.com';
+    case 'cloudflare':
+      return 'cloudflare-dns.com';
+    default:
+      return 'd1.cloudfront.net';
+  }
+}
+
 export function buildPsiphonProfile(
   cfg: PsiphonConfig,
   regime: ThreatRegime
 ): Record<string, unknown> {
+  const cdnProvider = cfg.cdnProvider || 'auto';
+  const edgeIps = (cfg.cdnEdgeIps || '').trim();
   return {
     mode: 'psiphon',
     regime,
     psiphon_mode: cfg.tunnelMode,
     psiphon_direct_proto: cfg.directProto,
     psiphon_region: cfg.region,
-    psiphon_cdn_host: cfg.cdnHost.trim() || 'cloudflare-dns.com',
+    psiphon_cdn_provider: cdnProvider,
+    psiphon_cdn_host: cfg.cdnHost.trim() || defaultSniForPsiphonCdnProvider(cdnProvider),
+    ...(edgeIps ? { psiphon_cdn_edge_ips: edgeIps } : {}),
     endpoint: cfg.sshEndpoint.trim(),
     psiphon_ssh_user: cfg.sshUser.trim(),
     psiphon_ssh_pass: cfg.sshPass ? '***configured***' : '',

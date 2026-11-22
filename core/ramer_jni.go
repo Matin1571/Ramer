@@ -137,14 +137,36 @@ func Java_org_ramer_client_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclas
 	return returnCStringToJava(env, transport.TestProxyDelayJSON(profileJSON))
 }
 
+//export Java_org_ramer_client_RamerNative_scanPsiphonCdn
+func Java_org_ramer_client_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, providerJ C.jstring, sniJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"endpoints":[],"error":"native panic recovered"}`)
+		}
+	}()
+	provC := C.ramerJstrToC(env, providerJ)
+	provStr := ""
+	if provC != nil {
+		provStr = C.GoString(provC)
+		C.ramerReleaseJstr(env, providerJ, provC)
+	}
+	sniC := C.ramerJstrToC(env, sniJ)
+	sniStr := ""
+	if sniC != nil {
+		sniStr = C.GoString(sniC)
+		C.ramerReleaseJstr(env, sniJ, sniC)
+	}
+	return returnCStringToJava(env, transport.ScanPsiphonCdnJSON(provStr, sniStr))
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {
 		if r := recover(); r != nil {
-			out = returnCStringToJava(env, "3.2.0")
+			out = returnCStringToJava(env, "3.3.0")
 		}
 	}()
-	return returnCStringToJava(env, "3.2.0")
+	return returnCStringToJava(env, "3.3.0")
 }
 
 func main() {}

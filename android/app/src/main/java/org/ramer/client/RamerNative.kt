@@ -21,6 +21,9 @@ object RamerNative {
     external fun scanWarpEndpoints(privKey: String, peerPubKey: String): String
 
     @JvmStatic
+    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String): String
+
+    @JvmStatic
     external fun testProxyDelay(profileJson: String): String
 
     @JvmStatic

@@ -372,12 +372,98 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected escalated stage-3 frag params: %d..%d w=%d", fMin2, fMax2, w2)
 	}
 
-	// Verify startPsiphonSocks5Bridge initializes cleanly and handles stop signal
+	// Verify startPsiphonSocks5Bridge initializes cleanly, builds CDN targets, and handles stop signal
 	stopCh := make(chan struct{})
 	bridge, ln, ap, err := startPsiphonSocks5Bridge("severe", newMciDialGuard(), "162.159.198.1:443", stopCh)
 	if err != nil || bridge == nil || ln == nil || !ap.IsValid() {
 		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
 	}
+	bridge.setOptions("cdn-fronting", "meek", "cloudfront", "d1.cloudfront.net", []string{"13.224.161.90", "13.224.161.90:443", "151.101.1.57:8443"})
+	targets := bridge.buildCandidateTargets("d111111abcdef8.cloudfront.net", 443)
+	if len(targets) < 3 || targets[0] != "13.224.161.90:443" {
+		t.Fatalf("expected user CDN edge prioritized first for CloudFront target, got %v", targets)
+	}
+	bridge.closeAllConns()
 	close(stopCh)
 	_ = ln.Close()
+
+	// Verify RFC TLS Record Splitting reconstructs exact original ClientHello handshake payload
+	helloPayload := make([]byte, 84)
+	helloPayload[0] = 0x01 // ClientHello
+	for i := 1; i < len(helloPayload); i++ {
+		helloPayload[i] = byte(i * 3)
+	}
+	origHello := make([]byte, 5+len(helloPayload))
+	origHello[0] = 0x16
+	origHello[1] = 0x03
+	origHello[2] = 0x01
+	origHello[3] = byte(len(helloPayload) >> 8)
+	origHello[4] = byte(len(helloPayload))
+	copy(origHello[5:], helloPayload)
+
+	recs := splitTLSClientHelloToRecords(origHello, 5, 11)
+	if len(recs) < 4 {
+		t.Fatalf("expected ClientHello split across >=4 TLS records, got %d", len(recs))
+	}
+	var reassembled []byte
+	for idx, rec := range recs {
+		if len(rec) < 6 || rec[0] != 0x16 || rec[1] != 0x03 || rec[2] != 0x01 {
+			t.Fatalf("invalid TLS record header #%d: %x", idx, rec)
+		}
+		rLen := int(rec[3])<<8 | int(rec[4])
+		if 5+rLen != len(rec) {
+			t.Fatalf("mismatched TLS record length #%d: want %d got %d", idx, rLen, len(rec)-5)
+		}
+		reassembled = append(reassembled, rec[5:]...)
+	}
+	if !bytes.Equal(reassembled, helloPayload) {
+		t.Fatalf("reassembled ClientHello handshake bytes mismatch")
+	}
+
+	// Verify sinkhole filter and CDN provider classifier + edge IP parser
+	for _, bad := range []string{"10.10.34.35", "127.0.0.1", "100.64.1.1", "192.168.1.1"} {
+		if !isPsiphonSinkholeIP(net.ParseIP(bad)) {
+			t.Fatalf("expected %s to be blocked as sinkhole/private IP", bad)
+		}
+	}
+	for _, clean := range []string{"13.224.161.90", "151.101.1.57", "104.16.123.96"} {
+		if isPsiphonSinkholeIP(net.ParseIP(clean)) {
+			t.Fatalf("clean CDN IP %s falsely flagged as sinkhole", clean)
+		}
+	}
+	if classifyPsiphonCdnProvider("d2abc.cloudfront.net", "auto") != "cloudfront" ||
+		classifyPsiphonCdnProvider("cdn.fastly.net", "auto") != "fastly" ||
+		classifyPsiphonCdnProvider("ajax.aspnetcdn.com", "auto") != "azure" ||
+		classifyPsiphonCdnProvider("fonts.googleapis.com", "auto") != "google" ||
+		classifyPsiphonCdnProvider("cloudflare-dns.com", "auto") != "cloudflare" ||
+		classifyPsiphonCdnProvider("custom.example.com", "fastly") != "fastly" {
+		t.Fatalf("classifyPsiphonCdnProvider returned unexpected classification")
+	}
+	parsedEdges := parsePsiphonEdgeIPs("13.224.161.90, 13.224.161.90:443\n151.101.1.57:8443 invalid_host")
+	if len(parsedEdges) != 2 || parsedEdges[0] != "13.224.161.90:443" || parsedEdges[1] != "151.101.1.57:8443" {
+		t.Fatalf("unexpected parsePsiphonEdgeIPs result: %v", parsedEdges)
+	}
+
+	// Verify ScanPsiphonCdnJSON returns valid structured JSON
+	cdnScanRaw := ScanPsiphonCdnJSON("auto", "d1.cloudfront.net")
+	var cdnScanObj map[string]any
+	if uErr := json.Unmarshal([]byte(cdnScanRaw), &cdnScanObj); uErr != nil {
+		t.Fatalf("ScanPsiphonCdnJSON returned invalid JSON: %s (%v)", cdnScanRaw, uErr)
+	}
+	if _, hasOk := cdnScanObj["ok"]; !hasOk {
+		t.Fatalf("expected 'ok' key in ScanPsiphonCdnJSON output: %s", cdnScanRaw)
+	}
+	if _, hasEps := cdnScanObj["endpoints"]; !hasEps {
+		t.Fatalf("expected 'endpoints' key in ScanPsiphonCdnJSON output: %s", cdnScanRaw)
+	}
+
+	// Verify Engine.Stop completes rapidly without hanging
+	stopEng := &Engine{stopCh: make(chan struct{}), clientConns: make(map[net.Conn]struct{})}
+	stopEng.running.Store(true)
+	t0 := time.Now()
+	stopEng.Stop()
+	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
+		t.Fatalf("Engine.Stop took too long (%v); risk of UI disconnect freeze", elapsed)
+	}
 }
+

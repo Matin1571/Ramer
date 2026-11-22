@@ -3,6 +3,7 @@ package org.ramer.client
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -36,9 +37,13 @@ class RamerVpnService : VpnService() {
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
+        private val shutdownLock = Any()
 
         @Volatile
         private var nativeCoreStarted: Boolean = false
+
+        @Volatile
+        private var activeInstance: RamerVpnService? = null
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -51,6 +56,36 @@ class RamerVpnService : VpnService() {
 
         @Volatile
         var currentConnectionState: String = "disconnected"
+
+        fun requestDisconnectFromUi(context: Context) {
+            cancelledBeforeStart = true
+            pendingStartRequest = false
+            isServiceRunning = false
+            currentConnectionState = "disconnected"
+            val inst = activeInstance
+            if (inst != null) {
+                inst.triggerUiDisconnect()
+                return
+            }
+            try {
+                nativeExecutor.execute {
+                    synchronized(nativeLifecycleLock) {
+                        if (nativeCoreStarted) {
+                            nativeCoreStarted = false
+                            try {
+                                RamerNative.stopTunnel()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                context.stopService(Intent(context, RamerVpnService::class.java))
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     @Volatile
@@ -59,9 +94,23 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var foregroundPromoted: Boolean = false
 
+    @Volatile
+    private var lastCompletedSessionToken: Long = -1L
+
     private var cachedLargeIcon: Bitmap? = null
 
+    fun triggerUiDisconnect() {
+        cancelledBeforeStart = false
+        shutdownTunnelAndService(null, "disconnected")
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        activeInstance = this
         pendingStartRequest = false
         if (intent?.action == ACTION_DISCONNECT) {
             cancelledBeforeStart = false
@@ -95,6 +144,7 @@ class RamerVpnService : VpnService() {
 
         val myToken = System.nanoTime()
         sessionToken = myToken
+        lastCompletedSessionToken = -1L
 
         // Guarantee foreground promotion IMMEDIATELY before any return path
         promoteToForegroundSafely("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
@@ -108,6 +158,7 @@ class RamerVpnService : VpnService() {
         val tunMtu = when {
             tunnelMode == "warp" && tunnelRegime == "mci" -> 1120
             tunnelMode == "warp" && tunnelRegime in listOf("severe", "blackout") -> 1200
+            tunnelMode == "psiphon" && tunnelRegime in listOf("severe", "blackout") -> 1200
             else -> 1280
         }
 
@@ -267,6 +318,9 @@ class RamerVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         sessionToken = 0L
         isServiceRunning = false
         foregroundPromoted = false
@@ -283,16 +337,43 @@ class RamerVpnService : VpnService() {
     }
 
     private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
-        sessionToken = 0L
-        isServiceRunning = false
-        currentConnectionState = finalState
-        notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
-
-        try {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        } catch (_: Throwable) {
+        synchronized(shutdownLock) {
+            val prevToken = sessionToken
+            if (prevToken == 0L && lastCompletedSessionToken == 0L && finalState == currentConnectionState && !isServiceRunning) {
+                return
+            }
+            sessionToken = 0L
+            lastCompletedSessionToken = prevToken
+            isServiceRunning = false
+            currentConnectionState = finalState
+            notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
         }
-        foregroundPromoted = false
+
+        val finishForegroundAndStopSelf = {
+            if (sessionToken == 0L && !pendingStartRequest) {
+                try {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                } catch (_: Throwable) {
+                }
+                foregroundPromoted = false
+                try {
+                    stopSelf()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        // Daemon fallback ensures foreground removal & stopSelf complete even if nativeExecutor is momentarily busy
+        Thread({
+            try {
+                Thread.sleep(1000)
+            } catch (_: InterruptedException) {
+            }
+            finishForegroundAndStopSelf()
+        }, "ramvpn-stop-watchdog").apply {
+            isDaemon = true
+            start()
+        }
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
         try {
@@ -302,20 +383,10 @@ class RamerVpnService : VpnService() {
                         stopActiveCoreLocked()
                     }
                 }
-                if (sessionToken == 0L && !pendingStartRequest) {
-                    try {
-                        stopSelf()
-                    } catch (_: Throwable) {
-                    }
-                }
+                finishForegroundAndStopSelf()
             }
         } catch (_: Throwable) {
-            if (sessionToken == 0L && !pendingStartRequest) {
-                try {
-                    stopSelf()
-                } catch (_: Throwable) {
-                }
-            }
+            finishForegroundAndStopSelf()
         }
     }
 
