@@ -367,8 +367,12 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 	if fMin0 < 10 || fMax0 < fMin0 || w0 < 1 {
 		t.Fatalf("unexpected standard initial frag params: %d..%d w=%d", fMin0, fMax0, w0)
 	}
+	fMin1, fMax1, w1, _ := sanitizePsiphonFragParams("severe", 0)
+	if fMin1 != 5 || fMax1 != 11 || w1 != 3 {
+		t.Fatalf("unexpected severe stage-1 frag params: %d..%d w=%d", fMin1, fMax1, w1)
+	}
 	fMin2, fMax2, w2, _ := sanitizePsiphonFragParams("severe", 2)
-	if fMin2 != 4 || fMax2 != 10 || w2 != 4 {
+	if fMin2 != 3 || fMax2 != 7 || w2 != 3 {
 		t.Fatalf("unexpected escalated stage-3 frag params: %d..%d w=%d", fMin2, fMax2, w2)
 	}
 
