@@ -1737,6 +1737,26 @@ func isPsiphonSinkholeIP(ip net.IP) bool {
 	return isIranSinkholeIP(ip4)
 }
 
+func skipDNSName(pkt []byte, p int) (int, bool) {
+	for steps := 0; steps < 64 && p < len(pkt); steps++ {
+		l := int(pkt[p])
+		if l == 0 {
+			return p + 1, true
+		}
+		if l&0xc0 == 0xc0 {
+			if p+1 >= len(pkt) {
+				return 0, false
+			}
+			return p + 2, true
+		}
+		if l&0xc0 != 0 || p+1+l >= len(pkt) {
+			return 0, false
+		}
+		p += 1 + l
+	}
+	return 0, false
+}
+
 func extractAllARecords(dnsPacket []byte) []string {
 	if len(dnsPacket) < 12 {
 		return nil
@@ -8346,6 +8366,37 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 	}
 	if _, hasEps := cdnScanObj["endpoints"]; !hasEps {
 		t.Fatalf("expected 'endpoints' key in ScanPsiphonCdnJSON output: %s", cdnScanRaw)
+	}
+
+	// Verify skipDNSName + extractAllARecords handle compressed DNS answers and filter Iran ISP sinkholes
+	dnsResp := []byte{
+		0x42, 0x19, 0x81, 0x80, // Header
+		0x00, 0x01, 0x00, 0x02, // QD=1, AN=2
+		0x00, 0x00, 0x00, 0x00, // NS=0, AR=0
+		// Question: d1.cloudfront.net (offset 12)
+		0x02, 'd', '1', 0x0a, 'c', 'l', 'o', 'u', 'd', 'f', 'r', 'o', 'n', 't', 0x03, 'n', 'e', 't', 0x00,
+		0x00, 0x01, 0x00, 0x01, // QTYPE=A, QCLASS=IN
+		// Answer 1: compressed ptr 0xC00C, A=10.10.34.35 (sinkhole -> must be filtered out)
+		0xc0, 0x0c,
+		0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04,
+		10, 10, 34, 35,
+		// Answer 2: compressed ptr 0xC00C, A=13.224.161.90 (clean CloudFront IP)
+		0xc0, 0x0c,
+		0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04,
+		13, 224, 161, 90,
+	}
+	if nextOff, ok := skipDNSName(dnsResp, 12); !ok || nextOff != 31 {
+		t.Fatalf("skipDNSName expected nextOff=31 ok=true, got nextOff=%d ok=%v", nextOff, ok)
+	}
+	if nextPtr, ok := skipDNSName(dnsResp, 35); !ok || nextPtr != 37 {
+		t.Fatalf("skipDNSName compressed ptr expected nextPtr=37 ok=true, got nextPtr=%d ok=%v", nextPtr, ok)
+	}
+	if _, ok := skipDNSName([]byte{0xc0}, 0); ok {
+		t.Fatalf("skipDNSName should reject truncated compression pointer")
+	}
+	gotARecords := extractAllARecords(dnsResp)
+	if len(gotARecords) != 1 || gotARecords[0] != "13.224.161.90" {
+		t.Fatalf("extractAllARecords expected [13.224.161.90], got %v", gotARecords)
 	}
 
 	// Verify Engine.Stop completes rapidly without hanging

@@ -1442,6 +1442,26 @@ func isPsiphonSinkholeIP(ip net.IP) bool {
 	return isIranSinkholeIP(ip4)
 }
 
+func skipDNSName(pkt []byte, p int) (int, bool) {
+	for steps := 0; steps < 64 && p < len(pkt); steps++ {
+		l := int(pkt[p])
+		if l == 0 {
+			return p + 1, true
+		}
+		if l&0xc0 == 0xc0 {
+			if p+1 >= len(pkt) {
+				return 0, false
+			}
+			return p + 2, true
+		}
+		if l&0xc0 != 0 || p+1+l >= len(pkt) {
+			return 0, false
+		}
+		p += 1 + l
+	}
+	return 0, false
+}
+
 func extractAllARecords(dnsPacket []byte) []string {
 	if len(dnsPacket) < 12 {
 		return nil
