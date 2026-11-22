@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_REGIME = "active_regime"
         private const val KEY_PROTOCOL = "active_protocol"
         private const val KEY_TIMEOUT_SEC = "connect_timeout_sec"
+        private const val KEY_TIMEOUT_DEFAULT_V106 = "timeout_v106_default_120"
         private const val KEY_SAVED_WARP_EP = "last_working_warp_ep"
         private const val KEY_WARP_CREDS_JSON = "verified_warp_creds_json"
         private const val KEY_SAVED_V2RAY_LIST = "saved_v2ray_uris"
@@ -76,7 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
     private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
-    private var connectTimeoutSec = 60
+    private var connectTimeoutSec = 120
     private var connectedSinceMs = 0L
 
     private var savedWarpEndpoint = ""
@@ -227,6 +228,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timeout30Btn: Button
     private lateinit var timeout60Btn: Button
     private lateinit var timeout90Btn: Button
+    private lateinit var timeout120Btn: Button
     private lateinit var chkV2rayFragment: CheckBox
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
@@ -629,6 +631,7 @@ class MainActivity : AppCompatActivity() {
         timeout30Btn = findViewById(R.id.timeout30Btn)
         timeout60Btn = findViewById(R.id.timeout60Btn)
         timeout90Btn = findViewById(R.id.timeout90Btn)
+        timeout120Btn = findViewById(R.id.timeout120Btn)
         chkV2rayFragment = findViewById(R.id.chkV2rayFragment)
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
@@ -645,7 +648,15 @@ class MainActivity : AppCompatActivity() {
         selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
         val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
-        connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 60).coerceIn(15, 120)
+        if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V106, false)) {
+            connectTimeoutSec = 120
+            prefs.edit()
+                .putInt(KEY_TIMEOUT_SEC, 120)
+                .putBoolean(KEY_TIMEOUT_DEFAULT_V106, true)
+                .apply()
+        } else {
+            connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 120).coerceIn(15, 180)
+        }
         savedWarpEndpoint = prefs.getString(KEY_SAVED_WARP_EP, "") ?: ""
 
         chkV2rayFragment.isChecked = prefs.getBoolean(KEY_V2RAY_FRAG, false)
@@ -1248,6 +1259,7 @@ class MainActivity : AppCompatActivity() {
         timeout30Btn.setOnClickListener { setTimeout(30) }
         timeout60Btn.setOnClickListener { setTimeout(60) }
         timeout90Btn.setOnClickListener { setTimeout(90) }
+        timeout120Btn.setOnClickListener { setTimeout(120) }
 
         chkV2rayFragment.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
         chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
@@ -2081,7 +2093,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateTimeoutUI() {
-        val btns = listOf(30 to timeout30Btn, 60 to timeout60Btn, 90 to timeout90Btn)
+        val btns = listOf(
+            30 to timeout30Btn,
+            60 to timeout60Btn,
+            90 to timeout90Btn,
+            120 to timeout120Btn
+        )
         btns.forEach { (sec, btn) ->
             val active = connectTimeoutSec == sec
             btn.backgroundTintList = ColorStateList.valueOf(

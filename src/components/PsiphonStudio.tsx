@@ -68,12 +68,12 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             پروتکل رایگان و چندحالته Psiphon (سایفون)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            پیکربندی کامل سایفون در اپلیکیشن اندروید RAM VPN با پشتیبانی از ۴ وضعیت شبکه و تمام زیرپروتکل‌های Direct (SSH، OSSH، TLS-OSSH، MEEK و QUIC)، کاندویت و CDN Fronting.
+            پیکربندی کامل سایفون با هسته ۳ مرحله‌ای ضد DPI (تقطیع پویای TLS/OSSH، فیلتر DNS مسموم با DoH، چرخش خودکار کشور و مسیر کمکی Ghost-MASQUE) و تایم‌اوت پیش‌فرض ۱۲۰ ثانیه.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>سرویس رایگان داخلی + امکان سرور SSH شخصی</span>
+          <span>سرویس رایگان ۳ مرحله‌ای + امکان سرور SSH شخصی</span>
         </div>
       </div>
 

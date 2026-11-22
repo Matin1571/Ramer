@@ -235,7 +235,7 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(psi.psiphon_mode, 'cdn-fronting');
   assert.equal(psi.psiphon_region, 'DE');
   assert.equal(psi.psiphon_cdn_host, 'cdn.cloudflare.net');
-  assert.equal(psi.connect_timeout_sec, 60);
+  assert.equal(psi.connect_timeout_sec, 120);
 });
 
 test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', () => {
@@ -297,7 +297,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.5',
+    version: '1.0.6',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -388,18 +388,25 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /evaluateMciStreamTrickle/);
   assert.match(transportGo.content, /isMciWarpRegime/);
   assert.match(transportGo.content, /isMciRescueBusyOrReady/);
+  assert.match(transportGo.content, /startPsiphonSocks5Bridge/);
+  assert.match(transportGo.content, /buildPsiphonCountryCycle/);
+  assert.match(transportGo.content, /sanitizePsiphonFragParams/);
+  assert.match(transportGo.content, /probePsiphonSocks5Ready/);
+  assert.match(transportGo.content, /ensurePsiphonMasqueLeg/);
+  assert.match(transportGo.content, /psiphonDone/);
 
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
   assert.ok(transportTestGo);
   assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
   assert.match(transportTestGo.content, /TestMciWarpAntiDpiHelpers/);
   assert.match(transportTestGo.content, /TestMciGhostMasqueHelpers/);
+  assert.match(transportTestGo.content, /TestPsiphonAntiDpiHelpers/);
 
   assert.equal(files.length, 39);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 6/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.5'/);
+  assert.match(appBuildGradle.content, /versionCode 7/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.6'/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
@@ -453,6 +460,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
   assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
+  assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V106/);
+  assert.match(mainActivityKt.content, /timeout120Btn/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
   assert.ok(layoutXml);
@@ -470,6 +479,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
+  assert.match(layoutXml.content, /id\/timeout120Btn/);
   assert.match(layoutXml.content, /id\/heroCard/);
   assert.doesNotMatch(layoutXml.content, /id\/warpProtocolSingleBtn/);
   assert.doesNotMatch(layoutXml.content, /id\/warpProtocolInWarpBtn/);

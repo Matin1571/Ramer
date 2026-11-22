@@ -1042,7 +1042,7 @@ object RamerConfigEngine {
         domesticSplit: Boolean,
         enforceE2E: Boolean,
         antiAmp: Boolean,
-        connectTimeoutSec: Int = 60,
+        connectTimeoutSec: Int = 120,
         warpCreds: WarpCredentials? = null,
         savedWarpEndpoint: String = "",
         warpJunkCount: Int = 4,
@@ -1072,7 +1072,7 @@ object RamerConfigEngine {
             put("mode", mode)
             put("regime", regime)
             put("endpoint", endpoint)
-            put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 120))
+            put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 180))
             put("sni", sni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))

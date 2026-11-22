@@ -73,15 +73,15 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":60,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":120,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "warp"
         var tunnelRegime = "mci"
         var modeLabel = "WARP رایگان"
-        var timeoutSec = 60
+        var timeoutSec = 120
         try {
             val obj = JSONObject(profileJson)
-            timeoutSec = obj.optInt("connect_timeout_sec", 60).coerceIn(15, 120)
+            timeoutSec = obj.optInt("connect_timeout_sec", 120).coerceIn(15, 180)
             tunnelMode = obj.optString("mode", "warp")
             tunnelRegime = obj.optString("regime", "mci")
             modeLabel = when (tunnelMode) {

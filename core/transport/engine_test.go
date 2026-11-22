@@ -346,4 +346,38 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 	eng.closeAllMciLegs()
 }
 
+func TestPsiphonAntiDpiHelpers(t *testing.T) {
+	cycleAuto := buildPsiphonCountryCycle("auto")
+	if len(cycleAuto) < 6 || cycleAuto[0] != "" {
+		t.Fatalf("expected empty primary entry for auto region, got %v", cycleAuto)
+	}
+	cycleDe := buildPsiphonCountryCycle("de")
+	if cycleDe[0] != "DE" {
+		t.Fatalf("expected DE first in country cycle, got %v", cycleDe)
+	}
+	seen := make(map[string]bool)
+	for _, c := range cycleDe {
+		if seen[c] {
+			t.Fatalf("duplicate country in cycle: %v", cycleDe)
+		}
+		seen[c] = true
+	}
 
+	fMin0, fMax0, w0, _ := sanitizePsiphonFragParams("standard", 0)
+	if fMin0 < 10 || fMax0 < fMin0 || w0 < 1 {
+		t.Fatalf("unexpected standard initial frag params: %d..%d w=%d", fMin0, fMax0, w0)
+	}
+	fMin2, fMax2, w2, _ := sanitizePsiphonFragParams("severe", 2)
+	if fMin2 != 4 || fMax2 != 10 || w2 != 4 {
+		t.Fatalf("unexpected escalated stage-3 frag params: %d..%d w=%d", fMin2, fMax2, w2)
+	}
+
+	// Verify startPsiphonSocks5Bridge initializes cleanly and handles stop signal
+	stopCh := make(chan struct{})
+	bridge, ln, ap, err := startPsiphonSocks5Bridge("severe", newMciDialGuard(), "162.159.198.1:443", stopCh)
+	if err != nil || bridge == nil || ln == nil || !ap.IsValid() {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	close(stopCh)
+	_ = ln.Close()
+}

@@ -1505,7 +1505,7 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <!-- Timeout Settings Card (30 / 60 / 90s for Iran's High Latency) -->
+                <!-- Timeout Settings Card (30 / 60 / 90 / 120s for Iran's High Latency) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -1525,7 +1525,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="برای اختلال و کندی شبکه ایران، زمان ۶۰ ثانیه پیشنهاد می‌شود تا اتصال با حوصله برقرار شود."
+                        android:text="برای عبور چندمرحله‌ای از فیلترینگ ایران، زمان ۱۲۰ ثانیه به‌عنوان پیش‌فرض پیشنهاد می‌شود تا اتصال با حوصله برقرار شود."
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
@@ -1550,22 +1550,39 @@
                             android:id="@+id/timeout60Btn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1.2"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="۶۰ ثانیه (پیشنهادی)"
+                            android:text="۶۰ ثانیه"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/timeout90Btn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="۹۰ ثانیه"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/timeout120Btn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1.2"
+                            android:stateListAnimator="@null"
+                            android:text="۱۲۰ ثانیه (پیش‌فرض)"
                             android:textAllCaps="false"
                             android:textSize="11.5sp" />
                     </LinearLayout>

@@ -229,7 +229,7 @@ export function buildPsiphonProfile(
     psiphon_ssh_pass: cfg.sshPass ? '***configured***' : '',
     fragment_size: regime === 'standard' ? 0 : 5,
     domestic_suffixes: cfg.domesticSplitTunnel ? ['.ir', '.shaparak.ir', '.gov.ir'] : [],
-    connect_timeout_sec: 60,
+    connect_timeout_sec: 120,
   };
 }
 
