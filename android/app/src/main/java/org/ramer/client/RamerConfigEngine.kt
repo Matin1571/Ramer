@@ -153,21 +153,23 @@ object RamerConfigEngine {
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
-        "auto" to "Auto Multi-CDN (CloudFront + Fastly + CF + Azure)",
-        "cloudfront" to "Amazon CloudFront (سبک شیر و خورشید)",
-        "fastly" to "Fastly CDN (آیپی‌های پرسرعت)",
-        "cloudflare" to "Cloudflare CDN Edge",
-        "azure" to "Microsoft Azure CDN (Edge)",
-        "google" to "Google Front / Cloud CDN"
+        "auto" to "خودکار شیر و خورشید (Fastly pypi.org + No SNI + Akamai)",
+        "fastly-pypi" to "Fastly + pypi.org TLS Split (روش اصلی شیر و خورشید)",
+        "fastly-http" to "Fastly HTTP بدون SNI (پورت ۸۰ ضد فیلتر)",
+        "akamai" to "Akamai Clean Edge + SNI بومی (digikala.com)",
+        "cloudfront" to "Amazon CloudFront + Edge تمیز",
+        "cloudflare" to "Cloudflare / Fastly Combined"
     )
 
     fun defaultSniForPsiphonProvider(provider: String): String = when (provider.lowercase(Locale.US)) {
-        "cloudfront" -> "d1.cloudfront.net"
+        "fastly-pypi", "fastly-http", "auto" -> "pypi.org"
         "fastly" -> "global.fastly.net"
+        "akamai" -> "digikala.com"
+        "cloudfront" -> "d1.cloudfront.net"
         "azure" -> "ajax.aspnetcdn.com"
         "google" -> "fonts.googleapis.com"
         "cloudflare" -> "cloudflare-dns.com"
-        else -> "d1.cloudfront.net"
+        else -> "pypi.org"
     }
 
     const val SAMPLE_VLESS_URI =

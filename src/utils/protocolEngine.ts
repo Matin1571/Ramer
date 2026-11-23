@@ -215,6 +215,12 @@ export function buildWarpMasqueConfig(
 
 export function defaultSniForPsiphonCdnProvider(provider?: string): string {
   switch ((provider || 'auto').toLowerCase()) {
+    case 'fastly-pypi':
+    case 'fastly-http':
+    case 'auto':
+      return 'pypi.org';
+    case 'akamai':
+      return 'digikala.com';
     case 'cloudfront':
       return 'd1.cloudfront.net';
     case 'fastly':
@@ -226,7 +232,7 @@ export function defaultSniForPsiphonCdnProvider(provider?: string): string {
     case 'cloudflare':
       return 'cloudflare-dns.com';
     default:
-      return 'd1.cloudfront.net';
+      return 'pypi.org';
   }
 }
 

@@ -29,7 +29,16 @@ export interface WarpAccountCredentials {
 
 export type PsiphonTunnelMode = 'auto' | 'direct' | 'conduit' | 'cdn-fronting';
 export type PsiphonDirectProto = 'auto' | 'ssh' | 'ossh' | 'tls-ossh' | 'meek' | 'quic-obfs';
-export type PsiphonCdnProvider = 'auto' | 'cloudfront' | 'fastly' | 'cloudflare' | 'azure' | 'google';
+export type PsiphonCdnProvider =
+  | 'auto'
+  | 'fastly-pypi'
+  | 'fastly-http'
+  | 'akamai'
+  | 'cloudfront'
+  | 'fastly'
+  | 'cloudflare'
+  | 'azure'
+  | 'google';
 
 export interface PsiphonConfig {
   tunnelMode: PsiphonTunnelMode;

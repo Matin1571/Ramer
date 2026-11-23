@@ -20,10 +20,26 @@ interface PsiphonStudioProps {
 }
 
 const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }> = [
-  { id: 'auto', title: 'خودکار (Multi-CDN Auto)', desc: 'اسکن خودکار CloudFront/Fastly/CF + تقطیع رکورد TLS و Ghost-MASQUE' },
-  { id: 'direct', title: 'مستقیم (Direct)', desc: 'اتصال با زیرپروتکل‌های SSH / OSSH / TLS-OSSH / MEEK / QUIC' },
-  { id: 'conduit', title: 'کاندویت (Conduit)', desc: 'استفاده از رله‌های همتا و Ghost-MASQUE H2 در محدودیت شدید' },
-  { id: 'cdn-fronting', title: 'CDN Fronting (شیر و خورشید)', desc: 'فیلتر سخت‌گیرانه پورت وب + عبور از Edge تمیز CloudFront/Fastly/CF' },
+  {
+    id: 'auto',
+    title: 'هیولا (Beast Auto · ۳۰ Worker)',
+    desc: 'رقابت همزمان بین Fastly pypi.org (TLS)، Fastly HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور امضاشده',
+  },
+  {
+    id: 'cdn-fronting',
+    title: 'CDN Fronting (سبک شیر و خورشید)',
+    desc: 'انتخاب دستی شبکه CDN، دامنه SNI (مثل pypi.org یا digikala.com) و اسکن IP لبه تمیز',
+  },
+  {
+    id: 'direct',
+    title: 'مستقیم (Direct / SSH / OSSH)',
+    desc: 'اتصال مستقیم فقط با زیرپروتکل‌های SSH / OSSH / TLS-OSSH / MEEK / QUIC بدون اسکن CDN',
+  },
+  {
+    id: 'conduit',
+    title: 'کاندویت (Conduit P2P)',
+    desc: 'استفاده از رله‌های همتا (InProxy WebRTC) و fallback خودکار در اختلال شدید',
+  },
 ];
 
 const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
@@ -36,19 +52,19 @@ const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
 ];
 
 const CDN_PROVIDERS: Array<{ id: PsiphonCdnProvider; label: string }> = [
-  { id: 'auto', label: 'Auto Multi-CDN (CloudFront + Fastly + CF + Azure)' },
-  { id: 'cloudfront', label: 'Amazon CloudFront (سبک شیر و خورشید)' },
-  { id: 'fastly', label: 'Fastly CDN' },
-  { id: 'cloudflare', label: 'Cloudflare CDN Edge' },
-  { id: 'azure', label: 'Microsoft Azure CDN' },
-  { id: 'google', label: 'Google Front CDN' },
+  { id: 'auto', label: 'خودکار شیر و خورشید (Fastly pypi.org + No SNI + Akamai)' },
+  { id: 'fastly-pypi', label: 'Fastly + pypi.org TLS Split (روش اصلی شیر و خورشید)' },
+  { id: 'fastly-http', label: 'Fastly HTTP بدون SNI (پورت ۸۰ ضد فیلتر)' },
+  { id: 'akamai', label: 'Akamai Clean Edge + SNI بومی (digikala.com)' },
+  { id: 'cloudfront', label: 'Amazon CloudFront + Edge تمیز' },
+  { id: 'cloudflare', label: 'Cloudflare / Fastly Combined' },
 ];
 
 const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
-  standard: 'اتصال مستقیم Multi-CDN بدون تقطیع سنگین و با DoH رزرو.',
-  normal: 'Multi-DoH ضد مسموم‌سازی DNS + تقطیع ملایم رکوردهای TLS برای دور زدن SNI.',
-  severe: 'تقطیع پویای TLS Record Split + اسکن آیپی تمیز CloudFront/Fastly/CF + پیش‌گرمایش Ghost-MASQUE.',
-  blackout: 'حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs روی ۵ شبکه CDN + تداوم BoltDB و Ghost-MASQUE H2.',
+  standard: 'اتصال سریع با هسته مستقیم Psiphon (۳۰ Worker همزمان) و بدون تقطیع سنگین.',
+  normal: 'Multi-DNS ضد مسموم‌سازی + تقطیع ملایم رکوردهای TLS برای عبور از فیلترینگ SNI.',
+  severe: 'حالت Beast + ارتقای :80 FRONTED-MEEK-HTTP به pypi.org TLS یا HTTP No-SNI و تست Edge تمیز.',
+  blackout: 'حداکثر تقطیع رکورد TLS + رقابت همزمان Fastly pypi.org، پورت ۸۰ بدون SNI و Akamai در اختلال ۱۸-۱۹ دی.',
 };
 
 export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
@@ -57,7 +73,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
     directProto: 'auto',
     region: 'auto',
     cdnProvider: 'auto',
-    cdnHost: 'd1.cloudfront.net',
+    cdnHost: 'pypi.org',
     cdnEdgeIps: '',
     sshEndpoint: '',
     sshUser: '',
@@ -94,15 +110,15 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="psiphon-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل رایگان و چندحالته Psiphon (سایفون Multi-CDN)
+            پروتکل رایگان سایفون (موتور Beast + CDN Fronting شیر و خورشید)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            بازطراحی کامل هسته سایفون برای کارکرد واقعی CDN Fronting (مشابه شیر و خورشید): اسکنر آیپی تمیز CloudFront/Fastly/CF/Azure، تقطیع استاندارد TLS Record Split، فیلتر DNS مسموم با Multi-DoH و تایم‌اوت ۱۲۰ ثانیه.
+            بازطراحی کامل سایفون با Controller بومی ۳۰ Worker، ۷۲ سرور امضاشده داخلی، ارتقای مسیر :80 به Fastly TLS (pypi.org) و HTTP بدون SNI، پشتیبانی از Akamai بومی و جداسازی کامل تنظیمات هر حالت تونل.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>Multi-CDN Fronting + Ghost-MASQUE H2</span>
+          <span>Beast Mode (30 Workers) + Fastly pypi.org</span>
         </div>
       </div>
 
@@ -140,7 +156,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-6 rounded-lg border border-slate-200 bg-white p-5 space-y-5">
           <h2 className="text-base font-semibold text-slate-900 border-b border-slate-100 pb-3">
-            ۲. انتخاب حالت تونل و CDN Fronting (سبک شیر و خورشید)
+            ۲. انتخاب حالت تونل Psiphon
           </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -162,143 +178,160 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             })}
           </div>
 
-          {(config.tunnelMode === 'direct' || config.tunnelMode === 'auto') && (
-            <div>
-              <label htmlFor="psiphon-direct-proto" className="block text-xs font-medium text-slate-700 mb-1.5">
-                زیرپروتکل Direct (SSH / OSSH / MEEK / QUIC)
-              </label>
-              <select
-                id="psiphon-direct-proto"
-                value={config.directProto}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, directProto: e.target.value as PsiphonDirectProto }))
-                }
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
-              >
-                {DIRECT_PROTOS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           <div>
-            <label htmlFor="psiphon-cdn-provider" className="block text-xs font-medium text-slate-700 mb-1.5">
-              تامین‌کننده CDN Fronting (موتور CloudFront / Fastly / CF)
+            <label htmlFor="psiphon-region" className="block text-xs font-medium text-slate-700 mb-1">
+              منطقه سرور
             </label>
             <select
-              id="psiphon-cdn-provider"
-              value={config.cdnProvider || 'auto'}
-              onChange={(e) => {
-                const nextProv = e.target.value as PsiphonCdnProvider;
-                setConfig((prev) => ({
-                  ...prev,
-                  cdnProvider: nextProv,
-                  cdnHost: defaultSniForPsiphonCdnProvider(nextProv),
-                }));
-              }}
+              id="psiphon-region"
+              value={config.region}
+              onChange={(e) => setConfig((prev) => ({ ...prev, region: e.target.value }))}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
             >
-              {CDN_PROVIDERS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
+              <option value="auto">خودکار (سریع‌ترین)</option>
+              <option value="de">آلمان (DE)</option>
+              <option value="nl">هلند (NL)</option>
+              <option value="us">آمریکا (US)</option>
+              <option value="gb">انگلیس (UK)</option>
+              <option value="sg">سنگاپور (SG)</option>
+              <option value="jp">ژاپن (JP)</option>
             </select>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="psiphon-region" className="block text-xs font-medium text-slate-700 mb-1">
-                منطقه سرور
-              </label>
-              <select
-                id="psiphon-region"
-                value={config.region}
-                onChange={(e) => setConfig((prev) => ({ ...prev, region: e.target.value }))}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
-              >
-                <option value="auto">خودکار (سریع‌ترین)</option>
-                <option value="de">آلمان (DE)</option>
-                <option value="nl">هلند (NL)</option>
-                <option value="us">آمریکا (US)</option>
-                <option value="gb">انگلیس (UK)</option>
-                <option value="sg">سنگاپور (SG)</option>
-                <option value="jp">ژاپن (JP)</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="psiphon-cdn" className="block text-xs font-medium text-slate-700 mb-1">
-                SNI / دامنه CDN Fronting
-              </label>
-              <input
-                id="psiphon-cdn"
-                type="text"
-                dir="ltr"
-                value={config.cdnHost}
-                onChange={(e) => setConfig((prev) => ({ ...prev, cdnHost: e.target.value }))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-              />
-            </div>
-          </div>
+          {config.tunnelMode === 'cdn-fronting' && (
+            <div data-testid="psiphon-cdn-section" className="space-y-4 rounded-lg border border-indigo-100 bg-indigo-50/40 p-4">
+              <div>
+                <label htmlFor="psiphon-cdn-provider" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  شبکه CDN Fronting (موتور شیر و خورشید)
+                </label>
+                <select
+                  id="psiphon-cdn-provider"
+                  value={config.cdnProvider || 'auto'}
+                  onChange={(e) => {
+                    const nextProv = e.target.value as PsiphonCdnProvider;
+                    setConfig((prev) => ({
+                      ...prev,
+                      cdnProvider: nextProv,
+                      cdnHost: defaultSniForPsiphonCdnProvider(nextProv),
+                    }));
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                >
+                  {CDN_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div>
-            <label htmlFor="psiphon-cdn-edges" className="block text-xs font-medium text-slate-700 mb-1">
-              آیپی‌های تمیز CDN Fronting (اختیاری، با کاما جدا کنید)
-            </label>
-            <input
-              id="psiphon-cdn-edges"
-              type="text"
-              dir="ltr"
-              value={config.cdnEdgeIps || ''}
-              onChange={(e) => setConfig((prev) => ({ ...prev, cdnEdgeIps: e.target.value }))}
-              placeholder="13.224.161.90, 151.101.1.57"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-            />
-          </div>
+              <div>
+                <label htmlFor="psiphon-cdn" className="block text-xs font-medium text-slate-700 mb-1">
+                  SNI / دامنه CDN Fronting
+                </label>
+                <input
+                  id="psiphon-cdn"
+                  type="text"
+                  dir="ltr"
+                  value={config.cdnHost}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, cdnHost: e.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+                />
+              </div>
 
-          <div className="space-y-3 border-t border-slate-100 pt-4">
-            <div className="text-xs font-semibold text-slate-800">
-              سرور SSH / OSSH شخصی (اختیاری — برای هسته رایگان خالی بگذارید)
+              <div>
+                <label htmlFor="psiphon-cdn-edges" className="block text-xs font-medium text-slate-700 mb-1">
+                  آیپی‌های تمیز CDN Fronting (اختیاری، با کاما جدا کنید)
+                </label>
+                <input
+                  id="psiphon-cdn-edges"
+                  type="text"
+                  dir="ltr"
+                  value={config.cdnEdgeIps || ''}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, cdnEdgeIps: e.target.value }))}
+                  placeholder="151.101.1.57, 151.101.65.57, 23.215.0.206"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+                />
+              </div>
             </div>
+          )}
+
+          {config.tunnelMode === 'direct' && (
+            <div data-testid="psiphon-direct-section" className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+              <div>
+                <label htmlFor="psiphon-direct-proto" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  زیرپروتکل Direct (SSH / OSSH / MEEK / QUIC)
+                </label>
+                <select
+                  id="psiphon-direct-proto"
+                  value={config.directProto}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, directProto: e.target.value as PsiphonDirectProto }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                >
+                  {DIRECT_PROTOS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-3 border-t border-slate-200 pt-3">
+                <div className="text-xs font-semibold text-slate-800">
+                  سرور SSH / OSSH شخصی (اختیاری — برای هسته رایگان خالی بگذارید)
+                </div>
+                <input
+                  id="psiphon-ssh-endpoint"
+                  type="text"
+                  dir="ltr"
+                  value={config.sshEndpoint}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, sshEndpoint: e.target.value }))}
+                  placeholder="203.0.113.10:443"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+                />
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    id="psiphon-ssh-user"
+                    type="text"
+                    dir="ltr"
+                    value={config.sshUser}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, sshUser: e.target.value }))}
+                    placeholder="SSH Username"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                  <input
+                    id="psiphon-ssh-pass"
+                    type="password"
+                    dir="ltr"
+                    value={config.sshPass}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, sshPass: e.target.value }))}
+                    placeholder="SSH Password"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {(config.tunnelMode === 'auto' || config.tunnelMode === 'conduit') && (
+            <div data-testid="psiphon-auto-summary" className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-900">
+              {config.tunnelMode === 'conduit'
+                ? 'در حالت Conduit تمام تمرکز روی رله‌های همتا (InProxy WebRTC) و fallback به مسیرهای Fronted-Meek است؛ نیازی به وارد کردن IP یا SSH نیست.'
+                : 'در حالت هیولا (Beast Auto)، ۳۰ ریس همزمان بین مسیرهای Fastly TLS (pypi.org)، HTTP بدون SNI روی پورت ۸۰ و Akamai مسابقه می‌دهند تا سریع‌ترین مسیر خودکار وصل شود.'}
+            </div>
+          )}
+
+          <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
             <input
-              type="text"
-              dir="ltr"
-              value={config.sshEndpoint}
-              onChange={(e) => setConfig((prev) => ({ ...prev, sshEndpoint: e.target.value }))}
-              placeholder="203.0.113.10:443"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
+              type="checkbox"
+              checked={config.domesticSplitTunnel}
+              onChange={(e) => setConfig((prev) => ({ ...prev, domesticSplitTunnel: e.target.checked }))}
+              className="h-4 w-4 accent-indigo-600 rounded"
             />
-            <div className="grid grid-cols-2 gap-3">
-              <input
-                type="text"
-                dir="ltr"
-                value={config.sshUser}
-                onChange={(e) => setConfig((prev) => ({ ...prev, sshUser: e.target.value }))}
-                placeholder="SSH Username"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-              />
-              <input
-                type="password"
-                dir="ltr"
-                value={config.sshPass}
-                onChange={(e) => setConfig((prev) => ({ ...prev, sshPass: e.target.value }))}
-                placeholder="SSH Password"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-              />
-            </div>
-            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                checked={config.domesticSplitTunnel}
-                onChange={(e) => setConfig((prev) => ({ ...prev, domesticSplitTunnel: e.target.checked }))}
-                className="h-4 w-4 accent-indigo-600 rounded"
-              />
-              <span>عبور مستقیم سایت‌ها و بانک‌های ایرانی (.ir و شاپرک)</span>
-            </label>
-          </div>
+            <span>عبور مستقیم سایت‌ها و بانک‌های ایرانی (.ir و شاپرک)</span>
+          </label>
         </div>
 
         <div className="lg:col-span-6 rounded-lg border border-slate-200 bg-white p-5 space-y-4">

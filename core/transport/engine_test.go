@@ -437,19 +437,49 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 	}
 	if classifyPsiphonCdnProvider("d2abc.cloudfront.net", "auto") != "cloudfront" ||
 		classifyPsiphonCdnProvider("cdn.fastly.net", "auto") != "fastly" ||
+		classifyPsiphonCdnProvider("a248.e.akamai.net", "auto") != "akamai" ||
+		classifyPsiphonCdnProvider("s3.amazonaws.com", "auto") != "direct" ||
 		classifyPsiphonCdnProvider("ajax.aspnetcdn.com", "auto") != "azure" ||
 		classifyPsiphonCdnProvider("fonts.googleapis.com", "auto") != "google" ||
 		classifyPsiphonCdnProvider("cloudflare-dns.com", "auto") != "cloudflare" ||
 		classifyPsiphonCdnProvider("custom.example.com", "fastly") != "fastly" {
 		t.Fatalf("classifyPsiphonCdnProvider returned unexpected classification")
 	}
+
+	// Verify Shir-o-Khorshid CDN Fronting strategy upgrades :80 FRONTED-MEEK-HTTP to pypi.org TLS (:443) or HTTP No-SNI (:80)
+	okFastlyTls, provF, upgF, portF, sniF, _ := resolveFrontingDialStrategy("prod.global.ssl.fastly.net", 80, "cdn-fronting", "fastly-pypi", "pypi.org", 0)
+	if !okFastlyTls || provF != "fastly" || !upgF || portF != 443 || sniF != "pypi.org" {
+		t.Fatalf("unexpected fastly-pypi strategy: ok=%v prov=%s upg=%v port=%d sni=%s", okFastlyTls, provF, upgF, portF, sniF)
+	}
+	okFastlyHttp, provFH, upgFH, portFH, _, _ := resolveFrontingDialStrategy("prod.global.ssl.fastly.net", 80, "cdn-fronting", "fastly-http", "pypi.org", 0)
+	if !okFastlyHttp || provFH != "fastly" || upgFH || portFH != 80 {
+		t.Fatalf("unexpected fastly-http strategy: ok=%v prov=%s upg=%v port=%d", okFastlyHttp, provFH, upgFH, portFH)
+	}
+	okAkamai, provAk, upgAk, portAk, sniAk, _ := resolveFrontingDialStrategy("a248.e.akamai.net", 80, "cdn-fronting", "akamai", "", 0)
+	if !okAkamai || provAk != "akamai" || !upgAk || portAk != 443 || sniAk != "digikala.com" {
+		t.Fatalf("unexpected akamai strategy: ok=%v prov=%s upg=%v port=%d sni=%s", okAkamai, provAk, upgAk, portAk, sniAk)
+	}
+
+	// Verify Beast Mode initial protocols and embedded live server list decode
+	limCdn, _, _ := buildPsiphonProtocolPlan("cdn-fronting", "auto")
+	if len(limCdn) == 0 || limCdn[0] != "FRONTED-MEEK-HTTP-OSSH" {
+		t.Fatalf("expected FRONTED-MEEK-HTTP-OSSH prioritized in cdn-fronting plan, got %v", limCdn)
+	}
+	limBeast, initBeast, initCnt := buildPsiphonProtocolPlan("auto", "auto")
+	if len(limBeast) != 0 || initCnt < 8 || len(initBeast) == 0 {
+		t.Fatalf("unexpected Beast Mode protocol plan: lim=%v init=%v cnt=%d", limBeast, initBeast, initCnt)
+	}
+	if emb := getEmbeddedPsiphonServerList(); len(emb) < 50000 {
+		t.Fatalf("expected embedded Psiphon server list to decode cleanly, got len=%d", len(emb))
+	}
+
 	parsedEdges := parsePsiphonEdgeIPs("13.224.161.90, 13.224.161.90:443\n151.101.1.57:8443 invalid_host")
 	if len(parsedEdges) != 2 || parsedEdges[0] != "13.224.161.90:443" || parsedEdges[1] != "151.101.1.57:8443" {
 		t.Fatalf("unexpected parsePsiphonEdgeIPs result: %v", parsedEdges)
 	}
 
 	// Verify ScanPsiphonCdnJSON returns valid structured JSON
-	cdnScanRaw := ScanPsiphonCdnJSON("auto", "d1.cloudfront.net")
+	cdnScanRaw := ScanPsiphonCdnJSON("auto", "pypi.org")
 	var cdnScanObj map[string]any
 	if uErr := json.Unmarshal([]byte(cdnScanRaw), &cdnScanObj); uErr != nil {
 		t.Fatalf("ScanPsiphonCdnJSON returned invalid JSON: %s (%v)", cdnScanRaw, uErr)

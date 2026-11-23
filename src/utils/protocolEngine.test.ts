@@ -8,6 +8,7 @@ import {
   buildLegacyIkev2EapProfile,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
+  defaultSniForPsiphonCdnProvider,
   evaluateSafetyGuardrails,
   normalizeRegimeForProtocol,
   parseProxyUri,
@@ -257,6 +258,10 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   );
   assert.equal(psiFastly.psiphon_cdn_provider, 'fastly');
   assert.equal(psiFastly.psiphon_cdn_host, 'global.fastly.net');
+  assert.equal(defaultSniForPsiphonCdnProvider('fastly-pypi'), 'pypi.org');
+  assert.equal(defaultSniForPsiphonCdnProvider('fastly-http'), 'pypi.org');
+  assert.equal(defaultSniForPsiphonCdnProvider('akamai'), 'digikala.com');
+  assert.equal(defaultSniForPsiphonCdnProvider('auto'), 'pypi.org');
 });
 
 test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', () => {
@@ -312,7 +317,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -356,6 +361,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
 
   const goMod = files.find((f) => f.path === 'core/go.mod');
   assert.ok(goMod);
+  assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tunnel-core v1\.0\.11-0\.20250122170852-4ba6e22a08f1/);
   assert.match(goMod.content, /github\.com\/bepass-org\/warp-plus/);
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
   assert.match(goMod.content, /^go 1\.24\.0$/m);
@@ -420,6 +426,17 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportGo.content, /isPsiphonSinkholeIP/);
   assert.match(transportGo.content, /psiphonDone/);
 
+  const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
+  assert.ok(psiphonEngineGo);
+  assert.match(psiphonEngineGo.content, /runDirectPsiphonController/);
+  assert.match(psiphonEngineGo.content, /resolveFrontingDialStrategy/);
+  assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlan/);
+  assert.match(psiphonEngineGo.content, /pypi\.org/);
+
+  const psiphonEmbeddedGo = files.find((f) => f.path === 'core/transport/psiphon_embedded.go');
+  assert.ok(psiphonEmbeddedGo);
+  assert.match(psiphonEmbeddedGo.content, /getEmbeddedPsiphonServerList/);
+
   const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go');
   assert.ok(transportTestGo);
   assert.match(transportTestGo.content, /TestTransportInitAndLifecycle/);
@@ -427,7 +444,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(transportTestGo.content, /TestMciGhostMasqueHelpers/);
   assert.match(transportTestGo.content, /TestPsiphonAntiDpiHelpers/);
 
-  assert.equal(files.length, 39);
+  assert.equal(files.length, 41);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 8/);
@@ -504,6 +521,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.match(layoutXml.content, /id\/regimeMciBtn/);
   assert.match(layoutXml.content, /id\/regimeExtremeBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
+  assert.match(layoutXml.content, /id\/psiphonDirectSection/);
+  assert.match(layoutXml.content, /id\/psiphonCdnSection/);
+  assert.match(layoutXml.content, /id\/psiphonSshSection/);
   assert.match(layoutXml.content, /id\/psiphonCdnProviderSpinner/);
   assert.match(layoutXml.content, /id\/psiphonCdnEdgeIpInput/);
   assert.match(layoutXml.content, /id\/btnScanPsiphonCdn/);
@@ -522,6 +542,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 39-file Android r
   assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
   assert.equal(jniGo.content, fs.readFileSync('core/ramer_jni.go', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
+  assert.equal(psiphonEngineGo.content, fs.readFileSync('core/transport/psiphon_engine.go', 'utf8'));
+  assert.equal(psiphonEmbeddedGo.content, fs.readFileSync('core/transport/psiphon_embedded.go', 'utf8'));
   assert.equal(transportTestGo.content, fs.readFileSync('core/transport/engine_test.go', 'utf8'));
   assert.equal(appBuildGradle.content, fs.readFileSync('android/app/build.gradle', 'utf8'));
   assert.equal(manifestXml.content, fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8'));

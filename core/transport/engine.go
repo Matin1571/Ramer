@@ -154,17 +154,37 @@ var psiphonCloudFrontIps = []string{
 	"54.192.18.21:443",
 	"99.84.208.15:443",
 	"108.156.22.14:443",
-	"143.204.68.18:443",
-	"3.162.100.12:443",
 }
 
+// Live-verified Fastly anycast IPs serving Psiphon meek backend (.132 / .223 / .63 maps)
 var psiphonFastlyIps = []string{
-	"151.101.1.57:443",
-	"151.101.65.57:443",
-	"151.101.129.57:443",
-	"151.101.193.57:443",
-	"146.75.78.133:443",
-	"199.232.210.133:443",
+	"151.101.2.132:443",
+	"151.101.66.132:443",
+	"151.101.130.132:443",
+	"151.101.194.132:443",
+	"146.75.46.132:443",
+	"151.101.1.223:443",
+	"151.101.0.223:443",
+	"151.101.1.63:443",
+	"199.232.16.132:443",
+}
+
+var psiphonFastlyHttpIps = []string{
+	"199.232.16.132:80",
+	"151.101.2.132:80",
+	"151.101.66.132:80",
+	"151.101.130.132:80",
+	"151.101.194.132:80",
+	"146.75.46.132:80",
+}
+
+// Live-verified Akamai clean edge IPs (Shir o Khorshid curated + meek-verified)
+var psiphonAkamaiIps = []string{
+	"23.215.0.206:443",
+	"23.215.0.203:443",
+	"92.123.102.43:443",
+	"23.48.200.145:443",
+	"23.215.0.200:443",
 }
 
 var psiphonCloudflareCdnIps = []string{
@@ -1325,10 +1345,14 @@ func (e *Engine) dialPsiphonSSH(endpoint, user, pass, directProto, cdnHost strin
 
 func psiphonDefaultSniForProvider(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "cloudfront":
-		return "d1.cloudfront.net"
+	case "fastly-pypi", "fastly-http":
+		return "pypi.org"
 	case "fastly":
 		return "global.fastly.net"
+	case "akamai":
+		return "digikala.com"
+	case "cloudfront":
+		return "d1.cloudfront.net"
 	case "azure":
 		return "ajax.aspnetcdn.com"
 	case "google":
@@ -1336,7 +1360,7 @@ func psiphonDefaultSniForProvider(provider string) string {
 	case "cloudflare":
 		return "cloudflare-dns.com"
 	default:
-		return "d1.cloudfront.net"
+		return "pypi.org"
 	}
 }
 
@@ -1344,21 +1368,26 @@ func classifyPsiphonCdnProvider(host, preferredProvider string) string {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h != "" {
 		switch {
-		case strings.Contains(h, "cloudfront.net") || strings.Contains(h, "amazonaws.com"):
+		case strings.Contains(h, "s3.amazonaws.com") || strings.Contains(h, "github.com") || strings.Contains(h, "raw.githubusercontent.com"):
+			return "direct"
+		case strings.Contains(h, "cloudfront.net"):
 			return "cloudfront"
-		case strings.Contains(h, "fastly.net") || strings.Contains(h, "fastlylb.net") || strings.Contains(h, "fastly"):
+		case strings.Contains(h, "fastly.net") || strings.Contains(h, "fastlylb.net") || strings.Contains(h, "fastly") || h == "pypi.org" || h == "www.python.org":
 			return "fastly"
+		case strings.Contains(h, "akamai") || strings.Contains(h, "edgesuite") || h == "digikala.com" || h == "aparat.com":
+			return "akamai"
 		case strings.Contains(h, "azureedge.net") || strings.Contains(h, "msecnd.net") || strings.Contains(h, "aspnetcdn.com") || strings.Contains(h, "trafficmanager.net"):
 			return "azure"
 		case strings.Contains(h, "googleapis.com") || strings.Contains(h, "appspot.com") || strings.Contains(h, "gstatic.com") || strings.Contains(h, "googleusercontent.com") || strings.Contains(h, "ggpht.com"):
 			return "google"
 		case strings.Contains(h, "cloudflare") || strings.Contains(h, "workers.dev") || strings.Contains(h, "pages.dev"):
 			return "cloudflare"
-		case strings.Contains(h, "akamai") || strings.Contains(h, "edgesuite"):
-			return "fastly"
 		}
 	}
 	pref := strings.ToLower(strings.TrimSpace(preferredProvider))
+	if pref == "fastly-pypi" || pref == "fastly-http" {
+		return "fastly"
+	}
 	if pref != "" && pref != "auto" {
 		return pref
 	}
@@ -1402,10 +1431,14 @@ func parsePsiphonEdgeIPs(raw string) []string {
 
 func poolForPsiphonProvider(provider string) []string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "fastly-pypi", "fastly":
+		return append([]string(nil), psiphonFastlyIps...)
+	case "fastly-http":
+		return append([]string(nil), psiphonFastlyHttpIps...)
+	case "akamai":
+		return append([]string(nil), psiphonAkamaiIps...)
 	case "cloudfront":
 		return append([]string(nil), psiphonCloudFrontIps...)
-	case "fastly":
-		return append([]string(nil), psiphonFastlyIps...)
 	case "cloudflare":
 		return append([]string(nil), psiphonCloudflareCdnIps...)
 	case "azure":
@@ -1413,12 +1446,12 @@ func poolForPsiphonProvider(provider string) []string {
 	case "google":
 		return append([]string(nil), psiphonGoogleCdnIps...)
 	default:
-		out := make([]string, 0, 20)
-		out = append(out, psiphonCloudFrontIps[:5]...)
-		out = append(out, psiphonFastlyIps[:4]...)
-		out = append(out, psiphonCloudflareCdnIps[:4]...)
-		out = append(out, psiphonAzureCdnIps[:2]...)
-		out = append(out, psiphonGoogleCdnIps[:2]...)
+		out := make([]string, 0, 24)
+		out = append(out, psiphonFastlyIps[:6]...)
+		out = append(out, psiphonAkamaiIps[:4]...)
+		out = append(out, psiphonFastlyHttpIps[:3]...)
+		out = append(out, psiphonCloudFrontIps[:3]...)
+		out = append(out, psiphonCloudflareCdnIps[:3]...)
 		return out
 	}
 }
@@ -1616,13 +1649,16 @@ func resolvePsiphonViaMultiDoH(query []byte) []byte {
 	return nil
 }
 
-// probePsiphonCdnEdge verifies real reachability (TCP -> TLS Record-Split Handshake -> HTTPS response)
-// so ISP-throttled or TLS-resetting CDN IPs are automatically filtered out.
+// probePsiphonCdnEdge verifies real Psiphon-meek reachability:
+// - For port 80 HTTP No-SNI edges: sends split HTTP request to Fastly Psiphon host
+// - For port 443 TLS edges: performs TLS Record-Split handshake with fake clean SNI (e.g., pypi.org / digikala.com)
+//   and checks that the CDN forwards a real HTTP response (filtering out 503/DPI resets).
 func probePsiphonCdnEdge(ipPort, sni, regime string, timeout time.Duration) (int64, bool) {
 	if timeout < 1200*time.Millisecond {
 		timeout = 1200 * time.Millisecond
 	}
 	start := time.Now()
+	_, portStr, _ := net.SplitHostPort(ipPort)
 	d := &net.Dialer{Timeout: timeout}
 	raw, err := d.Dial("tcp4", ipPort)
 	if err != nil {
@@ -1641,28 +1677,61 @@ func probePsiphonCdnEdge(ipPort, sni, regime string, timeout time.Duration) (int
 	if fragConn.regime == "standard" {
 		fragConn.regime = "severe"
 	}
+
+	if portStr == "80" {
+		probeReq := "HEAD / HTTP/1.1\r\nHost: nonink-sectrojan-shat.psiphon3.com\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
+		if _, wErr := io.WriteString(fragConn, probeReq); wErr != nil {
+			return 0, false
+		}
+		buf := make([]byte, 128)
+		rn, _ := raw.Read(buf)
+		if rn <= 0 {
+			return 0, false
+		}
+		headStr := string(buf[:rn])
+		if !strings.HasPrefix(headStr, "HTTP/") || strings.Contains(headStr, " 403 ") || strings.Contains(headStr, " 503 ") {
+			return 0, false
+		}
+		rtt := time.Since(start).Milliseconds()
+		if rtt < 1 {
+			rtt = 1
+		}
+		return rtt, true
+	}
+
 	tlsSni := strings.TrimSpace(sni)
 	if tlsSni == "" {
-		tlsSni = "d1.cloudfront.net"
+		tlsSni = "pypi.org"
 	}
 	tConn := tls.Client(fragConn, &tls.Config{
 		ServerName:         tlsSni,
 		MinVersion:         tls.VersionTLS12,
+		NextProtos:         []string{"http/1.1"},
 		InsecureSkipVerify: true,
 	})
 	if err := tConn.Handshake(); err != nil {
 		return 0, false
 	}
-	// Verify real HTTP/TLS data flows back (catches post-ClientHello passive blackholes)
-	_, wErr := io.WriteString(tConn, fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n", tlsSni))
+	testHost := tlsSni
+	if tlsSni == "pypi.org" || tlsSni == "www.python.org" || tlsSni == "global.fastly.net" {
+		// Verify this Fastly PoP actually routes Psiphon meek backend (404/200 OK, not 503)
+		testHost = "nonink-sectrojan-shat.psiphon3.com"
+	} else if tlsSni == "digikala.com" || tlsSni == "aparat.com" || tlsSni == "www.akamai.com" {
+		testHost = "engual-enity-vireacy.psiphon3.com"
+	}
+	_, wErr := io.WriteString(tConn, fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n", testHost))
 	if wErr != nil {
 		_ = tConn.Close()
 		return 0, false
 	}
-	buf := make([]byte, 32)
+	buf := make([]byte, 128)
 	rn, _ := tConn.Read(buf)
 	_ = tConn.Close()
 	if rn <= 0 {
+		return 0, false
+	}
+	headStr := string(buf[:rn])
+	if !strings.HasPrefix(headStr, "HTTP/") || strings.Contains(headStr, " 503 ") || strings.Contains(headStr, " 403 ") {
 		return 0, false
 	}
 	rtt := time.Since(start).Milliseconds()
@@ -1712,27 +1781,28 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 	}
 
 	for _, u := range extraEdges {
-		addCand(u, provNorm, effSni)
+		addCand(u, classifyPsiphonCdnProvider("", provNorm), effSni)
 	}
 	if provNorm == "auto" {
-		for _, ep := range psiphonCloudFrontIps[:5] {
+		for _, ep := range psiphonFastlyIps[:6] {
+			addCand(ep, "fastly", "pypi.org")
+		}
+		for _, ep := range psiphonAkamaiIps[:4] {
+			addCand(ep, "akamai", "digikala.com")
+		}
+		for _, ep := range psiphonFastlyHttpIps[:3] {
+			addCand(ep, "fastly", "no-sni")
+		}
+		for _, ep := range psiphonCloudFrontIps[:3] {
 			addCand(ep, "cloudfront", "d1.cloudfront.net")
 		}
-		for _, ep := range psiphonFastlyIps[:4] {
-			addCand(ep, "fastly", "global.fastly.net")
-		}
-		for _, ep := range psiphonCloudflareCdnIps[:4] {
+		for _, ep := range psiphonCloudflareCdnIps[:3] {
 			addCand(ep, "cloudflare", "cloudflare-dns.com")
 		}
-		for _, ep := range psiphonAzureCdnIps[:2] {
-			addCand(ep, "azure", "ajax.aspnetcdn.com")
-		}
-		for _, ep := range psiphonGoogleCdnIps[:2] {
-			addCand(ep, "google", "fonts.googleapis.com")
-		}
 	} else {
+		pKey := classifyPsiphonCdnProvider("", provNorm)
 		for _, ep := range poolForPsiphonProvider(provNorm) {
-			addCand(ep, provNorm, effSni)
+			addCand(ep, pKey, effSni)
 		}
 	}
 
@@ -1791,7 +1861,7 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 	return results
 }
 
-// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (CloudFront, Fastly, Cloudflare, Azure, Google) for Shir-o-Khorshid CDN Fronting.
+// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare) for Shir-o-Khorshid CDN Fronting.
 func ScanPsiphonCdnJSON(provider, sni string) string {
 	encode := func(r psiphonCdnScanResponse) string {
 		b, err := json.Marshal(r)
@@ -1805,7 +1875,7 @@ func ScanPsiphonCdnJSON(provider, sni string) string {
 		return encode(psiphonCdnScanResponse{
 			Ok:        false,
 			Endpoints: []PsiphonCdnScannedEdge{},
-			Error:     "هیچ IP تمیز CDN پاسخ HTTPS نداد؛ می‌توانید IP دلخواه از اسکنر شیر و خورشید وارد کنید.",
+			Error:     "هیچ IP تمیز CDN به تونل سایفون پاسخ نداد؛ حالت خودکار (Fastly pypi.org / No SNI) را امتحان کنید.",
 		})
 	}
 	return encode(psiphonCdnScanResponse{
@@ -2151,8 +2221,9 @@ func clonePsiphonDbInto(srcDir, dstDir string) {
 	}
 }
 
-// establishPsiphonFreeBackbone runs Psiphon Tunnel Core standalone with Multi-CDN Fronting Edge Steering,
-// Shir-o-Khorshid style clean Edge IP warming, persistent BoltDB discovery, and background Ghost-MASQUE rescue.
+// establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with 72 embedded live servers,
+// 30 Beast-Mode workers, Shir-o-Khorshid TLS pypi.org / HTTP No-SNI / Akamai CDN fronting,
+// and persistent lifetime management (never self-canceling after tunnel connects).
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -2164,7 +2235,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 ) {
 	defer func() { _ = recover() }()
 
-	// Ensure any previous wpPsiphon controller releases psiphon.boltdb cleanly before starting.
+	// Wait cleanly for any previous controller instance to release BoltDB before starting
 	activePsiphonMu.Lock()
 	prevGlobalDone := activePsiphonDone
 	activePsiphonMu.Unlock()
@@ -2173,7 +2244,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		case <-prevGlobalDone:
 		case <-e.stopCh:
 			return
-		case <-time.After(1400 * time.Millisecond):
+		case <-time.After(2200 * time.Millisecond):
 		}
 	}
 
@@ -2197,44 +2268,39 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	e.psiphonBridgeSrv = bridge
 	e.mu.Unlock()
 
-	// Warm up clean CDN edges (CloudFront / Fastly / Cloudflare / Azure / Google) before Psiphon starts dialing
-	if mode == "cdn-fronting" || mode == "auto" || directProto == "meek" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / severe regimes (non-blocking if Direct)
+	if mode == "cdn-fronting" || mode == "auto" {
 		if e.running.Load() && time.Until(deadline) > 12*time.Second {
-			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2800*time.Millisecond)
+			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
 			if len(edges) > 0 {
 				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d IP تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · 30 کارگر", modeLabel, len(edges), edges[0].LatencyMs))
 			}
 		}
 	}
 
+	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
 	baseDir := strings.TrimSpace(e.profile.PsiphonDataDir)
 	if baseDir == "" {
 		baseDir = filepath.Join(os.TempDir(), "ramvpn-psiphon")
 	}
 	if mkErr := os.MkdirAll(baseDir, 0o700); mkErr != nil {
-		if tmpBase, tmpErr := os.MkdirTemp("", "ramvpn-psiphon-base-*"); tmpErr == nil {
-			baseDir = tmpBase
-		} else {
-			if e.running.Load() {
-				e.markFailed("عدم دسترسی به پوشه ذخیره Psiphon: "+mkErr.Error(), "خطای حافظه Psiphon")
-			}
-			return
+		if e.running.Load() {
+			e.markFailed("عدم دسترسی به پوشه ذخیره Psiphon: "+mkErr.Error(), "خطای حافظه Psiphon")
 		}
+		return
 	}
-	primaryDir := filepath.Join(baseDir, "primary")
-	_ = os.MkdirAll(primaryDir, 0o700)
 
-	countries := buildPsiphonCountryCycle(e.profile.PsiphonRegion)
-	lastErrMsg := ""
-
-	// Background Ghost-MASQUE pre-warmer for severe/blackout/conduit/attempt>=1 so failover adds ZERO extra delay
+	// Background Ghost-MASQUE warmer only in Auto Beast Mode / Conduit after initial 18s (never interrupts CDN Fronting)
 	var bgMasqueOnce sync.Once
 	startBgMasqueWarmup := func() {
+		if mode == "direct" || mode == "cdn-fronting" {
+			return
+		}
 		bgMasqueOnce.Do(func() {
 			go func() {
 				defer func() { _ = recover() }()
-				mCtx, mCancel := context.WithTimeout(context.Background(), 14*time.Second)
+				mCtx, mCancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer mCancel()
 				leg := e.ensurePsiphonMasqueLeg(mCtx)
 				if leg == nil {
@@ -2252,69 +2318,45 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		})
 	}
 
-	for attempt := 0; e.running.Load() && time.Now().Before(deadline); attempt++ {
+	countries := buildPsiphonCountryCycle(e.profile.PsiphonRegion)
+	preferredCountry := countries[0]
+
+	// First pass tries user's chosen region ("" for Auto = all 72 embedded servers across DE/NL/GB/US/JP/SG);
+	// Second pass opens up to "" (Auto) if a specific country didn't have a working FRONTED-MEEK server.
+	regionPasses := []string{preferredCountry}
+	if preferredCountry != "" {
+		regionPasses = append(regionPasses, "")
+	}
+
+	lastErrMsg := ""
+	for attempt, country := range regionPasses {
+		if !e.running.Load() || time.Now().After(deadline) {
+			break
+		}
 		remTotal := time.Until(deadline)
 		if remTotal < 3*time.Second {
 			break
 		}
 
 		bridge.attempt.Store(int32(attempt))
-		country := countries[attempt%len(countries)]
+		bridge.strictWebPorts.Store(mode == "cdn-fronting")
+
 		countryLabel := country
 		if countryLabel == "" {
 			countryLabel = "Auto"
 		}
-
-		var stageDesc string
-		var stageBudget time.Duration
-		switch attempt {
-		case 0:
-			// Patient 46s runway preserving BoltDB so OSL/Tactics/Fronted-Meek bootstrap cleanly without premature kill!
-			stageBudget = 46 * time.Second
-			if mode == "cdn-fronting" {
-				bridge.strictWebPorts.Store(true)
-				stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
-			} else if e.profile.Regime == "blackout" {
-				stageDesc = fmt.Sprintf("ضد قطعی Multi-CDN + TLS Split (%s)", countryLabel)
-			} else if e.profile.Regime == "severe" {
-				stageDesc = fmt.Sprintf("ضد اختلال شدید + Fronted Meek (%s)", countryLabel)
-			} else {
-				stageDesc = fmt.Sprintf("مسیر هوشمند %s (%s)", modeLabel, countryLabel)
-			}
-		case 1:
-			bridge.strictWebPorts.Store(false)
-			startBgMasqueWarmup()
-			stageBudget = 36 * time.Second
-			if leg := bridge.masqueLeg.Load(); leg != nil && !leg.retired.Load() {
-				stageDesc = fmt.Sprintf("Ghost-MASQUE H2 + %s (%s)", modeLabel, countryLabel)
-			} else {
-				stageDesc = fmt.Sprintf("اسکن عمیق CDN + TLS Split (%s)", countryLabel)
-			}
-		default:
-			bridge.strictWebPorts.Store(false)
-			startBgMasqueWarmup()
-			stageBudget = 34 * time.Second
-			if leg := bridge.masqueLeg.Load(); leg != nil && !leg.retired.Load() {
-				stageDesc = fmt.Sprintf("Ghost-MASQUE + %s (%s)", modeLabel, countryLabel)
-			} else {
-				stageDesc = fmt.Sprintf("چرخش کشور و پورت (%s)", countryLabel)
-			}
+		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
+		if mode == "cdn-fronting" {
+			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
+		} else if mode == "auto" {
+			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
 		}
 
-		if rem := time.Until(deadline); rem < stageBudget || rem <= 24*time.Second {
-			stageBudget = rem
-		}
-		if stageBudget < 2*time.Second {
-			break
-		}
-
-		attemptDataDir := primaryDir
-		isTempDir := false
-		if attempt > 0 {
-			if tmpSub, tErr := os.MkdirTemp("", "ramvpn-psi-*"); tErr == nil {
-				clonePsiphonDbInto(primaryDir, tmpSub)
-				attemptDataDir = tmpSub
-				isTempDir = true
+		stageBudget := remTotal
+		if len(regionPasses) > 1 && attempt == 0 {
+			stageBudget = remTotal * 2 / 3
+			if stageBudget < 35*time.Second && remTotal > 40*time.Second {
+				stageBudget = 35 * time.Second
 			}
 		}
 
@@ -2323,6 +2365,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			lastErrMsg = apErr.Error()
 			continue
 		}
+		psiphonAddrStr := psiphonAddrPort.String()
 
 		pCtx, pCancel := context.WithCancel(context.Background())
 		attemptDone := make(chan struct{})
@@ -2331,9 +2374,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			e.mu.Unlock()
 			pCancel()
 			close(attemptDone)
-			if isTempDir {
-				_ = os.RemoveAll(attemptDataDir)
-			}
 			return
 		}
 		e.psiphonCancel = pCancel
@@ -2344,8 +2384,12 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		activePsiphonDone = attemptDone
 		activePsiphonMu.Unlock()
 
+		tunnelUpCh := make(chan string, 2)
 		runErrCh := make(chan error, 1)
-		go func(dir string, cCode string, ap netip.AddrPort) {
+		var connectedProto atomic.Value
+		connectedProto.Store("")
+
+		go func(cCode string, ap netip.AddrPort) {
 			defer close(attemptDone)
 			defer func() {
 				if r := recover(); r != nil {
@@ -2355,11 +2399,53 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 			}()
-			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			runErrCh <- wpPsiphon.RunPsiphon(pCtx, logger, bridgeAddrPort, dir, ap, cCode)
-		}(attemptDataDir, country, psiphonAddrPort)
+			err := runDirectPsiphonController(
+				pCtx,
+				bridgeAddrPort,
+				baseDir,
+				ap,
+				cCode,
+				mode,
+				directProto,
+				int(stageBudget.Seconds()),
+				func(evType string, data map[string]any) {
+					switch evType {
+					case "ConnectingServer":
+						if tp, ok := data["tunnelProtocol"].(string); ok && tp != "" {
+							connectedProto.Store(tp)
+						}
+					case "ConnectedServerRegion":
+						if reg, ok := data["serverRegion"].(string); ok && reg != "" && e.running.Load() {
+							tp, _ := connectedProto.Load().(string)
+							if tp != "" && e.psiphonReady.Load() {
+								e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, reg))
+							}
+						}
+					case "Tunnels":
+						if cnt, ok := data["count"].(float64); ok && cnt > 0 {
+							tp, _ := connectedProto.Load().(string)
+							if tp == "" {
+								tp = stageDesc
+							}
+							select {
+							case tunnelUpCh <- tp:
+							default:
+							}
+						}
+					case "EstablishTunnelTimeout":
+						select {
+						case runErrCh <- errors.New("establish tunnel timeout"):
+						default:
+						}
+					}
+				},
+			)
+			select {
+			case runErrCh <- err:
+			default:
+			}
+		}(country, psiphonAddrPort)
 
-		psiphonAddrStr := psiphonAddrPort.String()
 		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc))
 
 		attemptDeadline := time.Now().Add(stageBudget)
@@ -2368,111 +2454,98 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		}
 		attemptStart := time.Now()
 		bgWarmupTriggered := false
-		firstWait := true
 		exitedEarly := false
+		connectedViaNotice := false
+		connectedProtoName := stageDesc
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
-			if !bgWarmupTriggered && time.Since(attemptStart) >= 16*time.Second &&
-				(e.profile.Regime == "severe" || e.profile.Regime == "blackout" || mode == "conduit" || mode == "auto") {
+			if !bgWarmupTriggered && time.Since(attemptStart) >= 20*time.Second &&
+				(mode == "conduit" || (mode == "auto" && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
 				startBgMasqueWarmup()
 			}
-			if firstWait {
-				firstWait = false
-				select {
-				case <-e.stopCh:
-					pCancel()
-					return
-				case rErr := <-runErrCh:
-					if rErr != nil {
-						lastErrMsg = rErr.Error()
+
+			select {
+			case <-e.stopCh:
+				pCancel()
+				return
+			case protoName := <-tunnelUpCh:
+				connectedViaNotice = true
+				if protoName != "" {
+					connectedProtoName = protoName
+				}
+			case rErr := <-runErrCh:
+				if rErr != nil {
+					lastErrMsg = rErr.Error()
+				}
+				exitedEarly = true
+			case <-time.After(350 * time.Millisecond):
+			}
+			if exitedEarly {
+				break
+			}
+
+			// When Tunnels count > 0, confirm local SOCKS5 port accepts data and markConnected WITHOUT canceling pCtx!
+			if connectedViaNotice || time.Since(attemptStart) >= 2200*time.Millisecond {
+				stepBudget := 2500 * time.Millisecond
+				if rem := time.Until(attemptDeadline); rem < stepBudget {
+					stepBudget = rem
+				}
+				if stepBudget >= 600*time.Millisecond {
+					if connectedViaNotice {
+						// Psiphon reported active tunnel; bind SOCKS address immediately so traffic routes smoothly
+						if lnTest, dErr := net.DialTimeout("tcp", psiphonAddrStr, 1200*time.Millisecond); dErr == nil {
+							_ = lnTest.Close()
+							e.mu.Lock()
+							if !e.running.Load() {
+								e.mu.Unlock()
+								pCancel()
+								return
+							}
+							e.psiphonSocksAddr = psiphonAddrStr
+							e.mu.Unlock()
+							e.psiphonReady.Store(true)
+							routeInfo := bridge.lastRouteLabel()
+							if routeInfo != "" {
+								e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", connectedProtoName, routeInfo), false)
+							} else {
+								e.markConnected(fmt.Sprintf("Psiphon متصل (%s)", connectedProtoName), false)
+							}
+							return
+						}
+					} else if probeErr := probePsiphonSocks5Ready(psiphonAddrStr, stepBudget); probeErr == nil {
+						e.mu.Lock()
+						if !e.running.Load() {
+							e.mu.Unlock()
+							pCancel()
+							return
+						}
+						e.psiphonSocksAddr = psiphonAddrStr
+						e.mu.Unlock()
+						e.psiphonReady.Store(true)
+						e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName), false)
+						return
 					}
-					exitedEarly = true
-				case <-time.After(450 * time.Millisecond):
 				}
-				if exitedEarly {
-					break
-				}
-			}
-
-			select {
-			case <-e.stopCh:
-				pCancel()
-				return
-			case rErr := <-runErrCh:
-				if rErr != nil {
-					lastErrMsg = rErr.Error()
-				}
-				exitedEarly = true
-			default:
-			}
-			if exitedEarly {
-				break
-			}
-
-			stepBudget := 3000 * time.Millisecond
-			if rem := time.Until(attemptDeadline); rem < stepBudget {
-				stepBudget = rem
-			}
-			if stepBudget < 800*time.Millisecond {
-				break
-			}
-
-			if probeErr := probePsiphonSocks5Ready(psiphonAddrStr, stepBudget); probeErr == nil {
-				e.mu.Lock()
-				if !e.running.Load() {
-					e.mu.Unlock()
-					pCancel()
-					return
-				}
-				e.psiphonSocksAddr = psiphonAddrStr
-				if isTempDir {
-					e.psiphonTempDir = attemptDataDir
-				}
-				e.mu.Unlock()
-				e.psiphonReady.Store(true)
-				e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, stageDesc), false)
-				return
-			}
-
-			select {
-			case <-e.stopCh:
-				pCancel()
-				return
-			case rErr := <-runErrCh:
-				if rErr != nil {
-					lastErrMsg = rErr.Error()
-				}
-				exitedEarly = true
-			case <-time.After(400 * time.Millisecond):
-			}
-			if exitedEarly {
-				break
 			}
 		}
 
-		// Fast cancel + interrupt bridge sockets before advancing to next stage
+		// Failed or timed out on this region pass -> cancel cleanly and wait for CloseDataStore before retrying
 		pCancel()
 		bridge.closeAllConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
-			if isTempDir {
-				go func(dir string) { _ = os.RemoveAll(dir) }(attemptDataDir)
-			}
 			return
-		case <-time.After(900 * time.Millisecond):
+		case <-time.After(2200 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
-			e.psiphonDialTracker.quarantineRecent(40 * time.Second)
-		}
-		if isTempDir {
-			go func(dir string) { _ = os.RemoveAll(dir) }(attemptDataDir)
+			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
 		}
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً کشور، حالت شبکه یا IP تمیز CDN (شیر و خورشید) را بررسی کنید.", modeLabel, e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
 		if lastErrMsg != "" {
 			failMsg += " (" + lastErrMsg + ")"
 		}
@@ -2503,6 +2576,8 @@ type psiphonSocksBridge struct {
 	guard          *mciDialGuard
 	frontIp        string
 	attempt        atomic.Int32
+	connSeq        atomic.Uint64
+	lastRoute      atomic.Value
 	strictWebPorts atomic.Bool
 	masqueLeg      atomic.Pointer[mciSwarmLeg]
 	connsMu        sync.Mutex
@@ -2515,6 +2590,12 @@ func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost 
 	b.cdnProvider = strings.ToLower(strings.TrimSpace(cdnProvider))
 	b.cdnHost = strings.TrimSpace(cdnHost)
 	b.userEdges = append([]string(nil), userEdges...)
+	b.lastRoute.Store("")
+}
+
+func (b *psiphonSocksBridge) lastRouteLabel() string {
+	v, _ := b.lastRoute.Load().(string)
+	return v
 }
 
 func (b *psiphonSocksBridge) updateVerifiedEdges(edges []PsiphonCdnScannedEdge) {
@@ -2589,8 +2670,8 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	parsedIP := net.ParseIP(host)
 	prov := classifyPsiphonCdnProvider(host, b.cdnProvider)
 
-	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for HTTPS/HTTP CDN dials
-	if isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.directProto == "meek" || parsedIP == nil) {
+	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
+	if isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || isCdnFrontingDomain(host)) {
 		for _, ue := range b.userEdges {
 			ue = strings.TrimSpace(ue)
 			if uh, _, err := net.SplitHostPort(ue); err == nil && uh != "" {
@@ -2601,8 +2682,8 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 		}
 	}
 
-	// 2. Scanned verified clean CDN edge IPs matching the detected CDN provider
-	if isWebPort && parsedIP == nil {
+	// 2. Scanned & curated verified clean CDN edge IPs matching the detected CDN provider
+	if isWebPort && parsedIP == nil && prov != "direct" {
 		b.edgesMu.RLock()
 		if list := b.edgesByProv[prov]; len(list) > 0 {
 			for _, ep := range list {
@@ -2611,10 +2692,13 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 				}
 			}
 		}
-		// If detected prov is known CDN, prioritize matching pool BEFORE resolved IPs (carrier may throttle default CDN edge)
-		if prov != "auto" && (b.mode == "cdn-fronting" || b.regime == "severe" || b.regime == "blackout") {
-			for _, ep := range poolForPsiphonProvider(prov) {
-				if len(out) >= 5 {
+		if prov != "auto" {
+			poolKey := prov
+			if prov == "fastly" && port == 80 {
+				poolKey = "fastly-http"
+			}
+			for _, ep := range poolForPsiphonProvider(poolKey) {
+				if len(out) >= 7 {
 					break
 				}
 				if eh, _, err := net.SplitHostPort(ep); err == nil {
@@ -2640,14 +2724,14 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	}
 
 	// 4. Optional legacy single frontIp fallback
-	if b.frontIp != "" && port == 443 && parsedIP == nil {
+	if b.frontIp != "" && port == 443 && parsedIP == nil && prov != "direct" {
 		if fHost, _, fErr := net.SplitHostPort(b.frontIp); fErr == nil && fHost != "" {
 			addTarget(net.JoinHostPort(fHost, "443"))
 		}
 	}
 
 	// 5. Fallback scanned CDN edge IPs if hostname isn't resolving in blackout mode
-	if b.regime == "blackout" && port == 443 && parsedIP == nil && len(out) < 3 {
+	if b.regime == "blackout" && port == 443 && parsedIP == nil && prov != "direct" && len(out) < 3 {
 		b.edgesMu.RLock()
 		for _, ep := range b.allScanned {
 			if len(out) >= 4 {
@@ -2660,7 +2744,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	return out
 }
 
-// racePsiphonDial performs Happy-Eyeballs concurrent dialing across up to 3 candidate targets so blocked IPs never stall 6.5s.
+// racePsiphonDial performs Happy-Eyeballs concurrent dialing across up to 3 candidate targets so blocked IPs never stall.
 func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.Duration) (net.Conn, string, error) {
 	if len(candidates) == 0 {
 		return nil, "", errors.New("no dial candidates")
@@ -2691,7 +2775,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(time.Duration(idx*120) * time.Millisecond):
+				case <-time.After(time.Duration(idx*110) * time.Millisecond):
 				}
 			}
 			d := &net.Dialer{Timeout: timeout}
@@ -2724,7 +2808,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 			if res.err != nil {
 				lastErr = res.err
 				if b.guard != nil && res.host != "" {
-					b.guard.markBad(res.host, 25*time.Second)
+					b.guard.markBad(res.host, 20*time.Second)
 				}
 			}
 			failures++
@@ -2752,7 +2836,8 @@ func startDirectSocks5Bridge(fragSize int, stopCh <-chan struct{}) (net.Listener
 }
 
 // startPsiphonSocks5Bridge serves a Shir-o-Khorshid style Multi-CDN Anti-DPI SOCKS5 relay for Psiphon
-// with anti-sinkhole Multi-DoH resolution, TLS Record Splitting, Happy-Eyeballs CDN steering, and Ghost-MASQUE failover.
+// supporting TLS-Upgraded Clean-SNI Fronting (pypi.org / digikala.com on :443), HTTP No-SNI Header Splitting (:80),
+// TLS ClientHello Record Splitting, and Multi-DoH sinkhole defense.
 func startPsiphonSocks5Bridge(
 	regime string,
 	guard *mciDialGuard,
@@ -2841,13 +2926,22 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	port := int(buf[0])<<8 | int(buf[1])
 
 	isWebPort := port == 443 || port == 80 || port == 8443 || port == 2053 || port == 2083
-	// In strict CDN-Fronting Stage 1, skip raw blocked SSH/OSSH random-port workers immediately so Psiphon converges on CDN Fronting
+	// In strict CDN-Fronting mode, reject non-web ports immediately so all 30 workers focus on CDN fronting
 	if b.strictWebPorts.Load() && !isWebPort {
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 
-	candidates := b.buildCandidateTargets(host, port)
+	seq := b.connSeq.Add(1)
+	allowed, _, upgradeToTLS, effPort, frontSni, routeLabel := resolveFrontingDialStrategy(
+		host, port, b.mode, b.cdnProvider, b.cdnHost, seq,
+	)
+	if !allowed {
+		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	candidates := b.buildCandidateTargets(host, effPort)
 	if len(candidates) == 0 {
 		_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
@@ -2856,13 +2950,13 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	// Stage-2/3 Rescue Feeder: if Ghost-MASQUE HTTP/2 leg is active, carry Psiphon inside it.
 	var remote net.Conn
 	usedMasque := false
-	if leg := b.masqueLeg.Load(); leg != nil && !leg.retired.Load() {
+	if leg := b.masqueLeg.Load(); leg != nil && !leg.retired.Load() && !upgradeToTLS {
 		dCtx, dCancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
 		mConn, mErr := leg.dialTarget(dCtx, candidates[0])
 		dCancel()
 		if mErr != nil && net.ParseIP(host) == nil {
 			dCtx2, dCancel2 := context.WithTimeout(context.Background(), 5500*time.Millisecond)
-			mConn, mErr = leg.dialTarget(dCtx2, net.JoinHostPort(host, strconv.Itoa(port)))
+			mConn, mErr = leg.dialTarget(dCtx2, net.JoinHostPort(host, strconv.Itoa(effPort)))
 			dCancel2()
 		}
 		if mErr == nil && mConn != nil {
@@ -2873,7 +2967,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 
 	dialHost := ""
 	if remote == nil {
-		dialTimeout := 3800 * time.Millisecond
+		dialTimeout := 4200 * time.Millisecond
 		if b.regime == "standard" {
 			dialTimeout = 5000 * time.Millisecond
 		}
@@ -2897,16 +2991,50 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		b.untrackConn(remote)
 		_ = remote.Close()
 	}()
-	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
 	var dst net.Conn = remote
 	if !usedMasque {
-		dst = &psiphonSmartConn{
+		fragRegime := b.regime
+		if upgradeToTLS && fragRegime == "standard" {
+			// Apply gentle TLS Record Split even in standard mode when DPI is inspecting SNI
+			fragRegime = "normal"
+		}
+		smartConn := &psiphonSmartConn{
 			Conn:    remote,
-			regime:  b.regime,
+			regime:  fragRegime,
 			attempt: int(b.attempt.Load()),
 		}
+		dst = smartConn
+
+		// Shir-o-Khorshid core trick: upgrade Psiphon's :80 FRONTED-MEEK-HTTP plaintext request
+		// into TLS 1.3/1.2 with clean whitelisted SNI (pypi.org / digikala.com) over clean CDN edge :443!
+		if upgradeToTLS && frontSni != "" {
+			hsCtx, hsCancel := context.WithTimeout(context.Background(), 4200*time.Millisecond)
+			tlsConn := tls.Client(smartConn, &tls.Config{
+				ServerName:         frontSni,
+				MinVersion:         tls.VersionTLS12,
+				NextProtos:         []string{"http/1.1"},
+				InsecureSkipVerify: true,
+			})
+			hsErr := tlsConn.HandshakeContext(hsCtx)
+			hsCancel()
+			if hsErr != nil {
+				if b.guard != nil && dialHost != "" {
+					b.guard.markBad(dialHost, 30*time.Second)
+				}
+				_, _ = c.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				return
+			}
+			b.trackConn(tlsConn)
+			defer b.untrackConn(tlsConn)
+			dst = tlsConn
+		}
 	}
+
+	if routeLabel != "" {
+		b.lastRoute.Store(routeLabel)
+	}
+	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
 	var firstReadOk atomic.Bool
 	var wg sync.WaitGroup
@@ -2933,7 +3061,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 			}
 		}
 		if !firstReadOk.Load() && !usedMasque && b.guard != nil && dialHost != "" {
-			b.guard.markBad(dialHost, 40*time.Second)
+			b.guard.markBad(dialHost, 35*time.Second)
 		}
 		closeMciWriteHalf(c)
 	}()
@@ -6932,7 +7060,7 @@ func (e *Engine) Stop() {
 		e.wgNet = nil
 		e.warpMu.Unlock()
 
-		// 2. Stop tun2socks with bounded wait so Android disconnect never freezes/ANRs
+		// 2. Stop tun2socks with bounded wait; if read loop stalls on TUN FD, close FD to wake it cleanly
 		if e.tunActive {
 			tunDone := make(chan struct{})
 			go func() {
@@ -6947,23 +7075,28 @@ func (e *Engine) Stop() {
 			}()
 			select {
 			case <-tunDone:
-			case <-time.After(650 * time.Millisecond):
+				e.tunFd.Store(-1)
+			case <-time.After(1100 * time.Millisecond):
+				if fd := e.tunFd.Swap(-1); fd > 0 {
+					_ = syscall.Close(int(fd))
+				}
+				select {
+				case <-tunDone:
+				case <-time.After(350 * time.Millisecond):
+				}
 			}
-			e.tunFd.Store(-1)
 		} else if fd := e.tunFd.Swap(-1); fd > 0 {
 			_ = syscall.Close(int(fd))
 		}
 
-		// 3. Brief wait for Psiphon shutdown, finish slow temp dir removal asynchronously
+		// 3. Wait cleanly for Psiphon controller + CloseDataStore() so BoltDB mmap never crashes next session
 		if pDone != nil {
 			select {
 			case <-pDone:
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(1600 * time.Millisecond):
 			}
 		}
-		if pTmpDir != "" {
-			go func(dir string) { _ = os.RemoveAll(dir) }(pTmpDir)
-		}
+		_ = pTmpDir
 	})
 }
 

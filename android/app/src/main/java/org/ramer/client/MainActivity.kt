@@ -198,11 +198,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonDirectSection: LinearLayout
     private lateinit var psiphonDirectProtoSpinner: Spinner
     private lateinit var psiphonRegionSpinner: Spinner
+    private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderSpinner: Spinner
     private lateinit var psiphonCdnHostInput: EditText
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
+    private lateinit var psiphonSshSection: LinearLayout
     private lateinit var psiphonSshEndpointInput: EditText
     private lateinit var psiphonSshUserInput: EditText
     private lateinit var psiphonSshPassInput: EditText
@@ -613,11 +615,13 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
         psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
         psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
+        psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
         psiphonCdnHostInput = findViewById(R.id.psiphonCdnHostInput)
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
+        psiphonSshSection = findViewById(R.id.psiphonSshSection)
         psiphonSshEndpointInput = findViewById(R.id.psiphonSshEndpointInput)
         psiphonSshUserInput = findViewById(R.id.psiphonSshUserInput)
         psiphonSshPassInput = findViewById(R.id.psiphonSshPassInput)
@@ -738,7 +742,11 @@ class MainActivity : AppCompatActivity() {
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
         psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
         val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
-        psiphonCdnHostInput.setText(prefs.getString(KEY_PSIPHON_CDN_HOST, defCdnSni) ?: defCdnSni)
+        var savedCdnHost = prefs.getString(KEY_PSIPHON_CDN_HOST, defCdnSni) ?: defCdnSni
+        if ((psiphonCdnProvider == "auto" || psiphonCdnProvider == "fastly-pypi") && savedCdnHost == "d1.cloudfront.net") {
+            savedCdnHost = "pypi.org"
+        }
+        psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
         psiphonSshEndpointInput.setText(prefs.getString(KEY_PSIPHON_SSH_EP, "") ?: "")
         psiphonSshUserInput.setText(prefs.getString(KEY_PSIPHON_SSH_USER, "") ?: "")
@@ -1201,7 +1209,17 @@ class MainActivity : AppCompatActivity() {
                 if (pos !in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) return
                 psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
                 val currentSni = psiphonCdnHostInput.text.toString().trim()
-                val standardSnis = setOf("", "cloudflare-dns.com", "d1.cloudfront.net", "global.fastly.net", "ajax.aspnetcdn.com", "fonts.googleapis.com")
+                val standardSnis = setOf(
+                    "",
+                    "pypi.org",
+                    "digikala.com",
+                    "aparat.com",
+                    "cloudflare-dns.com",
+                    "d1.cloudfront.net",
+                    "global.fastly.net",
+                    "ajax.aspnetcdn.com",
+                    "fonts.googleapis.com"
+                )
                 if (currentSni in standardSnis) {
                     psiphonCdnHostInput.setText(RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider))
                 }
@@ -1217,7 +1235,7 @@ class MainActivity : AppCompatActivity() {
                 RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
             }
             btnScanPsiphonCdn.isEnabled = false
-            psiphonScanStatusText.text = "در حال اسکن واقعی HTTPS و TLS Split روی CDNها..."
+            psiphonScanStatusText.text = "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
             psiphonScanStatusText.setTextColor(Color.parseColor("#FBBF24"))
             Thread({
                 val raw = try {
@@ -1985,6 +2003,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun disconnectVpn(showToast: Boolean) {
+        if (isFinishing || isDestroyed) return
         connectAttemptId++
         connectionState = "disconnected"
         connectedSinceMs = 0L
@@ -2083,7 +2102,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "psiphon" -> {
-                homeProtocolSummaryText.text = "Psiphon رایگان · حالت $psiphonMode (زیرپروتکل: $psiphonDirectProto)"
+                val detail = when (psiphonMode) {
+                    "cdn-fronting" -> "CDN: $psiphonCdnProvider"
+                    "direct" -> "پروتکل: $psiphonDirectProto"
+                    "conduit" -> "شبکه همتا InProxy/WebRTC"
+                    else -> "حالت هیولا (۳۰ Worker · Fastly pypi.org)"
+                }
+                homeProtocolSummaryText.text = "Psiphon رایگان · $psiphonMode ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
             }
@@ -2137,13 +2162,18 @@ class MainActivity : AppCompatActivity() {
             )
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
-        // Show Direct sub-mode options (SSH, OSSH, TLS-OSSH, MEEK, QUIC-OBFS) for both "direct" and "auto"
-        psiphonDirectSection.visibility = if (psiphonMode == "direct" || psiphonMode == "auto") View.VISIBLE else View.GONE
+        // Strict conditional visibility:
+        // - "direct": show ONLY direct protocol + optional SSH fields; HIDE CDN scanner/inputs!
+        // - "cdn-fronting": show ONLY CDN provider, SNI, clean edge IP scanner; HIDE direct SSH fields!
+        // - "auto" / "conduit": keep clean minimal UI without clutter
+        psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
+        psiphonSshSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
+        psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         psiphonSummaryText.text = when (psiphonMode) {
-            "direct" -> "حالت مستقیم Psiphon · زیرپروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · CDN: ${psiphonCdnProvider.uppercase(Locale.US)}"
-            "conduit" -> "حالت Conduit · عبور همتا + Ghost-MASQUE در اختلال شدید"
-            "cdn-fronting" -> "حالت CDN Fronting (سبک شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} روی پورت‌های وب"
-            else -> "حالت خودکار Multi-CDN (شیر و خورشید) · اسکن CloudFront/Fastly/CF + TLS Record Split"
+            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · اسکنر CDN مخفی شد."
+            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) با fallback کاندیدهای Fronted-Meek"
+            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} + TLS Record Split"
+            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · مسابقه بین Fastly (pypi.org)، HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور"
         }
     }
 

@@ -3,6 +3,7 @@ module github.com/ramer-net/ramer-core
 go 1.24.0
 
 require (
+	github.com/Psiphon-Labs/psiphon-tunnel-core v1.0.11-0.20250122170852-4ba6e22a08f1
 	github.com/bepass-org/warp-plus v1.2.6
 	github.com/gorilla/websocket v1.5.3
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0

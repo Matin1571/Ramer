@@ -1,0 +1,294 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon"
+)
+
+const (
+	psiphonRemoteServerListPubKey = "MIICIDANBgkqhkiG9w0BAQEFAAOCAg0AMIICCAKCAgEAt7Ls+/39r+T6zNW7GiVpJfzq/xvL9SBH5rIFnk0RXYEYavax3WS6HOD35eTAqn8AniOwiH+DOkvgSKF2caqk/y1dfq47Pdymtwzp9ikpB1C5OfAysXzBiwVJlCdajBKvBZDerV1cMvRzCKvKwRmvDmHgphQQ7WfXIGbRbmmk6opMBh3roE42KcotLFtqp0RRwLtcBRNtCdsrVsjiI1Lqz/lH+T61sGjSjQ3CHMuZYSQJZo/KrvzgQXpkaCTdbObxHqb6/+i1qaVOfEsvjoiyzTxJADvSytVtcTjijhPEV6XskJVHE1Zgl+7rATr/pDQkw6DPCNBS1+Y6fy7GstZALQXwEDN/qhQI9kWkHijT8ns+i1vGg00Mk/6J75arLhqcodWsdeG/M/moWgqQAnlZAGVtJI1OgeF5fsPpXu4kctOfuZlGjVZXQNW34aOzm8r8S0eVZitPlbhcPiR4gT/aSMz/wd8lZlzZYsje/Jr8u/YtlwjjreZrGRmG8KMOzukV3lLmMppXFMvl4bxv6YFEmIuTsOhbLTwFgh7KYNjodLj/LsqRVfwz31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xalKxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM="
+	psiphonRemoteServerListURL    = "https://s3.amazonaws.com/psiphon/web/mjr4-p23r-puwl/server_list_compressed"
+)
+
+var (
+	psiphonCoreControllerMu sync.Mutex
+)
+
+// buildPsiphonProtocolPlan maps user tunnel mode & direct sub-protocol to exact psiphon-tunnel-core protocol constraints.
+func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial []string, initialCount int) {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	switch m {
+	case "cdn-fronting":
+		// FRONTED-MEEK-HTTP-OSSH first so our SOCKS5 bridge upgrades :80 fronting requests
+		// either into TLS 1.3 (pypi.org / digikala.com SNI) or pure HTTP No-SNI header-split.
+		return []string{
+			"FRONTED-MEEK-HTTP-OSSH",
+			"FRONTED-MEEK-OSSH",
+			"FRONTED-MEEK-QUIC-OSSH",
+		}, nil, 0
+	case "direct":
+		switch dp {
+		case "ssh":
+			return []string{"SSH"}, nil, 0
+		case "ossh":
+			return []string{"OSSH"}, nil, 0
+		case "tls-ossh":
+			return []string{"TLS-OSSH"}, nil, 0
+		case "meek":
+			return []string{
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}, nil, 0
+		case "quic-obfs":
+			return []string{"QUIC-OSSH"}, nil, 0
+		default:
+			return []string{
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+				"OSSH",
+				"QUIC-OSSH",
+				"TLS-OSSH",
+				"SSH",
+			}, nil, 0
+		}
+	case "conduit":
+		return []string{
+			"INPROXY-WEBRTC-OSSH",
+			"INPROXY-WEBRTC-QUIC-OSSH",
+			"INPROXY-WEBRTC-FRONTED-MEEK-OSSH",
+			"FRONTED-MEEK-HTTP-OSSH",
+			"FRONTED-MEEK-OSSH",
+		}, nil, 0
+	default:
+		// Beast Mode ("auto"): race 12 CDN-Fronting / Meek candidates first across 30 workers,
+		// then seamlessly open up to all Psiphon protocols if needed.
+		return nil, []string{
+			"FRONTED-MEEK-HTTP-OSSH",
+			"FRONTED-MEEK-OSSH",
+			"UNFRONTED-MEEK-HTTPS-OSSH",
+		}, 12
+	}
+}
+
+func isCdnFrontingDomain(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	return strings.Contains(h, "fastly.net") ||
+		strings.Contains(h, "fastlylb.net") ||
+		strings.Contains(h, "akamaihd.net") ||
+		strings.Contains(h, "akamai.net") ||
+		strings.Contains(h, "edgesuite.net") ||
+		strings.Contains(h, "cloudfront.net")
+}
+
+// resolveFrontingDialStrategy determines how psiphonSocksBridge should transform CDN fronting dials
+// (port 80 FRONTED-MEEK-HTTP-OSSH -> TLS pypi.org/digikala.com on :443 OR HTTP No-SNI split on :80).
+func resolveFrontingDialStrategy(
+	host string,
+	port int,
+	mode string,
+	cdnProvider string,
+	customSni string,
+	seq uint64,
+) (allowed bool, detectedProv string, upgradeToTLS bool, targetPort int, sni string, routeLabel string) {
+	detectedProv = classifyPsiphonCdnProvider(host, cdnProvider)
+	if !isCdnFrontingDomain(host) || port != 80 {
+		return true, detectedProv, false, port, "", ""
+	}
+
+	m := strings.ToLower(strings.TrimSpace(mode))
+	pref := strings.ToLower(strings.TrimSpace(cdnProvider))
+	userSni := strings.TrimSpace(customSni)
+
+	// Normalize default placeholder SNIs so auto mode chooses best per-CDN decoy SNI
+	isGenericDefaultSni := userSni == "" ||
+		userSni == "d1.cloudfront.net" ||
+		userSni == "global.fastly.net" ||
+		userSni == "cloudflare-dns.com"
+
+	if m == "cdn-fronting" {
+		switch pref {
+		case "fastly-pypi", "fastly":
+			if detectedProv != "fastly" {
+				return false, detectedProv, false, port, "", ""
+			}
+			effSni := userSni
+			if isGenericDefaultSni {
+				effSni = "pypi.org"
+			}
+			return true, "fastly", true, 443, effSni, fmt.Sprintf("Fastly + %s (TLS)", effSni)
+		case "fastly-http":
+			if detectedProv != "fastly" {
+				return false, detectedProv, false, port, "", ""
+			}
+			return true, "fastly", false, 80, "", "Fastly HTTP (No SNI)"
+		case "akamai":
+			if detectedProv != "akamai" {
+				return false, detectedProv, false, port, "", ""
+			}
+			effSni := userSni
+			if isGenericDefaultSni || effSni == "pypi.org" {
+				effSni = "digikala.com"
+			}
+			return true, "akamai", true, 443, effSni, fmt.Sprintf("Akamai + %s (TLS)", effSni)
+		case "cloudfront":
+			if detectedProv != "cloudfront" {
+				return false, detectedProv, false, port, "", ""
+			}
+			effSni := userSni
+			if effSni == "" || effSni == "pypi.org" {
+				effSni = "d1.cloudfront.net"
+			}
+			return true, "cloudfront", true, 443, effSni, fmt.Sprintf("CloudFront + %s (TLS)", effSni)
+		}
+	}
+
+	// "auto" Beast Mode & "cdn-fronting" with pref=="auto"/"cloudflare":
+	// Race BOTH Shir-o-Khorshid Fastly strategies (pypi.org TLS on 443 + HTTP No-SNI on 80) + Akamai native SNI!
+	switch detectedProv {
+	case "fastly":
+		if seq%3 == 2 {
+			return true, "fastly", false, 80, "", "Fastly HTTP (No SNI)"
+		}
+		effSni := userSni
+		if isGenericDefaultSni {
+			effSni = "pypi.org"
+		}
+		return true, "fastly", true, 443, effSni, fmt.Sprintf("Fastly + %s (TLS)", effSni)
+	case "akamai":
+		effSni := "digikala.com"
+		if !isGenericDefaultSni && userSni != "pypi.org" {
+			effSni = userSni
+		} else if seq%3 == 2 {
+			effSni = "aparat.com"
+		}
+		return true, "akamai", true, 443, effSni, fmt.Sprintf("Akamai + %s (TLS)", effSni)
+	case "cloudfront":
+		effSni := userSni
+		if effSni == "" || effSni == "pypi.org" {
+			effSni = "d1.cloudfront.net"
+		}
+		return true, "cloudfront", true, 443, effSni, fmt.Sprintf("CloudFront + %s (TLS)", effSni)
+	default:
+		effSni := userSni
+		if effSni == "" {
+			effSni = "pypi.org"
+		}
+		return true, detectedProv, true, 443, effSni, fmt.Sprintf("CDN + %s (TLS)", effSni)
+	}
+}
+
+type psiphonNoticeEvent struct {
+	Type string         `json:"noticeType"`
+	Data map[string]any `json:"data"`
+}
+
+// runDirectPsiphonController executes psiphon-tunnel-core directly with:
+// - 72 embedded live signed servers (all Fastly/Akamai FRONTED-MEEK + diverse OSSH/QUIC)
+// - 30 concurrent Beast Mode connection workers
+// - Alternate uncensored DoH/DNS resolvers
+// - Proper Controller.Run(ctx) lifetime (never killing itself on connect) and guaranteed CloseDataStore().
+func runDirectPsiphonController(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	timeoutSec int,
+	onNotice func(evType string, data map[string]any),
+) error {
+	psiphonCoreControllerMu.Lock()
+	defer psiphonCoreControllerMu.Unlock()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlan(mode, directProto)
+	estTimeout := timeoutSec
+	if estTimeout < 20 {
+		estTimeout = 20
+	}
+	if estTimeout > 150 {
+		estTimeout = 150
+	}
+	fragProb := 1.0
+
+	cfg := psiphon.Config{
+		EgressRegion:                       country,
+		ListenInterface:                    "",
+		LocalSocksProxyPort:                int(localSocksAddr.Port()),
+		DisableLocalHTTPProxy:              true,
+		UpstreamProxyURL:                   fmt.Sprintf("socks5://%s", bridgeAddrPort.String()),
+		PropagationChannelId:               "FFFFFFFFFFFFFFFF",
+		SponsorId:                          "FFFFFFFFFFFFFFFF",
+		ClientPlatform:                     "Android_14_org.ramer.client",
+		ClientVersion:                      "453",
+		ConnectionWorkerPoolSize:           30,
+		TunnelPoolSize:                     1,
+		LimitTunnelProtocols:               limitProtos,
+		InitialLimitTunnelProtocols:        initProtos,
+		InitialLimitTunnelProtocolsCandidateCount: initCount,
+		EstablishTunnelTimeoutSeconds:      &estTimeout,
+		TLSFragmentClientHelloProbability:  &fragProb,
+		AllowDefaultDNSResolverWithBindToDevice: true,
+		DNSResolverAlternateServers:        []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+		RemoteServerListDownloadFilename:   "remote_server_list",
+		RemoteServerListSignaturePublicKey: psiphonRemoteServerListPubKey,
+		RemoteServerListUrl:                psiphonRemoteServerListURL,
+		UpgradeDownloadClientVersionHeader: "X-Psiphon-Client-Version",
+		DisableTunnels:                     false,
+		EmitBytesTransferred:               true,
+		DataRootDirectory:                  dataDir,
+		MigrateDataStoreDirectory:          dataDir,
+		MigrateObfuscatedServerListDownloadDirectory: dataDir,
+		MigrateRemoteServerListDownloadFilename:      filepath.Join(dataDir, "server_list_compressed"),
+	}
+
+	if err := cfg.Commit(true); err != nil {
+		return fmt.Errorf("psiphon config commit failed: %w", err)
+	}
+
+	psiphon.SetNoticeWriter(psiphon.NewNoticeReceiver(func(notice []byte) {
+		var ev psiphonNoticeEvent
+		if err := json.Unmarshal(notice, &ev); err != nil {
+			return
+		}
+		if onNotice != nil {
+			onNotice(ev.Type, ev.Data)
+		}
+	}))
+	defer psiphon.SetNoticeWriter(io.Discard)
+
+	if err := psiphon.OpenDataStore(&cfg); err != nil {
+		return fmt.Errorf("psiphon OpenDataStore failed: %w", err)
+	}
+	defer psiphon.CloseDataStore()
+
+	if embedded := getEmbeddedPsiphonServerList(); embedded != "" {
+		_ = psiphon.ImportEmbeddedServerEntries(ctx, &cfg, "", embedded)
+	}
+
+	controller, err := psiphon.NewController(&cfg)
+	if err != nil {
+		return fmt.Errorf("psiphon NewController failed: %w", err)
+	}
+
+	// Blocks until ctx is canceled or controller exits
+	controller.Run(ctx)
+	return ctx.Err()
+}

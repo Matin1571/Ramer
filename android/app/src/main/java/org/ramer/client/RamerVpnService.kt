@@ -11,6 +11,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -59,6 +61,7 @@ class RamerVpnService : VpnService() {
 
         fun requestDisconnectFromUi(context: Context) {
             cancelledBeforeStart = true
+            val wasPending = pendingStartRequest
             pendingStartRequest = false
             isServiceRunning = false
             currentConnectionState = "disconnected"
@@ -81,9 +84,13 @@ class RamerVpnService : VpnService() {
                 }
             } catch (_: Throwable) {
             }
-            try {
-                context.stopService(Intent(context, RamerVpnService::class.java))
-            } catch (_: Throwable) {
+            // Do not stopService() while ContextCompat.startForegroundService() is pending;
+            // let onStartCommand promote to foreground first and exit via cancelledBeforeStart.
+            if (!wasPending) {
+                try {
+                    context.stopService(Intent(context, RamerVpnService::class.java))
+                } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -98,6 +105,7 @@ class RamerVpnService : VpnService() {
     private var lastCompletedSessionToken: Long = -1L
 
     private var cachedLargeIcon: Bitmap? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun triggerUiDisconnect() {
         cancelledBeforeStart = false
@@ -350,15 +358,17 @@ class RamerVpnService : VpnService() {
         }
 
         fun finishForegroundAndStopSelf() {
-            if (sessionToken == 0L && !pendingStartRequest) {
-                try {
-                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                } catch (_: Throwable) {
-                }
-                foregroundPromoted = false
-                try {
-                    stopSelf()
-                } catch (_: Throwable) {
+            mainHandler.post {
+                if (sessionToken == 0L && !pendingStartRequest) {
+                    try {
+                        ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    } catch (_: Throwable) {
+                    }
+                    foregroundPromoted = false
+                    try {
+                        stopSelf()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
