@@ -2887,10 +2887,11 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for HTTPS/HTTP CDN dials
 	if isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.directProto == "meek" || parsedIP == nil) {
 		for _, ue := range b.userEdges {
-			if uh, _, err := net.SplitHostPort(ue); err == nil {
+			ue = strings.TrimSpace(ue)
+			if uh, _, err := net.SplitHostPort(ue); err == nil && uh != "" {
 				addTarget(net.JoinHostPort(uh, portStr))
-			} else {
-				addTarget(ue)
+			} else if cleanHost := strings.Trim(ue, "[]"); cleanHost != "" {
+				addTarget(net.JoinHostPort(cleanHost, portStr))
 			}
 		}
 	}
