@@ -85,7 +85,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       ``,
       `      - name: Build Android Debug APK`,
       `        working-directory: android`,
-      `        run: gradle assembleDebug --no-daemon`,
+      `        run: gradle assembleDebug --no-daemon --console=plain --stacktrace`,
       ``,
       `      - name: Prepare Flat Android APK & SHA-256 Checksum`,
       `        run: |`,
@@ -10626,7 +10626,6 @@ import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
-import kotlin.math.min
 
 data class CleanEndpoint(
     val ip: String,
@@ -13294,7 +13293,7 @@ class MainActivity : AppCompatActivity() {
             val pingBtn = Button(this).apply {
                 text = delayStr ?: "تست"
                 textSize = 10.5f
-                isAllCaps = false
+                setAllCaps(false)
                 backgroundTintList = ColorStateList.valueOf(Color.parseColor("#0F2942"))
                 val pingColor = when {
                     delayStr == null || delayStr == "..." -> "#38BDF8"
@@ -14364,7 +14363,7 @@ class RamerVpnService : VpnService() {
             notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
         }
 
-        val finishForegroundAndStopSelf = {
+        fun finishForegroundAndStopSelf() {
             if (sessionToken == 0L && !pendingStartRequest) {
                 try {
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -14386,7 +14385,7 @@ class RamerVpnService : VpnService() {
             }
             finishForegroundAndStopSelf()
         }, "ramvpn-stop-watchdog").apply {
-            isDaemon = true
+            setDaemon(true)
             start()
         }
 

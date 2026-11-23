@@ -349,7 +349,7 @@ class RamerVpnService : VpnService() {
             notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
         }
 
-        val finishForegroundAndStopSelf = {
+        fun finishForegroundAndStopSelf() {
             if (sessionToken == 0L && !pendingStartRequest) {
                 try {
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -371,7 +371,7 @@ class RamerVpnService : VpnService() {
             }
             finishForegroundAndStopSelf()
         }, "ramvpn-stop-watchdog").apply {
-            isDaemon = true
+            setDaemon(true)
             start()
         }
 

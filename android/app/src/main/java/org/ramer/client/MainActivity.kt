@@ -1527,7 +1527,7 @@ class MainActivity : AppCompatActivity() {
             val pingBtn = Button(this).apply {
                 text = delayStr ?: "تست"
                 textSize = 10.5f
-                isAllCaps = false
+                setAllCaps(false)
                 backgroundTintList = ColorStateList.valueOf(Color.parseColor("#0F2942"))
                 val pingColor = when {
                     delayStr == null || delayStr == "..." -> "#38BDF8"

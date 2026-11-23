@@ -14,7 +14,6 @@ import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
-import kotlin.math.min
 
 data class CleanEndpoint(
     val ip: String,
