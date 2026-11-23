@@ -246,7 +246,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileInput: EditText
     private lateinit var btnCopyRawProfile: Button
 
-    private val stateReceiver = object : BroadcastReceiver() {
+    private val stateReceiver: BroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (isFinishing || isDestroyed) return
             val state = intent?.getStringExtra(RamerVpnService.EXTRA_STATE) ?: "disconnected"
@@ -282,7 +282,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val statsTicker = object : Runnable {
+    private val statsTicker: Runnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || connectionState == "disconnected") return
             if (ikev2VpnActive) {
