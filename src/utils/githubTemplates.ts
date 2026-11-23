@@ -85,7 +85,13 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       ``,
       `      - name: Build Android Debug APK`,
       `        working-directory: android`,
-      `        run: gradle assembleDebug --no-daemon --console=plain --stacktrace`,
+      `        run: |`,
+      `          set -o pipefail`,
+      `          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
+      `            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="`,
+      `            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log`,
+      `            exit 1`,
+      `          }`,
       ``,
       `      - name: Prepare Flat Android APK & SHA-256 Checksum`,
       `        run: |`,
@@ -14314,7 +14320,7 @@ class RamerVpnService : VpnService() {
         return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { pkg ->
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
                 } else {
                     @Suppress("DEPRECATION")
                     pm.getPackageInfo(pkg, 0)

@@ -300,7 +300,7 @@ class RamerVpnService : VpnService() {
         return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { pkg ->
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
                 } else {
                     @Suppress("DEPRECATION")
                     pm.getPackageInfo(pkg, 0)
