@@ -1,23 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer emerald shield aura -->
     <item>
         <shape android:shape="oval">
-            <solid android:color="#2434D399" />
-            <stroke android:width="2dp" android:color="#6634D399" />
+            <gradient
+                android:centerColor="#3534D399"
+                android:endColor="#0034D399"
+                android:gradientRadius="84dp"
+                android:startColor="#6010B981"
+                android:type="radial" />
         </shape>
     </item>
+    <!-- Middle emerald core ring -->
     <item
-        android:bottom="11dp"
-        android:left="11dp"
-        android:right="11dp"
-        android:top="11dp">
+        android:bottom="10dp"
+        android:left="10dp"
+        android:right="10dp"
+        android:top="10dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="315"
                 android:centerColor="#076B50"
-                android:endColor="#032C24"
-                android:startColor="#0D9670" />
-            <stroke android:width="4dp" android:color="#34D399" />
+                android:endColor="#032B23"
+                android:startColor="#10A379" />
+            <stroke
+                android:width="3.5dp"
+                android:color="#34D399" />
+        </shape>
+    </item>
+    <!-- Inner crisp teal glass surface -->
+    <item
+        android:bottom="20dp"
+        android:left="20dp"
+        android:right="20dp"
+        android:top="20dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="270"
+                android:endColor="#053E32"
+                android:startColor="#0E8768" />
+            <stroke
+                android:width="1dp"
+                android:color="#556EE7B7" />
         </shape>
     </item>
 </layer-list>

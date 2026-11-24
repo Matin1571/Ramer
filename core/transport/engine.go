@@ -800,7 +800,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
 		tunMtu := 1280
-		if prof.Mode == "warp" && (prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
+		if prof.Mode == "warp" && (prof.Regime == "auto" || prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
 			tunMtu = 1200
 		}
 		key := &engine.Key{
@@ -2302,9 +2302,158 @@ func clonePsiphonDbInto(srcDir, dstDir string) {
 	}
 }
 
+const psiphonLastGoodFileName = "ramer_psiphon_last_good.json"
+
+type psiphonLastGoodConfig struct {
+	Mode           string `json:"mode"`
+	DirectProto    string `json:"direct_proto"`
+	TunnelProtocol string `json:"tunnel_protocol"`
+	CdnProvider    string `json:"cdn_provider"`
+	CdnHost        string `json:"cdn_host"`
+	EdgeEndpoint   string `json:"edge_endpoint"`
+	ServerRegion   string `json:"server_region"`
+	RouteLabel     string `json:"route_label"`
+	UsedMasque     bool   `json:"used_masque"`
+	SavedAtUnix    int64  `json:"saved_at_unix"`
+}
+
+var psiphonLastGoodMu sync.Mutex
+
+func savePsiphonLastGood(baseDir string, cfg psiphonLastGoodConfig) error {
+	if strings.TrimSpace(baseDir) == "" {
+		return errors.New("empty psiphon baseDir")
+	}
+	if cfg.SavedAtUnix == 0 {
+		cfg.SavedAtUnix = time.Now().Unix()
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	psiphonLastGoodMu.Lock()
+	defer psiphonLastGoodMu.Unlock()
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return err
+	}
+	target := filepath.Join(baseDir, psiphonLastGoodFileName)
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
+}
+
+func loadPsiphonLastGood(baseDir string) (psiphonLastGoodConfig, bool) {
+	var cfg psiphonLastGoodConfig
+	if strings.TrimSpace(baseDir) == "" {
+		return cfg, false
+	}
+	psiphonLastGoodMu.Lock()
+	defer psiphonLastGoodMu.Unlock()
+	raw, err := os.ReadFile(filepath.Join(baseDir, psiphonLastGoodFileName))
+	if err != nil || len(raw) == 0 {
+		return cfg, false
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return psiphonLastGoodConfig{}, false
+	}
+	if cfg.Mode == "" && cfg.EdgeEndpoint == "" && cfg.TunnelProtocol == "" {
+		return psiphonLastGoodConfig{}, false
+	}
+	return cfg, true
+}
+
+func updatePsiphonLastGoodRegion(baseDir, region string) {
+	reg := strings.ToUpper(strings.TrimSpace(region))
+	if reg == "" || strings.TrimSpace(baseDir) == "" {
+		return
+	}
+	cfg, ok := loadPsiphonLastGood(baseDir)
+	if !ok || strings.EqualFold(cfg.ServerRegion, reg) {
+		return
+	}
+	cfg.ServerRegion = reg
+	cfg.SavedAtUnix = time.Now().Unix()
+	_ = savePsiphonLastGood(baseDir, cfg)
+}
+
+func isPsiphonLastGoodCompatible(mode, directProto string, cfg psiphonLastGoodConfig) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	cm := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cm == "" {
+		return false
+	}
+	if m != "" && m != "auto" && m != cm {
+		return false
+	}
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	cdp := strings.ToLower(strings.TrimSpace(cfg.DirectProto))
+	if m == "direct" && dp != "" && dp != "auto" && cdp != "" && dp != cdp {
+		return false
+	}
+	return cfg.EdgeEndpoint != "" || cfg.TunnelProtocol != "" || cfg.RouteLabel != "" || cfg.UsedMasque
+}
+
+func prependUniqueEdge(edge string, edges []string) []string {
+	cleaned := strings.TrimSpace(edge)
+	out := make([]string, 0, len(edges)+1)
+	seen := map[string]bool{}
+	if cleaned != "" {
+		seen[cleaned] = true
+		out = append(out, cleaned)
+	}
+	for _, item := range edges {
+		t := strings.TrimSpace(item)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func probePsiphonSavedEdgeReachable(edgeEP, sni string, timeout time.Duration) bool {
+	edgeEP = strings.TrimSpace(edgeEP)
+	if edgeEP == "" {
+		return false
+	}
+	h, p, err := net.SplitHostPort(edgeEP)
+	if err != nil || h == "" {
+		return false
+	}
+	if p == "" {
+		p = "443"
+		edgeEP = net.JoinHostPort(h, p)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	d := &net.Dialer{Timeout: timeout}
+	raw, err := d.DialContext(ctx, "tcp", edgeEP)
+	if err != nil {
+		return false
+	}
+	if p == "443" || p == "8443" {
+		srvName := strings.TrimSpace(sni)
+		if srvName == "" {
+			srvName = "pypi.org"
+		}
+		tc := tls.Client(raw, &tls.Config{
+			ServerName:         srvName,
+			MinVersion:         tls.VersionTLS12,
+			NextProtos:         []string{"http/1.1"},
+			InsecureSkipVerify: true,
+		})
+		hsErr := tc.HandshakeContext(ctx)
+		_ = tc.Close()
+		return hsErr == nil
+	}
+	_ = raw.Close()
+	return true
+}
+
 // establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with 72 embedded live servers,
 // 30 Beast-Mode workers, Shir-o-Khorshid TLS pypi.org / HTTP No-SNI / Akamai CDN fronting,
-// and persistent lifetime management (never self-canceling after tunnel connects).
+// last-working method+edge fast retry, and persistent lifetime management.
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -2349,17 +2498,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	e.psiphonBridgeSrv = bridge
 	e.mu.Unlock()
 
-	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / Turbo Steady
-	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
-		if e.running.Load() && time.Until(deadline) > 12*time.Second {
-			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
-			if len(edges) > 0 {
-				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · چندتونله", modeLabel, len(edges), edges[0].LatencyMs))
-			}
-		}
-	}
-
 	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
 	baseDir := strings.TrimSpace(e.profile.PsiphonDataDir)
 	if baseDir == "" {
@@ -2374,8 +2512,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 	// Background Ghost-MASQUE warmer in Auto / Turbo-Steady / Conduit (never interrupts CDN Fronting)
 	var bgMasqueOnce sync.Once
-	startBgMasqueWarmup := func() {
-		if mode == "cdn-fronting" {
+	startBgMasqueWarmup := func(curMode string) {
+		if curMode == "cdn-fronting" {
 			return
 		}
 		bgMasqueOnce.Do(func() {
@@ -2399,49 +2537,27 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		})
 	}
 
-	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
-	preferredCountry := regionPasses[0]
-
-	lastErrMsg := ""
-	for attempt, country := range regionPasses {
-		if !e.running.Load() || time.Now().After(deadline) {
-			break
-		}
-		remTotal := time.Until(deadline)
-		if remTotal < 3*time.Second {
-			break
-		}
-
-		bridge.attempt.Store(int32(attempt))
-		bridge.strictWebPorts.Store(mode == "cdn-fronting")
-
-		countryLabel := country
-		if countryLabel == "" {
-			countryLabel = "Auto"
-		}
-		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
-		if mode == "cdn-fronting" {
-			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
-		} else if mode == "turbo-steady" {
-			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
-		} else if mode == "direct" {
-			stageDesc = fmt.Sprintf("Direct %s (%s)", strings.ToUpper(directProto), countryLabel)
-		} else if mode == "auto" {
-			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
+	runControllerPass := func(
+		passAttempt int,
+		passMode string,
+		passDirectProto string,
+		passCdnProv string,
+		passCdnHost string,
+		passCountry string,
+		passHintProto string,
+		passBudget time.Duration,
+		passDesc string,
+	) (connected bool, errMsg string) {
+		if !e.running.Load() || passBudget < 3*time.Second {
+			return false, ""
 		}
 
-		stageBudget := remTotal
-		if len(regionPasses) > 1 && attempt == 0 {
-			stageBudget = remTotal * 2 / 3
-			if stageBudget < 35*time.Second && remTotal > 40*time.Second {
-				stageBudget = 35 * time.Second
-			}
-		}
+		bridge.attempt.Store(int32(passAttempt))
+		bridge.strictWebPorts.Store(passMode == "cdn-fronting")
 
 		psiphonAddrPort, apErr := allocateFreeLoopbackAddrPort()
 		if apErr != nil {
-			lastErrMsg = apErr.Error()
-			continue
+			return false, apErr.Error()
 		}
 		psiphonAddrStr := psiphonAddrPort.String()
 
@@ -2452,7 +2568,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			e.mu.Unlock()
 			pCancel()
 			close(attemptDone)
-			return
+			return false, ""
 		}
 		e.psiphonCancel = pCancel
 		e.psiphonDone = attemptDone
@@ -2479,15 +2595,16 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 			}()
-			err := runDirectPsiphonController(
+			err := runDirectPsiphonControllerWithHint(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
 				ap,
 				cCode,
-				mode,
-				directProto,
-				int(stageBudget.Seconds()),
+				passMode,
+				passDirectProto,
+				passHintProto,
+				int(passBudget.Seconds()),
 				func(evType string, data map[string]any) {
 					switch evType {
 					case "ConnectingServer":
@@ -2502,13 +2619,14 @@ func (e *Engine) establishPsiphonFreeBackbone(
 								if tp != "" {
 									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, reg))
 								}
+								updatePsiphonLastGoodRegion(baseDir, reg)
 							}
 						}
 					case "Tunnels":
 						if cnt, ok := data["count"].(float64); ok && cnt > 0 {
 							tp, _ := connectedProto.Load().(string)
 							if tp == "" {
-								tp = stageDesc
+								tp = passDesc
 							}
 							select {
 							case tunnelUpCh <- tp:
@@ -2527,11 +2645,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			case runErrCh <- err:
 			default:
 			}
-		}(country, psiphonAddrPort)
+		}(passCountry, psiphonAddrPort)
 
-		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc))
+		e.activeTransport.Store(passDesc)
 
-		attemptDeadline := time.Now().Add(stageBudget)
+		attemptDeadline := time.Now().Add(passBudget)
 		if attemptDeadline.After(deadline) {
 			attemptDeadline = deadline
 		}
@@ -2539,19 +2657,56 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		bgWarmupTriggered := false
 		exitedEarly := false
 		connectedViaNotice := false
-		connectedProtoName := stageDesc
+		connectedProtoName := passDesc
+
+		persistConnectedDetails := func(bannerText string) {
+			win := bridge.snapshotWin()
+			tpRaw, _ := connectedProto.Load().(string)
+			if tpRaw == "" {
+				tpRaw = passHintProto
+			}
+			srvReg, _ := connectedRegion.Load().(string)
+			if srvReg == "" {
+				srvReg = strings.ToUpper(strings.TrimSpace(passCountry))
+			}
+			effProv := win.CdnProvider
+			if effProv == "" {
+				effProv = passCdnProv
+			}
+			effHost := win.CdnHost
+			if effHost == "" {
+				effHost = passCdnHost
+			}
+			effRoute := win.RouteLabel
+			if effRoute == "" {
+				effRoute = bridge.lastRouteLabel()
+			}
+			_ = savePsiphonLastGood(baseDir, psiphonLastGoodConfig{
+				Mode:           passMode,
+				DirectProto:    passDirectProto,
+				TunnelProtocol: tpRaw,
+				CdnProvider:    effProv,
+				CdnHost:        effHost,
+				EdgeEndpoint:   win.EdgeEndpoint,
+				ServerRegion:   srvReg,
+				RouteLabel:     effRoute,
+				UsedMasque:     win.UsedMasque,
+				SavedAtUnix:    time.Now().Unix(),
+			})
+			e.markConnected(bannerText, false)
+		}
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
 			if !bgWarmupTriggered && time.Since(attemptStart) >= 12*time.Second &&
-				(mode == "conduit" || e.profile.Regime == "hyper" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
+				(passMode == "conduit" || e.profile.Regime == "hyper" || ((passMode == "auto" || passMode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
-				startBgMasqueWarmup()
+				startBgMasqueWarmup(passMode)
 			}
 
 			select {
 			case <-e.stopCh:
 				pCancel()
-				return
+				return false, ""
 			case protoName := <-tunnelUpCh:
 				connectedViaNotice = true
 				if protoName != "" {
@@ -2559,7 +2714,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 			case rErr := <-runErrCh:
 				if rErr != nil {
-					lastErrMsg = rErr.Error()
+					errMsg = rErr.Error()
 				}
 				exitedEarly = true
 			case <-time.After(350 * time.Millisecond):
@@ -2576,14 +2731,13 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 				if stepBudget >= 600*time.Millisecond {
 					if connectedViaNotice {
-						// Psiphon reported active tunnel; bind SOCKS address immediately so traffic routes smoothly
 						if lnTest, dErr := net.DialTimeout("tcp", psiphonAddrStr, 1200*time.Millisecond); dErr == nil {
 							_ = lnTest.Close()
 							e.mu.Lock()
 							if !e.running.Load() {
 								e.mu.Unlock()
 								pCancel()
-								return
+								return false, ""
 							}
 							e.psiphonSocksAddr = psiphonAddrStr
 							e.mu.Unlock()
@@ -2597,42 +2751,197 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if routeInfo != "" {
 								bannerParts = append(bannerParts, routeInfo)
 							}
-							e.markConnected(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")), false)
-							return
+							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")))
+							return true, ""
 						}
 					} else if probeErr := probePsiphonSocks5Ready(psiphonAddrStr, stepBudget); probeErr == nil {
 						e.mu.Lock()
 						if !e.running.Load() {
 							e.mu.Unlock()
 							pCancel()
-							return
+							return false, ""
 						}
 						e.psiphonSocksAddr = psiphonAddrStr
 						e.mu.Unlock()
 						e.psiphonReady.Store(true)
 						srvReg, _ := connectedRegion.Load().(string)
 						if srvReg != "" {
-							e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName), false)
+							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName))
 						} else {
-							e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName), false)
+							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName))
 						}
-						return
+						return true, ""
 					}
 				}
 			}
 		}
 
-		// Failed or timed out on this region pass -> cancel cleanly and wait for CloseDataStore before retrying
+		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before next pass
 		pCancel()
 		bridge.closeAllConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
-			return
+			return false, ""
 		case <-time.After(2200 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
+		}
+		return false, errMsg
+	}
+
+	// Phase 0: Save-and-Retry-First — test the exact last-working IP, SNI, CDN & protocol BEFORE scanning/searching!
+	lastErrMsg := ""
+	if lastGood, hasLastGood := loadPsiphonLastGood(baseDir); hasLastGood && isPsiphonLastGoodCompatible(mode, directProto, lastGood) {
+		if e.running.Load() && time.Until(deadline) > 10*time.Second {
+			lgMode := lastGood.Mode
+			if lgMode == "" {
+				lgMode = mode
+			}
+			lgDirectProto := lastGood.DirectProto
+			if lgDirectProto == "" {
+				lgDirectProto = directProto
+			}
+			lgCdnProv := lastGood.CdnProvider
+			if lgCdnProv == "" {
+				lgCdnProv = cdnProvider
+			}
+			lgCdnHost := lastGood.CdnHost
+			if lgCdnHost == "" {
+				lgCdnHost = cdnHost
+			}
+			lgRegion := ""
+			reqReg := strings.ToUpper(strings.TrimSpace(e.profile.PsiphonRegion))
+			if reqReg != "" && reqReg != "AUTO" {
+				lgRegion = reqReg
+			} else {
+				lgRegion = strings.ToUpper(strings.TrimSpace(lastGood.ServerRegion))
+			}
+
+			edgeReachable := true
+			if lgMode != "direct" && !lastGood.UsedMasque && lastGood.EdgeEndpoint != "" {
+				e.activeTransport.Store(fmt.Sprintf("Psiphon: بررسی سریع مسیر موفق قبلی (%s)...", lastGood.EdgeEndpoint))
+				edgeReachable = probePsiphonSavedEdgeReachable(lastGood.EdgeEndpoint, lgCdnHost, 1700*time.Millisecond)
+			}
+			if edgeReachable {
+				mergedEdges := prependUniqueEdge(lastGood.EdgeEndpoint, userEdges)
+				bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
+				bridge.setPreferredEdge(lastGood.EdgeEndpoint, true)
+				if lastGood.EdgeEndpoint != "" && lgCdnProv != "" {
+					bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
+						Provider:  lgCdnProv,
+						Endpoint:  lastGood.EdgeEndpoint,
+						Sni:       lgCdnHost,
+						LatencyMs: 40,
+					}})
+				}
+
+				fastBudget := 14 * time.Second
+				if rem := time.Until(deadline); rem < fastBudget*2 {
+					fastBudget = rem / 2
+				}
+				hintDesc := lastGood.RouteLabel
+				if hintDesc == "" {
+					hintDesc = lastGood.TunnelProtocol
+				}
+				if hintDesc == "" {
+					hintDesc = lgMode
+				}
+				if lastGood.EdgeEndpoint != "" {
+					hintDesc = fmt.Sprintf("%s · %s", hintDesc, lastGood.EdgeEndpoint)
+				}
+				ok, err0 := runControllerPass(
+					0,
+					lgMode,
+					lgDirectProto,
+					lgCdnProv,
+					lgCdnHost,
+					lgRegion,
+					lastGood.TunnelProtocol,
+					fastBudget,
+					fmt.Sprintf("Psiphon: تست اول مسیر موفق قبلی (%s)...", hintDesc),
+				)
+				if ok {
+					return
+				}
+				if err0 != "" {
+					lastErrMsg = err0
+				}
+			} else if e.psiphonDialTracker != nil && lastGood.EdgeEndpoint != "" {
+				if eh, _, sErr := net.SplitHostPort(lastGood.EdgeEndpoint); sErr == nil && eh != "" {
+					e.psiphonDialTracker.markBad(eh, 25*time.Second)
+				}
+			}
+			// Fallback cleanly to full user-configured search
+			bridge.setPreferredEdge("", false)
+			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+			e.activeTransport.Store("Psiphon: مسیر قبلی پاسخ نداد؛ ورود به اسکن و جست‌وجوی کامل...")
+		}
+	}
+
+	// Pre-scan clean CDN edge IPs only if last-good fast retry didn't already connect
+	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
+		if e.running.Load() && time.Until(deadline) > 10*time.Second {
+			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
+			if len(edges) > 0 {
+				bridge.updateVerifiedEdges(edges)
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · چندتونله", modeLabel, len(edges), edges[0].LatencyMs))
+			}
+		}
+	}
+
+	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
+	preferredCountry := regionPasses[0]
+
+	for attempt, country := range regionPasses {
+		if !e.running.Load() || time.Now().After(deadline) {
+			break
+		}
+		remTotal := time.Until(deadline)
+		if remTotal < 3*time.Second {
+			break
+		}
+
+		countryLabel := country
+		if countryLabel == "" {
+			countryLabel = "Auto"
+		}
+		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
+		if mode == "cdn-fronting" {
+			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
+		} else if mode == "turbo-steady" {
+			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
+		} else if mode == "direct" {
+			stageDesc = fmt.Sprintf("Direct %s (%s)", strings.ToUpper(directProto), countryLabel)
+		} else if mode == "auto" {
+			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
+		}
+
+		stageBudget := remTotal
+		if len(regionPasses) > 1 && attempt == 0 {
+			stageBudget = remTotal * 2 / 3
+			if stageBudget < 35*time.Second && remTotal > 40*time.Second {
+				stageBudget = 35 * time.Second
+			}
+		}
+
+		ok, errStr := runControllerPass(
+			attempt+1,
+			mode,
+			directProto,
+			cdnProvider,
+			cdnHost,
+			country,
+			"",
+			stageBudget,
+			fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
+		)
+		if ok {
+			return
+		}
+		if errStr != "" {
+			lastErrMsg = errStr
 		}
 	}
 
@@ -2658,25 +2967,37 @@ func allocateFreeLoopbackAddrPort() (netip.AddrPort, error) {
 	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(port)), nil
 }
 
+type psiphonBridgeWinDetails struct {
+	EdgeEndpoint string
+	CdnProvider  string
+	CdnHost      string
+	RouteLabel   string
+	UsedMasque   bool
+}
+
 type psiphonSocksBridge struct {
-	regime         string
-	mode           string
-	directProto    string
-	cdnProvider    string
-	cdnHost        string
-	userEdges      []string
-	edgesMu        sync.RWMutex
-	edgesByProv    map[string][]string
-	allScanned     []string
-	guard          *mciDialGuard
-	frontIp        string
-	attempt        atomic.Int32
-	connSeq        atomic.Uint64
-	lastRoute      atomic.Value
-	strictWebPorts atomic.Bool
-	masqueLeg      atomic.Pointer[mciSwarmLeg]
-	connsMu        sync.Mutex
-	activeConns    map[net.Conn]struct{}
+	regime           string
+	mode             string
+	directProto      string
+	cdnProvider      string
+	cdnHost          string
+	userEdges        []string
+	edgesMu          sync.RWMutex
+	edgesByProv      map[string][]string
+	allScanned       []string
+	guard            *mciDialGuard
+	frontIp          string
+	attempt          atomic.Int32
+	connSeq          atomic.Uint64
+	lastRoute        atomic.Value
+	preferredEdge    atomic.Value
+	preferExactFirst atomic.Bool
+	strictWebPorts   atomic.Bool
+	masqueLeg        atomic.Pointer[mciSwarmLeg]
+	winMu            sync.Mutex
+	lastWin          psiphonBridgeWinDetails
+	connsMu          sync.Mutex
+	activeConns      map[net.Conn]struct{}
 }
 
 func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost string, userEdges []string) {
@@ -2686,6 +3007,29 @@ func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost 
 	b.cdnHost = strings.TrimSpace(cdnHost)
 	b.userEdges = append([]string(nil), userEdges...)
 	b.lastRoute.Store("")
+}
+
+func (b *psiphonSocksBridge) setPreferredEdge(edge string, exactFirst bool) {
+	b.preferredEdge.Store(strings.TrimSpace(edge))
+	b.preferExactFirst.Store(exactFirst)
+}
+
+func (b *psiphonSocksBridge) recordWin(edgeEP, cdnProv, cdnHost, routeLabel string, usedMasque bool) {
+	b.winMu.Lock()
+	b.lastWin = psiphonBridgeWinDetails{
+		EdgeEndpoint: strings.TrimSpace(edgeEP),
+		CdnProvider:  strings.TrimSpace(cdnProv),
+		CdnHost:      strings.TrimSpace(cdnHost),
+		RouteLabel:   strings.TrimSpace(routeLabel),
+		UsedMasque:   usedMasque,
+	}
+	b.winMu.Unlock()
+}
+
+func (b *psiphonSocksBridge) snapshotWin() psiphonBridgeWinDetails {
+	b.winMu.Lock()
+	defer b.winMu.Unlock()
+	return b.lastWin
 }
 
 func (b *psiphonSocksBridge) lastRouteLabel() string {
@@ -2811,6 +3155,17 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 	prov := classifyPsiphonCdnProvider(host, provFallback)
 
 	var cdnCandidates []string
+	// 0. Saved last-good edge IP stays un-rotated at index 0 when exact-first retry is active
+	prefEdge, _ := b.preferredEdge.Load().(string)
+	exactFirst := b.preferExactFirst.Load() && prefEdge != ""
+	if exactFirst && !isStrictDirect && isWebPort {
+		if ph, _, pErr := net.SplitHostPort(prefEdge); pErr == nil && ph != "" {
+			addTargetTo(&out, net.JoinHostPort(ph, portStr))
+		} else if cleanPref := strings.Trim(prefEdge, "[]"); cleanPref != "" {
+			addTargetTo(&out, net.JoinHostPort(cleanPref, portStr))
+		}
+	}
+
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
 	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || b.mode == "turbo-steady" || isCdnFrontingDomain(host)) {
 		for _, ue := range b.userEdges {
@@ -2850,8 +3205,8 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 		b.edgesMu.RUnlock()
 	}
 
-	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes
-	if len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
+	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes (skipping rotation during exact-first probe)
+	if !exactFirst && len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
 		cdnCandidates = rotateSliceByOffset(cdnCandidates, seq)
 	}
 	out = append(out, cdnCandidates...)
@@ -3080,7 +3435,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	}
 
 	seq := b.connSeq.Add(1)
-	allowed, _, upgradeToTLS, effPort, frontSni, routeLabel := resolveFrontingDialStrategy(
+	allowed, detectedProv, upgradeToTLS, effPort, frontSni, routeLabel := resolveFrontingDialStrategy(
 		host, port, b.mode, b.cdnProvider, b.cdnHost, seq,
 	)
 	if !allowed {
@@ -3268,7 +3623,13 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		for {
 			n, rErr := dst.Read(cpBuf)
 			if n > 0 {
-				firstReadOk.Store(true)
+				if firstReadOk.CompareAndSwap(false, true) {
+					edgeEP := ""
+					if !usedMasque && dialHost != "" {
+						edgeEP = net.JoinHostPort(dialHost, strconv.Itoa(effPort))
+					}
+					b.recordWin(edgeEP, detectedProv, frontSni, routeLabel, usedMasque)
+				}
 				rxTotal.Add(int64(n))
 				txSinceRx.Store(0)
 				lastRxNano.Store(time.Now().UnixNano())
@@ -3518,8 +3879,8 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 	return lastErr
 }
 
-func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, udpOk bool, udpRttMs int64) string {
-	if !udpOk {
+func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, wgUdpOk bool, wgUdpRttMs int64) string {
+	if !wgUdpOk {
 		if !masqueH2Ok || masqueRttMs > 500 {
 			return "extreme"
 		}
@@ -3528,83 +3889,97 @@ func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, udpOk bool, udp
 		}
 		return "mci"
 	}
-	if masqueH2Ok && (udpRttMs > 280 || (udpRttMs-masqueRttMs) > 90) {
+	if masqueH2Ok && (wgUdpRttMs > 240 || (wgUdpRttMs-masqueRttMs) > 65) {
 		return "mci"
 	}
-	if udpRttMs <= 160 {
+	if wgUdpRttMs <= 140 {
 		return "normal"
 	}
 	return "mci"
 }
 
-func (e *Engine) resolveAutoWarpRegime() string {
-	var wg sync.WaitGroup
-	var masqueOk atomic.Bool
-	var masqueRtt atomic.Int64
-	var udpOk atomic.Bool
-	var udpRtt atomic.Int64
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		targets := []string{"162.159.198.2:443", "188.114.97.3:443"}
-		for _, tgt := range targets {
-			start := time.Now()
-			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
-			ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
-			raw, err := d.DialContext(ctx, "tcp4", tgt)
-			if err != nil {
-				cancel()
-				continue
-			}
-			tc := tls.Client(raw, &tls.Config{
-				ServerName:         "consumer-masque.cloudflareclient.com",
-				NextProtos:         []string{"h2"},
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: true,
-			})
-			hErr := tc.HandshakeContext(ctx)
-			cancel()
-			_ = tc.Close()
-			if hErr == nil {
-				rtt := time.Since(start).Milliseconds()
-				if rtt < 1 {
-					rtt = 1
-				}
-				masqueOk.Store(true)
-				masqueRtt.Store(rtt)
-				return
-			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
+func (e *Engine) probeMasqueH2Auto() (bool, int64) {
+	targets := []string{"162.159.198.2:443", "188.114.97.3:443", "162.159.198.3:8443"}
+	for _, tgt := range targets {
 		start := time.Now()
-		conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 1200*time.Millisecond)
+		d := &net.Dialer{Timeout: 1600 * time.Millisecond}
+		ctx, cancel := context.WithTimeout(context.Background(), 1700*time.Millisecond)
+		raw, err := d.DialContext(ctx, "tcp4", tgt)
 		if err != nil {
-			return
+			cancel()
+			continue
 		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(1200 * time.Millisecond))
-		// Minimal valid DNS A query for "." to confirm live two-way UDP path
-		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01}
-		if _, err := conn.Write(query); err != nil {
-			return
-		}
-		var resp [256]byte
-		if n, err := conn.Read(resp[:]); err == nil && n >= 12 {
+		tc := tls.Client(raw, &tls.Config{
+			ServerName:         "consumer-masque.cloudflareclient.com",
+			NextProtos:         []string{"h2"},
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		})
+		hErr := tc.HandshakeContext(ctx)
+		cancel()
+		_ = tc.Close()
+		if hErr == nil {
 			rtt := time.Since(start).Milliseconds()
 			if rtt < 1 {
 				rtt = 1
 			}
-			udpOk.Store(true)
-			udpRtt.Store(rtt)
+			return true, rtt
+		}
+	}
+	return false, 0
+}
+
+func (e *Engine) resolveAutoWarpRegimeWithCreds(
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	warpEp string,
+) string {
+	var wg sync.WaitGroup
+	var masqueOk atomic.Bool
+	var masqueRtt atomic.Int64
+	var wgUdpOk atomic.Bool
+	var wgUdpRtt atomic.Int64
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ok, rtt := e.probeMasqueH2Auto()
+		masqueOk.Store(ok)
+		masqueRtt.Store(rtt)
+	}()
+
+	go func() {
+		defer wg.Done()
+		ep := normalizeWarpEndpoint(warpEp)
+		if ep == "" {
+			ep = "162.159.192.1:2408"
+		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 2300*time.Millisecond)
+		defer cancel()
+		// Real Noise_IK WireGuard + inner TLS handshake to 1.1.1.1:443 (immune to ISP DNS UDP:53 hijacking!)
+		win, err := e.probeWarpEndpoint(ctx, ep, privHex, peerHex, localAddr, reservedBytes, 4)
+		if err == nil && win != nil {
+			win.dev.Close()
+			rtt := time.Since(start).Milliseconds()
+			if rtt < 1 {
+				rtt = 1
+			}
+			wgUdpOk.Store(true)
+			wgUdpRtt.Store(rtt)
 		}
 	}()
 
 	wg.Wait()
-	return selectOptimalWarpRegime(masqueOk.Load(), masqueRtt.Load(), udpOk.Load(), udpRtt.Load())
+	return selectOptimalWarpRegime(masqueOk.Load(), masqueRtt.Load(), wgUdpOk.Load(), wgUdpRtt.Load())
+}
+
+func (e *Engine) resolveAutoWarpRegime() string {
+	// Fallback probe avoiding hijacked port 53 when called without WireGuard credentials
+	masqueOk, masqueRtt := e.probeMasqueH2Auto()
+	return selectOptimalWarpRegime(masqueOk, masqueRtt, false, 0)
 }
 
 func (e *Engine) startWarpSession() {
@@ -3685,9 +4060,16 @@ func (e *Engine) startWarpSession() {
 		addCand(def)
 	}
 
-	if strings.EqualFold(e.profile.Regime, "auto") {
-		e.activeTransport.Store("WARP (Auto): سنجش لحظه‌ای UDP و MASQUE برای انتخاب سریع‌ترین حالت شبکه...")
-		e.profile.Regime = e.resolveAutoWarpRegime()
+	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
+	if wasAuto {
+		probeEp := "162.159.192.1:2408"
+		if len(candidates) > 0 {
+			probeEp = candidates[0]
+		}
+		e.activeTransport.Store("WARP (Auto): تست واقعی WireGuard UDP و Ghost-MASQUE برای انتخاب سریع‌ترین شبکه...")
+		resolved := e.resolveAutoWarpRegimeWithCreds(privHex, peerHex, localAddr, reservedBytes, probeEp)
+		e.profile.Regime = resolved
+		e.activeTransport.Store(fmt.Sprintf("WARP (Auto ← %s): برقراری اتصال پایدار...", resolved))
 	}
 
 	baseJunk := e.profile.WarpJunkCount
@@ -3816,6 +4198,14 @@ func (e *Engine) startWarpSession() {
 			e.activateWarpWinner(winner, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 			return
 		}
+	}
+
+	// Auto fallback escalation: if UDP-only pass finished and time remains, escalate seamlessly to Ghost-MASQUE + 12P + TLS-Frag!
+	if wasAuto && e.running.Load() && time.Until(deadline) > 6*time.Second {
+		e.profile.Regime = "extreme"
+		e.activeTransport.Store("WARP (Auto): ارتقای خودکار به Ghost-MASQUE + TLS-Frag برای عبور از اختلال...")
+		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, 6, savedEp, candidates)
+		return
 	}
 
 	if e.running.Load() {

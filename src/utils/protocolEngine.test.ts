@@ -461,6 +461,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(transportGo.content, /selectDistinctMciMasqueCandidates/);
   assert.match(transportGo.content, /selectOptimalWarpRegime/);
   assert.match(transportGo.content, /resolveAutoWarpRegime/);
+  assert.match(transportGo.content, /resolveAutoWarpRegimeWithCreds/);
+  assert.match(transportGo.content, /ramer_psiphon_last_good\.json/);
   assert.match(transportGo.content, /selectOptimalPsiphonRegime/);
   assert.match(transportGo.content, /resolveAutoPsiphonRegime/);
   assert.match(transportGo.content, /emitDecoyBurstAsync/);
@@ -471,6 +473,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(psiphonEngineGo.content, /psiphonTunnelPoolSize/);
   assert.match(psiphonEngineGo.content, /resolveFrontingDialStrategy/);
   assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlan/);
+  assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlanWithHint/);
   assert.match(psiphonEngineGo.content, /resolvePsiphonRegionPasses/);
   assert.match(psiphonEngineGo.content, /psiphonUpstreamProxyURL/);
   assert.match(psiphonEngineGo.content, /pypi\.org/);
@@ -488,8 +491,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(transportTestGo.content, /TestWarpProactiveRoamingAndSwarmDiversity/);
   assert.match(transportTestGo.content, /TestPsiphonSelectionStrictness/);
   assert.match(transportTestGo.content, /TestAutoRegimesAndDirectMode/);
+  assert.match(transportTestGo.content, /TestPsiphonLastGoodPersistenceAndPriority/);
 
-  assert.equal(files.length, 41);
+  assert.equal(files.length, 46);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 8/);
@@ -515,6 +519,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
     'android/app/src/main/res/drawable/bg_power_connected.xml',
     'android/app/src/main/res/drawable/bg_pill_badge.xml',
     'android/app/src/main/res/drawable/ic_power_symbol.xml',
+    'android/app/src/main/res/drawable/bg_orb_pulse_ring.xml',
+    'android/app/src/main/res/drawable/bg_orb_halo.xml',
+    'android/app/src/main/res/drawable/bg_bottom_dock.xml',
+    'android/app/src/main/res/drawable/ic_notif_lock_open.xml',
+    'android/app/src/main/res/drawable/ic_notif_lock_closed.xml',
   ];
   for (const dp of drawablePaths) {
     const entry = files.find((f) => f.path === dp);
@@ -540,6 +549,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(vpnServiceKt.content, /ramvpn-watchdog/);
   assert.match(vpnServiceKt.content, /EXTRA_STATE/);
   assert.match(vpnServiceKt.content, /addAllowedApplication/);
+  assert.match(vpnServiceKt.content, /ic_notif_lock_open/);
+  assert.match(vpnServiceKt.content, /ic_notif_lock_closed/);
+  assert.match(vpnServiceKt.content, /setUsesChronometer/);
 
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
   assert.ok(mainActivityKt);
@@ -551,12 +563,17 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
   assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V106/);
   assert.match(mainActivityKt.content, /timeout120Btn/);
+  assert.match(mainActivityKt.content, /startConnectingOrbAnimation/);
+  assert.match(mainActivityKt.content, /startConnectedOrbAnimation/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
   assert.ok(layoutXml);
   assert.match(layoutXml.content, /id\/tabConnect/);
   assert.match(layoutXml.content, /id\/tabConfigs/);
   assert.match(layoutXml.content, /id\/tabSettings/);
+  assert.match(layoutXml.content, /id\/orbHaloSpinner/);
+  assert.match(layoutXml.content, /id\/orbPulseRingOuter/);
+  assert.match(layoutXml.content, /id\/bottomNavDock/);
   assert.match(layoutXml.content, /id\/homeErrorBanner/);
   assert.match(layoutXml.content, /id\/protoWarpBtn/);
   assert.match(layoutXml.content, /id\/protoPsiphonBtn/);

@@ -749,3 +749,82 @@ func TestAutoRegimesAndDirectMode(t *testing.T) {
 	}
 }
 
+func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
+	tmpDir := t.TempDir()
+	saved := psiphonLastGoodConfig{
+		Mode:           "cdn-fronting",
+		DirectProto:    "auto",
+		TunnelProtocol: "FRONTED-MEEK-OSSH",
+		CdnProvider:    "fastly",
+		CdnHost:        "pypi.org",
+		EdgeEndpoint:   "151.101.66.132:443",
+		ServerRegion:   "NL",
+		RouteLabel:     "Fastly + pypi.org (TLS)",
+		UsedMasque:     false,
+	}
+	if err := savePsiphonLastGood(tmpDir, saved); err != nil {
+		t.Fatalf("savePsiphonLastGood failed: %v", err)
+	}
+
+	loaded, ok := loadPsiphonLastGood(tmpDir)
+	if !ok {
+		t.Fatalf("expected loadPsiphonLastGood to find saved config")
+	}
+	if loaded.EdgeEndpoint != saved.EdgeEndpoint || loaded.TunnelProtocol != saved.TunnelProtocol || loaded.ServerRegion != "NL" {
+		t.Fatalf("loaded last-good mismatch: %+v", loaded)
+	}
+
+	// Verify async region refinement updates ServerRegion without clobbering EdgeEndpoint/Protocol
+	updatePsiphonLastGoodRegion(tmpDir, "DE")
+	updated, ok := loadPsiphonLastGood(tmpDir)
+	if !ok || updated.ServerRegion != "DE" || updated.EdgeEndpoint != saved.EdgeEndpoint {
+		t.Fatalf("expected updated ServerRegion=DE with preserved EdgeEndpoint, got %+v", updated)
+	}
+
+	// Verify compatibility rules across Auto, matching mode, mismatched mode, and strict directProto
+	if !isPsiphonLastGoodCompatible("auto", "auto", updated) {
+		t.Fatalf("auto mode must accept saved cdn-fronting last-good config")
+	}
+	if !isPsiphonLastGoodCompatible("cdn-fronting", "auto", updated) {
+		t.Fatalf("matching mode must accept saved last-good config")
+	}
+	if isPsiphonLastGoodCompatible("direct", "tls-ossh", updated) {
+		t.Fatalf("strict direct mode must reject saved cdn-fronting last-good config")
+	}
+
+	// Verify buildPsiphonProtocolPlanWithHint promotes hint inside allowed limit without breaking strict boundaries
+	limCdn, _, _ := buildPsiphonProtocolPlanWithHint("cdn-fronting", "auto", "FRONTED-MEEK-OSSH")
+	if len(limCdn) == 0 || limCdn[0] != "FRONTED-MEEK-OSSH" {
+		t.Fatalf("expected FRONTED-MEEK-OSSH promoted first in cdn-fronting plan, got %v", limCdn)
+	}
+	limStrictDirect, _, _ := buildPsiphonProtocolPlanWithHint("direct", "tls-ossh", "FRONTED-MEEK-HTTP-OSSH")
+	if len(limStrictDirect) != 1 || limStrictDirect[0] != "TLS-OSSH" {
+		t.Fatalf("disallowed hint must NEVER override strict direct tls-ossh boundary, got %v", limStrictDirect)
+	}
+
+	// Verify setPreferredEdge(..., true) pins exact saved edge IP at index 0 even when seq > 0
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("hyper", nil, "", stopCh)
+	if err != nil {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	defer ln.Close()
+	defer bridge.closeAllConns()
+	bridge.setOptions("turbo-steady", "auto", "fastly", "pypi.org", []string{"151.101.2.132:443", "151.101.66.132:443", "151.101.130.132:443"})
+	bridge.setPreferredEdge("151.101.66.132:443", true)
+	targetsExact := bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, 5)
+	if len(targetsExact) == 0 || targetsExact[0] != "151.101.66.132:443" {
+		t.Fatalf("expected preferredEdge pinned un-rotated at index 0 for seq=5, got %v", targetsExact)
+	}
+
+	// Verify additional WARP Auto edge cases (throttled UDP vs fast MASQUE H2)
+	if got := selectOptimalWarpRegime(true, 85, true, 195); got != "mci" {
+		t.Fatalf("expected mci when MASQUE H2 beats throttled UDP by >65ms, got %q", got)
+	}
+	if got := selectOptimalWarpRegime(true, 340, false, 0); got != "severe" {
+		t.Fatalf("expected severe when UDP blocked and MASQUE slow (>260ms), got %q", got)
+	}
+}
+
+

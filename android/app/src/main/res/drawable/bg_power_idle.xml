@@ -1,23 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft cyan aura -->
     <item>
         <shape android:shape="oval">
-            <solid android:color="#1638BDF8" />
-            <stroke android:width="1.5dp" android:color="#3338BDF8" />
+            <gradient
+                android:centerColor="#2838BDF8"
+                android:endColor="#0038BDF8"
+                android:gradientRadius="84dp"
+                android:startColor="#4038BDF8"
+                android:type="radial" />
         </shape>
     </item>
+    <!-- Middle frosted bevel ring -->
     <item
-        android:bottom="11dp"
-        android:left="11dp"
-        android:right="11dp"
-        android:top="11dp">
+        android:bottom="10dp"
+        android:left="10dp"
+        android:right="10dp"
+        android:top="10dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="315"
-                android:centerColor="#162E59"
-                android:endColor="#0A1429"
-                android:startColor="#244B86" />
-            <stroke android:width="3.5dp" android:color="#38BDF8" />
+                android:centerColor="#132952"
+                android:endColor="#091327"
+                android:startColor="#244B8A" />
+            <stroke
+                android:width="3dp"
+                android:color="#38BDF8" />
+        </shape>
+    </item>
+    <!-- Inner subtle glass core sheen -->
+    <item
+        android:bottom="20dp"
+        android:left="20dp"
+        android:right="20dp"
+        android:top="20dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="270"
+                android:endColor="#0D1D3B"
+                android:startColor="#1D3D75" />
+            <stroke
+                android:width="1dp"
+                android:color="#407DD3FC" />
         </shape>
     </item>
 </layer-list>

@@ -17,6 +17,7 @@ import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -154,8 +155,13 @@ class RamerVpnService : VpnService() {
         sessionToken = myToken
         lastCompletedSessionToken = -1L
 
-        // Guarantee foreground promotion IMMEDIATELY before any return path
-        promoteToForegroundSafely("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
+        // Guarantee foreground promotion IMMEDIATELY before any return path (open padlock = connecting)
+        promoteToForegroundSafely(
+            title = "در حال اتصال ($modeLabel)...",
+            subtitle = "در حال آماده‌سازی تونل امن...",
+            isConnected = false,
+            connectedAtMs = 0L
+        )
 
         if (cancelledBeforeStart) {
             cancelledBeforeStart = false
@@ -165,7 +171,7 @@ class RamerVpnService : VpnService() {
 
         val tunMtu = when {
             tunnelMode == "warp" && tunnelRegime == "mci" -> 1120
-            tunnelMode == "warp" && tunnelRegime in listOf("severe", "blackout") -> 1200
+            tunnelMode == "warp" && tunnelRegime in listOf("auto", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && tunnelRegime in listOf("severe", "blackout") -> 1200
             else -> 1280
         }
@@ -261,39 +267,89 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        // Watchdog thread: patient timeout with graceful error notification
+        // Watchdog thread: patient handshake timeout + open/closed padlock notification + live traffic telemetry
         Thread({
             val deadlineMs = System.currentTimeMillis() + (timeoutSec + 4) * 1000L
+            var hasConnected = false
+            var connectedAtMs = 0L
+            var lastConnectingTransport = ""
+            var lastNotifUpdateMs = 0L
+
             while (sessionToken == myToken && isServiceRunning) {
                 try {
                     val raw = RamerNative.getStatsJson()
                     val obj = JSONObject(raw)
                     val state = obj.optString("connect_state", "connecting")
                     val lastErr = obj.optString("last_error", "")
+                    val activeRoute = obj.optString("transport", "").trim()
+                    val rxBytes = obj.optLong("bytes_rx", 0L)
+                    val txBytes = obj.optLong("bytes_tx", 0L)
+                    val nowMs = System.currentTimeMillis()
 
-                    if (state == "connected" && sessionToken == myToken) {
-                        currentConnectionState = "connected"
-                        promoteToForegroundSafely("متصل و ایمن ($modeLabel)", "تونل RAM VPN فعال است")
-                        notifyStateChanged(connected = true, state = "connected", errorMsg = null)
-                        break
-                    }
                     if (state == "failed" && sessionToken == myToken) {
                         val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
                         shutdownTunnelAndService(msg, "failed")
                         break
                     }
-                } catch (_: Throwable) {
-                }
 
-                if (System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
-                    shutdownTunnelAndService(
-                        "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
-                        "failed"
-                    )
-                    break
+                    if (!hasConnected) {
+                        if (state == "connected" && sessionToken == myToken) {
+                            hasConnected = true
+                            connectedAtMs = nowMs
+                            lastNotifUpdateMs = nowMs
+                            currentConnectionState = "connected"
+                            val connectedBody = if (activeRoute.isNotEmpty()) {
+                                "$activeRoute · ↓ ${formatCompactBytes(rxBytes)} · ↑ ${formatCompactBytes(txBytes)}"
+                            } else {
+                                "تونل RAM VPN فعال و رمزنگاری‌شده است"
+                            }
+                            promoteToForegroundSafely(
+                                title = "متصل و ایمن ($modeLabel)",
+                                subtitle = connectedBody,
+                                isConnected = true,
+                                connectedAtMs = connectedAtMs
+                            )
+                            notifyStateChanged(connected = true, state = "connected", errorMsg = null)
+                        } else {
+                            if (activeRoute.isNotEmpty() && activeRoute != lastConnectingTransport && (nowMs - lastNotifUpdateMs >= 1400L)) {
+                                lastConnectingTransport = activeRoute
+                                lastNotifUpdateMs = nowMs
+                                updateLiveNotification(
+                                    title = "در حال اتصال ($modeLabel)...",
+                                    subtitle = activeRoute,
+                                    isConnected = false,
+                                    connectedAtMs = 0L
+                                )
+                            }
+                            if (nowMs >= deadlineMs && sessionToken == myToken) {
+                                shutdownTunnelAndService(
+                                    "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                                    "failed"
+                                )
+                                break
+                            }
+                        }
+                    } else if (nowMs - lastNotifUpdateMs >= 2200L && sessionToken == myToken) {
+                        lastNotifUpdateMs = nowMs
+                        val routePrefix = if (activeRoute.isNotEmpty()) "$activeRoute · " else ""
+                        updateLiveNotification(
+                            title = "متصل و ایمن ($modeLabel)",
+                            subtitle = "${routePrefix}↓ ${formatCompactBytes(rxBytes)} · ↑ ${formatCompactBytes(txBytes)}",
+                            isConnected = true,
+                            connectedAtMs = connectedAtMs
+                        )
+                    }
+                } catch (_: Throwable) {
+                    if (!hasConnected && System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
+                        shutdownTunnelAndService(
+                            "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                            "failed"
+                        )
+                        break
+                    }
                 }
                 try {
-                    Thread.sleep(450)
+                    Thread.sleep(if (hasConnected) 2200L else 450L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -444,7 +500,94 @@ class RamerVpnService : VpnService() {
         }
     }
 
-    private fun promoteToForegroundSafely(title: String, subtitle: String) {
+    private fun formatCompactBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            safe < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f MB", safe / (1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    private fun buildVpnNotification(
+        title: String,
+        subtitle: String,
+        isConnected: Boolean,
+        connectedAtMs: Long
+    ): android.app.Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val disconnectIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        if (cachedLargeIcon == null) {
+            cachedLargeIcon = try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                BitmapFactory.decodeResource(resources, R.drawable.ic_brand_logo, opts)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
+        val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
+        val actionLabel = if (isConnected) "قطع اتصال" else "لغو"
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setSubText(if (isConnected) "RAM VPN · متصل و ایمن" else "RAM VPN · در حال اتصال")
+            .setSmallIcon(lockSmallIcon)
+            .setColor(accentColor)
+            .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, actionLabel, disconnectIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+
+        if (isConnected && connectedAtMs > 0L) {
+            builder.setWhen(connectedAtMs)
+            builder.setShowWhen(true)
+            builder.setUsesChronometer(true)
+        } else {
+            builder.setShowWhen(false)
+        }
+
+        cachedLargeIcon?.let { builder.setLargeIcon(it) }
+        return builder.build()
+    }
+
+    private fun updateLiveNotification(
+        title: String,
+        subtitle: String,
+        isConnected: Boolean,
+        connectedAtMs: Long
+    ) {
+        if (!foregroundPromoted) return
+        try {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(NOTIF_ID, buildVpnNotification(title, subtitle, isConnected, connectedAtMs))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun promoteToForegroundSafely(
+        title: String,
+        subtitle: String,
+        isConnected: Boolean = false,
+        connectedAtMs: Long = 0L
+    ) {
         ensureNotificationChannel()
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -453,40 +596,8 @@ class RamerVpnService : VpnService() {
         }
 
         try {
-            val openIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val disconnectIntent = PendingIntent.getService(
-                this,
-                1,
-                Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            if (cachedLargeIcon == null) {
-                cachedLargeIcon = try {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    BitmapFactory.decodeResource(resources, R.drawable.ic_brand_logo, opts)
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-
-            val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(title)
-                .setContentText(subtitle)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentIntent(openIntent)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "قطع اتصال", disconnectIntent)
-                .setOngoing(true)
-
-            cachedLargeIcon?.let { builder.setLargeIcon(it) }
-
-            ServiceCompat.startForeground(this, NOTIF_ID, builder.build(), serviceType)
+            val notification = buildVpnNotification(title, subtitle, isConnected, connectedAtMs)
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, serviceType)
             foregroundPromoted = true
             return
         } catch (_: Throwable) {
@@ -497,7 +608,8 @@ class RamerVpnService : VpnService() {
             val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(subtitle)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setSmallIcon(R.drawable.ic_notif_lock_open)
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .build()
             startForeground(NOTIF_ID, fallback)

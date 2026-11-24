@@ -1,5 +1,10 @@
 package org.ramer.client
 
+import android.animation.Animator
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -23,7 +28,11 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -113,6 +122,10 @@ class MainActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
+    private var activeOrbAnimator: Animator? = null
+    private var lastAnimatedState: String = ""
+    private var lastMainTabIdx: Int = -1
+
     // Header
     private lateinit var headerSubtitleText: TextView
     private lateinit var transportChipText: TextView
@@ -127,6 +140,9 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 0: Connect Hero & Pickers
     private lateinit var heroCard: LinearLayout
+    private lateinit var orbPulseRingOuter: View
+    private lateinit var orbPulseRingInner: View
+    private lateinit var orbHaloSpinner: View
     private lateinit var connectButton: LinearLayout
     private lateinit var connectIconImage: ImageView
     private lateinit var connectButtonLabel: TextView
@@ -445,8 +461,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#040815")
-        window.navigationBarColor = Color.parseColor("#070E1D")
+        window.statusBarColor = Color.parseColor("#050B18")
+        window.navigationBarColor = Color.parseColor("#040812")
         setContentView(R.layout.activity_main)
 
         bindViews()
@@ -500,16 +516,21 @@ class MainActivity : AppCompatActivity() {
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
             uiHandler.post(statsTicker)
+        } else {
+            renderHeroState()
         }
     }
 
     override fun onPause() {
         super.onPause()
-        // Stop polling UI stats while screen is backgrounded to avoid warming up the phone
+        // Stop polling UI stats & ambient orb animations while screen is backgrounded to avoid warming up the phone
         uiHandler.removeCallbacks(statsTicker)
+        cancelOrbAnimations()
+        lastAnimatedState = ""
     }
 
     override fun onDestroy() {
+        cancelOrbAnimations()
         uiHandler.removeCallbacks(statsTicker)
         unregisterIkev2NetworkCallback()
         try {
@@ -549,6 +570,9 @@ class MainActivity : AppCompatActivity() {
         navSettings = findViewById(R.id.navSettings)
 
         heroCard = findViewById(R.id.heroCard)
+        orbPulseRingOuter = findViewById(R.id.orbPulseRingOuter)
+        orbPulseRingInner = findViewById(R.id.orbPulseRingInner)
+        orbHaloSpinner = findViewById(R.id.orbHaloSpinner)
         connectButton = findViewById(R.id.connectButton)
         connectIconImage = findViewById(R.id.connectIconImage)
         connectButtonLabel = findViewById(R.id.connectButtonLabel)
@@ -874,16 +898,40 @@ class MainActivity : AppCompatActivity() {
         navSettings.setOnClickListener { switchMainTab(2) }
     }
 
+    private fun animateTabIn(target: View) {
+        target.animate().cancel()
+        target.alpha = 0f
+        target.translationY = 18f
+        target.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
+    }
+
     private fun switchMainTab(idx: Int) {
+        val tabChanged = lastMainTabIdx != idx && lastMainTabIdx != -1
+        lastMainTabIdx = idx
+
         tabConnect.visibility = if (idx == 0) View.VISIBLE else View.GONE
         tabConfigs.visibility = if (idx == 1) View.VISIBLE else View.GONE
         tabSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
+
+        if (tabChanged) {
+            val activeView = when (idx) {
+                0 -> tabConnect
+                1 -> tabConfigs
+                else -> tabSettings
+            }
+            animateTabIn(activeView)
+        }
 
         val buttons = listOf(navConnect, navConfigs, navSettings)
         buttons.forEachIndexed { i, btn ->
             val active = i == idx
             btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#0F172A")
+                Color.parseColor(if (active) "#0D9488" else "#0C152B")
             )
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
         }
@@ -915,11 +963,22 @@ class MainActivity : AppCompatActivity() {
             "v2ray", "warp", "psiphon", "relay", "dns" -> proto
             else -> "v2ray"
         }
+        val activePanel = when (norm) {
+            "v2ray" -> panelConfigV2ray
+            "warp" -> panelConfigWarp
+            "psiphon" -> panelConfigPsiphon
+            "relay" -> panelConfigLegacy
+            else -> panelConfigDns
+        }
+        val wasVisible = activePanel.visibility == View.VISIBLE
         panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
         panelConfigWarp.visibility = if (norm == "warp") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
+        if (!wasVisible) {
+            animateTabIn(activePanel)
+        }
 
         val map = listOf(
             "v2ray" to subTabV2ray,
@@ -937,7 +996,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("ClickableViewAccessibility")
+    private fun setupConnectButtonTouchSpring() {
+        connectButton.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate()
+                        .scaleX(0.92f)
+                        .scaleY(0.92f)
+                        .setDuration(110L)
+                        .setInterpolator(AccelerateDecelerateInterpolator())
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(240L)
+                        .setInterpolator(OvershootInterpolator(1.6f))
+                        .start()
+                }
+            }
+            false
+        }
+    }
+
     private fun setupConnectTab() {
+        setupConnectButtonTouchSpring()
         connectButton.setOnClickListener {
             if (connectionState == "connected" || connectionState == "connecting") {
                 disconnectVpn(showToast = true)
@@ -2067,8 +2152,226 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelOrbAnimations() {
+        try {
+            activeOrbAnimator?.cancel()
+        } catch (_: Throwable) {
+        }
+        activeOrbAnimator = null
+        connectButton.animate().cancel()
+        orbPulseRingOuter.animate().cancel()
+        orbPulseRingInner.animate().cancel()
+        orbHaloSpinner.animate().cancel()
+    }
+
+    private fun resetOrbTransforms() {
+        connectButton.scaleX = 1f
+        connectButton.scaleY = 1f
+        connectIconImage.rotation = 0f
+        orbPulseRingOuter.scaleX = 1f
+        orbPulseRingOuter.scaleY = 1f
+        orbPulseRingOuter.alpha = 0f
+        orbPulseRingInner.scaleX = 1f
+        orbPulseRingInner.scaleY = 1f
+        orbPulseRingInner.alpha = 0.25f
+        orbHaloSpinner.scaleX = 1f
+        orbHaloSpinner.scaleY = 1f
+        orbHaloSpinner.rotation = 0f
+    }
+
+    private fun startIdleOrbAnimation() {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbHaloSpinner.alpha = 0.35f
+        orbPulseRingInner.alpha = 0.28f
+
+        val orbBreath = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.022f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.022f)
+        ).apply {
+            duration = 2600L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val ringBreath = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingInner,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.96f, 1.05f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.96f, 1.05f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.16f, 0.38f)
+        ).apply {
+            duration = 2600L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val haloGlide = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 14000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+
+        activeOrbAnimator = AnimatorSet().apply {
+            playTogether(orbBreath, ringBreath, haloGlide)
+            start()
+        }
+    }
+
+    private fun startConnectingOrbAnimation() {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbHaloSpinner.alpha = 0.95f
+
+        val haloSpin = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 1250L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+
+        val waveInner = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingInner,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.86f, 1.24f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.86f, 1.24f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.78f, 0f)
+        ).apply {
+            duration = 1500L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val waveOuter = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingOuter,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.88f, 1.34f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.88f, 1.34f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0f)
+        ).apply {
+            startDelay = 620L
+            duration = 1500L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val coreBeat = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.985f, 1.045f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.985f, 1.045f)
+        ).apply {
+            duration = 750L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        activeOrbAnimator = AnimatorSet().apply {
+            playTogether(haloSpin, waveInner, waveOuter, coreBeat)
+            start()
+        }
+    }
+
+    private fun startConnectedOrbAnimation(withCelebrationPop: Boolean) {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbHaloSpinner.alpha = 0.72f
+        orbPulseRingInner.alpha = 0.42f
+
+        val haloOrbit = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 6500L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+
+        val steadyShieldPulse = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingInner,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.98f, 1.08f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.98f, 1.08f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.48f, 0.18f)
+        ).apply {
+            duration = 2200L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val steadyOrbBreath = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.028f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.028f)
+        ).apply {
+            duration = 2200L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        if (withCelebrationPop) {
+            connectButton.scaleX = 0.90f
+            connectButton.scaleY = 0.90f
+            connectButton.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(420L)
+                .setInterpolator(OvershootInterpolator(2.1f))
+                .start()
+
+            orbPulseRingOuter.scaleX = 0.90f
+            orbPulseRingOuter.scaleY = 0.90f
+            orbPulseRingOuter.alpha = 0.92f
+            orbPulseRingOuter.animate()
+                .scaleX(1.42f)
+                .scaleY(1.42f)
+                .alpha(0f)
+                .setDuration(680L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .start()
+        }
+
+        activeOrbAnimator = AnimatorSet().apply {
+            playTogether(haloOrbit, steadyShieldPulse, steadyOrbBreath)
+            start()
+        }
+    }
+
+    private fun playDisconnectRecoilThenIdle() {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbPulseRingInner.alpha = 0.55f
+        orbPulseRingInner.animate()
+            .scaleX(0.84f)
+            .scaleY(0.84f)
+            .alpha(0f)
+            .setDuration(320L)
+            .start()
+        connectButton.animate()
+            .scaleX(0.93f)
+            .scaleY(0.93f)
+            .setDuration(150L)
+            .withEndAction {
+                if (!isFinishing && !isDestroyed && connectionState == "disconnected") {
+                    connectButton.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(240L)
+                        .setInterpolator(OvershootInterpolator(1.4f))
+                        .withEndAction {
+                            if (!isFinishing && !isDestroyed && connectionState == "disconnected") {
+                                startIdleOrbAnimation()
+                            }
+                        }
+                        .start()
+                }
+            }
+            .start()
+    }
+
     private fun renderHeroState() {
         val protoTitle = RamerConfigEngine.protocolTitle(selectedProtocol)
+        val prevState = lastAnimatedState
+        val stateChanged = prevState != connectionState
+        lastAnimatedState = connectionState
+
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
@@ -2079,6 +2382,9 @@ class MainActivity : AppCompatActivity() {
                 connectionTimerText.visibility = View.VISIBLE
                 transportChipText.text = "متصل"
                 transportChipText.setTextColor(Color.parseColor("#34D399"))
+                if (stateChanged) {
+                    startConnectedOrbAnimation(withCelebrationPop = prevState == "connecting")
+                }
             }
             "connecting" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
@@ -2089,6 +2395,9 @@ class MainActivity : AppCompatActivity() {
                 connectionTimerText.visibility = View.GONE
                 transportChipText.text = "در حال اتصال"
                 transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                if (stateChanged) {
+                    startConnectingOrbAnimation()
+                }
             }
             else -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_idle)
@@ -2102,6 +2411,13 @@ class MainActivity : AppCompatActivity() {
                 transportChipText.setTextColor(Color.parseColor("#38BDF8"))
                 downTrafficText.text = "0 B"
                 upTrafficText.text = "0 B"
+                if (stateChanged) {
+                    if (prevState == "connected" || prevState == "connecting") {
+                        playDisconnectRecoilThenIdle()
+                    } else {
+                        startIdleOrbAnimation()
+                    }
+                }
             }
         }
     }

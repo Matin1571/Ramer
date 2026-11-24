@@ -126,6 +126,44 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 	}
 }
 
+// buildPsiphonProtocolPlanWithHint prioritizes a verified last-working Psiphon tunnel protocol
+// while honoring strict user mode/sub-protocol boundaries.
+func buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto string) (limit []string, initial []string, initialCount int) {
+	limit, initial, initialCount = buildPsiphonProtocolPlan(mode, directProto)
+	h := strings.ToUpper(strings.TrimSpace(hintProto))
+	if h == "" {
+		return limit, initial, initialCount
+	}
+	// If strict protocol limit exists (e.g. direct tls-ossh, cdn-fronting), only promote hint if it is allowed inside limit
+	if len(limit) > 0 {
+		for idx, p := range limit {
+			if strings.EqualFold(p, h) {
+				if idx == 0 {
+					return limit, initial, initialCount
+				}
+				promoted := make([]string, 0, len(limit))
+				promoted = append(promoted, p)
+				promoted = append(promoted, limit[:idx]...)
+				promoted = append(promoted, limit[idx+1:]...)
+				return promoted, initial, initialCount
+			}
+		}
+		return limit, initial, initialCount
+	}
+	// Open candidate modes ("auto", "turbo-steady"): try hint protocol first across initial candidates
+	reordered := make([]string, 0, len(initial)+1)
+	reordered = append(reordered, h)
+	for _, p := range initial {
+		if !strings.EqualFold(p, h) {
+			reordered = append(reordered, p)
+		}
+	}
+	if initialCount < 16 {
+		initialCount = 16
+	}
+	return nil, reordered, initialCount
+}
+
 func isCdnFrontingDomain(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "" {
@@ -278,6 +316,32 @@ func runDirectPsiphonController(
 	timeoutSec int,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithHint(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		"",
+		timeoutSec,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithHint(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	hintProto string,
+	timeoutSec int,
+	onNotice func(evType string, data map[string]any),
+) error {
 	psiphonCoreControllerMu.Lock()
 	defer psiphonCoreControllerMu.Unlock()
 
@@ -285,10 +349,10 @@ func runDirectPsiphonController(
 		return ctx.Err()
 	}
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlan(mode, directProto)
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto)
 	estTimeout := timeoutSec
-	if estTimeout < 20 {
-		estTimeout = 20
+	if estTimeout < 8 {
+		estTimeout = 8
 	}
 	if estTimeout > 150 {
 		estTimeout = 150

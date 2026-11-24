@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:innerRadiusRatio="2.18"
+    android:shape="ring"
+    android:thicknessRatio="42"
+    android:useLevel="false">
+    <gradient
+        android:centerColor="#4438BDF8"
+        android:endColor="#0038BDF8"
+        android:startColor="#E638BDF8"
+        android:type="sweep" />
+</shape>

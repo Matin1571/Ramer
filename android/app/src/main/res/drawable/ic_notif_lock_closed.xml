@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Closed padlock shackle firmly locked -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M7.5,10 V6.75 C7.5,4.26 9.51,2.25 12,2.25 C14.49,2.25 16.5,4.26 16.5,6.75 V10"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+    <!-- Padlock body with shield keyhole cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.5,10 H17.5 C18.88,10 20,11.12 20,12.5 V19.5 C20,20.88 18.88,22 17.5,22 H6.5 C5.12,22 4,20.88 4,19.5 V12.5 C4,11.12 5.12,10 6.5,10 Z M12,13.6 C11.06,13.6 10.3,14.36 10.3,15.3 C10.3,15.96 10.68,16.54 11.24,16.82 V18.6 C11.24,19.02 11.58,19.36 12,19.36 C12.42,19.36 12.76,19.02 12.76,18.6 V16.82 C13.32,16.54 13.7,15.96 13.7,15.3 C13.7,14.36 12.94,13.6 12,13.6 Z"
+        android:fillType="evenOdd" />
+</vector>
