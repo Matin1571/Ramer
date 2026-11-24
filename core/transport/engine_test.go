@@ -532,3 +532,112 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 	}
 }
 
+func TestWarpProactiveRoamingAndSwarmDiversity(t *testing.T) {
+	// 1. Verify proactive UDP soft roaming rotates after active TX volume crosses threshold & age expires
+	bind := newMciMultiBind([3]byte{0, 0, 0}, false)
+	if _, _, err := bind.Open(0); err == nil {
+		defer bind.Close()
+		bind.proactiveRotIntervalNano = int64(250 * time.Millisecond)
+		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
+			bind.lastRotateNano.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+			pkt := make([]byte, 1280)
+			pkt[0] = 4
+			for i := 0; i < 30; i++ {
+				_ = bind.Send([][]byte{pkt}, ep)
+				bind.recordRxBytes(128) // even with healthy RX, proactive 5-tuple hop should occur cleanly
+			}
+			if bind.activeIdx.Load() == 0 {
+				t.Fatalf("expected proactive UDP roaming to rotate socket slot after volume+interval threshold")
+			}
+		}
+	}
+
+	// 2. Verify shouldSkipActiveProbe skips competing active probes when real streams are healthy,
+	//    but still probes on stall wakeups or idle/penalized legs.
+	nowNano := time.Now().UnixNano()
+	activeLeg := &mciSwarmLeg{id: "m1", kind: "masque"}
+	activeLeg.activeConns.Store(2)
+	activeLeg.lastHealthyNano.Store(nowNano - int64(3*time.Second))
+	if !shouldSkipActiveProbe(activeLeg, false, nowNano) {
+		t.Fatalf("expected healthy active leg to skip competing speed probe")
+	}
+	if shouldSkipActiveProbe(activeLeg, true, nowNano) {
+		t.Fatalf("stall wakeup must force probe even on active leg")
+	}
+	activeLeg.penalize(15 * time.Second)
+	if shouldSkipActiveProbe(activeLeg, false, nowNano) {
+		t.Fatalf("penalized leg must not skip probe")
+	}
+
+	// 3. Verify selectDistinctMciMasqueCandidates prefers distinct unused edge IPs before reusing IPs on alt ports
+	cands := []string{
+		"162.159.198.2:443",
+		"162.159.198.2:8443",
+		"162.159.198.3:8443",
+		"162.159.198.4:4443",
+	}
+	used := []*mciSwarmLeg{
+		{id: "m0", kind: "masque", ep: "162.159.198.2:443"},
+	}
+	picks := selectDistinctMciMasqueCandidates(cands, used, 2)
+	if len(picks) != 2 || picks[0] != "162.159.198.3:8443" || picks[1] != "162.159.198.4:4443" {
+		t.Fatalf("expected distinct-IP MASQUE picks [.3:8443, .4:4443], got %v", picks)
+	}
+
+	// 4. Verify getOrderedMciLegs balances parallel connections across multi-channel MASQUE legs by active load then speed
+	eng := &Engine{stopCh: make(chan struct{})}
+	eng.running.Store(true)
+	mBusy := &mciSwarmLeg{id: "masq-busy", kind: "masque", ep: "162.159.198.2:443"}
+	mBusy.activeConns.Store(4)
+	mBusy.lastSpeedBps.Store(500 * 1024)
+	mFastIdle := &mciSwarmLeg{id: "masq-fast", kind: "masque", ep: "162.159.198.3:8443"}
+	mFastIdle.activeConns.Store(0)
+	mFastIdle.lastSpeedBps.Store(900 * 1024)
+	mSlowIdle := &mciSwarmLeg{id: "masq-slow", kind: "masque", ep: "162.159.198.4:4443"}
+	mSlowIdle.activeConns.Store(0)
+	mSlowIdle.lastSpeedBps.Store(120 * 1024)
+	eng.mciLegs = []*mciSwarmLeg{mBusy, mSlowIdle, mFastIdle}
+	ordered := eng.getOrderedMciLegs()
+	if len(ordered) != 3 || ordered[0].id != "masq-fast" || ordered[2].id != "masq-busy" {
+		t.Fatalf("expected least-loaded fastest masque channel first and busy last, got %+v", ordered)
+	}
+	eng.closeAllMciLegs()
+}
+
+func TestPsiphonSelectionStrictness(t *testing.T) {
+	// 1. Explicit country MUST NOT silently fall back to Auto ("")
+	if got := resolvePsiphonRegionPasses("de"); len(got) != 1 || got[0] != "DE" {
+		t.Fatalf("expected strict [DE] passes with no auto fallback, got %v", got)
+	}
+	if got := resolvePsiphonRegionPasses("auto"); len(got) != 1 || got[0] != "" {
+		t.Fatalf("expected [\"\"] for auto region, got %v", got)
+	}
+
+	// 2. Direct + quic-obfs must omit TCP-only UpstreamProxyURL so QUIC UDP can traverse directly
+	ap := netip.MustParseAddrPort("127.0.0.1:10855")
+	if got := psiphonUpstreamProxyURL("direct", "quic-obfs", ap); got != "" {
+		t.Fatalf("expected empty UpstreamProxyURL for direct quic-obfs, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("direct", "ossh", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for direct ossh, got %q", got)
+	}
+
+	// 3. Strict direct non-meek mode must NOT hijack server dials with leftover CDN edge IPs
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("standard", nil, "151.101.1.57:443", stopCh)
+	if err != nil {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	defer ln.Close()
+	defer bridge.closeAllConns()
+	bridge.setOptions("direct", "ossh", "fastly-pypi", "pypi.org", []string{"151.101.1.57:443"})
+	targets := bridge.buildCandidateTargets("example.com", 443)
+	for _, tgt := range targets {
+		if strings.HasPrefix(tgt, "151.101.1.57:") {
+			t.Fatalf("strict direct mode hijacked non-fronted target with Fastly edge IP: %v", targets)
+		}
+	}
+}
+
+

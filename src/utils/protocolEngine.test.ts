@@ -425,12 +425,17 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(transportGo.content, /splitTLSClientHelloToRecords/);
   assert.match(transportGo.content, /isPsiphonSinkholeIP/);
   assert.match(transportGo.content, /psiphonDone/);
+  assert.match(transportGo.content, /shouldSkipActiveProbe/);
+  assert.match(transportGo.content, /selectDistinctMciMasqueCandidates/);
+  assert.match(transportGo.content, /emitDecoyBurstAsync/);
 
   const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
   assert.ok(psiphonEngineGo);
   assert.match(psiphonEngineGo.content, /runDirectPsiphonController/);
   assert.match(psiphonEngineGo.content, /resolveFrontingDialStrategy/);
   assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlan/);
+  assert.match(psiphonEngineGo.content, /resolvePsiphonRegionPasses/);
+  assert.match(psiphonEngineGo.content, /psiphonUpstreamProxyURL/);
   assert.match(psiphonEngineGo.content, /pypi\.org/);
 
   const psiphonEmbeddedGo = files.find((f) => f.path === 'core/transport/psiphon_embedded.go');
@@ -443,6 +448,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(transportTestGo.content, /TestMciWarpAntiDpiHelpers/);
   assert.match(transportTestGo.content, /TestMciGhostMasqueHelpers/);
   assert.match(transportTestGo.content, /TestPsiphonAntiDpiHelpers/);
+  assert.match(transportTestGo.content, /TestWarpProactiveRoamingAndSwarmDiversity/);
+  assert.match(transportTestGo.content, /TestPsiphonSelectionStrictness/);
 
   assert.equal(files.length, 41);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');

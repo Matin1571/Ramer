@@ -778,6 +778,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
+        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
+        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
+            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
+        }
+        val regionPos = psiphonRegionSpinner.selectedItemPosition
+        if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
+            psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[regionPos].first
+        }
+        val cdnPos = psiphonCdnProviderSpinner.selectedItemPosition
+        if (cdnPos in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) {
+            psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[cdnPos].first
+        }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
@@ -1054,15 +1066,13 @@ class MainActivity : AppCompatActivity() {
         val epLabels = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
             "${it.ip}:${it.port} · ${it.label}"
         }
-        var spinnerReady = false
+        var lastWarpSpinnerPos = if (savedWarpEndpoint.isNotEmpty()) 0 else -1
         warpEndpointSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, epLabels)
         warpEndpointSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!spinnerReady) {
-                    spinnerReady = true
-                    if (savedWarpEndpoint.isNotEmpty()) return
-                }
                 if (pos !in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) return
+                if (pos == lastWarpSpinnerPos) return
+                lastWarpSpinnerPos = pos
                 val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[pos]
                 warpIpInput.setText(chosen.ip)
                 warpPortInput.setText(chosen.port.toString())
@@ -1146,22 +1156,21 @@ class MainActivity : AppCompatActivity() {
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
-        var psiphonDirectSpinnerReady = false
         psiphonDirectProtoSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
         )
         val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        var lastAppliedDirectIdx = initialDirectIdx
         psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
         psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!psiphonDirectSpinnerReady) {
-                    psiphonDirectSpinnerReady = true
-                    return
-                }
                 if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
-                psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
+                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
+                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
+                lastAppliedDirectIdx = pos
+                psiphonDirectProto = picked
                 savePsiphonPrefs()
                 updatePsiphonUI()
                 updateProtocolUI()
@@ -1170,44 +1179,44 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        var psiphonRegionSpinnerReady = false
         psiphonRegionSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_REGIONS.map { it.second }
         )
         val initialRegionIdx = RamerConfigEngine.PSIPHON_REGIONS.indexOfFirst { it.first == psiphonRegion }.coerceAtLeast(0)
+        var lastAppliedRegionIdx = initialRegionIdx
         psiphonRegionSpinner.setSelection(initialRegionIdx, false)
         psiphonRegionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!psiphonRegionSpinnerReady) {
-                    psiphonRegionSpinnerReady = true
-                    return
-                }
                 if (pos !in RamerConfigEngine.PSIPHON_REGIONS.indices) return
-                psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[pos].first
+                val picked = RamerConfigEngine.PSIPHON_REGIONS[pos].first
+                if (pos == lastAppliedRegionIdx && picked == psiphonRegion) return
+                lastAppliedRegionIdx = pos
+                psiphonRegion = picked
                 savePsiphonPrefs()
+                updatePsiphonUI()
+                updateProtocolUI()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        var psiphonCdnProviderReady = false
         psiphonCdnProviderSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_CDN_PROVIDERS.map { it.second }
         )
         val initialCdnIdx = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indexOfFirst { it.first == psiphonCdnProvider }.coerceAtLeast(0)
+        var lastAppliedCdnIdx = initialCdnIdx
         psiphonCdnProviderSpinner.setSelection(initialCdnIdx, false)
         psiphonCdnProviderSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!psiphonCdnProviderReady) {
-                    psiphonCdnProviderReady = true
-                    return
-                }
                 if (pos !in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) return
-                psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
+                val picked = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
+                if (pos == lastAppliedCdnIdx && picked == psiphonCdnProvider) return
+                lastAppliedCdnIdx = pos
+                psiphonCdnProvider = picked
                 val currentSni = psiphonCdnHostInput.text.toString().trim()
                 val standardSnis = setOf(
                     "",
@@ -1225,6 +1234,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 savePsiphonPrefs()
                 updatePsiphonUI()
+                updateProtocolUI()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -2102,11 +2112,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "psiphon" -> {
+                val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
                 val detail = when (psiphonMode) {
-                    "cdn-fronting" -> "CDN: $psiphonCdnProvider"
-                    "direct" -> "پروتکل: $psiphonDirectProto"
-                    "conduit" -> "شبکه همتا InProxy/WebRTC"
-                    else -> "حالت هیولا (۳۰ Worker · Fastly pypi.org)"
+                    "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
+                    "direct" -> "پروتکل: $psiphonDirectProto · $regionLabel"
+                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
+                    else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
                 }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $psiphonMode ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
@@ -2169,11 +2180,12 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonSshSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
+        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
         psiphonSummaryText.text = when (psiphonMode) {
-            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · اسکنر CDN مخفی شد."
-            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) با fallback کاندیدهای Fronted-Meek"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} + TLS Record Split"
-            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · مسابقه بین Fastly (pypi.org)، HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور"
+            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · اسکنر CDN مخفی شد."
+            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
+            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
+            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
         }
     }
 

@@ -328,6 +328,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -563,17 +564,18 @@ type Engine struct {
 	warpReady          atomic.Bool
 	psiphonReady       atomic.Bool
 	proxyReady         atomic.Bool
-	connectState     atomic.Value // "connecting" | "connected" | "failed"
-	activeWarpEP     atomic.Value
-	activeTransport  atomic.Value
-	lastError        atomic.Value
-	stopCh           chan struct{}
-	stopOnce         sync.Once
-	baseUp           int64
-	baseDown         int64
-	bytesUp          atomic.Int64
-	bytesDown        atomic.Int64
-	tunActive        bool
+	connectState       atomic.Value // "connecting" | "connected" | "failed"
+	activeWarpEP       atomic.Value
+	activeTransport    atomic.Value
+	lastError          atomic.Value
+	stopCh             chan struct{}
+	stopOnce           sync.Once
+	baseUp             int64
+	baseDown           int64
+	bytesUp            atomic.Int64
+	bytesDown          atomic.Int64
+	lastFlowNano       atomic.Int64
+	tunActive          bool
 }
 
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
@@ -827,11 +829,12 @@ func newFragmentedHTTPClient(fragSize int) *http.Client {
 }
 
 // warpChaosBind wraps wireguard-go conn.Bind to inject optional UDP junk packets
-// before handshakes and populate Cloudflare WARP's 3-byte client_id reserved field.
+// asynchronously before handshakes and populate Cloudflare WARP's 3-byte client_id reserved field.
 type warpChaosBind struct {
-	inner     conn.Bind
-	reserved  [3]byte
-	junkCount int
+	inner      conn.Bind
+	reserved   [3]byte
+	junkCount  int
+	junkActive atomic.Bool
 }
 
 func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
@@ -857,10 +860,34 @@ func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	return wrapped, actualPort, nil
 }
 
-func (b *warpChaosBind) Close() error                       { return b.inner.Close() }
-func (b *warpChaosBind) SetMark(mark uint32) error          { return b.inner.SetMark(mark) }
+func (b *warpChaosBind) Close() error                                { return b.inner.Close() }
+func (b *warpChaosBind) SetMark(mark uint32) error                   { return b.inner.SetMark(mark) }
 func (b *warpChaosBind) ParseEndpoint(s string) (conn.Endpoint, error) { return b.inner.ParseEndpoint(s) }
-func (b *warpChaosBind) BatchSize() int                     { return b.inner.BatchSize() }
+func (b *warpChaosBind) BatchSize() int                              { return b.inner.BatchSize() }
+
+func (b *warpChaosBind) emitJunkAsync(ep conn.Endpoint) {
+	if ep == nil || b.junkCount <= 0 {
+		return
+	}
+	if !b.junkActive.CompareAndSwap(false, true) {
+		return
+	}
+	count := b.junkCount
+	inner := b.inner
+	go func() {
+		defer b.junkActive.Store(false)
+		for k := 0; k < count; k++ {
+			var szBuf [1]byte
+			_, _ = rand.Read(szBuf[:])
+			sz := 44 + int(szBuf[0]%76)
+			junk := make([]byte, sz)
+			_, _ = rand.Read(junk)
+			junk[0] = 0x42 + (junk[0] % 0x3b)
+			_ = inner.Send([][]byte{junk}, ep)
+			time.Sleep(800 * time.Microsecond)
+		}
+	}()
+}
 
 func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	if ep == nil || len(bufs) == 0 {
@@ -876,16 +903,7 @@ func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	}
 
 	if isHandshakeInit && b.junkCount > 0 {
-		for k := 0; k < b.junkCount; k++ {
-			var szBuf [1]byte
-			_, _ = rand.Read(szBuf[:])
-			sz := 44 + int(szBuf[0]%76)
-			junk := make([]byte, sz)
-			_, _ = rand.Read(junk)
-			junk[0] = 0x42 + (junk[0] % 0x3b)
-			_ = b.inner.Send([][]byte{junk}, ep)
-			time.Sleep(1200 * time.Microsecond)
-		}
+		b.emitJunkAsync(ep)
 	}
 
 	hasReserved := (b.reserved[0] | b.reserved[1] | b.reserved[2]) != 0
@@ -2620,15 +2638,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		})
 	}
 
-	countries := buildPsiphonCountryCycle(e.profile.PsiphonRegion)
-	preferredCountry := countries[0]
-
-	// First pass tries user's chosen region ("" for Auto = all 72 embedded servers across DE/NL/GB/US/JP/SG);
-	// Second pass opens up to "" (Auto) if a specific country didn't have a working FRONTED-MEEK server.
-	regionPasses := []string{preferredCountry}
-	if preferredCountry != "" {
-		regionPasses = append(regionPasses, "")
-	}
+	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
+	preferredCountry := regionPasses[0]
 
 	lastErrMsg := ""
 	for attempt, country := range regionPasses {
@@ -2690,6 +2701,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		runErrCh := make(chan error, 1)
 		var connectedProto atomic.Value
 		connectedProto.Store("")
+		var connectedRegion atomic.Value
+		connectedRegion.Store("")
 
 		go func(cCode string, ap netip.AddrPort) {
 			defer close(attemptDone)
@@ -2717,10 +2730,13 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							connectedProto.Store(tp)
 						}
 					case "ConnectedServerRegion":
-						if reg, ok := data["serverRegion"].(string); ok && reg != "" && e.running.Load() {
-							tp, _ := connectedProto.Load().(string)
-							if tp != "" && e.psiphonReady.Load() {
-								e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, reg))
+						if reg, ok := data["serverRegion"].(string); ok && reg != "" {
+							connectedRegion.Store(reg)
+							if e.running.Load() && e.psiphonReady.Load() {
+								tp, _ := connectedProto.Load().(string)
+								if tp != "" {
+									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, reg))
+								}
 							}
 						}
 					case "Tunnels":
@@ -2808,11 +2824,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							e.mu.Unlock()
 							e.psiphonReady.Store(true)
 							routeInfo := bridge.lastRouteLabel()
-							if routeInfo != "" {
-								e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", connectedProtoName, routeInfo), false)
-							} else {
-								e.markConnected(fmt.Sprintf("Psiphon متصل (%s)", connectedProtoName), false)
+							srvReg, _ := connectedRegion.Load().(string)
+							bannerParts := []string{connectedProtoName}
+							if srvReg != "" {
+								bannerParts = append(bannerParts, srvReg)
 							}
+							if routeInfo != "" {
+								bannerParts = append(bannerParts, routeInfo)
+							}
+							e.markConnected(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")), false)
 							return
 						}
 					} else if probeErr := probePsiphonSocks5Ready(psiphonAddrStr, stepBudget); probeErr == nil {
@@ -2825,7 +2845,12 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						e.psiphonSocksAddr = psiphonAddrStr
 						e.mu.Unlock()
 						e.psiphonReady.Store(true)
-						e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName), false)
+						srvReg, _ := connectedRegion.Load().(string)
+						if srvReg != "" {
+							e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName), false)
+						} else {
+							e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName), false)
+						}
 						return
 					}
 				}
@@ -2848,6 +2873,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
+		if mode == "cdn-fronting" && preferredCountry != "" {
+			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از Direct / Beast Mode استفاده کنید.", preferredCountry)
+		}
 		if lastErrMsg != "" {
 			failMsg += " (" + lastErrMsg + ")"
 		}
@@ -2970,10 +2998,15 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 
 	isWebPort := port == 443 || port == 80 || port == 8443 || port == 2053 || port == 2083
 	parsedIP := net.ParseIP(host)
-	prov := classifyPsiphonCdnProvider(host, b.cdnProvider)
+	isStrictDirect := b.mode == "direct" && b.directProto != "meek" && !isCdnFrontingDomain(host)
+	provFallback := b.cdnProvider
+	if isStrictDirect {
+		provFallback = "direct"
+	}
+	prov := classifyPsiphonCdnProvider(host, provFallback)
 
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
-	if isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || isCdnFrontingDomain(host)) {
+	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || isCdnFrontingDomain(host)) {
 		for _, ue := range b.userEdges {
 			ue = strings.TrimSpace(ue)
 			if uh, _, err := net.SplitHostPort(ue); err == nil && uh != "" {
@@ -2985,7 +3018,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	}
 
 	// 2. Scanned & curated verified clean CDN edge IPs matching the detected CDN provider
-	if isWebPort && parsedIP == nil && prov != "direct" {
+	if !isStrictDirect && isWebPort && parsedIP == nil && prov != "direct" {
 		b.edgesMu.RLock()
 		if list := b.edgesByProv[prov]; len(list) > 0 {
 			for _, ep := range list {
@@ -3026,14 +3059,14 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	}
 
 	// 4. Optional legacy single frontIp fallback
-	if b.frontIp != "" && port == 443 && parsedIP == nil && prov != "direct" {
+	if !isStrictDirect && b.frontIp != "" && port == 443 && parsedIP == nil && prov != "direct" {
 		if fHost, _, fErr := net.SplitHostPort(b.frontIp); fErr == nil && fHost != "" {
 			addTarget(net.JoinHostPort(fHost, "443"))
 		}
 	}
 
 	// 5. Fallback scanned CDN edge IPs if hostname isn't resolving in blackout mode
-	if b.regime == "blackout" && port == 443 && parsedIP == nil && prov != "direct" && len(out) < 3 {
+	if !isStrictDirect && b.regime == "blackout" && port == 443 && parsedIP == nil && prov != "direct" && len(out) < 3 {
 		b.edgesMu.RLock()
 		for _, ep := range b.allScanned {
 			if len(out) >= 4 {
@@ -3530,7 +3563,7 @@ func (e *Engine) probeWarpEndpoint(
 	}
 
 	bind := &warpChaosBind{
-		inner:     conn.NewDefaultBind(),
+		inner:     newMciMultiBind([3]byte{}, isMciOrHeavy || junkCount > 0),
 		reserved:  reservedBytes,
 		junkCount: junkCount,
 	}
@@ -3844,7 +3877,8 @@ func (e *Engine) activateWarpWinner(
 	go e.monitorWarpHealth(privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 }
 
-// monitorWarpHealth detects carrier UDP session drops (common on MCI / Hamrah-e-Aval) and hot-swaps to a fresh port/endpoint.
+// monitorWarpHealth detects carrier UDP session drops, skips probes while real traffic is flowing,
+// and performs Make-Before-Break hot-swaps (graceful old-device drain) without snapping live sockets.
 func (e *Engine) monitorWarpHealth(
 	privHex string,
 	peerHex string,
@@ -3855,6 +3889,8 @@ func (e *Engine) monitorWarpHealth(
 ) {
 	defer func() { _ = recover() }()
 	fails := 0
+	recoveryMisses := 0
+	lastDown := e.bytesDown.Load()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
@@ -3868,12 +3904,23 @@ func (e *Engine) monitorWarpHealth(
 			return
 		}
 
+		curDown := e.bytesDown.Load()
+		lastFlow := e.lastFlowNano.Load()
+		if curDown-lastDown >= 16384 || (lastFlow > 0 && time.Now().UnixNano()-lastFlow < int64(8*time.Second)) {
+			lastDown = curDown
+			fails = 0
+			recoveryMisses = 0
+			continue
+		}
+		lastDown = curDown
+
 		curNet := e.getWgNet()
 		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
 		err := probeNetstackTLS(ctx, curNet)
 		cancel()
 		if err == nil {
 			fails = 0
+			recoveryMisses = 0
 			continue
 		}
 
@@ -3882,7 +3929,7 @@ func (e *Engine) monitorWarpHealth(
 			continue
 		}
 
-		e.activeTransport.Store("بازیابی مسیر WARP (تغییر پورت جدید ضد قطع اپراتور)...")
+		e.activeTransport.Store("بازیابی Make-Before-Break مسیر WARP (پورت جدید ضد قطع اپراتور)...")
 		recovered := false
 		for _, ep := range candidates {
 			if !e.running.Load() {
@@ -3903,17 +3950,30 @@ func (e *Engine) monitorWarpHealth(
 				e.wgNet = win.net
 				e.warpMu.Unlock()
 				if oldDev != nil {
-					oldDev.Close()
+					time.AfterFunc(15*time.Second, func() {
+						defer func() { _ = recover() }()
+						oldDev.Close()
+					})
 				}
 				e.activeWarpEP.Store(win.ep)
 				e.markConnected("WARP متصل ("+win.ep+")", true)
 				fails = 0
+				recoveryMisses = 0
 				recovered = true
 				break
 			}
 		}
 
 		if !recovered && e.running.Load() {
+			recoveryMisses++
+			if recoveryMisses < 2 {
+				select {
+				case <-e.stopCh:
+					return
+				case <-time.After(2 * time.Second):
+				}
+				continue
+			}
 			e.markFailed(
 				"مسیر UDP وارپ توسط اپراتور مسدود یا قطع شد؛ لطفاً دوباره متصل شوید یا از Psiphon / V2Ray استفاده کنید.",
 				"قطع مسیر WARP",
@@ -3977,23 +4037,30 @@ var mciMasqueEndpoints = []string{
 
 var mciPsiphonCountries = []string{"", "DE", "NL", "GB", "CH", "SE", "AT"}
 
+const (
+	mciProactiveUdpRotateAge = 28 * time.Second
+	mciProactiveUdpMinBytes  = 32 * 1024
+)
+
 // mciMultiBind keeps 8 UDP sockets for proactive 5-tuple source-port hopping and
-// sliding-window anti-trickle failover, emits QUIC/STUN/DNS mimicry bursts ahead
-// of WireGuard handshakes and hops, and disguises 32-byte WG keepalives.
+// sliding-window anti-trickle failover, emits non-blocking QUIC/STUN/DNS mimicry bursts
+// ahead of WireGuard handshakes and hops, and disguises 32-byte WG keepalives.
 type mciMultiBind struct {
-	slots          []conn.Bind
-	reserved       [3]byte
-	sendDecoys     bool
-	activeIdx      atomic.Int32
-	txSinceRx      atomic.Int64
-	txDataCount    atomic.Uint64
-	lastRxNano     atomic.Int64
-	awaitingRxNano atomic.Int64
-	lastRotateNano atomic.Int64
-	winStartNano   atomic.Int64
-	winTxBytes     atomic.Int64
-	winRxBytes     atomic.Int64
-	slotTxBytes    atomic.Int64
+	slots                    []conn.Bind
+	reserved                 [3]byte
+	sendDecoys               bool
+	decoyActive              atomic.Bool
+	proactiveRotIntervalNano int64
+	activeIdx                atomic.Int32
+	txSinceRx                atomic.Int64
+	txDataCount              atomic.Uint64
+	lastRxNano               atomic.Int64
+	awaitingRxNano           atomic.Int64
+	lastRotateNano           atomic.Int64
+	winStartNano             atomic.Int64
+	winTxBytes               atomic.Int64
+	winRxBytes               atomic.Int64
+	slotTxBytes              atomic.Int64
 }
 
 func newMciMultiBind(reserved [3]byte, sendDecoys bool) *mciMultiBind {
@@ -4240,6 +4307,19 @@ func (b *mciMultiBind) sendDecoyBurst(slot conn.Bind, ep conn.Endpoint, full boo
 	}
 }
 
+func (b *mciMultiBind) emitDecoyBurstAsync(slot conn.Bind, ep conn.Endpoint, full bool) {
+	if slot == nil || ep == nil || !b.sendDecoys {
+		return
+	}
+	if !b.decoyActive.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer b.decoyActive.Store(false)
+		b.sendDecoyBurst(slot, ep, full)
+	}()
+}
+
 func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	if ep == nil || len(bufs) == 0 || len(b.slots) == 0 {
 		return nil
@@ -4276,7 +4356,7 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 		b.awaitingRxNano.CompareAndSwap(0, now)
 		txStreak := b.txSinceRx.Add(1)
 		winTx := b.winTxBytes.Add(int64(batchBytes))
-		_ = b.slotTxBytes.Add(int64(batchBytes))
+		slotTx := b.slotTxBytes.Add(int64(batchBytes))
 		winStart := b.winStartNano.Load()
 		winElapsed := now - winStart
 		if winElapsed > int64(1400*time.Millisecond) {
@@ -4292,13 +4372,18 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 		lastRx := b.lastRxNano.Load()
 		lastRot := b.lastRotateNano.Load()
 
+		rotInterval := b.proactiveRotIntervalNano
+		if rotInterval <= 0 {
+			rotInterval = int64(mciProactiveUdpRotateAge)
+		}
 		asymmetricDrop := txStreak >= 14 && (now-lastRot) > int64(700*time.Millisecond)
 		trickleThrottle := winTx >= 8192 && winRx < 1536 && winElapsed >= int64(600*time.Millisecond) &&
 			(now-lastRot) > int64(700*time.Millisecond)
 		rxStall := awaiting > 0 && (now-awaiting) > int64(1500*time.Millisecond) &&
 			(now-lastRx) > int64(1500*time.Millisecond) && (now-lastRot) > int64(900*time.Millisecond)
+		proactiveRotate := slotTx >= mciProactiveUdpMinBytes && (now-lastRot) >= rotInterval
 
-		if asymmetricDrop || trickleThrottle || rxStall {
+		if asymmetricDrop || trickleThrottle || rxStall || proactiveRotate {
 			nextIdx := (idx + 1) % nSlots
 			if b.lastRotateNano.CompareAndSwap(lastRot, now) {
 				b.activeIdx.Store(nextIdx)
@@ -4309,14 +4394,14 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 				b.winTxBytes.Store(0)
 				b.winRxBytes.Store(0)
 				idx = nextIdx
-				b.sendDecoyBurst(b.slots[idx], ep, false)
+				b.emitDecoyBurstAsync(b.slots[idx], ep, false)
 			}
 		}
 	}
 
 	activeSlot := b.slots[idx]
 	if isHandshakeInit {
-		b.sendDecoyBurst(activeSlot, ep, true)
+		b.emitDecoyBurstAsync(activeSlot, ep, true)
 	}
 	_ = isKeepaliveOnly
 
@@ -4681,11 +4766,18 @@ type mciSwarmLeg struct {
 	cancel           context.CancelFunc
 	createdAt        time.Time
 	lastSpeedBps     atomic.Int64
+	lastHealthyNano  atomic.Int64
 	penaltyUntilNano atomic.Int64
 	activeConns      atomic.Int32
 	consecutiveFails atomic.Int32
 	retired          atomic.Bool
 	closedOnce       sync.Once
+}
+
+func (l *mciSwarmLeg) touchHealthy() {
+	if l != nil {
+		l.lastHealthyNano.Store(time.Now().UnixNano())
+	}
 }
 
 func (l *mciSwarmLeg) closeNow() {
@@ -4720,12 +4812,20 @@ func (l *mciSwarmLeg) dialTarget(ctx context.Context, targetAddr string) (net.Co
 				dl = rem
 			}
 		}
-		return dialViaSocks5(l.socksAddr, targetAddr, dl)
+		c, err := dialViaSocks5(l.socksAddr, targetAddr, dl)
+		if err == nil {
+			l.touchHealthy()
+		}
+		return c, err
 	}
 	if l.net == nil {
 		return nil, errors.New("nil wg netstack")
 	}
-	return l.net.DialContext(ctx, "tcp", targetAddr)
+	c, err := l.net.DialContext(ctx, "tcp", targetAddr)
+	if err == nil {
+		l.touchHealthy()
+	}
+	return c, err
 }
 
 func (l *mciSwarmLeg) isHealthyNow() bool {
@@ -4759,7 +4859,8 @@ func evaluateMciStreamTrickle(txBytes, rxBytes int64, txAge time.Duration, winRx
 }
 
 // mciTrackedConn observes live app TCP streams through a swarm leg so both
-// TX-without-RX stalls and MCI slow-trickle throttling immediately trigger failover.
+// TX-without-RX stalls and MCI slow-trickle throttling immediately trigger failover,
+// while healthy active reads update leg.lastHealthyNano to avoid competing probes.
 type mciTrackedConn struct {
 	net.Conn
 	leg          *mciSwarmLeg
@@ -4812,6 +4913,7 @@ func (c *mciTrackedConn) Read(p []byte) (int, error) {
 		now := time.Now().UnixNano()
 		rx := c.rxBytes.Add(int64(n))
 		prev := c.lastRxNano.Swap(now)
+		throttled := false
 		// Reset rolling window across idle pauses > 2s so keepalive sockets don't false-trigger
 		if prev == 0 || now-prev > int64(2*time.Second) {
 			c.winStartNano.Store(now)
@@ -4822,9 +4924,13 @@ func (c *mciTrackedConn) Read(p []byte) (int, error) {
 			if ws > 0 && now > ws {
 				winAge := time.Duration(now - ws)
 				if evaluateMciStreamTrickle(c.txBytes.Load(), rx, 0, winRx, winAge) {
+					throttled = true
 					c.triggerLegDemotion()
 				}
 			}
+		}
+		if !throttled && c.leg != nil && !c.stalledOnce.Load() {
+			c.leg.lastHealthyNano.Store(now)
 		}
 	}
 	return n, err
@@ -4940,7 +5046,7 @@ func (e *Engine) retireMciLeg(leg *mciSwarmLeg) {
 	if leg.activeConns.Load() <= 0 {
 		leg.closeNow()
 	} else {
-		time.AfterFunc(12*time.Second, leg.closeNow)
+		time.AfterFunc(45*time.Second, leg.closeNow)
 	}
 }
 
@@ -4983,13 +5089,25 @@ func (e *Engine) getOrderedMciLegs() []*mciSwarmLeg {
 	}
 
 	rr := int(e.mciRR.Add(1) - 1)
-	out := make([]*mciSwarmLeg, 0, len(masqueHealthy)+len(otherHealthy)+len(penalized))
-	if len(masqueHealthy) > 0 {
+	if len(masqueHealthy) > 1 {
+		// Rotate first for RR tie-breaking, then order by active load (lowest first) and speed (highest first)
+		// to spread parallel browser streams across distinct H2 channels and avoid TCP HoL blocking.
 		start := rr % len(masqueHealthy)
-		for i := 0; i < len(masqueHealthy); i++ {
-			out = append(out, masqueHealthy[(start+i)%len(masqueHealthy)])
+		rotated := make([]*mciSwarmLeg, len(masqueHealthy))
+		for i := range masqueHealthy {
+			rotated[i] = masqueHealthy[(start+i)%len(masqueHealthy)]
 		}
+		sort.SliceStable(rotated, func(i, j int) bool {
+			ci, cj := rotated[i].activeConns.Load(), rotated[j].activeConns.Load()
+			if ci != cj {
+				return ci < cj
+			}
+			return rotated[i].lastSpeedBps.Load() > rotated[j].lastSpeedBps.Load()
+		})
+		masqueHealthy = rotated
 	}
+	out := make([]*mciSwarmLeg, 0, len(masqueHealthy)+len(otherHealthy)+len(penalized))
+	out = append(out, masqueHealthy...)
 	if len(otherHealthy) > 0 {
 		start := rr % len(otherHealthy)
 		for i := 0; i < len(otherHealthy); i++ {
@@ -5543,8 +5661,9 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 	var activeRaw net.Conn
 	tr := &http2.Transport{
 		DisableCompression: true,
-		ReadIdleTimeout:    25 * time.Second,
-		PingTimeout:        8 * time.Second,
+		ReadIdleTimeout:    12 * time.Second,
+		PingTimeout:        5 * time.Second,
+		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
 			rawDialer := &net.Dialer{Timeout: 4500 * time.Millisecond}
 			rawConn, dErr := rawDialer.DialContext(dCtx, "tcp", epAddr)
@@ -5555,6 +5674,8 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 				_ = tc.SetNoDelay(true)
 				_ = tc.SetKeepAlive(true)
 				_ = tc.SetKeepAlivePeriod(15 * time.Second)
+				_ = tc.SetReadBuffer(256 * 1024)
+				_ = tc.SetWriteBuffer(256 * 1024)
 			}
 			rawMu.Lock()
 			activeRaw = rawConn
@@ -5700,8 +5821,8 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 			_ = recover()
 			closeSession()
 		}()
-		recvBuf := make([]byte, 0, 16384)
-		tmp := make([]byte, 8192)
+		recvBuf := make([]byte, 0, 65536)
+		tmp := make([]byte, 32768)
 		inBufs := make([][]byte, 1)
 		for {
 			for {
@@ -5758,6 +5879,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		createdAt:   time.Now(),
 	}
 	leg.lastSpeedBps.Store(bps)
+	leg.touchHealthy()
 	return leg, nil
 }
 
@@ -5976,6 +6098,17 @@ func (e *Engine) startMciWarpSession(
 		}()
 	}
 
+	masqueWon := false
+	wgWon := false
+	defer func() {
+		if !masqueWon {
+			masqueCancel()
+		}
+		if !wgWon {
+			wgCancel()
+		}
+	}()
+
 	if isExtreme {
 		startPlane3()
 	} else {
@@ -5998,8 +6131,34 @@ func (e *Engine) startMciWarpSession(
 					continue
 				}
 				if mLeg != nil {
-					wgCancel()
+					masqueWon = true
+					wgWon = true
 					e.addMciSwarmLeg(mLeg)
+					// Keep WireGuard UDP race alive briefly so healthy native UDP joins the swarm alongside MASQUE
+					if wgWinCh != nil {
+						go func() {
+							defer wgCancel()
+							select {
+							case wWin, okW := <-wgWinCh:
+								if okW && wWin != nil {
+									wgLeg := &mciSwarmLeg{
+										id:        "wg-primary",
+										kind:      "wg",
+										ep:        wWin.ep,
+										dev:       wWin.dev,
+										net:       wWin.net,
+										createdAt: time.Now(),
+									}
+									wgLeg.touchHealthy()
+									e.addMciSwarmLeg(wgLeg)
+								}
+							case <-time.After(5 * time.Second):
+							case <-e.stopCh:
+							}
+						}()
+					} else {
+						wgCancel()
+					}
 					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
 					return
 				}
@@ -6010,6 +6169,8 @@ func (e *Engine) startMciWarpSession(
 					continue
 				}
 				if wWin != nil {
+					wgWon = true
+					masqueWon = true
 					wgLeg := &mciSwarmLeg{
 						id:        "wg-primary",
 						kind:      "wg",
@@ -6018,17 +6179,22 @@ func (e *Engine) startMciWarpSession(
 						net:       wWin.net,
 						createdAt: time.Now(),
 					}
+					wgLeg.touchHealthy()
 					e.addMciSwarmLeg(wgLeg)
 					if masqueWinCh != nil {
-						select {
-						case mLeg, ok2 := <-masqueWinCh:
-							if ok2 && mLeg != nil {
-								e.addMciSwarmLeg(mLeg)
+						go func() {
+							defer masqueCancel()
+							select {
+							case mLeg, ok2 := <-masqueWinCh:
+								if ok2 && mLeg != nil {
+									e.addMciSwarmLeg(mLeg)
+								}
+							case <-time.After(6 * time.Second):
+							case <-e.stopCh:
 							}
-						case <-time.After(1500 * time.Millisecond):
-						case <-e.stopCh:
-							return
-						}
+						}()
+					} else {
+						masqueCancel()
 					}
 					go e.mciSwarmSupervisor(privHex, peerHex, localAddr, reservedBytes, mciCandidates)
 					return
@@ -6064,12 +6230,36 @@ func (e *Engine) startMciWarpSession(
 				continue
 			}
 			if mLeg != nil {
+				masqueWon = true
+				wgWon = true
 				e.addMciSwarmLeg(mLeg)
-				if !isExtreme {
+				if wgWinCh != nil {
+					go func() {
+						defer wgCancel()
+						select {
+						case wWin, okW := <-wgWinCh:
+							if okW && wWin != nil {
+								wgLeg := &mciSwarmLeg{
+									id:        "wg-primary",
+									kind:      "wg",
+									ep:        wWin.ep,
+									dev:       wWin.dev,
+									net:       wWin.net,
+									createdAt: time.Now(),
+								}
+								wgLeg.touchHealthy()
+								e.addMciSwarmLeg(wgLeg)
+							}
+						case <-time.After(5 * time.Second):
+						case <-e.stopCh:
+						}
+					}()
+				} else {
 					wgCancel()
+				}
+				if !isExtreme {
 					rescueCancel()
 				} else {
-					// In extreme keep Stealth Rescue running too so 3-layer mesh operates concurrently!
 					rescueWon = true
 				}
 				promotedFirst = true
@@ -6081,6 +6271,8 @@ func (e *Engine) startMciWarpSession(
 				continue
 			}
 			if wWin != nil {
+				wgWon = true
+				masqueWon = true
 				wgLeg := &mciSwarmLeg{
 					id:        "wg-primary",
 					kind:      "wg",
@@ -6089,9 +6281,24 @@ func (e *Engine) startMciWarpSession(
 					net:       wWin.net,
 					createdAt: time.Now(),
 				}
+				wgLeg.touchHealthy()
 				e.addMciSwarmLeg(wgLeg)
-				if !isExtreme {
+				if masqueWinCh != nil {
+					go func() {
+						defer masqueCancel()
+						select {
+						case mLeg, ok2 := <-masqueWinCh:
+							if ok2 && mLeg != nil {
+								e.addMciSwarmLeg(mLeg)
+							}
+						case <-time.After(5 * time.Second):
+						case <-e.stopCh:
+						}
+					}()
+				} else {
 					masqueCancel()
+				}
+				if !isExtreme {
 					rescueCancel()
 				} else {
 					rescueWon = true
@@ -6161,6 +6368,75 @@ func (e *Engine) probeLegSpeed(leg *mciSwarmLeg, timeout time.Duration) (int64, 
 	return probeMciNetstackSpeed(ctx, leg.net, mciProbeTargetBytes, mciMinSustainedBps)
 }
 
+// shouldSkipActiveProbe avoids competing 32KB test downloads while real user traffic is flowing smoothly.
+func shouldSkipActiveProbe(leg *mciSwarmLeg, isStallWakeup bool, nowNano int64) bool {
+	if leg == nil || isStallWakeup || leg.retired.Load() {
+		return false
+	}
+	if nowNano < leg.penaltyUntilNano.Load() {
+		return false
+	}
+	if leg.activeConns.Load() <= 0 {
+		return false
+	}
+	lastHealthy := leg.lastHealthyNano.Load()
+	return lastHealthy > 0 && (nowNano-lastHealthy) < int64(14*time.Second)
+}
+
+// selectDistinctMciMasqueCandidates selects up to maxWanted MASQUE endpoints prioritizing distinct IPs not already in use.
+func selectDistinctMciMasqueCandidates(endpoints []string, usedLegs []*mciSwarmLeg, maxWanted int) []string {
+	if maxWanted <= 0 || len(endpoints) == 0 {
+		return nil
+	}
+	usedEps := make(map[string]bool, len(usedLegs))
+	usedHosts := make(map[string]bool, len(usedLegs))
+	for _, l := range usedLegs {
+		if l == nil || l.retired.Load() || l.kind != "masque" || l.ep == "" {
+			continue
+		}
+		usedEps[l.ep] = true
+		if h, _, err := net.SplitHostPort(l.ep); err == nil && h != "" {
+			usedHosts[h] = true
+		}
+	}
+
+	out := make([]string, 0, maxWanted)
+	pickedEps := make(map[string]bool, maxWanted)
+	pickedHosts := make(map[string]bool, maxWanted)
+
+	// Pass 1: completely unused edge IPs (best diversity & zero shared TCP bottlenecks)
+	for _, ep := range endpoints {
+		if len(out) >= maxWanted {
+			break
+		}
+		if usedEps[ep] || pickedEps[ep] {
+			continue
+		}
+		h, _, _ := net.SplitHostPort(ep)
+		if h != "" && (usedHosts[h] || pickedHosts[h]) {
+			continue
+		}
+		out = append(out, ep)
+		pickedEps[ep] = true
+		if h != "" {
+			pickedHosts[h] = true
+		}
+	}
+
+	// Pass 2: unused endpoint IP:port combinations if distinct-IP pool is already covered
+	for _, ep := range endpoints {
+		if len(out) >= maxWanted {
+			break
+		}
+		if usedEps[ep] || pickedEps[ep] {
+			continue
+		}
+		out = append(out, ep)
+		pickedEps[ep] = true
+	}
+	return out
+}
+
 func (e *Engine) mciSwarmSupervisor(
 	privHex string,
 	peerHex string,
@@ -6171,21 +6447,24 @@ func (e *Engine) mciSwarmSupervisor(
 	defer func() { _ = recover() }()
 
 	isExtreme := e.profile.Regime == "extreme"
+	targetMasqueLegs := 3
+	if isExtreme {
+		targetMasqueLegs = 4
+	}
 	masqueCursor := 1
-	tryAddSecondMasqueLeg := func() {
+	ensureMasqueCapacity := func() {
 		if !e.running.Load() {
 			return
 		}
 		legs := e.snapshotMciLegs()
 		masqueCnt := 0
-		usedEp := ""
 		for _, l := range legs {
-			if l.kind == "masque" && !l.retired.Load() {
+			if l.kind == "masque" && !l.retired.Load() && l.isHealthyNow() {
 				masqueCnt++
-				usedEp = l.ep
 			}
 		}
-		if masqueCnt >= 2 {
+		needed := targetMasqueLegs - masqueCnt
+		if needed <= 0 {
 			return
 		}
 		idCtx, idCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -6194,54 +6473,57 @@ func (e *Engine) mciSwarmSupervisor(
 		if err != nil || id == nil || len(id.endpoints) == 0 {
 			return
 		}
-		for tried := 0; tried < 3 && e.running.Load(); tried++ {
-			ep := id.endpoints[masqueCursor%len(id.endpoints)]
-			masqueCursor++
-			if ep == usedEp {
-				continue
+		picks := selectDistinctMciMasqueCandidates(id.endpoints, legs, needed+2)
+		added := 0
+		for _, ep := range picks {
+			if !e.running.Load() || added >= needed {
+				break
 			}
 			dCtx, dCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
-			leg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-sec-%d", time.Now().UnixNano()))
+			leg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-ch-%d", time.Now().UnixNano()))
 			dCancel()
 			if dErr == nil && leg != nil {
 				e.addMciSwarmLeg(leg)
-				return
+				added++
 			}
 		}
 	}
 
-	// Fast initial post-connect anti-trickle audit at +3s so carrier shaping is caught immediately
+	// Fast initial post-connect capacity warm-up (+3s) so multi-channel Ghost-MASQUE fills to 3-4 distinct-IP H2 channels
 	select {
 	case <-e.stopCh:
 		return
 	case <-time.After(3 * time.Second):
 	}
-	tryAddSecondMasqueLeg()
+	ensureMasqueCapacity()
 
-	ticker := time.NewTicker(8 * time.Second)
+	ticker := time.NewTicker(14 * time.Second)
 	defer ticker.Stop()
 
 	candCursor := 0
 	for firstAudit := true; e.running.Load(); firstAudit = false {
+		isStallWakeup := false
 		if !firstAudit {
 			select {
 			case <-e.stopCh:
 				return
 			case <-e.mciStallSig:
+				isStallWakeup = true
 			case <-ticker.C:
-				tryAddSecondMasqueLeg()
+				ensureMasqueCapacity()
 			}
 		}
 		if !e.running.Load() {
 			return
 		}
 
-		// ALWAYS perform true post-warmup sustained speed validation (deepCheck = true)
-		// because MCI passes 200-byte trace probes even when shaping speeds down to 1-3 KB/s!
+		// ALWAYS perform true post-warmup sustained speed validation (deepCheck = true) when idle or stalled;
+		// skip competing probes on legs actively forwarding healthy user streams.
 		deepCheck := true
 		legs := e.snapshotMciLegs()
 		healthyCount := 0
 		hasSocks := false
+		nowNano := time.Now().UnixNano()
 		for _, leg := range legs {
 			if leg.retired.Load() {
 				continue
@@ -6249,11 +6531,17 @@ func (e *Engine) mciSwarmSupervisor(
 			if leg.kind == "socks" {
 				hasSocks = true
 			}
+			if shouldSkipActiveProbe(leg, isStallWakeup, nowNano) {
+				leg.consecutiveFails.Store(0)
+				healthyCount++
+				continue
+			}
 			spd, err := e.probeLegHealth(leg, 5*time.Second, deepCheck)
 			if err == nil {
 				if spd > 0 {
 					leg.lastSpeedBps.Store(spd)
 				}
+				leg.touchHealthy()
 				leg.consecutiveFails.Store(0)
 				healthyCount++
 				continue
@@ -6270,6 +6558,7 @@ func (e *Engine) mciSwarmSupervisor(
 				if spd2 > 0 {
 					leg.lastSpeedBps.Store(spd2)
 				}
+				leg.touchHealthy()
 				leg.consecutiveFails.Store(0)
 				healthyCount++
 				continue
@@ -6285,11 +6574,16 @@ func (e *Engine) mciSwarmSupervisor(
 			id, idErr := e.getOrEnrollMciMasque(idCtx)
 			idCancel()
 			if idErr == nil && id != nil && len(id.endpoints) > 0 {
-				for tried := 0; tried < 3 && e.running.Load(); tried++ {
-					ep := id.endpoints[masqueCursor%len(id.endpoints)]
-					masqueCursor++
-					if ep == leg.ep && len(id.endpoints) > 1 {
-						continue
+				picks := selectDistinctMciMasqueCandidates(id.endpoints, e.snapshotMciLegs(), 3)
+				if len(picks) == 0 {
+					for k := 0; k < 3; k++ {
+						picks = append(picks, id.endpoints[(masqueCursor+k)%len(id.endpoints)])
+					}
+					masqueCursor += 3
+				}
+				for _, ep := range picks {
+					if !e.running.Load() {
+						break
 					}
 					dCtx, dCancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
 					newLeg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()))
@@ -6321,6 +6615,7 @@ func (e *Engine) mciSwarmSupervisor(
 							createdAt: time.Now(),
 						}
 						newLeg.lastSpeedBps.Store(newBps)
+						newLeg.touchHealthy()
 						e.addMciSwarmLeg(newLeg)
 						e.retireMciLeg(leg)
 						recovered = true
@@ -7589,6 +7884,9 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		buf := make([]byte, 16*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
 		e.bytesUp.Add(n)
+		if n > 0 {
+			e.lastFlowNano.Store(time.Now().UnixNano())
+		}
 		_ = remote.Close()
 	}()
 	go func() {
@@ -7596,6 +7894,9 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		buf := make([]byte, 16*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
 		e.bytesDown.Add(n)
+		if n > 0 {
+			e.lastFlowNano.Store(time.Now().UnixNano())
+		}
 		_ = client.Close()
 	}()
 	wg.Wait()
@@ -8242,6 +8543,27 @@ func resolveFrontingDialStrategy(
 	}
 }
 
+func resolvePsiphonRegionPasses(preferredRegion string) []string {
+	norm := strings.ToUpper(strings.TrimSpace(preferredRegion))
+	if norm == "" || norm == "AUTO" {
+		return []string{""}
+	}
+	return []string{norm}
+}
+
+func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.AddrPort) string {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	// QUIC-OSSH uses UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
+	if m == "direct" && dp == "quic-obfs" {
+		return ""
+	}
+	if !bridgeAddrPort.IsValid() {
+		return ""
+	}
+	return fmt.Sprintf("socks5://%s", bridgeAddrPort.String())
+}
+
 type psiphonNoticeEvent struct {
 	Type string         \`json:"noticeType"\`
 	Data map[string]any \`json:"data"\`
@@ -8279,13 +8601,18 @@ func runDirectPsiphonController(
 		estTimeout = 150
 	}
 	fragProb := 1.0
+	egressRegion := strings.ToUpper(strings.TrimSpace(country))
+	if egressRegion == "AUTO" {
+		egressRegion = ""
+	}
+	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
 
 	cfg := psiphon.Config{
-		EgressRegion:                       country,
+		EgressRegion:                       egressRegion,
 		ListenInterface:                    "",
 		LocalSocksProxyPort:                int(localSocksAddr.Port()),
 		DisableLocalHTTPProxy:              true,
-		UpstreamProxyURL:                   fmt.Sprintf("socks5://%s", bridgeAddrPort.String()),
+		UpstreamProxyURL:                   upstreamProxy,
 		PropagationChannelId:               "FFFFFFFFFFFFFFFF",
 		SponsorId:                          "FFFFFFFFFFFFFFFF",
 		ClientPlatform:                     "Android_14_org.ramer.client",
@@ -9665,6 +9992,115 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("Engine.Stop took too long (%v); risk of UI disconnect freeze", elapsed)
 	}
 }
+
+func TestWarpProactiveRoamingAndSwarmDiversity(t *testing.T) {
+	// 1. Verify proactive UDP soft roaming rotates after active TX volume crosses threshold & age expires
+	bind := newMciMultiBind([3]byte{0, 0, 0}, false)
+	if _, _, err := bind.Open(0); err == nil {
+		defer bind.Close()
+		bind.proactiveRotIntervalNano = int64(250 * time.Millisecond)
+		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
+			bind.lastRotateNano.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
+			pkt := make([]byte, 1280)
+			pkt[0] = 4
+			for i := 0; i < 30; i++ {
+				_ = bind.Send([][]byte{pkt}, ep)
+				bind.recordRxBytes(128) // even with healthy RX, proactive 5-tuple hop should occur cleanly
+			}
+			if bind.activeIdx.Load() == 0 {
+				t.Fatalf("expected proactive UDP roaming to rotate socket slot after volume+interval threshold")
+			}
+		}
+	}
+
+	// 2. Verify shouldSkipActiveProbe skips competing active probes when real streams are healthy,
+	//    but still probes on stall wakeups or idle/penalized legs.
+	nowNano := time.Now().UnixNano()
+	activeLeg := &mciSwarmLeg{id: "m1", kind: "masque"}
+	activeLeg.activeConns.Store(2)
+	activeLeg.lastHealthyNano.Store(nowNano - int64(3*time.Second))
+	if !shouldSkipActiveProbe(activeLeg, false, nowNano) {
+		t.Fatalf("expected healthy active leg to skip competing speed probe")
+	}
+	if shouldSkipActiveProbe(activeLeg, true, nowNano) {
+		t.Fatalf("stall wakeup must force probe even on active leg")
+	}
+	activeLeg.penalize(15 * time.Second)
+	if shouldSkipActiveProbe(activeLeg, false, nowNano) {
+		t.Fatalf("penalized leg must not skip probe")
+	}
+
+	// 3. Verify selectDistinctMciMasqueCandidates prefers distinct unused edge IPs before reusing IPs on alt ports
+	cands := []string{
+		"162.159.198.2:443",
+		"162.159.198.2:8443",
+		"162.159.198.3:8443",
+		"162.159.198.4:4443",
+	}
+	used := []*mciSwarmLeg{
+		{id: "m0", kind: "masque", ep: "162.159.198.2:443"},
+	}
+	picks := selectDistinctMciMasqueCandidates(cands, used, 2)
+	if len(picks) != 2 || picks[0] != "162.159.198.3:8443" || picks[1] != "162.159.198.4:4443" {
+		t.Fatalf("expected distinct-IP MASQUE picks [.3:8443, .4:4443], got %v", picks)
+	}
+
+	// 4. Verify getOrderedMciLegs balances parallel connections across multi-channel MASQUE legs by active load then speed
+	eng := &Engine{stopCh: make(chan struct{})}
+	eng.running.Store(true)
+	mBusy := &mciSwarmLeg{id: "masq-busy", kind: "masque", ep: "162.159.198.2:443"}
+	mBusy.activeConns.Store(4)
+	mBusy.lastSpeedBps.Store(500 * 1024)
+	mFastIdle := &mciSwarmLeg{id: "masq-fast", kind: "masque", ep: "162.159.198.3:8443"}
+	mFastIdle.activeConns.Store(0)
+	mFastIdle.lastSpeedBps.Store(900 * 1024)
+	mSlowIdle := &mciSwarmLeg{id: "masq-slow", kind: "masque", ep: "162.159.198.4:4443"}
+	mSlowIdle.activeConns.Store(0)
+	mSlowIdle.lastSpeedBps.Store(120 * 1024)
+	eng.mciLegs = []*mciSwarmLeg{mBusy, mSlowIdle, mFastIdle}
+	ordered := eng.getOrderedMciLegs()
+	if len(ordered) != 3 || ordered[0].id != "masq-fast" || ordered[2].id != "masq-busy" {
+		t.Fatalf("expected least-loaded fastest masque channel first and busy last, got %+v", ordered)
+	}
+	eng.closeAllMciLegs()
+}
+
+func TestPsiphonSelectionStrictness(t *testing.T) {
+	// 1. Explicit country MUST NOT silently fall back to Auto ("")
+	if got := resolvePsiphonRegionPasses("de"); len(got) != 1 || got[0] != "DE" {
+		t.Fatalf("expected strict [DE] passes with no auto fallback, got %v", got)
+	}
+	if got := resolvePsiphonRegionPasses("auto"); len(got) != 1 || got[0] != "" {
+		t.Fatalf("expected [\\"\\"] for auto region, got %v", got)
+	}
+
+	// 2. Direct + quic-obfs must omit TCP-only UpstreamProxyURL so QUIC UDP can traverse directly
+	ap := netip.MustParseAddrPort("127.0.0.1:10855")
+	if got := psiphonUpstreamProxyURL("direct", "quic-obfs", ap); got != "" {
+		t.Fatalf("expected empty UpstreamProxyURL for direct quic-obfs, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("direct", "ossh", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for direct ossh, got %q", got)
+	}
+
+	// 3. Strict direct non-meek mode must NOT hijack server dials with leftover CDN edge IPs
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("standard", nil, "151.101.1.57:443", stopCh)
+	if err != nil {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	defer ln.Close()
+	defer bridge.closeAllConns()
+	bridge.setOptions("direct", "ossh", "fastly-pypi", "pypi.org", []string{"151.101.1.57:443"})
+	targets := bridge.buildCandidateTargets("example.com", 443)
+	for _, tgt := range targets {
+		if strings.HasPrefix(tgt, "151.101.1.57:") {
+			t.Fatalf("strict direct mode hijacked non-fronted target with Fastly edge IP: %v", targets)
+		}
+	}
+}
+
 
 `;
 
@@ -13816,6 +14252,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
+        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
+        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
+            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
+        }
+        val regionPos = psiphonRegionSpinner.selectedItemPosition
+        if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
+            psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[regionPos].first
+        }
+        val cdnPos = psiphonCdnProviderSpinner.selectedItemPosition
+        if (cdnPos in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) {
+            psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[cdnPos].first
+        }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
@@ -14092,15 +14540,13 @@ class MainActivity : AppCompatActivity() {
         val epLabels = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
             "\${it.ip}:\${it.port} · \${it.label}"
         }
-        var spinnerReady = false
+        var lastWarpSpinnerPos = if (savedWarpEndpoint.isNotEmpty()) 0 else -1
         warpEndpointSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, epLabels)
         warpEndpointSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!spinnerReady) {
-                    spinnerReady = true
-                    if (savedWarpEndpoint.isNotEmpty()) return
-                }
                 if (pos !in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) return
+                if (pos == lastWarpSpinnerPos) return
+                lastWarpSpinnerPos = pos
                 val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[pos]
                 warpIpInput.setText(chosen.ip)
                 warpPortInput.setText(chosen.port.toString())
@@ -14184,22 +14630,21 @@ class MainActivity : AppCompatActivity() {
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
-        var psiphonDirectSpinnerReady = false
         psiphonDirectProtoSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
         )
         val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        var lastAppliedDirectIdx = initialDirectIdx
         psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
         psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!psiphonDirectSpinnerReady) {
-                    psiphonDirectSpinnerReady = true
-                    return
-                }
                 if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
-                psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
+                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
+                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
+                lastAppliedDirectIdx = pos
+                psiphonDirectProto = picked
                 savePsiphonPrefs()
                 updatePsiphonUI()
                 updateProtocolUI()
@@ -14208,44 +14653,44 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        var psiphonRegionSpinnerReady = false
         psiphonRegionSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_REGIONS.map { it.second }
         )
         val initialRegionIdx = RamerConfigEngine.PSIPHON_REGIONS.indexOfFirst { it.first == psiphonRegion }.coerceAtLeast(0)
+        var lastAppliedRegionIdx = initialRegionIdx
         psiphonRegionSpinner.setSelection(initialRegionIdx, false)
         psiphonRegionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!psiphonRegionSpinnerReady) {
-                    psiphonRegionSpinnerReady = true
-                    return
-                }
                 if (pos !in RamerConfigEngine.PSIPHON_REGIONS.indices) return
-                psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[pos].first
+                val picked = RamerConfigEngine.PSIPHON_REGIONS[pos].first
+                if (pos == lastAppliedRegionIdx && picked == psiphonRegion) return
+                lastAppliedRegionIdx = pos
+                psiphonRegion = picked
                 savePsiphonPrefs()
+                updatePsiphonUI()
+                updateProtocolUI()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        var psiphonCdnProviderReady = false
         psiphonCdnProviderSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_CDN_PROVIDERS.map { it.second }
         )
         val initialCdnIdx = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indexOfFirst { it.first == psiphonCdnProvider }.coerceAtLeast(0)
+        var lastAppliedCdnIdx = initialCdnIdx
         psiphonCdnProviderSpinner.setSelection(initialCdnIdx, false)
         psiphonCdnProviderSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (!psiphonCdnProviderReady) {
-                    psiphonCdnProviderReady = true
-                    return
-                }
                 if (pos !in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) return
-                psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
+                val picked = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
+                if (pos == lastAppliedCdnIdx && picked == psiphonCdnProvider) return
+                lastAppliedCdnIdx = pos
+                psiphonCdnProvider = picked
                 val currentSni = psiphonCdnHostInput.text.toString().trim()
                 val standardSnis = setOf(
                     "",
@@ -14263,6 +14708,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 savePsiphonPrefs()
                 updatePsiphonUI()
+                updateProtocolUI()
             }
 
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -15140,11 +15586,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "psiphon" -> {
+                val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
                 val detail = when (psiphonMode) {
-                    "cdn-fronting" -> "CDN: $psiphonCdnProvider"
-                    "direct" -> "پروتکل: $psiphonDirectProto"
-                    "conduit" -> "شبکه همتا InProxy/WebRTC"
-                    else -> "حالت هیولا (۳۰ Worker · Fastly pypi.org)"
+                    "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
+                    "direct" -> "پروتکل: $psiphonDirectProto · $regionLabel"
+                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
+                    else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
                 }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $psiphonMode ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
@@ -15207,11 +15654,12 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonSshSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
+        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: \${psiphonRegion.uppercase(Locale.US)}"
         psiphonSummaryText.text = when (psiphonMode) {
-            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · اسکنر CDN مخفی شد."
-            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) با fallback کاندیدهای Fronted-Meek"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)} + TLS Record Split"
-            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · مسابقه بین Fastly (pypi.org)، HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور"
+            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · اسکنر CDN مخفی شد."
+            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
+            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
+            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
         }
     }
 

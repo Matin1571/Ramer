@@ -190,6 +190,27 @@ func resolveFrontingDialStrategy(
 	}
 }
 
+func resolvePsiphonRegionPasses(preferredRegion string) []string {
+	norm := strings.ToUpper(strings.TrimSpace(preferredRegion))
+	if norm == "" || norm == "AUTO" {
+		return []string{""}
+	}
+	return []string{norm}
+}
+
+func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.AddrPort) string {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	// QUIC-OSSH uses UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
+	if m == "direct" && dp == "quic-obfs" {
+		return ""
+	}
+	if !bridgeAddrPort.IsValid() {
+		return ""
+	}
+	return fmt.Sprintf("socks5://%s", bridgeAddrPort.String())
+}
+
 type psiphonNoticeEvent struct {
 	Type string         `json:"noticeType"`
 	Data map[string]any `json:"data"`
@@ -227,13 +248,18 @@ func runDirectPsiphonController(
 		estTimeout = 150
 	}
 	fragProb := 1.0
+	egressRegion := strings.ToUpper(strings.TrimSpace(country))
+	if egressRegion == "AUTO" {
+		egressRegion = ""
+	}
+	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
 
 	cfg := psiphon.Config{
-		EgressRegion:                       country,
+		EgressRegion:                       egressRegion,
 		ListenInterface:                    "",
 		LocalSocksProxyPort:                int(localSocksAddr.Port()),
 		DisableLocalHTTPProxy:              true,
-		UpstreamProxyURL:                   fmt.Sprintf("socks5://%s", bridgeAddrPort.String()),
+		UpstreamProxyURL:                   upstreamProxy,
 		PropagationChannelId:               "FFFFFFFFFFFFFFFF",
 		SponsorId:                          "FFFFFFFFFFFFFFFF",
 		ClientPlatform:                     "Android_14_org.ramer.client",
