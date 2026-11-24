@@ -66,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LEGACY_PSK = "legacy_psk"
         private const val KEY_IKEV2_SERVER_IDENTITY = "ikev2_server_identity"
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
+        private const val KEY_PSIPHON_TURBO_PROTO = "psiphon_turbo_proto"
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
         private const val KEY_PSIPHON_REGION = "psiphon_region"
         private const val KEY_PSIPHON_CDN_PROVIDER = "psiphon_cdn_provider"
@@ -99,7 +100,8 @@ class MainActivity : AppCompatActivity() {
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
 
-    private var psiphonMode = "auto" // "auto" | "turbo-steady" | "conduit" | "cdn-fronting"
+    private var psiphonMode = "auto" // "auto" | "turbo-steady" | "direct" | "conduit" | "cdn-fronting"
+    private var psiphonTurboProto = "auto"
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
     private var psiphonCdnProvider = "auto"
@@ -146,7 +148,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomeQuickAction: Button
 
     private lateinit var homeRegimeHintText: TextView
+    private lateinit var regimeAutoBtn: Button
     private lateinit var regimeMciBtn: Button
+    private lateinit var regimeHyperBtn: Button
     private lateinit var regimeExtremeBtn: Button
     private lateinit var regimeStandardBtn: Button
     private lateinit var regimeNormalBtn: Button
@@ -193,10 +197,13 @@ class MainActivity : AppCompatActivity() {
     // Tab 1P: Psiphon
     private lateinit var psiphonModeAutoBtn: Button
     private lateinit var psiphonModeTurboBtn: Button
+    private lateinit var psiphonModeDirectBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
     private lateinit var psiphonTurboSection: LinearLayout
     private lateinit var psiphonTurboProtoSpinner: Spinner
+    private lateinit var psiphonDirectSection: LinearLayout
+    private lateinit var psiphonDirectProtoSpinner: Spinner
     private lateinit var psiphonRegionSpinner: Spinner
     private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderSpinner: Spinner
@@ -563,7 +570,9 @@ class MainActivity : AppCompatActivity() {
         btnHomeQuickAction = findViewById(R.id.btnHomeQuickAction)
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
+        regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
+        regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
         regimeExtremeBtn = findViewById(R.id.regimeExtremeBtn)
         regimeStandardBtn = findViewById(R.id.regimeStandardBtn)
         regimeNormalBtn = findViewById(R.id.regimeNormalBtn)
@@ -606,10 +615,13 @@ class MainActivity : AppCompatActivity() {
 
         psiphonModeAutoBtn = findViewById(R.id.psiphonModeAutoBtn)
         psiphonModeTurboBtn = findViewById(R.id.psiphonModeTurboBtn)
+        psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
         psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
+        psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
+        psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
         psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
@@ -730,9 +742,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val rawPsiMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
-        psiphonMode = if (rawPsiMode == "direct") "turbo-steady" else rawPsiMode
-        val rawTurboStrat = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
-        psiphonDirectProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawTurboStrat }) rawTurboStrat else "auto"
+        psiphonMode = if (rawPsiMode in listOf("auto", "turbo-steady", "direct", "conduit", "cdn-fronting")) rawPsiMode else "auto"
+        val rawDirectOrLegacy = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
+        val savedTurbo = prefs.getString(KEY_PSIPHON_TURBO_PROTO, null)
+        val initialTurbo = savedTurbo ?: if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
+        psiphonTurboProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == initialTurbo }) initialTurbo else "auto"
+        psiphonDirectProto = if (RamerConfigEngine.PSIPHON_DIRECT_PROTOS.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
         psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
         val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
@@ -771,7 +786,11 @@ class MainActivity : AppCompatActivity() {
     private fun savePsiphonPrefs() {
         val turboPos = psiphonTurboProtoSpinner.selectedItemPosition
         if (turboPos in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) {
-            psiphonDirectProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
+            psiphonTurboProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
+        }
+        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
+        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
+            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
         }
         val regionPos = psiphonRegionSpinner.selectedItemPosition
         if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
@@ -784,6 +803,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
+            .putString(KEY_PSIPHON_TURBO_PROTO, psiphonTurboProto)
             .putString(KEY_PSIPHON_DIRECT_PROTO, psiphonDirectProto)
             .putString(KEY_PSIPHON_REGION, psiphonRegion)
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
@@ -979,7 +999,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        regimeAutoBtn.setOnClickListener { pickRegime("auto") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
+        regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
         regimeExtremeBtn.setOnClickListener { pickRegime("extreme") }
         regimeStandardBtn.setOnClickListener { pickRegime("standard") }
         regimeNormalBtn.setOnClickListener { pickRegime("normal") }
@@ -1141,6 +1163,7 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonModeAutoBtn.setOnClickListener { pickPsiphonMode("auto") }
         psiphonModeTurboBtn.setOnClickListener { pickPsiphonMode("turbo-steady") }
+        psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
@@ -1149,15 +1172,38 @@ class MainActivity : AppCompatActivity() {
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_TURBO_PROFILES.map { it.second }
         )
-        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonTurboProto }.coerceAtLeast(0)
         var lastAppliedTurboIdx = initialTurboIdx
         psiphonTurboProtoSpinner.setSelection(initialTurboIdx, false)
         psiphonTurboProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 if (pos !in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) return
                 val picked = RamerConfigEngine.PSIPHON_TURBO_PROFILES[pos].first
-                if (pos == lastAppliedTurboIdx && picked == psiphonDirectProto) return
+                if (pos == lastAppliedTurboIdx && picked == psiphonTurboProto) return
                 lastAppliedTurboIdx = pos
+                psiphonTurboProto = picked
+                savePsiphonPrefs()
+                updatePsiphonUI()
+                updateProtocolUI()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        psiphonDirectProtoSpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
+        )
+        val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        var lastAppliedDirectIdx = initialDirectIdx
+        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
+        psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
+                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
+                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
+                lastAppliedDirectIdx = pos
                 psiphonDirectProto = picked
                 savePsiphonPrefs()
                 updatePsiphonUI()
@@ -1671,11 +1717,11 @@ class MainActivity : AppCompatActivity() {
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime == "mci" || currentRegime == "extreme" -> 6
+            currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme" -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime == "mci" || currentRegime == "extreme") {
+        val mciDataDir = if (currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme") {
             File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
         } else {
             ""
@@ -1709,6 +1755,7 @@ class MainActivity : AppCompatActivity() {
         }
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
+        val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
@@ -1724,7 +1771,7 @@ class MainActivity : AppCompatActivity() {
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
             psiphonMode = psiphonMode,
-            psiphonDirectProto = psiphonDirectProto,
+            psiphonDirectProto = effectiveSubProto,
             psiphonRegion = psiphonRegion,
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
@@ -2100,11 +2147,16 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
-                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonDirectProto) · $regionLabel"
+                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
+                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
                     else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
                 }
-                val modeTitle = if (psiphonMode == "turbo-steady") "Turbo Steady" else psiphonMode
+                val modeTitle = when (psiphonMode) {
+                    "turbo-steady" -> "Turbo Steady"
+                    "direct" -> "Direct"
+                    else -> psiphonMode
+                }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
@@ -2149,6 +2201,7 @@ class MainActivity : AppCompatActivity() {
         val modeBtns = listOf(
             "auto" to psiphonModeAutoBtn,
             "turbo-steady" to psiphonModeTurboBtn,
+            "direct" to psiphonModeDirectBtn,
             "conduit" to psiphonModeConduitBtn,
             "cdn-fronting" to psiphonModeCdnBtn
         )
@@ -2160,10 +2213,12 @@ class MainActivity : AppCompatActivity() {
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
         psiphonTurboSection.visibility = if (psiphonMode == "turbo-steady") View.VISIBLE else View.GONE
+        psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
+            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
+            "direct" -> "حالت مستقیم (Direct · بدون CDN) · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
             else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
@@ -2173,7 +2228,9 @@ class MainActivity : AppCompatActivity() {
     private fun updateRegimeUI() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
         val btns = listOf(
+            "auto" to regimeAutoBtn,
             "mci" to regimeMciBtn,
+            "hyper" to regimeHyperBtn,
             "extreme" to regimeExtremeBtn,
             "standard" to regimeStandardBtn,
             "normal" to regimeNormalBtn,
@@ -2184,7 +2241,11 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeColor = if (key == "mci" || key == "extreme") "#0D9488" else "#0284C7"
+                val activeColor = when (key) {
+                    "auto" -> "#6366F1"
+                    "mci", "extreme", "hyper" -> "#0D9488"
+                    else -> "#0284C7"
+                }
                 btn.backgroundTintList = ColorStateList.valueOf(
                     Color.parseColor(if (active) activeColor else "#162238")
                 )
@@ -2194,10 +2255,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         homeRegimeHintText.text = when (selectedProtocol) {
-            "warp" -> "WARP با ۵ حالت ضد فیلتر (همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            "warp" -> if (currentRegime == "auto") {
+                "حالت خودکار هوشمند (Auto): هنگام اتصال پینگ UDP/MASQUE لحظه‌ای سنجیده و سریع‌ترین حالت ضدتراتل انتخاب می‌شود."
+            } else {
+                "WARP با ۶ حالت ضد فیلتر (خودکار Auto، همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            }
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             "psiphon" -> when (currentRegime) {
-                "standard" -> "Psiphon عادی: اتصال سریع با Multi-CDN بدون تقطیع سنگین."
+                "auto" -> "Psiphon خودکار هوشمند (Auto): تست لحظه‌ای Fastly/Akamai و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه."
+                "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE بدون افت سرعت."
                 "normal" -> "Psiphon فیلترینگ عادی: DoH ضد مسموم‌سازی + تقطیع رکورد TLS."
                 "severe" -> "Psiphon اختلال شدید: اسکن خودکار CloudFront/Fastly/CF + TLS Record Split + پیش‌گرمایش Ghost-MASQUE."
                 else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN + پناهگاه Ghost-MASQUE."

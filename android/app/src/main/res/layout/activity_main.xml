@@ -419,11 +419,28 @@
                         android:orientation="horizontal">
 
                         <Button
+                            android:id="@+id/regimeAutoBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="خودکار (Auto)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <Button
                             android:id="@+id/regimeMciBtn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="همراه اول (MCI)"
                             android:textAllCaps="false"
@@ -434,12 +451,35 @@
                             android:id="@+id/regimeStandardBtn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
                             android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="عادی / مستقیم"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/regimeHyperBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="هایپر پرسرعت (Hyper)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeNormalBtn"
@@ -1013,13 +1053,13 @@
                         android:orientation="horizontal">
 
                         <Button
-                            android:id="@+id/psiphonModeConduitBtn"
+                            android:id="@+id/psiphonModeDirectBtn"
                             android:layout_width="0dp"
                             android:layout_height="38dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="کاندویت (Conduit)"
+                            android:text="مستقیم (Direct)"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
 
@@ -1031,6 +1071,22 @@
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="CDN Fronting"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/psiphonModeConduitBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="38dp"
+                            android:stateListAnimator="@null"
+                            android:text="کاندویت (Conduit P2P)"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -1054,6 +1110,31 @@
 
                         <Spinner
                             android:id="@+id/psiphonTurboProtoSpinner"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input" />
+                    </LinearLayout>
+
+                    <!-- Direct Tunnel Sub-Protocol Section (ONLY visible in direct mode, zero CDN scanner) -->
+                    <LinearLayout
+                        android:id="@+id/psiphonDirectSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="پروتکل اتصال مستقیم (بدون اسکن IP و بدون CDN):"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Spinner
+                            android:id="@+id/psiphonDirectProtoSpinner"
                             android:layout_width="match_parent"
                             android:layout_height="42dp"
                             android:layout_marginTop="6dp"

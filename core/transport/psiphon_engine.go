@@ -25,9 +25,9 @@ var (
 // psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "turbo-steady", "direct":
+	case "turbo-steady":
 		return 4
-	case "auto", "cdn-fronting":
+	case "auto", "cdn-fronting", "direct":
 		return 2
 	case "conduit":
 		return 1
@@ -39,9 +39,6 @@ func psiphonTunnelPoolSize(mode string) int {
 // buildPsiphonProtocolPlan maps user tunnel mode & sub-strategy to exact psiphon-tunnel-core protocol constraints.
 func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial []string, initialCount int) {
 	m := strings.ToLower(strings.TrimSpace(mode))
-	if m == "direct" {
-		m = "turbo-steady"
-	}
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	switch m {
 	case "cdn-fronting":
@@ -86,6 +83,29 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 				"TLS-OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
 			}, 16
+		}
+	case "direct":
+		switch dp {
+		case "tls-ossh":
+			return []string{"TLS-OSSH"}, nil, 0
+		case "ossh":
+			return []string{"OSSH"}, nil, 0
+		case "meek":
+			return []string{
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}, nil, 0
+		case "quic-obfs":
+			return []string{"QUIC-OSSH"}, nil, 0
+		default:
+			return []string{
+				"TLS-OSSH",
+				"OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"QUIC-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+			}, nil, 0
 		}
 	case "conduit":
 		return []string{

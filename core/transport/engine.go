@@ -1215,6 +1215,91 @@ func (e *Engine) verifyDnsSession() {
 	e.markFailed("هیچ‌کدام از ریزالورهای DNS پاسخ ندادند؛ اینترنت یا ریزالورها را بررسی کنید.", "DNS در دسترس نیست")
 }
 
+func selectOptimalPsiphonRegime(fastlyTlsOk bool, fastlyRttMs int64, akamaiTlsOk bool, akamaiRttMs int64, dohOk bool) string {
+	bestRtt := int64(99999)
+	if fastlyTlsOk && fastlyRttMs < bestRtt {
+		bestRtt = fastlyRttMs
+	}
+	if akamaiTlsOk && akamaiRttMs < bestRtt {
+		bestRtt = akamaiRttMs
+	}
+	if fastlyTlsOk && akamaiTlsOk {
+		if bestRtt <= 320 {
+			return "hyper"
+		}
+		if bestRtt <= 650 {
+			return "normal"
+		}
+		return "severe"
+	}
+	if fastlyTlsOk || akamaiTlsOk {
+		if bestRtt <= 380 {
+			return "hyper"
+		}
+		return "severe"
+	}
+	if dohOk {
+		return "severe"
+	}
+	return "blackout"
+}
+
+func (e *Engine) resolveAutoPsiphonRegime() string {
+	type probeRes struct {
+		ok  bool
+		rtt int64
+	}
+	probeTLS := func(ipPort, sni string) probeRes {
+		start := time.Now()
+		d := &net.Dialer{Timeout: 1700 * time.Millisecond}
+		ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+		defer cancel()
+		raw, err := d.DialContext(ctx, "tcp4", ipPort)
+		if err != nil {
+			return probeRes{}
+		}
+		defer raw.Close()
+		tc := tls.Client(raw, &tls.Config{
+			ServerName:         sni,
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		})
+		if err := tc.HandshakeContext(ctx); err != nil {
+			return probeRes{}
+		}
+		rtt := time.Since(start).Milliseconds()
+		if rtt < 1 {
+			rtt = 1
+		}
+		return probeRes{ok: true, rtt: rtt}
+	}
+
+	var wg sync.WaitGroup
+	var fastlyRes, akamaiRes probeRes
+	var dohOk atomic.Bool
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		fastlyRes = probeTLS("151.101.2.132:443", "pypi.org")
+	}()
+	go func() {
+		defer wg.Done()
+		akamaiRes = probeTLS("23.215.0.206:443", "digikala.com")
+	}()
+	go func() {
+		defer wg.Done()
+		c, err := net.DialTimeout("tcp4", "1.1.1.1:443", 1400*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			dohOk.Store(true)
+		}
+	}()
+	wg.Wait()
+
+	return selectOptimalPsiphonRegime(fastlyRes.ok, fastlyRes.rtt, akamaiRes.ok, akamaiRes.rtt, dohOk.Load())
+}
+
 // startPsiphonSession connects Psiphon using user SSH/OSSH/Conduit/Multi-CDN Fronting
 // (Amazon CloudFront, Fastly, Cloudflare, Azure, Google) and regime-adapted TLS-Record-Split + Ghost-MASQUE rescue.
 func (e *Engine) startPsiphonSession() {
@@ -1224,8 +1309,12 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
-	if mode == "direct" {
-		mode = "turbo-steady"
+	if strings.EqualFold(e.profile.Regime, "auto") {
+		e.activeTransport.Store("Psiphon (Auto): سنجش پینگ Fastly/Akamai و انتخاب سریع‌ترین حالت شبکه...")
+		resolved := e.resolveAutoPsiphonRegime()
+		e.profile.Regime = resolved
+	} else if strings.EqualFold(e.profile.Regime, "standard") {
+		e.profile.Regime = "hyper"
 	}
 	directProto := strings.ToLower(strings.TrimSpace(e.profile.PsiphonDirectProto))
 	if directProto == "" {
@@ -1243,9 +1332,9 @@ func (e *Engine) startPsiphonSession() {
 		cdnHost = psiphonDefaultSniForProvider(cdnProvider)
 	}
 
-	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, cdnProvider))
+	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
 
-	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool & TLS Record Split
+	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool, Direct & TLS Record Split
 	var label string
 	switch mode {
 	case "cdn-fronting":
@@ -1257,6 +1346,9 @@ func (e *Engine) startPsiphonSession() {
 	case "turbo-steady":
 		label = "Turbo-Steady"
 		e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
+	case "direct":
+		label = "Direct"
+		e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
 	default:
 		label = "Auto"
 	}
@@ -1900,6 +1992,9 @@ func buildPsiphonCountryCycle(preferred string) []string {
 }
 
 func sanitizePsiphonFragParams(regime string, attempt int) (fragMin, fragMax, maxWrites, limitBytes int) {
+	if regime == "hyper" && attempt == 0 {
+		return 12, 22, 1, 180
+	}
 	if regime == "standard" && attempt == 0 {
 		return 14, 24, 1, 220
 	}
@@ -2035,8 +2130,8 @@ func (c *psiphonSmartConn) Write(p []byte) (int, error) {
 		return written, nil
 	}
 
-	// Non-TLS binary SSH/OSSH banner/initial writes: preserve framing speed in standard/normal, gentle split in severe/blackout
-	if c.writesDone < 2 && len(p) > 20 && c.regime != "standard" {
+	// Non-TLS binary SSH/OSSH banner/initial writes: preserve framing speed in standard/hyper/normal, gentle split in severe/blackout
+	if c.writesDone < 2 && len(p) > 20 && c.regime != "standard" && c.regime != "hyper" {
 		c.writesDone++
 		fMin, fMax, _, lim := sanitizePsiphonFragParams(c.regime, c.attempt)
 		if c.regime == "normal" {
@@ -2329,6 +2424,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
 		} else if mode == "turbo-steady" {
 			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
+		} else if mode == "direct" {
+			stageDesc = fmt.Sprintf("Direct %s (%s)", strings.ToUpper(directProto), countryLabel)
 		} else if mode == "auto" {
 			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
 		}
@@ -2445,8 +2542,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		connectedProtoName := stageDesc
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
-			if !bgWarmupTriggered && time.Since(attemptStart) >= 16*time.Second &&
-				(mode == "conduit" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
+			if !bgWarmupTriggered && time.Since(attemptStart) >= 12*time.Second &&
+				(mode == "conduit" || e.profile.Regime == "hyper" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
 				startBgMasqueWarmup()
 			}
@@ -3101,7 +3198,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 
 	watchStop := make(chan struct{})
 	defer close(watchStop)
-	if b.mode == "turbo-steady" {
+	if b.mode == "turbo-steady" || b.regime == "hyper" {
 		go func() {
 			defer func() { _ = recover() }()
 			tk := time.NewTicker(2 * time.Second)
@@ -3421,6 +3518,95 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 	return lastErr
 }
 
+func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, udpOk bool, udpRttMs int64) string {
+	if !udpOk {
+		if !masqueH2Ok || masqueRttMs > 500 {
+			return "extreme"
+		}
+		if masqueRttMs > 260 {
+			return "severe"
+		}
+		return "mci"
+	}
+	if masqueH2Ok && (udpRttMs > 280 || (udpRttMs-masqueRttMs) > 90) {
+		return "mci"
+	}
+	if udpRttMs <= 160 {
+		return "normal"
+	}
+	return "mci"
+}
+
+func (e *Engine) resolveAutoWarpRegime() string {
+	var wg sync.WaitGroup
+	var masqueOk atomic.Bool
+	var masqueRtt atomic.Int64
+	var udpOk atomic.Bool
+	var udpRtt atomic.Int64
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		targets := []string{"162.159.198.2:443", "188.114.97.3:443"}
+		for _, tgt := range targets {
+			start := time.Now()
+			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
+			ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
+			raw, err := d.DialContext(ctx, "tcp4", tgt)
+			if err != nil {
+				cancel()
+				continue
+			}
+			tc := tls.Client(raw, &tls.Config{
+				ServerName:         "consumer-masque.cloudflareclient.com",
+				NextProtos:         []string{"h2"},
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true,
+			})
+			hErr := tc.HandshakeContext(ctx)
+			cancel()
+			_ = tc.Close()
+			if hErr == nil {
+				rtt := time.Since(start).Milliseconds()
+				if rtt < 1 {
+					rtt = 1
+				}
+				masqueOk.Store(true)
+				masqueRtt.Store(rtt)
+				return
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		start := time.Now()
+		conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 1200*time.Millisecond)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(1200 * time.Millisecond))
+		// Minimal valid DNS A query for "." to confirm live two-way UDP path
+		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01}
+		if _, err := conn.Write(query); err != nil {
+			return
+		}
+		var resp [256]byte
+		if n, err := conn.Read(resp[:]); err == nil && n >= 12 {
+			rtt := time.Since(start).Milliseconds()
+			if rtt < 1 {
+				rtt = 1
+			}
+			udpOk.Store(true)
+			udpRtt.Store(rtt)
+		}
+	}()
+
+	wg.Wait()
+	return selectOptimalWarpRegime(masqueOk.Load(), masqueRtt.Load(), udpOk.Load(), udpRtt.Load())
+}
+
 func (e *Engine) startWarpSession() {
 	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
@@ -3497,6 +3683,11 @@ func (e *Engine) startWarpSession() {
 	}
 	for _, def := range defaultWarpFallbackEndpoints {
 		addCand(def)
+	}
+
+	if strings.EqualFold(e.profile.Regime, "auto") {
+		e.activeTransport.Store("WARP (Auto): سنجش لحظه‌ای UDP و MASQUE برای انتخاب سریع‌ترین حالت شبکه...")
+		e.profile.Regime = e.resolveAutoWarpRegime()
 	}
 
 	baseJunk := e.profile.WarpJunkCount

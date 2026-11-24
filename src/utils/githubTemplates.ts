@@ -1517,6 +1517,91 @@ func (e *Engine) verifyDnsSession() {
 	e.markFailed("هیچ‌کدام از ریزالورهای DNS پاسخ ندادند؛ اینترنت یا ریزالورها را بررسی کنید.", "DNS در دسترس نیست")
 }
 
+func selectOptimalPsiphonRegime(fastlyTlsOk bool, fastlyRttMs int64, akamaiTlsOk bool, akamaiRttMs int64, dohOk bool) string {
+	bestRtt := int64(99999)
+	if fastlyTlsOk && fastlyRttMs < bestRtt {
+		bestRtt = fastlyRttMs
+	}
+	if akamaiTlsOk && akamaiRttMs < bestRtt {
+		bestRtt = akamaiRttMs
+	}
+	if fastlyTlsOk && akamaiTlsOk {
+		if bestRtt <= 320 {
+			return "hyper"
+		}
+		if bestRtt <= 650 {
+			return "normal"
+		}
+		return "severe"
+	}
+	if fastlyTlsOk || akamaiTlsOk {
+		if bestRtt <= 380 {
+			return "hyper"
+		}
+		return "severe"
+	}
+	if dohOk {
+		return "severe"
+	}
+	return "blackout"
+}
+
+func (e *Engine) resolveAutoPsiphonRegime() string {
+	type probeRes struct {
+		ok  bool
+		rtt int64
+	}
+	probeTLS := func(ipPort, sni string) probeRes {
+		start := time.Now()
+		d := &net.Dialer{Timeout: 1700 * time.Millisecond}
+		ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+		defer cancel()
+		raw, err := d.DialContext(ctx, "tcp4", ipPort)
+		if err != nil {
+			return probeRes{}
+		}
+		defer raw.Close()
+		tc := tls.Client(raw, &tls.Config{
+			ServerName:         sni,
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		})
+		if err := tc.HandshakeContext(ctx); err != nil {
+			return probeRes{}
+		}
+		rtt := time.Since(start).Milliseconds()
+		if rtt < 1 {
+			rtt = 1
+		}
+		return probeRes{ok: true, rtt: rtt}
+	}
+
+	var wg sync.WaitGroup
+	var fastlyRes, akamaiRes probeRes
+	var dohOk atomic.Bool
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		fastlyRes = probeTLS("151.101.2.132:443", "pypi.org")
+	}()
+	go func() {
+		defer wg.Done()
+		akamaiRes = probeTLS("23.215.0.206:443", "digikala.com")
+	}()
+	go func() {
+		defer wg.Done()
+		c, err := net.DialTimeout("tcp4", "1.1.1.1:443", 1400*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			dohOk.Store(true)
+		}
+	}()
+	wg.Wait()
+
+	return selectOptimalPsiphonRegime(fastlyRes.ok, fastlyRes.rtt, akamaiRes.ok, akamaiRes.rtt, dohOk.Load())
+}
+
 // startPsiphonSession connects Psiphon using user SSH/OSSH/Conduit/Multi-CDN Fronting
 // (Amazon CloudFront, Fastly, Cloudflare, Azure, Google) and regime-adapted TLS-Record-Split + Ghost-MASQUE rescue.
 func (e *Engine) startPsiphonSession() {
@@ -1526,8 +1611,12 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
-	if mode == "direct" {
-		mode = "turbo-steady"
+	if strings.EqualFold(e.profile.Regime, "auto") {
+		e.activeTransport.Store("Psiphon (Auto): سنجش پینگ Fastly/Akamai و انتخاب سریع‌ترین حالت شبکه...")
+		resolved := e.resolveAutoPsiphonRegime()
+		e.profile.Regime = resolved
+	} else if strings.EqualFold(e.profile.Regime, "standard") {
+		e.profile.Regime = "hyper"
 	}
 	directProto := strings.ToLower(strings.TrimSpace(e.profile.PsiphonDirectProto))
 	if directProto == "" {
@@ -1545,9 +1634,9 @@ func (e *Engine) startPsiphonSession() {
 		cdnHost = psiphonDefaultSniForProvider(cdnProvider)
 	}
 
-	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, cdnProvider))
+	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
 
-	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool & TLS Record Split
+	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool, Direct & TLS Record Split
 	var label string
 	switch mode {
 	case "cdn-fronting":
@@ -1559,6 +1648,9 @@ func (e *Engine) startPsiphonSession() {
 	case "turbo-steady":
 		label = "Turbo-Steady"
 		e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
+	case "direct":
+		label = "Direct"
+		e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
 	default:
 		label = "Auto"
 	}
@@ -2202,6 +2294,9 @@ func buildPsiphonCountryCycle(preferred string) []string {
 }
 
 func sanitizePsiphonFragParams(regime string, attempt int) (fragMin, fragMax, maxWrites, limitBytes int) {
+	if regime == "hyper" && attempt == 0 {
+		return 12, 22, 1, 180
+	}
 	if regime == "standard" && attempt == 0 {
 		return 14, 24, 1, 220
 	}
@@ -2337,8 +2432,8 @@ func (c *psiphonSmartConn) Write(p []byte) (int, error) {
 		return written, nil
 	}
 
-	// Non-TLS binary SSH/OSSH banner/initial writes: preserve framing speed in standard/normal, gentle split in severe/blackout
-	if c.writesDone < 2 && len(p) > 20 && c.regime != "standard" {
+	// Non-TLS binary SSH/OSSH banner/initial writes: preserve framing speed in standard/hyper/normal, gentle split in severe/blackout
+	if c.writesDone < 2 && len(p) > 20 && c.regime != "standard" && c.regime != "hyper" {
 		c.writesDone++
 		fMin, fMax, _, lim := sanitizePsiphonFragParams(c.regime, c.attempt)
 		if c.regime == "normal" {
@@ -2631,6 +2726,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
 		} else if mode == "turbo-steady" {
 			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
+		} else if mode == "direct" {
+			stageDesc = fmt.Sprintf("Direct %s (%s)", strings.ToUpper(directProto), countryLabel)
 		} else if mode == "auto" {
 			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
 		}
@@ -2747,8 +2844,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		connectedProtoName := stageDesc
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
-			if !bgWarmupTriggered && time.Since(attemptStart) >= 16*time.Second &&
-				(mode == "conduit" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
+			if !bgWarmupTriggered && time.Since(attemptStart) >= 12*time.Second &&
+				(mode == "conduit" || e.profile.Regime == "hyper" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
 				startBgMasqueWarmup()
 			}
@@ -3403,7 +3500,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 
 	watchStop := make(chan struct{})
 	defer close(watchStop)
-	if b.mode == "turbo-steady" {
+	if b.mode == "turbo-steady" || b.regime == "hyper" {
 		go func() {
 			defer func() { _ = recover() }()
 			tk := time.NewTicker(2 * time.Second)
@@ -3723,6 +3820,95 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 	return lastErr
 }
 
+func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, udpOk bool, udpRttMs int64) string {
+	if !udpOk {
+		if !masqueH2Ok || masqueRttMs > 500 {
+			return "extreme"
+		}
+		if masqueRttMs > 260 {
+			return "severe"
+		}
+		return "mci"
+	}
+	if masqueH2Ok && (udpRttMs > 280 || (udpRttMs-masqueRttMs) > 90) {
+		return "mci"
+	}
+	if udpRttMs <= 160 {
+		return "normal"
+	}
+	return "mci"
+}
+
+func (e *Engine) resolveAutoWarpRegime() string {
+	var wg sync.WaitGroup
+	var masqueOk atomic.Bool
+	var masqueRtt atomic.Int64
+	var udpOk atomic.Bool
+	var udpRtt atomic.Int64
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		targets := []string{"162.159.198.2:443", "188.114.97.3:443"}
+		for _, tgt := range targets {
+			start := time.Now()
+			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
+			ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
+			raw, err := d.DialContext(ctx, "tcp4", tgt)
+			if err != nil {
+				cancel()
+				continue
+			}
+			tc := tls.Client(raw, &tls.Config{
+				ServerName:         "consumer-masque.cloudflareclient.com",
+				NextProtos:         []string{"h2"},
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true,
+			})
+			hErr := tc.HandshakeContext(ctx)
+			cancel()
+			_ = tc.Close()
+			if hErr == nil {
+				rtt := time.Since(start).Milliseconds()
+				if rtt < 1 {
+					rtt = 1
+				}
+				masqueOk.Store(true)
+				masqueRtt.Store(rtt)
+				return
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		start := time.Now()
+		conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 1200*time.Millisecond)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(1200 * time.Millisecond))
+		// Minimal valid DNS A query for "." to confirm live two-way UDP path
+		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01}
+		if _, err := conn.Write(query); err != nil {
+			return
+		}
+		var resp [256]byte
+		if n, err := conn.Read(resp[:]); err == nil && n >= 12 {
+			rtt := time.Since(start).Milliseconds()
+			if rtt < 1 {
+				rtt = 1
+			}
+			udpOk.Store(true)
+			udpRtt.Store(rtt)
+		}
+	}()
+
+	wg.Wait()
+	return selectOptimalWarpRegime(masqueOk.Load(), masqueRtt.Load(), udpOk.Load(), udpRtt.Load())
+}
+
 func (e *Engine) startWarpSession() {
 	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
@@ -3799,6 +3985,11 @@ func (e *Engine) startWarpSession() {
 	}
 	for _, def := range defaultWarpFallbackEndpoints {
 		addCand(def)
+	}
+
+	if strings.EqualFold(e.profile.Regime, "auto") {
+		e.activeTransport.Store("WARP (Auto): سنجش لحظه‌ای UDP و MASQUE برای انتخاب سریع‌ترین حالت شبکه...")
+		e.profile.Regime = e.resolveAutoWarpRegime()
 	}
 
 	baseJunk := e.profile.WarpJunkCount
@@ -8468,9 +8659,9 @@ var (
 // psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "turbo-steady", "direct":
+	case "turbo-steady":
 		return 4
-	case "auto", "cdn-fronting":
+	case "auto", "cdn-fronting", "direct":
 		return 2
 	case "conduit":
 		return 1
@@ -8482,9 +8673,6 @@ func psiphonTunnelPoolSize(mode string) int {
 // buildPsiphonProtocolPlan maps user tunnel mode & sub-strategy to exact psiphon-tunnel-core protocol constraints.
 func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial []string, initialCount int) {
 	m := strings.ToLower(strings.TrimSpace(mode))
-	if m == "direct" {
-		m = "turbo-steady"
-	}
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	switch m {
 	case "cdn-fronting":
@@ -8529,6 +8717,29 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 				"TLS-OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
 			}, 16
+		}
+	case "direct":
+		switch dp {
+		case "tls-ossh":
+			return []string{"TLS-OSSH"}, nil, 0
+		case "ossh":
+			return []string{"OSSH"}, nil, 0
+		case "meek":
+			return []string{
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}, nil, 0
+		case "quic-obfs":
+			return []string{"QUIC-OSSH"}, nil, 0
+		default:
+			return []string{
+				"TLS-OSSH",
+				"OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"QUIC-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+			}, nil, 0
 		}
 	case "conduit":
 		return []string{
@@ -10258,6 +10469,79 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 }
+
+func TestAutoRegimesAndDirectMode(t *testing.T) {
+	// 1. Direct tunnel mode is distinct from turbo-steady and maps each sub-protocol strictly
+	if got := psiphonTunnelPoolSize("direct"); got != 2 {
+		t.Fatalf("expected TunnelPoolSize=2 for direct, got %d", got)
+	}
+	limTls, _, _ := buildPsiphonProtocolPlan("direct", "tls-ossh")
+	if len(limTls) != 1 || limTls[0] != "TLS-OSSH" {
+		t.Fatalf("expected direct tls-ossh plan [TLS-OSSH], got %v", limTls)
+	}
+	limOssh, _, _ := buildPsiphonProtocolPlan("direct", "ossh")
+	if len(limOssh) != 1 || limOssh[0] != "OSSH" {
+		t.Fatalf("expected direct ossh plan [OSSH], got %v", limOssh)
+	}
+	limQuic, _, _ := buildPsiphonProtocolPlan("direct", "quic-obfs")
+	if len(limQuic) != 1 || limQuic[0] != "QUIC-OSSH" {
+		t.Fatalf("expected direct quic-obfs plan [QUIC-OSSH], got %v", limQuic)
+	}
+	limMeek, _, _ := buildPsiphonProtocolPlan("direct", "meek")
+	if len(limMeek) < 2 || limMeek[0] != "UNFRONTED-MEEK-HTTPS-OSSH" {
+		t.Fatalf("expected direct meek plan starting with UNFRONTED-MEEK-HTTPS-OSSH, got %v", limMeek)
+	}
+
+	ap := netip.MustParseAddrPort("127.0.0.1:10855")
+	if got := psiphonUpstreamProxyURL("direct", "quic-obfs", ap); got != "" {
+		t.Fatalf("expected empty upstream proxy URL for direct quic-obfs (UDP), got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("direct", "tls-ossh", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for direct tls-ossh, got %q", got)
+	}
+
+	// 2. Direct mode must NOT rewrite non-CDN domains with user CDN edges
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("hyper", nil, "", stopCh)
+	if err != nil {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	defer ln.Close()
+	defer bridge.closeAllConns()
+	bridge.setOptions("direct", "tls-ossh", "auto", "pypi.org", []string{"151.101.2.132:443"})
+	directTargets := bridge.buildCandidateTargetsWithSeq("198.51.100.42", 443, 0)
+	if len(directTargets) != 1 || directTargets[0] != "198.51.100.42:443" {
+		t.Fatalf("direct tls-ossh must bypass CDN edge injection, got %v", directTargets)
+	}
+
+	// 3. Psiphon Hyper-Flow frag params balance anti-throttle split with low latency
+	hMin, hMax, hWrites, hLim := sanitizePsiphonFragParams("hyper", 0)
+	if hMin < 10 || hMax < hMin || hWrites != 1 || hLim < 160 {
+		t.Fatalf("unexpected hyper frag params: (%d,%d,%d,%d)", hMin, hMax, hWrites, hLim)
+	}
+
+	// 4. Auto network regime selectors pick optimal WARP & Psiphon strategies
+	if got := selectOptimalWarpRegime(true, 110, true, 90); got != "normal" {
+		t.Fatalf("expected normal when clean low-latency UDP works, got %q", got)
+	}
+	if got := selectOptimalWarpRegime(true, 140, false, 0); got != "mci" {
+		t.Fatalf("expected mci Ghost-MASQUE when UDP blocked & MASQUE fast, got %q", got)
+	}
+	if got := selectOptimalWarpRegime(false, 0, false, 0); got != "extreme" {
+		t.Fatalf("expected extreme when both probes blocked, got %q", got)
+	}
+	if got := selectOptimalPsiphonRegime(true, 140, true, 160, true); got != "hyper" {
+		t.Fatalf("expected hyper when both Fastly and Akamai fast, got %q", got)
+	}
+	if got := selectOptimalPsiphonRegime(false, 0, false, 0, true); got != "severe" {
+		t.Fatalf("expected severe fallback when TLS probes fail but DoH open, got %q", got)
+	}
+	if got := selectOptimalPsiphonRegime(false, 0, false, 0, false); got != "blackout" {
+		t.Fatalf("expected blackout when everything blocked, got %q", got)
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -10984,11 +11268,28 @@ dependencies {
                         android:orientation="horizontal">
 
                         <Button
+                            android:id="@+id/regimeAutoBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="خودکار (Auto)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <Button
                             android:id="@+id/regimeMciBtn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="همراه اول (MCI)"
                             android:textAllCaps="false"
@@ -10999,12 +11300,35 @@ dependencies {
                             android:id="@+id/regimeStandardBtn"
                             android:layout_width="0dp"
                             android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
+                            android:layout_marginStart="3dp"
                             android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="عادی / مستقیم"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/regimeHyperBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="هایپر پرسرعت (Hyper)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeNormalBtn"
@@ -11578,13 +11902,13 @@ dependencies {
                         android:orientation="horizontal">
 
                         <Button
-                            android:id="@+id/psiphonModeConduitBtn"
+                            android:id="@+id/psiphonModeDirectBtn"
                             android:layout_width="0dp"
                             android:layout_height="38dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="کاندویت (Conduit)"
+                            android:text="مستقیم (Direct)"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
 
@@ -11596,6 +11920,22 @@ dependencies {
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
                             android:text="CDN Fronting"
+                            android:textAllCaps="false"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/psiphonModeConduitBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="38dp"
+                            android:stateListAnimator="@null"
+                            android:text="کاندویت (Conduit P2P)"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -11619,6 +11959,31 @@ dependencies {
 
                         <Spinner
                             android:id="@+id/psiphonTurboProtoSpinner"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input" />
+                    </LinearLayout>
+
+                    <!-- Direct Tunnel Sub-Protocol Section (ONLY visible in direct mode, zero CDN scanner) -->
+                    <LinearLayout
+                        android:id="@+id/psiphonDirectSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="پروتکل اتصال مستقیم (بدون اسکن IP و بدون CDN):"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Spinner
+                            android:id="@+id/psiphonDirectProtoSpinner"
                             android:layout_width="match_parent"
                             android:layout_height="42dp"
                             android:layout_marginTop="6dp"
@@ -12551,6 +12916,14 @@ object RamerConfigEngine {
         "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
+    val PSIPHON_DIRECT_PROTOS = listOf(
+        "auto" to "خودکار مستقیم (TLS-OSSH + OSSH + Meek + QUIC)",
+        "tls-ossh" to "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)",
+        "ossh" to "OSSH مستقیم (کم‌تاخیر و سبک)",
+        "meek" to "Unfronted Meek (HTTP مستقیم)",
+        "quic-obfs" to "QUIC-OSSH مستقیم (UDP ضدفیلتر)"
+    )
+
     val PSIPHON_REGIONS = listOf(
         "auto" to "سریع‌ترین کشور (Auto)",
         "de" to "آلمان (DE · Germany)",
@@ -12605,7 +12978,8 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "warp" -> listOf("mci", "extreme", "normal", "severe", "blackout")
+        "warp" -> listOf("auto", "mci", "extreme", "normal", "severe", "blackout")
+        "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
     }
@@ -12615,14 +12989,17 @@ object RamerConfigEngine {
         if (currentRegime in allowed) return currentRegime
         return when (proto) {
             "warp" -> "mci"
+            "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
             "dns" -> "severe"
             else -> "standard"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
+        "auto" -> "خودکار هوشمند (Auto)"
         "mci" -> "بهینه همراه اول (MCI Anti-DPI)"
         "extreme" -> "فیلترینگ شدید (همراه اول + اختلال شدید)"
+        "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
@@ -13651,6 +14028,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LEGACY_PSK = "legacy_psk"
         private const val KEY_IKEV2_SERVER_IDENTITY = "ikev2_server_identity"
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
+        private const val KEY_PSIPHON_TURBO_PROTO = "psiphon_turbo_proto"
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
         private const val KEY_PSIPHON_REGION = "psiphon_region"
         private const val KEY_PSIPHON_CDN_PROVIDER = "psiphon_cdn_provider"
@@ -13684,7 +14062,8 @@ class MainActivity : AppCompatActivity() {
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
 
-    private var psiphonMode = "auto" // "auto" | "turbo-steady" | "conduit" | "cdn-fronting"
+    private var psiphonMode = "auto" // "auto" | "turbo-steady" | "direct" | "conduit" | "cdn-fronting"
+    private var psiphonTurboProto = "auto"
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
     private var psiphonCdnProvider = "auto"
@@ -13731,7 +14110,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomeQuickAction: Button
 
     private lateinit var homeRegimeHintText: TextView
+    private lateinit var regimeAutoBtn: Button
     private lateinit var regimeMciBtn: Button
+    private lateinit var regimeHyperBtn: Button
     private lateinit var regimeExtremeBtn: Button
     private lateinit var regimeStandardBtn: Button
     private lateinit var regimeNormalBtn: Button
@@ -13778,10 +14159,13 @@ class MainActivity : AppCompatActivity() {
     // Tab 1P: Psiphon
     private lateinit var psiphonModeAutoBtn: Button
     private lateinit var psiphonModeTurboBtn: Button
+    private lateinit var psiphonModeDirectBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
     private lateinit var psiphonTurboSection: LinearLayout
     private lateinit var psiphonTurboProtoSpinner: Spinner
+    private lateinit var psiphonDirectSection: LinearLayout
+    private lateinit var psiphonDirectProtoSpinner: Spinner
     private lateinit var psiphonRegionSpinner: Spinner
     private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderSpinner: Spinner
@@ -14148,7 +14532,9 @@ class MainActivity : AppCompatActivity() {
         btnHomeQuickAction = findViewById(R.id.btnHomeQuickAction)
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
+        regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
+        regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
         regimeExtremeBtn = findViewById(R.id.regimeExtremeBtn)
         regimeStandardBtn = findViewById(R.id.regimeStandardBtn)
         regimeNormalBtn = findViewById(R.id.regimeNormalBtn)
@@ -14191,10 +14577,13 @@ class MainActivity : AppCompatActivity() {
 
         psiphonModeAutoBtn = findViewById(R.id.psiphonModeAutoBtn)
         psiphonModeTurboBtn = findViewById(R.id.psiphonModeTurboBtn)
+        psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
         psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
+        psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
+        psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
         psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
@@ -14315,9 +14704,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val rawPsiMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
-        psiphonMode = if (rawPsiMode == "direct") "turbo-steady" else rawPsiMode
-        val rawTurboStrat = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
-        psiphonDirectProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawTurboStrat }) rawTurboStrat else "auto"
+        psiphonMode = if (rawPsiMode in listOf("auto", "turbo-steady", "direct", "conduit", "cdn-fronting")) rawPsiMode else "auto"
+        val rawDirectOrLegacy = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
+        val savedTurbo = prefs.getString(KEY_PSIPHON_TURBO_PROTO, null)
+        val initialTurbo = savedTurbo ?: if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
+        psiphonTurboProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == initialTurbo }) initialTurbo else "auto"
+        psiphonDirectProto = if (RamerConfigEngine.PSIPHON_DIRECT_PROTOS.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
         psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
         val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
@@ -14356,7 +14748,11 @@ class MainActivity : AppCompatActivity() {
     private fun savePsiphonPrefs() {
         val turboPos = psiphonTurboProtoSpinner.selectedItemPosition
         if (turboPos in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) {
-            psiphonDirectProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
+            psiphonTurboProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
+        }
+        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
+        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
+            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
         }
         val regionPos = psiphonRegionSpinner.selectedItemPosition
         if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
@@ -14369,6 +14765,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
+            .putString(KEY_PSIPHON_TURBO_PROTO, psiphonTurboProto)
             .putString(KEY_PSIPHON_DIRECT_PROTO, psiphonDirectProto)
             .putString(KEY_PSIPHON_REGION, psiphonRegion)
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
@@ -14564,7 +14961,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        regimeAutoBtn.setOnClickListener { pickRegime("auto") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
+        regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
         regimeExtremeBtn.setOnClickListener { pickRegime("extreme") }
         regimeStandardBtn.setOnClickListener { pickRegime("standard") }
         regimeNormalBtn.setOnClickListener { pickRegime("normal") }
@@ -14726,6 +15125,7 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonModeAutoBtn.setOnClickListener { pickPsiphonMode("auto") }
         psiphonModeTurboBtn.setOnClickListener { pickPsiphonMode("turbo-steady") }
+        psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
@@ -14734,15 +15134,38 @@ class MainActivity : AppCompatActivity() {
             android.R.layout.simple_spinner_dropdown_item,
             RamerConfigEngine.PSIPHON_TURBO_PROFILES.map { it.second }
         )
-        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonTurboProto }.coerceAtLeast(0)
         var lastAppliedTurboIdx = initialTurboIdx
         psiphonTurboProtoSpinner.setSelection(initialTurboIdx, false)
         psiphonTurboProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 if (pos !in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) return
                 val picked = RamerConfigEngine.PSIPHON_TURBO_PROFILES[pos].first
-                if (pos == lastAppliedTurboIdx && picked == psiphonDirectProto) return
+                if (pos == lastAppliedTurboIdx && picked == psiphonTurboProto) return
                 lastAppliedTurboIdx = pos
+                psiphonTurboProto = picked
+                savePsiphonPrefs()
+                updatePsiphonUI()
+                updateProtocolUI()
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        psiphonDirectProtoSpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
+        )
+        val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        var lastAppliedDirectIdx = initialDirectIdx
+        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
+        psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
+                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
+                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
+                lastAppliedDirectIdx = pos
                 psiphonDirectProto = picked
                 savePsiphonPrefs()
                 updatePsiphonUI()
@@ -15256,11 +15679,11 @@ class MainActivity : AppCompatActivity() {
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime == "mci" || currentRegime == "extreme" -> 6
+            currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme" -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime == "mci" || currentRegime == "extreme") {
+        val mciDataDir = if (currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme") {
             File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
         } else {
             ""
@@ -15294,6 +15717,7 @@ class MainActivity : AppCompatActivity() {
         }
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
+        val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
@@ -15309,7 +15733,7 @@ class MainActivity : AppCompatActivity() {
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
             psiphonMode = psiphonMode,
-            psiphonDirectProto = psiphonDirectProto,
+            psiphonDirectProto = effectiveSubProto,
             psiphonRegion = psiphonRegion,
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
@@ -15685,11 +16109,16 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
-                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonDirectProto) · $regionLabel"
+                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
+                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
                     else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
                 }
-                val modeTitle = if (psiphonMode == "turbo-steady") "Turbo Steady" else psiphonMode
+                val modeTitle = when (psiphonMode) {
+                    "turbo-steady" -> "Turbo Steady"
+                    "direct" -> "Direct"
+                    else -> psiphonMode
+                }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
@@ -15734,6 +16163,7 @@ class MainActivity : AppCompatActivity() {
         val modeBtns = listOf(
             "auto" to psiphonModeAutoBtn,
             "turbo-steady" to psiphonModeTurboBtn,
+            "direct" to psiphonModeDirectBtn,
             "conduit" to psiphonModeConduitBtn,
             "cdn-fronting" to psiphonModeCdnBtn
         )
@@ -15745,10 +16175,12 @@ class MainActivity : AppCompatActivity() {
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
         psiphonTurboSection.visibility = if (psiphonMode == "turbo-steady") View.VISIBLE else View.GONE
+        psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: \${psiphonRegion.uppercase(Locale.US)}"
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
+            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
+            "direct" -> "حالت مستقیم (Direct · بدون CDN) · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
             else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
@@ -15758,7 +16190,9 @@ class MainActivity : AppCompatActivity() {
     private fun updateRegimeUI() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
         val btns = listOf(
+            "auto" to regimeAutoBtn,
             "mci" to regimeMciBtn,
+            "hyper" to regimeHyperBtn,
             "extreme" to regimeExtremeBtn,
             "standard" to regimeStandardBtn,
             "normal" to regimeNormalBtn,
@@ -15769,7 +16203,11 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeColor = if (key == "mci" || key == "extreme") "#0D9488" else "#0284C7"
+                val activeColor = when (key) {
+                    "auto" -> "#6366F1"
+                    "mci", "extreme", "hyper" -> "#0D9488"
+                    else -> "#0284C7"
+                }
                 btn.backgroundTintList = ColorStateList.valueOf(
                     Color.parseColor(if (active) activeColor else "#162238")
                 )
@@ -15779,10 +16217,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         homeRegimeHintText.text = when (selectedProtocol) {
-            "warp" -> "WARP با ۵ حالت ضد فیلتر (همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            "warp" -> if (currentRegime == "auto") {
+                "حالت خودکار هوشمند (Auto): هنگام اتصال پینگ UDP/MASQUE لحظه‌ای سنجیده و سریع‌ترین حالت ضدتراتل انتخاب می‌شود."
+            } else {
+                "WARP با ۶ حالت ضد فیلتر (خودکار Auto، همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            }
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             "psiphon" -> when (currentRegime) {
-                "standard" -> "Psiphon عادی: اتصال سریع با Multi-CDN بدون تقطیع سنگین."
+                "auto" -> "Psiphon خودکار هوشمند (Auto): تست لحظه‌ای Fastly/Akamai و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه."
+                "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE بدون افت سرعت."
                 "normal" -> "Psiphon فیلترینگ عادی: DoH ضد مسموم‌سازی + تقطیع رکورد TLS."
                 "severe" -> "Psiphon اختلال شدید: اسکن خودکار CloudFront/Fastly/CF + TLS Record Split + پیش‌گرمایش Ghost-MASQUE."
                 else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN + پناهگاه Ghost-MASQUE."

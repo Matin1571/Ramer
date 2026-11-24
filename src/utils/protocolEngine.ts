@@ -38,6 +38,13 @@ export const REGIME_PROFILES: Record<
     expectedThroughput: string;
   }
 > = {
+  auto: {
+    id: 'auto',
+    title: 'خودکار هوشمند (Auto)',
+    summary: 'سنجش لحظه‌ای پینگ و سلامت مسیرها و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه هنگام اتصال.',
+    transportStrategy: 'Auto Latency + DPI Probe -> Fastest Clean Regime',
+    expectedThroughput: 'بهترین تعادل سرعت و پایداری بدون تنظیم دستی',
+  },
   mci: {
     id: 'mci',
     title: 'بهینه همراه اول (MCI Anti-DPI)',
@@ -52,10 +59,17 @@ export const REGIME_PROFILES: Record<
     transportStrategy: '۳لایه همزمان: MASQUE H2 + 12P WG MTU 1200 + TLS-Frag',
     expectedThroughput: 'حداکثر پایداری در شدیدترین محدودیت و تراتل اپراتور',
   },
+  hyper: {
+    id: 'hyper',
+    title: 'هایپر پرسرعت و پایدار (Hyper-Flow)',
+    summary: 'مهندسی‌شده برای سرعت بالا و پایداری مداوم سایفون: تقطیع سبک هدر ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE.',
+    transportStrategy: 'Hyper-Flow TLS Split + Edge Rotation + MASQUE Warmup',
+    expectedThroughput: 'حداکثر سرعت و پایداری مداوم در سایفون',
+  },
   standard: {
     id: 'standard',
     title: 'حالت عادی / مستقیم (بدون دستکاری)',
-    summary: 'مناسب اینترنت بدون محدودیت یا کانفیگ‌های V2Ray، Psiphon و IKEv2 که باید بدون تقطیع اضافه اجرا شوند.',
+    summary: 'مناسب اینترنت بدون محدودیت یا کانفیگ‌های V2Ray و IKEv2 که باید بدون تقطیع اضافه اجرا شوند.',
     transportStrategy: 'اتصال استاندارد بدون تقطیع اضافه',
     expectedThroughput: 'حداکثر سرعت و کمترین پینگ',
   },
@@ -86,7 +100,10 @@ export function allowedRegimesForProtocol(
   protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
 ): ThreatRegime[] {
   if (protocol === 'warp') {
-    return ['mci', 'extreme', 'normal', 'severe', 'blackout'];
+    return ['auto', 'mci', 'extreme', 'normal', 'severe', 'blackout'];
+  }
+  if (protocol === 'psiphon') {
+    return ['auto', 'hyper', 'normal', 'severe', 'blackout'];
   }
   if (protocol === 'dns') {
     return ['severe', 'blackout'];
@@ -101,6 +118,7 @@ export function normalizeRegimeForProtocol(
   const allowed = allowedRegimesForProtocol(protocol);
   if (allowed.includes(current)) return current;
   if (protocol === 'warp') return 'mci';
+  if (protocol === 'psiphon') return current === 'standard' ? 'hyper' : 'auto';
   if (protocol === 'dns') return 'severe';
   return 'standard';
 }
@@ -185,14 +203,14 @@ export function buildWarpMasqueConfig(
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
           keepalive_interval_sec:
-            safeRegime === 'mci' || safeRegime === 'extreme'
+            safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme'
               ? 12
               : safeRegime === 'severe' || safeRegime === 'blackout'
               ? 15
               : 35,
           junk_packet_count:
-            safeRegime === 'mci' || safeRegime === 'extreme' ? 6 : safeRegime === 'normal' ? 2 : 4,
-          ...(safeRegime === 'mci' || safeRegime === 'extreme'
+            safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme' ? 6 : safeRegime === 'normal' ? 2 : 4,
+          ...(safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme'
             ? {
                 mci_multi_port_roaming: true,
                 mci_cps_mimicry: 'quic-dns',
@@ -242,11 +260,13 @@ export function buildPsiphonProfile(
 ): Record<string, unknown> {
   const cdnProvider = cfg.cdnProvider || 'auto';
   const edgeIps = (cfg.cdnEdgeIps || '').trim();
+  const effectiveSubProto =
+    cfg.tunnelMode === 'turbo-steady' ? cfg.turboStrategy || cfg.directProto || 'auto' : cfg.directProto || 'auto';
   return {
     mode: 'psiphon',
     regime,
     psiphon_mode: cfg.tunnelMode,
-    psiphon_direct_proto: cfg.directProto,
+    psiphon_direct_proto: effectiveSubProto,
     psiphon_region: cfg.region,
     psiphon_cdn_provider: cdnProvider,
     psiphon_cdn_host: cfg.cdnHost.trim() || defaultSniForPsiphonCdnProvider(cdnProvider),

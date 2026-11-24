@@ -5,9 +5,11 @@ import type {
   PsiphonConfig,
   PsiphonDirectProto,
   PsiphonTunnelMode,
+  PsiphonTurboStrategy,
   ThreatRegime,
 } from '../types/ramer';
 import {
+  allowedRegimesForProtocol,
   buildPsiphonProfile,
   defaultSniForPsiphonCdnProvider,
   normalizeRegimeForProtocol,
@@ -31,6 +33,11 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
     desc: '۴ تونل همزمان، چرخش مداوم لبه CDN و قطع مسیر تراتل‌شده برای جلوگیری از افت سرعت پس از اتصال',
   },
   {
+    id: 'direct',
+    title: 'مستقیم (Direct · بدون CDN)',
+    desc: 'اتصال مستقیم بدون اسکن IP با انتخاب پروتکل TLS-OSSH، OSSH، Meek یا QUIC-OSSH',
+  },
+  {
     id: 'cdn-fronting',
     title: 'CDN Fronting (سبک شیر و خورشید)',
     desc: 'انتخاب دستی شبکه CDN، دامنه SNI (مثل pypi.org یا digikala.com) و اسکن IP لبه تمیز',
@@ -42,11 +49,19 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
   },
 ];
 
-const TURBO_STRATEGIES: Array<{ id: PsiphonDirectProto; label: string }> = [
+const TURBO_STRATEGIES: Array<{ id: PsiphonTurboStrategy; label: string }> = [
   { id: 'auto', label: 'توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)' },
   { id: 'multi-cdn', label: 'چند-CDN همزمان (Fastly + Akamai + Cloudflare)' },
   { id: 'quic-tls', label: 'ترکیب پرسرعت TLS-OSSH + QUIC کم‌تاخیر' },
   { id: 'meek-stealth', label: 'Meek چندلبه ضدتراتل اپراتور' },
+];
+
+const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
+  { id: 'auto', label: 'خودکار مستقیم (TLS-OSSH + OSSH + Meek + QUIC)' },
+  { id: 'tls-ossh', label: 'TLS-OSSH مستقیم (استتار HTTPS بدون CDN)' },
+  { id: 'ossh', label: 'OSSH مستقیم (کم‌تاخیر و سبک)' },
+  { id: 'meek', label: 'Unfronted Meek (HTTP مستقیم)' },
+  { id: 'quic-obfs', label: 'QUIC-OSSH مستقیم (UDP ضدفیلتر)' },
 ];
 
 const PSIPHON_REGION_OPTIONS: Array<{ code: string; label: string }> = [
@@ -89,7 +104,8 @@ const CDN_PROVIDERS: Array<{ id: PsiphonCdnProvider; label: string }> = [
 ];
 
 const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
-  standard: 'اتصال سریع با هسته مستقیم Psiphon (۳۰ Worker همزمان) و بدون تقطیع سنگین.',
+  auto: 'سنجش لحظه‌ای پینگ Fastly/Akamai و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه برای سایفون.',
+  hyper: 'هایپر پرسرعت و پایدار (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE برای حفظ سرعت مداوم.',
   normal: 'Multi-DNS ضد مسموم‌سازی + تقطیع ملایم رکوردهای TLS برای عبور از فیلترینگ SNI.',
   severe: 'حالت Beast + ارتقای :80 FRONTED-MEEK-HTTP به pypi.org TLS یا HTTP No-SNI و تست Edge تمیز.',
   blackout: 'حداکثر تقطیع رکورد TLS + رقابت همزمان Fastly pypi.org، پورت ۸۰ بدون SNI و Akamai در اختلال ۱۸-۱۹ دی.',
@@ -98,6 +114,7 @@ const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
 export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
   const [config, setConfig] = useState<PsiphonConfig>({
     tunnelMode: 'auto',
+    turboStrategy: 'auto',
     directProto: 'auto',
     region: 'auto',
     cdnProvider: 'auto',
@@ -110,6 +127,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
   });
   const [copied, setCopied] = useState(false);
 
+  const psiphonRegimes = allowedRegimesForProtocol('psiphon');
   const effectiveRegime = normalizeRegimeForProtocol('psiphon', regime);
 
   const profileJson = useMemo(
@@ -150,17 +168,19 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
         </div>
       </div>
 
-      {/* All 4 Threat Regimes supported for Psiphon */}
+      {/* All 5 Threat Regimes supported for Psiphon (no standard/direct network regime) */}
       <div className="space-y-3">
-        <h2 className="text-sm font-semibold text-slate-900">۱. وضعیت شبکه برای Psiphon (۴ حالت ضد DPI)</h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {(['standard', 'normal', 'severe', 'blackout'] as ThreatRegime[]).map((key) => {
+        <h2 className="text-sm font-semibold text-slate-900">۱. وضعیت شبکه برای Psiphon (۵ حالت پرسرعت و ضد DPI)</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه Psiphon">
+          {psiphonRegimes.map((key) => {
             const item = REGIME_PROFILES[key];
             const selected = effectiveRegime === key;
             return (
               <button
                 key={key}
                 type="button"
+                role="radio"
+                aria-checked={selected}
                 onClick={() => onChangeRegime(key)}
                 className={`rounded-lg border p-3.5 text-right transition-colors ${
                   selected ? 'border-indigo-600 bg-indigo-50/50' : 'border-slate-200 bg-white hover:border-slate-300'
@@ -290,9 +310,12 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
                 </label>
                 <select
                   id="psiphon-turbo-strategy"
-                  value={config.directProto}
+                  value={config.turboStrategy || 'auto'}
                   onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, directProto: e.target.value as PsiphonDirectProto }))
+                    setConfig((prev) => ({
+                      ...prev,
+                      turboStrategy: e.target.value as PsiphonTurboStrategy,
+                    }))
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
                 >
@@ -305,6 +328,36 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
               </div>
               <p className="text-xs leading-relaxed text-indigo-900">
                 در شبکه توربو ضدافت، ترافیک روی ۴ تونل موازی با چرخش خودکار IPهای لبه توزیع می‌شود تا در صورت محدودشدن یک مسیر بعد از اتصال اولیه، سرعت کلی افت نکند.
+              </p>
+            </div>
+          )}
+
+          {config.tunnelMode === 'direct' && (
+            <div data-testid="psiphon-direct-section" className="space-y-3 rounded-lg border border-indigo-100 bg-indigo-50/40 p-4">
+              <div>
+                <label htmlFor="psiphon-direct-proto" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  زیرپروتکل اتصال مستقیم (بدون اسکن IP و بدون CDN)
+                </label>
+                <select
+                  id="psiphon-direct-proto"
+                  value={config.directProto}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      directProto: e.target.value as PsiphonDirectProto,
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                >
+                  {DIRECT_PROTOS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-xs leading-relaxed text-indigo-900">
+                حالت مستقیم برای اتصال مستقیم بدون CDN Fronting و بدون اسکن IP کار می‌کند و از زیرپروتکل انتخاب‌شده استفاده می‌نماید.
               </p>
             </div>
           )}

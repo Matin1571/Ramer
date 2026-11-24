@@ -140,6 +140,14 @@ object RamerConfigEngine {
         "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
+    val PSIPHON_DIRECT_PROTOS = listOf(
+        "auto" to "خودکار مستقیم (TLS-OSSH + OSSH + Meek + QUIC)",
+        "tls-ossh" to "TLS-OSSH مستقیم (استتار HTTPS بدون CDN)",
+        "ossh" to "OSSH مستقیم (کم‌تاخیر و سبک)",
+        "meek" to "Unfronted Meek (HTTP مستقیم)",
+        "quic-obfs" to "QUIC-OSSH مستقیم (UDP ضدفیلتر)"
+    )
+
     val PSIPHON_REGIONS = listOf(
         "auto" to "سریع‌ترین کشور (Auto)",
         "de" to "آلمان (DE · Germany)",
@@ -194,7 +202,8 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "warp" -> listOf("mci", "extreme", "normal", "severe", "blackout")
+        "warp" -> listOf("auto", "mci", "extreme", "normal", "severe", "blackout")
+        "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
     }
@@ -204,14 +213,17 @@ object RamerConfigEngine {
         if (currentRegime in allowed) return currentRegime
         return when (proto) {
             "warp" -> "mci"
+            "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
             "dns" -> "severe"
             else -> "standard"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
+        "auto" -> "خودکار هوشمند (Auto)"
         "mci" -> "بهینه همراه اول (MCI Anti-DPI)"
         "extreme" -> "فیلترینگ شدید (همراه اول + اختلال شدید)"
+        "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"

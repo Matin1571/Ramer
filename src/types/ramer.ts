@@ -1,4 +1,4 @@
-export type ThreatRegime = 'mci' | 'extreme' | 'standard' | 'normal' | 'severe' | 'blackout';
+export type ThreatRegime = 'auto' | 'mci' | 'extreme' | 'standard' | 'hyper' | 'normal' | 'severe' | 'blackout';
 
 export type WarpTransportProtocol = 'warp' | 'warp-in-warp';
 
@@ -27,8 +27,9 @@ export interface WarpAccountCredentials {
   statusNote: string;
 }
 
-export type PsiphonTunnelMode = 'auto' | 'turbo-steady' | 'conduit' | 'cdn-fronting';
-export type PsiphonDirectProto = 'auto' | 'multi-cdn' | 'quic-tls' | 'meek-stealth';
+export type PsiphonTunnelMode = 'auto' | 'turbo-steady' | 'direct' | 'conduit' | 'cdn-fronting';
+export type PsiphonTurboStrategy = 'auto' | 'multi-cdn' | 'quic-tls' | 'meek-stealth';
+export type PsiphonDirectProto = 'auto' | 'ossh' | 'tls-ossh' | 'meek' | 'quic-obfs';
 export type PsiphonCdnProvider =
   | 'auto'
   | 'fastly-pypi'
@@ -42,7 +43,8 @@ export type PsiphonCdnProvider =
 
 export interface PsiphonConfig {
   tunnelMode: PsiphonTunnelMode;
-  directProto: PsiphonDirectProto;
+  turboStrategy?: PsiphonTurboStrategy;
+  directProto: PsiphonDirectProto | PsiphonTurboStrategy;
   region: string;
   cdnProvider?: PsiphonCdnProvider;
   cdnHost: string;

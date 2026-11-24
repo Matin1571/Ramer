@@ -676,3 +676,76 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 }
+
+func TestAutoRegimesAndDirectMode(t *testing.T) {
+	// 1. Direct tunnel mode is distinct from turbo-steady and maps each sub-protocol strictly
+	if got := psiphonTunnelPoolSize("direct"); got != 2 {
+		t.Fatalf("expected TunnelPoolSize=2 for direct, got %d", got)
+	}
+	limTls, _, _ := buildPsiphonProtocolPlan("direct", "tls-ossh")
+	if len(limTls) != 1 || limTls[0] != "TLS-OSSH" {
+		t.Fatalf("expected direct tls-ossh plan [TLS-OSSH], got %v", limTls)
+	}
+	limOssh, _, _ := buildPsiphonProtocolPlan("direct", "ossh")
+	if len(limOssh) != 1 || limOssh[0] != "OSSH" {
+		t.Fatalf("expected direct ossh plan [OSSH], got %v", limOssh)
+	}
+	limQuic, _, _ := buildPsiphonProtocolPlan("direct", "quic-obfs")
+	if len(limQuic) != 1 || limQuic[0] != "QUIC-OSSH" {
+		t.Fatalf("expected direct quic-obfs plan [QUIC-OSSH], got %v", limQuic)
+	}
+	limMeek, _, _ := buildPsiphonProtocolPlan("direct", "meek")
+	if len(limMeek) < 2 || limMeek[0] != "UNFRONTED-MEEK-HTTPS-OSSH" {
+		t.Fatalf("expected direct meek plan starting with UNFRONTED-MEEK-HTTPS-OSSH, got %v", limMeek)
+	}
+
+	ap := netip.MustParseAddrPort("127.0.0.1:10855")
+	if got := psiphonUpstreamProxyURL("direct", "quic-obfs", ap); got != "" {
+		t.Fatalf("expected empty upstream proxy URL for direct quic-obfs (UDP), got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("direct", "tls-ossh", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for direct tls-ossh, got %q", got)
+	}
+
+	// 2. Direct mode must NOT rewrite non-CDN domains with user CDN edges
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("hyper", nil, "", stopCh)
+	if err != nil {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	defer ln.Close()
+	defer bridge.closeAllConns()
+	bridge.setOptions("direct", "tls-ossh", "auto", "pypi.org", []string{"151.101.2.132:443"})
+	directTargets := bridge.buildCandidateTargetsWithSeq("198.51.100.42", 443, 0)
+	if len(directTargets) != 1 || directTargets[0] != "198.51.100.42:443" {
+		t.Fatalf("direct tls-ossh must bypass CDN edge injection, got %v", directTargets)
+	}
+
+	// 3. Psiphon Hyper-Flow frag params balance anti-throttle split with low latency
+	hMin, hMax, hWrites, hLim := sanitizePsiphonFragParams("hyper", 0)
+	if hMin < 10 || hMax < hMin || hWrites != 1 || hLim < 160 {
+		t.Fatalf("unexpected hyper frag params: (%d,%d,%d,%d)", hMin, hMax, hWrites, hLim)
+	}
+
+	// 4. Auto network regime selectors pick optimal WARP & Psiphon strategies
+	if got := selectOptimalWarpRegime(true, 110, true, 90); got != "normal" {
+		t.Fatalf("expected normal when clean low-latency UDP works, got %q", got)
+	}
+	if got := selectOptimalWarpRegime(true, 140, false, 0); got != "mci" {
+		t.Fatalf("expected mci Ghost-MASQUE when UDP blocked & MASQUE fast, got %q", got)
+	}
+	if got := selectOptimalWarpRegime(false, 0, false, 0); got != "extreme" {
+		t.Fatalf("expected extreme when both probes blocked, got %q", got)
+	}
+	if got := selectOptimalPsiphonRegime(true, 140, true, 160, true); got != "hyper" {
+		t.Fatalf("expected hyper when both Fastly and Akamai fast, got %q", got)
+	}
+	if got := selectOptimalPsiphonRegime(false, 0, false, 0, true); got != "severe" {
+		t.Fatalf("expected severe fallback when TLS probes fail but DoH open, got %q", got)
+	}
+	if got := selectOptimalPsiphonRegime(false, 0, false, 0, false); got != "blackout" {
+		t.Fatalf("expected blackout when everything blocked, got %q", got)
+	}
+}
+
