@@ -995,13 +995,13 @@
                             android:textSize="11sp" />
 
                         <Button
-                            android:id="@+id/psiphonModeDirectBtn"
+                            android:id="@+id/psiphonModeTurboBtn"
                             android:layout_width="0dp"
                             android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="مستقیم (Direct)"
+                            android:text="توربو ضدافت (Turbo)"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -1035,9 +1035,9 @@
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <!-- Direct Sub-Mode Selector (ONLY visible in Direct mode) -->
+                    <!-- Turbo Steady Anti-Throttle Section (ONLY visible in turbo-steady mode) -->
                     <LinearLayout
-                        android:id="@+id/psiphonDirectSection"
+                        android:id="@+id/psiphonTurboSection"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
@@ -1047,13 +1047,13 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="زیرپروتکل Direct:"
+                            android:text="موتور ضدافت سرعت (۴ تونل همزمان + چرخش لبه):"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <Spinner
-                            android:id="@+id/psiphonDirectProtoSpinner"
+                            android:id="@+id/psiphonTurboProtoSpinner"
                             android:layout_width="match_parent"
                             android:layout_height="42dp"
                             android:layout_marginTop="6dp"
@@ -1160,69 +1160,6 @@
                             android:text="تست واقعی مسیر Psiphon Meek روی لبه Fastly (pypi.org / پورت ۸۰) و Akamai"
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <!-- Custom SSH/OSSH Section (ONLY visible when tunnelMode == "direct") -->
-                    <LinearLayout
-                        android:id="@+id/psiphonSshSection"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <EditText
-                            android:id="@+id/psiphonSshEndpointInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:background="@drawable/bg_input"
-                            android:hint="سرور اختیاری SSH/OSSH (خالی = هسته رایگان خودکار)"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/psiphonSshUserInput"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:hint="نام کاربری SSH (اختیاری)"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="12sp" />
-
-                            <EditText
-                                android:id="@+id/psiphonSshPassInput"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:hint="رمز SSH (اختیاری)"
-                                android:inputType="textPassword"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="12sp" />
-                        </LinearLayout>
                     </LinearLayout>
 
                     <TextView

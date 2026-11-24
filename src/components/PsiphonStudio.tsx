@@ -26,14 +26,14 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
     desc: 'رقابت همزمان بین Fastly pypi.org (TLS)، Fastly HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور امضاشده',
   },
   {
+    id: 'turbo-steady',
+    title: 'توربو ضدافت (Turbo Steady)',
+    desc: '۴ تونل همزمان، چرخش مداوم لبه CDN و قطع مسیر تراتل‌شده برای جلوگیری از افت سرعت پس از اتصال',
+  },
+  {
     id: 'cdn-fronting',
     title: 'CDN Fronting (سبک شیر و خورشید)',
     desc: 'انتخاب دستی شبکه CDN، دامنه SNI (مثل pypi.org یا digikala.com) و اسکن IP لبه تمیز',
-  },
-  {
-    id: 'direct',
-    title: 'مستقیم (Direct / SSH / OSSH)',
-    desc: 'اتصال مستقیم فقط با زیرپروتکل‌های SSH / OSSH / TLS-OSSH / MEEK / QUIC بدون اسکن CDN',
   },
   {
     id: 'conduit',
@@ -42,13 +42,41 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
   },
 ];
 
-const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
-  { id: 'auto', label: 'Auto (انتخاب هوشمند)' },
-  { id: 'ssh', label: 'SSH (تونل استاندارد)' },
-  { id: 'ossh', label: 'OSSH (SSH استتارشده ضد DPI)' },
-  { id: 'tls-ossh', label: 'TLS-OSSH (پوشش TLS پورت ۴۴۳)' },
-  { id: 'meek', label: 'MEEK (شبیه‌سازی ترافیک CDN)' },
-  { id: 'quic-obfs', label: 'QUIC-OBFS (مبتنی بر UDP مخفی)' },
+const TURBO_STRATEGIES: Array<{ id: PsiphonDirectProto; label: string }> = [
+  { id: 'auto', label: 'توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)' },
+  { id: 'multi-cdn', label: 'چند-CDN همزمان (Fastly + Akamai + Cloudflare)' },
+  { id: 'quic-tls', label: 'ترکیب پرسرعت TLS-OSSH + QUIC کم‌تاخیر' },
+  { id: 'meek-stealth', label: 'Meek چندلبه ضدتراتل اپراتور' },
+];
+
+const PSIPHON_REGION_OPTIONS: Array<{ code: string; label: string }> = [
+  { code: 'auto', label: 'خودکار (سریع‌ترین)' },
+  { code: 'de', label: 'آلمان (DE)' },
+  { code: 'nl', label: 'هلند (NL)' },
+  { code: 'gb', label: 'انگلیس (GB)' },
+  { code: 'us', label: 'آمریکا (US)' },
+  { code: 'fr', label: 'فرانسه (FR)' },
+  { code: 'ca', label: 'کانادا (CA)' },
+  { code: 'ch', label: 'سوئیس (CH)' },
+  { code: 'at', label: 'اتریش (AT)' },
+  { code: 'se', label: 'سوئد (SE)' },
+  { code: 'no', label: 'نروژ (NO)' },
+  { code: 'fi', label: 'فنلاند (FI)' },
+  { code: 'dk', label: 'دانمارک (DK)' },
+  { code: 'be', label: 'بلژیک (BE)' },
+  { code: 'es', label: 'اسپانیا (ES)' },
+  { code: 'it', label: 'ایتالیا (IT)' },
+  { code: 'ie', label: 'ایرلند (IE)' },
+  { code: 'pl', label: 'لهستان (PL)' },
+  { code: 'cz', label: 'جمهوری چک (CZ)' },
+  { code: 'ro', label: 'رومانی (RO)' },
+  { code: 'rs', label: 'صربستان (RS)' },
+  { code: 'lt', label: 'لیتوانی (LT)' },
+  { code: 'jp', label: 'ژاپن (JP)' },
+  { code: 'sg', label: 'سنگاپور (SG)' },
+  { code: 'in', label: 'هند (IN)' },
+  { code: 'id', label: 'اندونزی (ID)' },
+  { code: 'au', label: 'استرالیا (AU)' },
 ];
 
 const CDN_PROVIDERS: Array<{ id: PsiphonCdnProvider; label: string }> = [
@@ -182,20 +210,18 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             <label htmlFor="psiphon-region" className="block text-xs font-medium text-slate-700 mb-1">
               منطقه سرور
             </label>
-            <select
-              id="psiphon-region"
-              value={config.region}
-              onChange={(e) => setConfig((prev) => ({ ...prev, region: e.target.value }))}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
-            >
-              <option value="auto">خودکار (سریع‌ترین)</option>
-              <option value="de">آلمان (DE)</option>
-              <option value="nl">هلند (NL)</option>
-              <option value="us">آمریکا (US)</option>
-              <option value="gb">انگلیس (UK)</option>
-              <option value="sg">سنگاپور (SG)</option>
-              <option value="jp">ژاپن (JP)</option>
-            </select>
+              <select
+                id="psiphon-region"
+                value={config.region}
+                onChange={(e) => setConfig((prev) => ({ ...prev, region: e.target.value }))}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+              >
+                {PSIPHON_REGION_OPTIONS.map((r) => (
+                  <option key={r.code} value={r.code}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
           </div>
 
           {config.tunnelMode === 'cdn-fronting' && (
@@ -256,62 +282,30 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             </div>
           )}
 
-          {config.tunnelMode === 'direct' && (
-            <div data-testid="psiphon-direct-section" className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+          {config.tunnelMode === 'turbo-steady' && (
+            <div data-testid="psiphon-turbo-section" className="space-y-3 rounded-lg border border-indigo-200 bg-indigo-50/50 p-4">
               <div>
-                <label htmlFor="psiphon-direct-proto" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  زیرپروتکل Direct (SSH / OSSH / MEEK / QUIC)
+                <label htmlFor="psiphon-turbo-strategy" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  موتور ضدافت سرعت (۴ تونل همزمان + تعویض خودکار مسیر کند)
                 </label>
                 <select
-                  id="psiphon-direct-proto"
+                  id="psiphon-turbo-strategy"
                   value={config.directProto}
                   onChange={(e) =>
                     setConfig((prev) => ({ ...prev, directProto: e.target.value as PsiphonDirectProto }))
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
                 >
-                  {DIRECT_PROTOS.map((p) => (
+                  {TURBO_STRATEGIES.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.label}
                     </option>
                   ))}
                 </select>
               </div>
-
-              <div className="space-y-3 border-t border-slate-200 pt-3">
-                <div className="text-xs font-semibold text-slate-800">
-                  سرور SSH / OSSH شخصی (اختیاری — برای هسته رایگان خالی بگذارید)
-                </div>
-                <input
-                  id="psiphon-ssh-endpoint"
-                  type="text"
-                  dir="ltr"
-                  value={config.sshEndpoint}
-                  onChange={(e) => setConfig((prev) => ({ ...prev, sshEndpoint: e.target.value }))}
-                  placeholder="203.0.113.10:443"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    id="psiphon-ssh-user"
-                    type="text"
-                    dir="ltr"
-                    value={config.sshUser}
-                    onChange={(e) => setConfig((prev) => ({ ...prev, sshUser: e.target.value }))}
-                    placeholder="SSH Username"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-                  />
-                  <input
-                    id="psiphon-ssh-pass"
-                    type="password"
-                    dir="ltr"
-                    value={config.sshPass}
-                    onChange={(e) => setConfig((prev) => ({ ...prev, sshPass: e.target.value }))}
-                    placeholder="SSH Password"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none"
-                  />
-                </div>
-              </div>
+              <p className="text-xs leading-relaxed text-indigo-900">
+                در شبکه توربو ضدافت، ترافیک روی ۴ تونل موازی با چرخش خودکار IPهای لبه توزیع می‌شود تا در صورت محدودشدن یک مسیر بعد از اتصال اولیه، سرعت کلی افت نکند.
+              </p>
             </div>
           )}
 

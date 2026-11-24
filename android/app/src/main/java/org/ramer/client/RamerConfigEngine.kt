@@ -133,23 +133,41 @@ object RamerConfigEngine {
         "telegeram.messenger"
     )
 
-    val PSIPHON_DIRECT_PROTOS = listOf(
-        "auto" to "Auto (انتخاب خودکار بهترین مسیر)",
-        "ssh" to "SSH (تونل مستقیم استاندارد)",
-        "ossh" to "OSSH (تونل SSH مخفی‌سازی‌شده)",
-        "tls-ossh" to "TLS-OSSH (پوشش TLS پورت ۴۴۳)",
-        "meek" to "MEEK (شبیه‌سازی ترافیک وب / CDN)",
-        "quic-obfs" to "QUIC-OBFS (پشتیبانی پرسرعت UDP)"
+    val PSIPHON_TURBO_PROFILES = listOf(
+        "auto" to "توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)",
+        "multi-cdn" to "چند-CDN همزمان (Fastly + Akamai + Cloudflare)",
+        "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC کم‌تاخیر",
+        "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
     val PSIPHON_REGIONS = listOf(
         "auto" to "سریع‌ترین کشور (Auto)",
-        "de" to "آلمان (Germany)",
-        "nl" to "هلند (Netherlands)",
-        "us" to "آمریکا (United States)",
-        "gb" to "انگلیس (United Kingdom)",
-        "sg" to "سنگاپور (Singapore)",
-        "jp" to "ژاپن (Japan)"
+        "de" to "آلمان (DE · Germany)",
+        "nl" to "هلند (NL · Netherlands)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "us" to "آمریکا (US · United States)",
+        "fr" to "فرانسه (FR · France)",
+        "ca" to "کانادا (CA · Canada)",
+        "ch" to "سوئیس (CH · Switzerland)",
+        "at" to "اتریش (AT · Austria)",
+        "se" to "سوئد (SE · Sweden)",
+        "no" to "نروژ (NO · Norway)",
+        "fi" to "فنلاند (FI · Finland)",
+        "dk" to "دانمارک (DK · Denmark)",
+        "be" to "بلژیک (BE · Belgium)",
+        "es" to "اسپانیا (ES · Spain)",
+        "it" to "ایتالیا (IT · Italy)",
+        "ie" to "ایرلند (IE · Ireland)",
+        "pl" to "لهستان (PL · Poland)",
+        "cz" to "جمهوری چک (CZ · Czechia)",
+        "ro" to "رومانی (RO · Romania)",
+        "rs" to "صربستان (RS · Serbia)",
+        "lt" to "لیتوانی (LT · Lithuania)",
+        "jp" to "ژاپن (JP · Japan)",
+        "sg" to "سنگاپور (SG · Singapore)",
+        "in" to "هند (IN · India)",
+        "id" to "اندونزی (ID · Indonesia)",
+        "au" to "استرالیا (AU · Australia)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(

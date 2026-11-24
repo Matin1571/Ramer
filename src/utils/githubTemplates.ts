@@ -1526,6 +1526,9 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
+	if mode == "direct" {
+		mode = "turbo-steady"
+	}
 	directProto := strings.ToLower(strings.TrimSpace(e.profile.PsiphonDirectProto))
 	if directProto == "" {
 		directProto = "auto"
@@ -1544,37 +1547,7 @@ func (e *Engine) startPsiphonSession() {
 
 	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, cdnProvider))
 
-	// Path 1: Custom SSH / OSSH / TLS-OSSH server if user provided endpoint + credentials
-	ep := strings.TrimSpace(e.profile.Endpoint)
-	sshUser := strings.TrimSpace(e.profile.PsiphonSshUser)
-	sshPass := strings.TrimSpace(e.profile.PsiphonSshPass)
-	if ep != "" && sshUser != "" && (mode == "direct" || mode == "auto" || mode == "cdn-fronting") {
-		e.activeTransport.Store(fmt.Sprintf("Psiphon SSH/OSSH (%s): در حال احراز هویت...", ep))
-		client, err := e.dialPsiphonSSH(ep, sshUser, sshPass, directProto, cdnHost)
-		if err == nil && client != nil {
-			e.mu.Lock()
-			if !e.running.Load() {
-				e.mu.Unlock()
-				_ = client.Close()
-				return
-			}
-			e.sshClient = client
-			e.mu.Unlock()
-			e.psiphonReady.Store(true)
-			e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", strings.ToUpper(directProto), ep), false)
-			return
-		}
-		if mode == "direct" && (directProto == "ssh" || directProto == "ossh" || directProto == "tls-ossh") {
-			errStr := "اتصال Psiphon SSH/OSSH ناموفق بود"
-			if err != nil {
-				errStr += ": " + err.Error()
-			}
-			e.markFailed(errStr, "خطای Psiphon SSH")
-			return
-		}
-	}
-
-	// Path 2: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering + TLS Record Split
+	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool & TLS Record Split
 	var label string
 	switch mode {
 	case "cdn-fronting":
@@ -1583,16 +1556,11 @@ func (e *Engine) startPsiphonSession() {
 	case "conduit":
 		label = "Conduit"
 		e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
-	case "direct":
-		label = "Direct-" + strings.ToUpper(directProto)
-		if directProto == "meek" {
-			label = "Meek-CDN"
-		}
+	case "turbo-steady":
+		label = "Turbo-Steady"
+		e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
 	default:
 		label = "Auto"
-		if directProto == "meek" {
-			label = "Meek"
-		}
 	}
 
 	userEdges := parsePsiphonEdgeIPs(e.profile.PsiphonCdnEdgeIps)
@@ -2588,13 +2556,13 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	e.psiphonBridgeSrv = bridge
 	e.mu.Unlock()
 
-	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / severe regimes (non-blocking if Direct)
-	if mode == "cdn-fronting" || mode == "auto" {
+	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / Turbo Steady
+	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
 		if e.running.Load() && time.Until(deadline) > 12*time.Second {
 			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
 			if len(edges) > 0 {
 				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · 30 کارگر", modeLabel, len(edges), edges[0].LatencyMs))
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · چندتونله", modeLabel, len(edges), edges[0].LatencyMs))
 			}
 		}
 	}
@@ -2611,10 +2579,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		return
 	}
 
-	// Background Ghost-MASQUE warmer only in Auto Beast Mode / Conduit after initial 18s (never interrupts CDN Fronting)
+	// Background Ghost-MASQUE warmer in Auto / Turbo-Steady / Conduit (never interrupts CDN Fronting)
 	var bgMasqueOnce sync.Once
 	startBgMasqueWarmup := func() {
-		if mode == "direct" || mode == "cdn-fronting" {
+		if mode == "cdn-fronting" {
 			return
 		}
 		bgMasqueOnce.Do(func() {
@@ -2661,6 +2629,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
 		if mode == "cdn-fronting" {
 			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
+		} else if mode == "turbo-steady" {
+			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
 		} else if mode == "auto" {
 			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
 		}
@@ -2777,8 +2747,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		connectedProtoName := stageDesc
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
-			if !bgWarmupTriggered && time.Since(attemptStart) >= 20*time.Second &&
-				(mode == "conduit" || (mode == "auto" && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
+			if !bgWarmupTriggered && time.Since(attemptStart) >= 16*time.Second &&
+				(mode == "conduit" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
 				startBgMasqueWarmup()
 			}
@@ -2872,9 +2842,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
 		if mode == "cdn-fronting" && preferredCountry != "" {
-			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از Direct / Beast Mode استفاده کنید.", preferredCountry)
+			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG/CA یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت (Turbo Steady) یا Beast Mode استفاده کنید.", preferredCountry)
 		}
 		if lastErrMsg != "" {
 			failMsg += " (" + lastErrMsg + ")"
@@ -2976,11 +2946,51 @@ func (b *psiphonSocksBridge) closeAllConns() {
 	}
 }
 
+func rotateSliceByOffset(items []string, offset uint64) []string {
+	if len(items) <= 1 || offset == 0 {
+		return append([]string(nil), items...)
+	}
+	shift := int(offset % uint64(len(items)))
+	if shift == 0 {
+		return append([]string(nil), items...)
+	}
+	out := make([]string, 0, len(items))
+	out = append(out, items[shift:]...)
+	out = append(out, items[:shift]...)
+	return out
+}
+
+// evaluatePsiphonCarrierThrottle detects post-connect ISP DPI blackholing or severe bandwidth shaping
+// on an active Psiphon carrier socket (never triggers on idle sockets).
+func evaluatePsiphonCarrierThrottle(
+	txSinceRx int64,
+	sinceLastRx time.Duration,
+	sinceLastTx time.Duration,
+	windowElapsed time.Duration,
+	windowTx int64,
+	windowRx int64,
+) bool {
+	if txSinceRx >= 12*1024 && sinceLastRx >= 4500*time.Millisecond && sinceLastTx <= 6*time.Second {
+		return true
+	}
+	if windowElapsed >= 6*time.Second && sinceLastTx <= 5*time.Second && sinceLastRx >= 3*time.Second {
+		if (windowTx >= 24*1024 && windowRx < int64(windowElapsed.Seconds())*3*1024) ||
+			(windowTx >= 8*1024 && windowRx > 0 && windowRx < 16*1024 && windowElapsed >= 8*time.Second) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []string {
+	return b.buildCandidateTargetsWithSeq(host, port, 0)
+}
+
+func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int, seq uint64) []string {
 	portStr := strconv.Itoa(port)
 	var out []string
 	seen := make(map[string]bool)
-	addTarget := func(addr string) {
+	addTargetTo := func(dst *[]string, addr string) {
 		addr = strings.TrimSpace(addr)
 		if addr == "" || seen[addr] {
 			return
@@ -2993,7 +3003,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 			return
 		}
 		seen[addr] = true
-		out = append(out, addr)
+		*dst = append(*dst, addr)
 	}
 
 	isWebPort := port == 443 || port == 80 || port == 8443 || port == 2053 || port == 2083
@@ -3005,14 +3015,15 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	}
 	prov := classifyPsiphonCdnProvider(host, provFallback)
 
+	var cdnCandidates []string
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
-	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || isCdnFrontingDomain(host)) {
+	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || b.mode == "turbo-steady" || isCdnFrontingDomain(host)) {
 		for _, ue := range b.userEdges {
 			ue = strings.TrimSpace(ue)
 			if uh, _, err := net.SplitHostPort(ue); err == nil && uh != "" {
-				addTarget(net.JoinHostPort(uh, portStr))
+				addTargetTo(&cdnCandidates, net.JoinHostPort(uh, portStr))
 			} else if cleanHost := strings.Trim(ue, "[]"); cleanHost != "" {
-				addTarget(net.JoinHostPort(cleanHost, portStr))
+				addTargetTo(&cdnCandidates, net.JoinHostPort(cleanHost, portStr))
 			}
 		}
 	}
@@ -3023,7 +3034,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 		if list := b.edgesByProv[prov]; len(list) > 0 {
 			for _, ep := range list {
 				if eh, _, err := net.SplitHostPort(ep); err == nil {
-					addTarget(net.JoinHostPort(eh, portStr))
+					addTargetTo(&cdnCandidates, net.JoinHostPort(eh, portStr))
 				}
 			}
 		}
@@ -3033,35 +3044,41 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 				poolKey = "fastly-http"
 			}
 			for _, ep := range poolForPsiphonProvider(poolKey) {
-				if len(out) >= 7 {
+				if len(cdnCandidates) >= 7 {
 					break
 				}
 				if eh, _, err := net.SplitHostPort(ep); err == nil {
-					addTarget(net.JoinHostPort(eh, portStr))
+					addTargetTo(&cdnCandidates, net.JoinHostPort(eh, portStr))
 				}
 			}
 		}
 		b.edgesMu.RUnlock()
 	}
 
+	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes
+	if len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
+		cdnCandidates = rotateSliceByOffset(cdnCandidates, seq)
+	}
+	out = append(out, cdnCandidates...)
+
 	// 3. DoH / clean resolved A-records for domain targets
 	if parsedIP != nil {
 		if !isPsiphonSinkholeIP(parsedIP) {
-			addTarget(net.JoinHostPort(parsedIP.String(), portStr))
+			addTargetTo(&out, net.JoinHostPort(parsedIP.String(), portStr))
 		}
 	} else {
 		for _, ipStr := range resolvePsiphonCleanIPs(host, b.regime) {
-			addTarget(net.JoinHostPort(ipStr, portStr))
+			addTargetTo(&out, net.JoinHostPort(ipStr, portStr))
 		}
 		if len(out) == 0 {
-			addTarget(net.JoinHostPort(host, portStr))
+			addTargetTo(&out, net.JoinHostPort(host, portStr))
 		}
 	}
 
 	// 4. Optional legacy single frontIp fallback
 	if !isStrictDirect && b.frontIp != "" && port == 443 && parsedIP == nil && prov != "direct" {
 		if fHost, _, fErr := net.SplitHostPort(b.frontIp); fErr == nil && fHost != "" {
-			addTarget(net.JoinHostPort(fHost, "443"))
+			addTargetTo(&out, net.JoinHostPort(fHost, "443"))
 		}
 	}
 
@@ -3072,7 +3089,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 			if len(out) >= 4 {
 				break
 			}
-			addTarget(ep)
+			addTargetTo(&out, ep)
 		}
 		b.edgesMu.RUnlock()
 	}
@@ -3276,7 +3293,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		return
 	}
 
-	candidates := b.buildCandidateTargets(host, effPort)
+	candidates := b.buildCandidateTargetsWithSeq(host, effPort, seq)
 	if len(candidates) == 0 {
 		_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
@@ -3318,6 +3335,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		if tc, ok := remote.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(15 * time.Second)
+			_ = tc.SetReadBuffer(256 * 1024)
+			_ = tc.SetWriteBuffer(256 * 1024)
 		}
 	}
 
@@ -3372,21 +3392,91 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
 	var firstReadOk atomic.Bool
+	var txTotal atomic.Int64
+	var rxTotal atomic.Int64
+	var txSinceRx atomic.Int64
+	var lastTxNano atomic.Int64
+	var lastRxNano atomic.Int64
+	nowNano := time.Now().UnixNano()
+	lastTxNano.Store(nowNano)
+	lastRxNano.Store(nowNano)
+
+	watchStop := make(chan struct{})
+	defer close(watchStop)
+	if b.mode == "turbo-steady" {
+		go func() {
+			defer func() { _ = recover() }()
+			tk := time.NewTicker(2 * time.Second)
+			defer tk.Stop()
+			winStart := time.Now()
+			winTxBase := txTotal.Load()
+			winRxBase := rxTotal.Load()
+			for {
+				select {
+				case <-watchStop:
+					return
+				case now := <-tk.C:
+					curTx := txTotal.Load()
+					curRx := rxTotal.Load()
+					winElapsed := now.Sub(winStart)
+					sinceRx := time.Duration(now.UnixNano() - lastRxNano.Load())
+					sinceTx := time.Duration(now.UnixNano() - lastTxNano.Load())
+					if evaluatePsiphonCarrierThrottle(
+						txSinceRx.Load(),
+						sinceRx,
+						sinceTx,
+						winElapsed,
+						curTx-winTxBase,
+						curRx-winRxBase,
+					) {
+						if !usedMasque && b.guard != nil && dialHost != "" {
+							b.guard.markBad(dialHost, 25*time.Second)
+						}
+						_ = dst.Close()
+						_ = remote.Close()
+						return
+					}
+					if winElapsed >= 10*time.Second {
+						winStart = now
+						winTxBase = curTx
+						winRxBase = curRx
+					}
+				}
+			}
+		}()
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		cpBuf := make([]byte, 16*1024)
-		_, _ = io.CopyBuffer(dst, c, cpBuf)
+		cpBuf := make([]byte, 64*1024)
+		for {
+			n, rErr := c.Read(cpBuf)
+			if n > 0 {
+				txTotal.Add(int64(n))
+				txSinceRx.Add(int64(n))
+				lastTxNano.Store(time.Now().UnixNano())
+				if _, wErr := dst.Write(cpBuf[:n]); wErr != nil {
+					break
+				}
+			}
+			if rErr != nil {
+				break
+			}
+		}
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
 		defer wg.Done()
-		cpBuf := make([]byte, 16*1024)
+		cpBuf := make([]byte, 64*1024)
 		for {
 			n, rErr := dst.Read(cpBuf)
 			if n > 0 {
 				firstReadOk.Store(true)
+				rxTotal.Add(int64(n))
+				txSinceRx.Store(0)
+				lastRxNano.Store(time.Now().UnixNano())
 				if _, wErr := c.Write(cpBuf[:n]); wErr != nil {
 					break
 				}
@@ -7881,7 +7971,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 16*1024)
+		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
 		e.bytesUp.Add(n)
 		if n > 0 {
@@ -7891,7 +7981,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	}()
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 16*1024)
+		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
 		e.bytesDown.Add(n)
 		if n > 0 {
@@ -8375,9 +8465,26 @@ var (
 	psiphonCoreControllerMu sync.Mutex
 )
 
-// buildPsiphonProtocolPlan maps user tunnel mode & direct sub-protocol to exact psiphon-tunnel-core protocol constraints.
+// psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
+func psiphonTunnelPoolSize(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "turbo-steady", "direct":
+		return 4
+	case "auto", "cdn-fronting":
+		return 2
+	case "conduit":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// buildPsiphonProtocolPlan maps user tunnel mode & sub-strategy to exact psiphon-tunnel-core protocol constraints.
 func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial []string, initialCount int) {
 	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "direct" {
+		m = "turbo-steady"
+	}
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	switch m {
 	case "cdn-fronting":
@@ -8388,31 +8495,40 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 			"FRONTED-MEEK-QUIC-OSSH",
 		}, nil, 0
-	case "direct":
+	case "turbo-steady":
 		switch dp {
-		case "ssh":
-			return []string{"SSH"}, nil, 0
-		case "ossh":
-			return []string{"OSSH"}, nil, 0
-		case "tls-ossh":
-			return []string{"TLS-OSSH"}, nil, 0
-		case "meek":
+		case "multi-cdn":
 			return []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"FRONTED-MEEK-QUIC-OSSH",
+			}, nil, 0
+		case "quic-tls":
+			return []string{
+				"TLS-OSSH",
+				"FRONTED-MEEK-QUIC-OSSH",
+				"QUIC-OSSH",
+				"OSSH",
+				"FRONTED-MEEK-OSSH",
+			}, nil, 0
+		case "meek-stealth":
+			return []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
-		case "quic-obfs":
-			return []string{"QUIC-OSSH"}, nil, 0
 		default:
-			return []string{
-				"UNFRONTED-MEEK-HTTPS-OSSH",
-				"UNFRONTED-MEEK-OSSH",
-				"OSSH",
-				"QUIC-OSSH",
+			// Turbo Steady Auto: prioritize diversified multi-transport protocols across 16 candidates
+			// feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4) to sustain throughput.
+			return nil, []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
 				"TLS-OSSH",
-				"SSH",
-			}, nil, 0
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+			}, 16
 		}
 	case "conduit":
 		return []string{
@@ -8508,7 +8624,7 @@ func resolveFrontingDialStrategy(
 		}
 	}
 
-	// "auto" Beast Mode & "cdn-fronting" with pref=="auto"/"cloudflare":
+	// "auto" Beast Mode, "turbo-steady", & "cdn-fronting" with pref=="auto"/"cloudflare":
 	// Race BOTH Shir-o-Khorshid Fastly strategies (pypi.org TLS on 443 + HTTP No-SNI on 80) + Akamai native SNI!
 	switch detectedProv {
 	case "fastly":
@@ -8571,7 +8687,7 @@ type psiphonNoticeEvent struct {
 
 // runDirectPsiphonController executes psiphon-tunnel-core directly with:
 // - 72 embedded live signed servers (all Fastly/Akamai FRONTED-MEEK + diverse OSSH/QUIC)
-// - 30 concurrent Beast Mode connection workers
+// - 30-36 concurrent connection workers + TunnelPoolSize multiplexing (4 in Turbo-Steady)
 // - Alternate uncensored DoH/DNS resolvers
 // - Proper Controller.Run(ctx) lifetime (never killing itself on connect) and guaranteed CloseDataStore().
 func runDirectPsiphonController(
@@ -8606,6 +8722,11 @@ func runDirectPsiphonController(
 		egressRegion = ""
 	}
 	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
+	workerPool := 30
+	if strings.EqualFold(mode, "turbo-steady") || strings.EqualFold(mode, "direct") {
+		workerPool = 36
+	}
+	tunnelPool := psiphonTunnelPoolSize(mode)
 
 	cfg := psiphon.Config{
 		EgressRegion:                       egressRegion,
@@ -8617,8 +8738,8 @@ func runDirectPsiphonController(
 		SponsorId:                          "FFFFFFFFFFFFFFFF",
 		ClientPlatform:                     "Android_14_org.ramer.client",
 		ClientVersion:                      "453",
-		ConnectionWorkerPoolSize:           30,
-		TunnelPoolSize:                     1,
+		ConnectionWorkerPoolSize:           workerPool,
+		TunnelPoolSize:                     tunnelPool,
 		LimitTunnelProtocols:               limitProtos,
 		InitialLimitTunnelProtocols:        initProtos,
 		InitialLimitTunnelProtocolsCandidateCount: initCount,
@@ -10066,42 +10187,77 @@ func TestWarpProactiveRoamingAndSwarmDiversity(t *testing.T) {
 }
 
 func TestPsiphonSelectionStrictness(t *testing.T) {
-	// 1. Explicit country MUST NOT silently fall back to Auto ("")
-	if got := resolvePsiphonRegionPasses("de"); len(got) != 1 || got[0] != "DE" {
-		t.Fatalf("expected strict [DE] passes with no auto fallback, got %v", got)
+	// 1. Explicit countries (including newly expanded list) MUST NOT silently fall back to Auto ("")
+	for _, cc := range []string{"de", "fr", "ca", "ch", "se", "au", "rs", "lt"} {
+		got := resolvePsiphonRegionPasses(cc)
+		want := strings.ToUpper(cc)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("expected strict [%s] passes with no auto fallback, got %v", want, got)
+		}
 	}
 	if got := resolvePsiphonRegionPasses("auto"); len(got) != 1 || got[0] != "" {
 		t.Fatalf("expected [\\"\\"] for auto region, got %v", got)
 	}
 
-	// 2. Direct + quic-obfs must omit TCP-only UpstreamProxyURL so QUIC UDP can traverse directly
-	ap := netip.MustParseAddrPort("127.0.0.1:10855")
-	if got := psiphonUpstreamProxyURL("direct", "quic-obfs", ap); got != "" {
-		t.Fatalf("expected empty UpstreamProxyURL for direct quic-obfs, got %q", got)
+	// 2. Turbo-Steady activates 4 parallel tunnels to defeat post-connect ISP speed shaping
+	if got := psiphonTunnelPoolSize("turbo-steady"); got != 4 {
+		t.Fatalf("expected TunnelPoolSize=4 for turbo-steady, got %d", got)
 	}
-	if got := psiphonUpstreamProxyURL("direct", "ossh", ap); got != "socks5://127.0.0.1:10855" {
-		t.Fatalf("expected bridge socks5 URL for direct ossh, got %q", got)
+	if got := psiphonTunnelPoolSize("auto"); got != 2 {
+		t.Fatalf("expected TunnelPoolSize=2 for auto, got %d", got)
+	}
+	limTurboAuto, initTurboAuto, cntTurboAuto := buildPsiphonProtocolPlan("turbo-steady", "auto")
+	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 3 {
+		t.Fatalf("unexpected turbo-steady auto plan: lim=%v init=%v cnt=%d", limTurboAuto, initTurboAuto, cntTurboAuto)
+	}
+	limMultiCdn, _, _ := buildPsiphonProtocolPlan("turbo-steady", "multi-cdn")
+	if len(limMultiCdn) < 3 || limMultiCdn[0] != "FRONTED-MEEK-HTTP-OSSH" {
+		t.Fatalf("unexpected turbo-steady multi-cdn plan: %v", limMultiCdn)
+	}
+	limQuicTls, _, _ := buildPsiphonProtocolPlan("turbo-steady", "quic-tls")
+	if len(limQuicTls) < 3 || limQuicTls[0] != "TLS-OSSH" {
+		t.Fatalf("unexpected turbo-steady quic-tls plan: %v", limQuicTls)
 	}
 
-	// 3. Strict direct non-meek mode must NOT hijack server dials with leftover CDN edge IPs
+	// 3. UpstreamProxyURL routes turbo-steady through our edge-rotating & throttle-guarded SOCKS5 bridge
+	ap := netip.MustParseAddrPort("127.0.0.1:10855")
+	if got := psiphonUpstreamProxyURL("turbo-steady", "auto", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for turbo-steady auto, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("turbo-steady", "quic-tls", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for turbo-steady quic-tls, got %q", got)
+	}
+
+	// 4. Turbo-Steady rotates CDN edge IPs across parallel tunnel connections (seq=0 vs seq=1)
 	stopCh := make(chan struct{})
 	defer close(stopCh)
-	bridge, ln, _, err := startPsiphonSocks5Bridge("standard", nil, "151.101.1.57:443", stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("severe", nil, "", stopCh)
 	if err != nil {
 		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
 	}
 	defer ln.Close()
 	defer bridge.closeAllConns()
-	bridge.setOptions("direct", "ossh", "fastly-pypi", "pypi.org", []string{"151.101.1.57:443"})
-	targets := bridge.buildCandidateTargets("example.com", 443)
-	for _, tgt := range targets {
-		if strings.HasPrefix(tgt, "151.101.1.57:") {
-			t.Fatalf("strict direct mode hijacked non-fronted target with Fastly edge IP: %v", targets)
-		}
+	bridge.setOptions("turbo-steady", "auto", "auto", "pypi.org", []string{"151.101.2.132:443", "151.101.66.132:443", "151.101.130.132:443"})
+	tSeq0 := bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, 0)
+	tSeq1 := bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, 1)
+	if len(tSeq0) < 3 || len(tSeq1) < 3 || tSeq0[0] == tSeq1[0] {
+		t.Fatalf("expected distinct leading edge IPs across turbo-steady seq rotation, seq0=%v seq1=%v", tSeq0, tSeq1)
+	}
+
+	// 5. Post-connect DPI throttle detector catches blackholes & trickles without dropping idle tunnels
+	if !evaluatePsiphonCarrierThrottle(24*1024, 5*time.Second, 500*time.Millisecond, 6*time.Second, 24*1024, 0) {
+		t.Fatalf("expected active-TX zero-RX blackhole to trigger carrier failover")
+	}
+	if !evaluatePsiphonCarrierThrottle(2*1024, 3500*time.Millisecond, 1*time.Second, 8*time.Second, 40*1024, 4*1024) {
+		t.Fatalf("expected sustained low-rate DPI trickle under active TX to trigger carrier failover")
+	}
+	if evaluatePsiphonCarrierThrottle(0, 30*time.Second, 30*time.Second, 10*time.Second, 0, 0) {
+		t.Fatalf("idle tunnel must NEVER be dropped by carrier throttle watchdog")
+	}
+	if evaluatePsiphonCarrierThrottle(1024, 200*time.Millisecond, 200*time.Millisecond, 8*time.Second, 64*1024, 256*1024) {
+		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 }
-
-
 `;
 
   const rootGradle = `plugins {
@@ -11404,13 +11560,13 @@ dependencies {
                             android:textSize="11sp" />
 
                         <Button
-                            android:id="@+id/psiphonModeDirectBtn"
+                            android:id="@+id/psiphonModeTurboBtn"
                             android:layout_width="0dp"
                             android:layout_height="38dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:stateListAnimator="@null"
-                            android:text="مستقیم (Direct)"
+                            android:text="توربو ضدافت (Turbo)"
                             android:textAllCaps="false"
                             android:textSize="11sp" />
                     </LinearLayout>
@@ -11444,9 +11600,9 @@ dependencies {
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <!-- Direct Sub-Mode Selector (ONLY visible in Direct mode) -->
+                    <!-- Turbo Steady Anti-Throttle Section (ONLY visible in turbo-steady mode) -->
                     <LinearLayout
-                        android:id="@+id/psiphonDirectSection"
+                        android:id="@+id/psiphonTurboSection"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
@@ -11456,13 +11612,13 @@ dependencies {
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="زیرپروتکل Direct:"
+                            android:text="موتور ضدافت سرعت (۴ تونل همزمان + چرخش لبه):"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <Spinner
-                            android:id="@+id/psiphonDirectProtoSpinner"
+                            android:id="@+id/psiphonTurboProtoSpinner"
                             android:layout_width="match_parent"
                             android:layout_height="42dp"
                             android:layout_marginTop="6dp"
@@ -11569,69 +11725,6 @@ dependencies {
                             android:text="تست واقعی مسیر Psiphon Meek روی لبه Fastly (pypi.org / پورت ۸۰) و Akamai"
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <!-- Custom SSH/OSSH Section (ONLY visible when tunnelMode == "direct") -->
-                    <LinearLayout
-                        android:id="@+id/psiphonSshSection"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="vertical"
-                        android:visibility="gone">
-
-                        <EditText
-                            android:id="@+id/psiphonSshEndpointInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:background="@drawable/bg_input"
-                            android:hint="سرور اختیاری SSH/OSSH (خالی = هسته رایگان خودکار)"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/psiphonSshUserInput"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:hint="نام کاربری SSH (اختیاری)"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="12sp" />
-
-                            <EditText
-                                android:id="@+id/psiphonSshPassInput"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:hint="رمز SSH (اختیاری)"
-                                android:inputType="textPassword"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="12sp" />
-                        </LinearLayout>
                     </LinearLayout>
 
                     <TextView
@@ -12451,23 +12544,41 @@ object RamerConfigEngine {
         "telegeram.messenger"
     )
 
-    val PSIPHON_DIRECT_PROTOS = listOf(
-        "auto" to "Auto (انتخاب خودکار بهترین مسیر)",
-        "ssh" to "SSH (تونل مستقیم استاندارد)",
-        "ossh" to "OSSH (تونل SSH مخفی‌سازی‌شده)",
-        "tls-ossh" to "TLS-OSSH (پوشش TLS پورت ۴۴۳)",
-        "meek" to "MEEK (شبیه‌سازی ترافیک وب / CDN)",
-        "quic-obfs" to "QUIC-OBFS (پشتیبانی پرسرعت UDP)"
+    val PSIPHON_TURBO_PROFILES = listOf(
+        "auto" to "توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)",
+        "multi-cdn" to "چند-CDN همزمان (Fastly + Akamai + Cloudflare)",
+        "quic-tls" to "ترکیب پرسرعت TLS-OSSH + QUIC کم‌تاخیر",
+        "meek-stealth" to "Meek چندلبه ضدتراتل اپراتور"
     )
 
     val PSIPHON_REGIONS = listOf(
         "auto" to "سریع‌ترین کشور (Auto)",
-        "de" to "آلمان (Germany)",
-        "nl" to "هلند (Netherlands)",
-        "us" to "آمریکا (United States)",
-        "gb" to "انگلیس (United Kingdom)",
-        "sg" to "سنگاپور (Singapore)",
-        "jp" to "ژاپن (Japan)"
+        "de" to "آلمان (DE · Germany)",
+        "nl" to "هلند (NL · Netherlands)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "us" to "آمریکا (US · United States)",
+        "fr" to "فرانسه (FR · France)",
+        "ca" to "کانادا (CA · Canada)",
+        "ch" to "سوئیس (CH · Switzerland)",
+        "at" to "اتریش (AT · Austria)",
+        "se" to "سوئد (SE · Sweden)",
+        "no" to "نروژ (NO · Norway)",
+        "fi" to "فنلاند (FI · Finland)",
+        "dk" to "دانمارک (DK · Denmark)",
+        "be" to "بلژیک (BE · Belgium)",
+        "es" to "اسپانیا (ES · Spain)",
+        "it" to "ایتالیا (IT · Italy)",
+        "ie" to "ایرلند (IE · Ireland)",
+        "pl" to "لهستان (PL · Poland)",
+        "cz" to "جمهوری چک (CZ · Czechia)",
+        "ro" to "رومانی (RO · Romania)",
+        "rs" to "صربستان (RS · Serbia)",
+        "lt" to "لیتوانی (LT · Lithuania)",
+        "jp" to "ژاپن (JP · Japan)",
+        "sg" to "سنگاپور (SG · Singapore)",
+        "in" to "هند (IN · India)",
+        "id" to "اندونزی (ID · Indonesia)",
+        "au" to "استرالیا (AU · Australia)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -13573,7 +13684,7 @@ class MainActivity : AppCompatActivity() {
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
 
-    private var psiphonMode = "auto" // "auto" | "direct" | "conduit" | "cdn-fronting"
+    private var psiphonMode = "auto" // "auto" | "turbo-steady" | "conduit" | "cdn-fronting"
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
     private var psiphonCdnProvider = "auto"
@@ -13666,11 +13777,11 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 1P: Psiphon
     private lateinit var psiphonModeAutoBtn: Button
-    private lateinit var psiphonModeDirectBtn: Button
+    private lateinit var psiphonModeTurboBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
-    private lateinit var psiphonDirectSection: LinearLayout
-    private lateinit var psiphonDirectProtoSpinner: Spinner
+    private lateinit var psiphonTurboSection: LinearLayout
+    private lateinit var psiphonTurboProtoSpinner: Spinner
     private lateinit var psiphonRegionSpinner: Spinner
     private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderSpinner: Spinner
@@ -13678,10 +13789,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
-    private lateinit var psiphonSshSection: LinearLayout
-    private lateinit var psiphonSshEndpointInput: EditText
-    private lateinit var psiphonSshUserInput: EditText
-    private lateinit var psiphonSshPassInput: EditText
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
 
@@ -14083,11 +14190,11 @@ class MainActivity : AppCompatActivity() {
         btnApplyWarp = findViewById(R.id.btnApplyWarp)
 
         psiphonModeAutoBtn = findViewById(R.id.psiphonModeAutoBtn)
-        psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
+        psiphonModeTurboBtn = findViewById(R.id.psiphonModeTurboBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
-        psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
-        psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
+        psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
+        psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
         psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
@@ -14095,10 +14202,6 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
-        psiphonSshSection = findViewById(R.id.psiphonSshSection)
-        psiphonSshEndpointInput = findViewById(R.id.psiphonSshEndpointInput)
-        psiphonSshUserInput = findViewById(R.id.psiphonSshUserInput)
-        psiphonSshPassInput = findViewById(R.id.psiphonSshPassInput)
         psiphonSummaryText = findViewById(R.id.psiphonSummaryText)
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
 
@@ -14211,8 +14314,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        psiphonMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
-        psiphonDirectProto = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
+        val rawPsiMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
+        psiphonMode = if (rawPsiMode == "direct") "turbo-steady" else rawPsiMode
+        val rawTurboStrat = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
+        psiphonDirectProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawTurboStrat }) rawTurboStrat else "auto"
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
         psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
         val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
@@ -14222,9 +14327,6 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
-        psiphonSshEndpointInput.setText(prefs.getString(KEY_PSIPHON_SSH_EP, "") ?: "")
-        psiphonSshUserInput.setText(prefs.getString(KEY_PSIPHON_SSH_USER, "") ?: "")
-        psiphonSshPassInput.setText(prefs.getString(KEY_PSIPHON_SSH_PASS, "") ?: "")
 
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
         legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
@@ -14252,9 +14354,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
-        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
-        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
-            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
+        val turboPos = psiphonTurboProtoSpinner.selectedItemPosition
+        if (turboPos in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) {
+            psiphonDirectProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
         }
         val regionPos = psiphonRegionSpinner.selectedItemPosition
         if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
@@ -14272,9 +14374,6 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
-            .putString(KEY_PSIPHON_SSH_EP, psiphonSshEndpointInput.text.toString().trim())
-            .putString(KEY_PSIPHON_SSH_USER, psiphonSshUserInput.text.toString().trim())
-            .putString(KEY_PSIPHON_SSH_PASS, psiphonSshPassInput.text.toString())
             .apply()
     }
 
@@ -14626,24 +14725,24 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
         }
         psiphonModeAutoBtn.setOnClickListener { pickPsiphonMode("auto") }
-        psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
+        psiphonModeTurboBtn.setOnClickListener { pickPsiphonMode("turbo-steady") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
-        psiphonDirectProtoSpinner.adapter = ArrayAdapter(
+        psiphonTurboProtoSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
-            RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
+            RamerConfigEngine.PSIPHON_TURBO_PROFILES.map { it.second }
         )
-        val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
-        var lastAppliedDirectIdx = initialDirectIdx
-        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
-        psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        var lastAppliedTurboIdx = initialTurboIdx
+        psiphonTurboProtoSpinner.setSelection(initialTurboIdx, false)
+        psiphonTurboProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
-                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
-                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
-                lastAppliedDirectIdx = pos
+                if (pos !in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) return
+                val picked = RamerConfigEngine.PSIPHON_TURBO_PROFILES[pos].first
+                if (pos == lastAppliedTurboIdx && picked == psiphonDirectProto) return
+                lastAppliedTurboIdx = pos
                 psiphonDirectProto = picked
                 savePsiphonPrefs()
                 updatePsiphonUI()
@@ -15194,15 +15293,12 @@ class MainActivity : AppCompatActivity() {
             RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
         }
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
-        val sshEp = psiphonSshEndpointInput.text.toString().trim()
-        val sshUser = psiphonSshUserInput.text.toString().trim()
-        val sshPass = psiphonSshPassInput.text.toString()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
             regime = currentRegime,
-            endpoint = sshEp,
+            endpoint = "",
             sni = cdnHost,
             sharedSecret = "ramer-psiphon-session",
             fragmentSize = if (currentRegime == "standard") 0 else 5,
@@ -15218,8 +15314,8 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
             psiphonCdnEdgeIps = cdnEdgeIps,
-            psiphonSshUser = sshUser,
-            psiphonSshPass = sshPass,
+            psiphonSshUser = "",
+            psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir
         )
         startVpnWithProfile(nativeJson)
@@ -15589,11 +15685,12 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
-                    "direct" -> "پروتکل: $psiphonDirectProto · $regionLabel"
+                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonDirectProto) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
                     else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
                 }
-                homeProtocolSummaryText.text = "Psiphon رایگان · $psiphonMode ($detail)"
+                val modeTitle = if (psiphonMode == "turbo-steady") "Turbo Steady" else psiphonMode
+                homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
             }
@@ -15636,7 +15733,7 @@ class MainActivity : AppCompatActivity() {
     private fun updatePsiphonUI() {
         val modeBtns = listOf(
             "auto" to psiphonModeAutoBtn,
-            "direct" to psiphonModeDirectBtn,
+            "turbo-steady" to psiphonModeTurboBtn,
             "conduit" to psiphonModeConduitBtn,
             "cdn-fronting" to psiphonModeCdnBtn
         )
@@ -15647,16 +15744,11 @@ class MainActivity : AppCompatActivity() {
             )
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
-        // Strict conditional visibility:
-        // - "direct": show ONLY direct protocol + optional SSH fields; HIDE CDN scanner/inputs!
-        // - "cdn-fronting": show ONLY CDN provider, SNI, clean edge IP scanner; HIDE direct SSH fields!
-        // - "auto" / "conduit": keep clean minimal UI without clutter
-        psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
-        psiphonSshSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
+        psiphonTurboSection.visibility = if (psiphonMode == "turbo-steady") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: \${psiphonRegion.uppercase(Locale.US)}"
         psiphonSummaryText.text = when (psiphonMode) {
-            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · اسکنر CDN مخفی شد."
+            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
             else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"

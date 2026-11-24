@@ -1224,6 +1224,9 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
+	if mode == "direct" {
+		mode = "turbo-steady"
+	}
 	directProto := strings.ToLower(strings.TrimSpace(e.profile.PsiphonDirectProto))
 	if directProto == "" {
 		directProto = "auto"
@@ -1242,37 +1245,7 @@ func (e *Engine) startPsiphonSession() {
 
 	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, cdnProvider))
 
-	// Path 1: Custom SSH / OSSH / TLS-OSSH server if user provided endpoint + credentials
-	ep := strings.TrimSpace(e.profile.Endpoint)
-	sshUser := strings.TrimSpace(e.profile.PsiphonSshUser)
-	sshPass := strings.TrimSpace(e.profile.PsiphonSshPass)
-	if ep != "" && sshUser != "" && (mode == "direct" || mode == "auto" || mode == "cdn-fronting") {
-		e.activeTransport.Store(fmt.Sprintf("Psiphon SSH/OSSH (%s): در حال احراز هویت...", ep))
-		client, err := e.dialPsiphonSSH(ep, sshUser, sshPass, directProto, cdnHost)
-		if err == nil && client != nil {
-			e.mu.Lock()
-			if !e.running.Load() {
-				e.mu.Unlock()
-				_ = client.Close()
-				return
-			}
-			e.sshClient = client
-			e.mu.Unlock()
-			e.psiphonReady.Store(true)
-			e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", strings.ToUpper(directProto), ep), false)
-			return
-		}
-		if mode == "direct" && (directProto == "ssh" || directProto == "ossh" || directProto == "tls-ossh") {
-			errStr := "اتصال Psiphon SSH/OSSH ناموفق بود"
-			if err != nil {
-				errStr += ": " + err.Error()
-			}
-			e.markFailed(errStr, "خطای Psiphon SSH")
-			return
-		}
-	}
-
-	// Path 2: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering + TLS Record Split
+	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool & TLS Record Split
 	var label string
 	switch mode {
 	case "cdn-fronting":
@@ -1281,16 +1254,11 @@ func (e *Engine) startPsiphonSession() {
 	case "conduit":
 		label = "Conduit"
 		e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
-	case "direct":
-		label = "Direct-" + strings.ToUpper(directProto)
-		if directProto == "meek" {
-			label = "Meek-CDN"
-		}
+	case "turbo-steady":
+		label = "Turbo-Steady"
+		e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
 	default:
 		label = "Auto"
-		if directProto == "meek" {
-			label = "Meek"
-		}
 	}
 
 	userEdges := parsePsiphonEdgeIPs(e.profile.PsiphonCdnEdgeIps)
@@ -2286,13 +2254,13 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	e.psiphonBridgeSrv = bridge
 	e.mu.Unlock()
 
-	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / severe regimes (non-blocking if Direct)
-	if mode == "cdn-fronting" || mode == "auto" {
+	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / Turbo Steady
+	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
 		if e.running.Load() && time.Until(deadline) > 12*time.Second {
 			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
 			if len(edges) > 0 {
 				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · 30 کارگر", modeLabel, len(edges), edges[0].LatencyMs))
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · چندتونله", modeLabel, len(edges), edges[0].LatencyMs))
 			}
 		}
 	}
@@ -2309,10 +2277,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		return
 	}
 
-	// Background Ghost-MASQUE warmer only in Auto Beast Mode / Conduit after initial 18s (never interrupts CDN Fronting)
+	// Background Ghost-MASQUE warmer in Auto / Turbo-Steady / Conduit (never interrupts CDN Fronting)
 	var bgMasqueOnce sync.Once
 	startBgMasqueWarmup := func() {
-		if mode == "direct" || mode == "cdn-fronting" {
+		if mode == "cdn-fronting" {
 			return
 		}
 		bgMasqueOnce.Do(func() {
@@ -2359,6 +2327,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
 		if mode == "cdn-fronting" {
 			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
+		} else if mode == "turbo-steady" {
+			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
 		} else if mode == "auto" {
 			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
 		}
@@ -2475,8 +2445,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		connectedProtoName := stageDesc
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
-			if !bgWarmupTriggered && time.Since(attemptStart) >= 20*time.Second &&
-				(mode == "conduit" || (mode == "auto" && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
+			if !bgWarmupTriggered && time.Since(attemptStart) >= 16*time.Second &&
+				(mode == "conduit" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
 				startBgMasqueWarmup()
 			}
@@ -2570,9 +2540,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
 		if mode == "cdn-fronting" && preferredCountry != "" {
-			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از Direct / Beast Mode استفاده کنید.", preferredCountry)
+			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG/CA یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت (Turbo Steady) یا Beast Mode استفاده کنید.", preferredCountry)
 		}
 		if lastErrMsg != "" {
 			failMsg += " (" + lastErrMsg + ")"
@@ -2674,11 +2644,51 @@ func (b *psiphonSocksBridge) closeAllConns() {
 	}
 }
 
+func rotateSliceByOffset(items []string, offset uint64) []string {
+	if len(items) <= 1 || offset == 0 {
+		return append([]string(nil), items...)
+	}
+	shift := int(offset % uint64(len(items)))
+	if shift == 0 {
+		return append([]string(nil), items...)
+	}
+	out := make([]string, 0, len(items))
+	out = append(out, items[shift:]...)
+	out = append(out, items[:shift]...)
+	return out
+}
+
+// evaluatePsiphonCarrierThrottle detects post-connect ISP DPI blackholing or severe bandwidth shaping
+// on an active Psiphon carrier socket (never triggers on idle sockets).
+func evaluatePsiphonCarrierThrottle(
+	txSinceRx int64,
+	sinceLastRx time.Duration,
+	sinceLastTx time.Duration,
+	windowElapsed time.Duration,
+	windowTx int64,
+	windowRx int64,
+) bool {
+	if txSinceRx >= 12*1024 && sinceLastRx >= 4500*time.Millisecond && sinceLastTx <= 6*time.Second {
+		return true
+	}
+	if windowElapsed >= 6*time.Second && sinceLastTx <= 5*time.Second && sinceLastRx >= 3*time.Second {
+		if (windowTx >= 24*1024 && windowRx < int64(windowElapsed.Seconds())*3*1024) ||
+			(windowTx >= 8*1024 && windowRx > 0 && windowRx < 16*1024 && windowElapsed >= 8*time.Second) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []string {
+	return b.buildCandidateTargetsWithSeq(host, port, 0)
+}
+
+func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int, seq uint64) []string {
 	portStr := strconv.Itoa(port)
 	var out []string
 	seen := make(map[string]bool)
-	addTarget := func(addr string) {
+	addTargetTo := func(dst *[]string, addr string) {
 		addr = strings.TrimSpace(addr)
 		if addr == "" || seen[addr] {
 			return
@@ -2691,7 +2701,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 			return
 		}
 		seen[addr] = true
-		out = append(out, addr)
+		*dst = append(*dst, addr)
 	}
 
 	isWebPort := port == 443 || port == 80 || port == 8443 || port == 2053 || port == 2083
@@ -2703,14 +2713,15 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 	}
 	prov := classifyPsiphonCdnProvider(host, provFallback)
 
+	var cdnCandidates []string
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
-	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || isCdnFrontingDomain(host)) {
+	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || b.mode == "turbo-steady" || isCdnFrontingDomain(host)) {
 		for _, ue := range b.userEdges {
 			ue = strings.TrimSpace(ue)
 			if uh, _, err := net.SplitHostPort(ue); err == nil && uh != "" {
-				addTarget(net.JoinHostPort(uh, portStr))
+				addTargetTo(&cdnCandidates, net.JoinHostPort(uh, portStr))
 			} else if cleanHost := strings.Trim(ue, "[]"); cleanHost != "" {
-				addTarget(net.JoinHostPort(cleanHost, portStr))
+				addTargetTo(&cdnCandidates, net.JoinHostPort(cleanHost, portStr))
 			}
 		}
 	}
@@ -2721,7 +2732,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 		if list := b.edgesByProv[prov]; len(list) > 0 {
 			for _, ep := range list {
 				if eh, _, err := net.SplitHostPort(ep); err == nil {
-					addTarget(net.JoinHostPort(eh, portStr))
+					addTargetTo(&cdnCandidates, net.JoinHostPort(eh, portStr))
 				}
 			}
 		}
@@ -2731,35 +2742,41 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 				poolKey = "fastly-http"
 			}
 			for _, ep := range poolForPsiphonProvider(poolKey) {
-				if len(out) >= 7 {
+				if len(cdnCandidates) >= 7 {
 					break
 				}
 				if eh, _, err := net.SplitHostPort(ep); err == nil {
-					addTarget(net.JoinHostPort(eh, portStr))
+					addTargetTo(&cdnCandidates, net.JoinHostPort(eh, portStr))
 				}
 			}
 		}
 		b.edgesMu.RUnlock()
 	}
 
+	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes
+	if len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
+		cdnCandidates = rotateSliceByOffset(cdnCandidates, seq)
+	}
+	out = append(out, cdnCandidates...)
+
 	// 3. DoH / clean resolved A-records for domain targets
 	if parsedIP != nil {
 		if !isPsiphonSinkholeIP(parsedIP) {
-			addTarget(net.JoinHostPort(parsedIP.String(), portStr))
+			addTargetTo(&out, net.JoinHostPort(parsedIP.String(), portStr))
 		}
 	} else {
 		for _, ipStr := range resolvePsiphonCleanIPs(host, b.regime) {
-			addTarget(net.JoinHostPort(ipStr, portStr))
+			addTargetTo(&out, net.JoinHostPort(ipStr, portStr))
 		}
 		if len(out) == 0 {
-			addTarget(net.JoinHostPort(host, portStr))
+			addTargetTo(&out, net.JoinHostPort(host, portStr))
 		}
 	}
 
 	// 4. Optional legacy single frontIp fallback
 	if !isStrictDirect && b.frontIp != "" && port == 443 && parsedIP == nil && prov != "direct" {
 		if fHost, _, fErr := net.SplitHostPort(b.frontIp); fErr == nil && fHost != "" {
-			addTarget(net.JoinHostPort(fHost, "443"))
+			addTargetTo(&out, net.JoinHostPort(fHost, "443"))
 		}
 	}
 
@@ -2770,7 +2787,7 @@ func (b *psiphonSocksBridge) buildCandidateTargets(host string, port int) []stri
 			if len(out) >= 4 {
 				break
 			}
-			addTarget(ep)
+			addTargetTo(&out, ep)
 		}
 		b.edgesMu.RUnlock()
 	}
@@ -2974,7 +2991,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		return
 	}
 
-	candidates := b.buildCandidateTargets(host, effPort)
+	candidates := b.buildCandidateTargetsWithSeq(host, effPort, seq)
 	if len(candidates) == 0 {
 		_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
@@ -3016,6 +3033,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		if tc, ok := remote.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
 			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(15 * time.Second)
+			_ = tc.SetReadBuffer(256 * 1024)
+			_ = tc.SetWriteBuffer(256 * 1024)
 		}
 	}
 
@@ -3070,21 +3090,91 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
 	var firstReadOk atomic.Bool
+	var txTotal atomic.Int64
+	var rxTotal atomic.Int64
+	var txSinceRx atomic.Int64
+	var lastTxNano atomic.Int64
+	var lastRxNano atomic.Int64
+	nowNano := time.Now().UnixNano()
+	lastTxNano.Store(nowNano)
+	lastRxNano.Store(nowNano)
+
+	watchStop := make(chan struct{})
+	defer close(watchStop)
+	if b.mode == "turbo-steady" {
+		go func() {
+			defer func() { _ = recover() }()
+			tk := time.NewTicker(2 * time.Second)
+			defer tk.Stop()
+			winStart := time.Now()
+			winTxBase := txTotal.Load()
+			winRxBase := rxTotal.Load()
+			for {
+				select {
+				case <-watchStop:
+					return
+				case now := <-tk.C:
+					curTx := txTotal.Load()
+					curRx := rxTotal.Load()
+					winElapsed := now.Sub(winStart)
+					sinceRx := time.Duration(now.UnixNano() - lastRxNano.Load())
+					sinceTx := time.Duration(now.UnixNano() - lastTxNano.Load())
+					if evaluatePsiphonCarrierThrottle(
+						txSinceRx.Load(),
+						sinceRx,
+						sinceTx,
+						winElapsed,
+						curTx-winTxBase,
+						curRx-winRxBase,
+					) {
+						if !usedMasque && b.guard != nil && dialHost != "" {
+							b.guard.markBad(dialHost, 25*time.Second)
+						}
+						_ = dst.Close()
+						_ = remote.Close()
+						return
+					}
+					if winElapsed >= 10*time.Second {
+						winStart = now
+						winTxBase = curTx
+						winRxBase = curRx
+					}
+				}
+			}
+		}()
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		cpBuf := make([]byte, 16*1024)
-		_, _ = io.CopyBuffer(dst, c, cpBuf)
+		cpBuf := make([]byte, 64*1024)
+		for {
+			n, rErr := c.Read(cpBuf)
+			if n > 0 {
+				txTotal.Add(int64(n))
+				txSinceRx.Add(int64(n))
+				lastTxNano.Store(time.Now().UnixNano())
+				if _, wErr := dst.Write(cpBuf[:n]); wErr != nil {
+					break
+				}
+			}
+			if rErr != nil {
+				break
+			}
+		}
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
 		defer wg.Done()
-		cpBuf := make([]byte, 16*1024)
+		cpBuf := make([]byte, 64*1024)
 		for {
 			n, rErr := dst.Read(cpBuf)
 			if n > 0 {
 				firstReadOk.Store(true)
+				rxTotal.Add(int64(n))
+				txSinceRx.Store(0)
+				lastRxNano.Store(time.Now().UnixNano())
 				if _, wErr := c.Write(cpBuf[:n]); wErr != nil {
 					break
 				}
@@ -7579,7 +7669,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 16*1024)
+		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
 		e.bytesUp.Add(n)
 		if n > 0 {
@@ -7589,7 +7679,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	}()
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 16*1024)
+		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
 		e.bytesDown.Add(n)
 		if n > 0 {

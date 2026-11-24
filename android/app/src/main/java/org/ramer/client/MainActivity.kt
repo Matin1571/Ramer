@@ -99,7 +99,7 @@ class MainActivity : AppCompatActivity() {
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
 
-    private var psiphonMode = "auto" // "auto" | "direct" | "conduit" | "cdn-fronting"
+    private var psiphonMode = "auto" // "auto" | "turbo-steady" | "conduit" | "cdn-fronting"
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
     private var psiphonCdnProvider = "auto"
@@ -192,11 +192,11 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 1P: Psiphon
     private lateinit var psiphonModeAutoBtn: Button
-    private lateinit var psiphonModeDirectBtn: Button
+    private lateinit var psiphonModeTurboBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
-    private lateinit var psiphonDirectSection: LinearLayout
-    private lateinit var psiphonDirectProtoSpinner: Spinner
+    private lateinit var psiphonTurboSection: LinearLayout
+    private lateinit var psiphonTurboProtoSpinner: Spinner
     private lateinit var psiphonRegionSpinner: Spinner
     private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderSpinner: Spinner
@@ -204,10 +204,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
-    private lateinit var psiphonSshSection: LinearLayout
-    private lateinit var psiphonSshEndpointInput: EditText
-    private lateinit var psiphonSshUserInput: EditText
-    private lateinit var psiphonSshPassInput: EditText
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
 
@@ -609,11 +605,11 @@ class MainActivity : AppCompatActivity() {
         btnApplyWarp = findViewById(R.id.btnApplyWarp)
 
         psiphonModeAutoBtn = findViewById(R.id.psiphonModeAutoBtn)
-        psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
+        psiphonModeTurboBtn = findViewById(R.id.psiphonModeTurboBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
-        psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
-        psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
+        psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
+        psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
         psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
@@ -621,10 +617,6 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
-        psiphonSshSection = findViewById(R.id.psiphonSshSection)
-        psiphonSshEndpointInput = findViewById(R.id.psiphonSshEndpointInput)
-        psiphonSshUserInput = findViewById(R.id.psiphonSshUserInput)
-        psiphonSshPassInput = findViewById(R.id.psiphonSshPassInput)
         psiphonSummaryText = findViewById(R.id.psiphonSummaryText)
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
 
@@ -737,8 +729,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        psiphonMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
-        psiphonDirectProto = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
+        val rawPsiMode = prefs.getString(KEY_PSIPHON_MODE, "auto") ?: "auto"
+        psiphonMode = if (rawPsiMode == "direct") "turbo-steady" else rawPsiMode
+        val rawTurboStrat = prefs.getString(KEY_PSIPHON_DIRECT_PROTO, "auto") ?: "auto"
+        psiphonDirectProto = if (RamerConfigEngine.PSIPHON_TURBO_PROFILES.any { it.first == rawTurboStrat }) rawTurboStrat else "auto"
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
         psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
         val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
@@ -748,9 +742,6 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
-        psiphonSshEndpointInput.setText(prefs.getString(KEY_PSIPHON_SSH_EP, "") ?: "")
-        psiphonSshUserInput.setText(prefs.getString(KEY_PSIPHON_SSH_USER, "") ?: "")
-        psiphonSshPassInput.setText(prefs.getString(KEY_PSIPHON_SSH_PASS, "") ?: "")
 
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
         legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
@@ -778,9 +769,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
-        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
-        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
-            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
+        val turboPos = psiphonTurboProtoSpinner.selectedItemPosition
+        if (turboPos in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) {
+            psiphonDirectProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
         }
         val regionPos = psiphonRegionSpinner.selectedItemPosition
         if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
@@ -798,9 +789,6 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
-            .putString(KEY_PSIPHON_SSH_EP, psiphonSshEndpointInput.text.toString().trim())
-            .putString(KEY_PSIPHON_SSH_USER, psiphonSshUserInput.text.toString().trim())
-            .putString(KEY_PSIPHON_SSH_PASS, psiphonSshPassInput.text.toString())
             .apply()
     }
 
@@ -1152,24 +1140,24 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
         }
         psiphonModeAutoBtn.setOnClickListener { pickPsiphonMode("auto") }
-        psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
+        psiphonModeTurboBtn.setOnClickListener { pickPsiphonMode("turbo-steady") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
 
-        psiphonDirectProtoSpinner.adapter = ArrayAdapter(
+        psiphonTurboProtoSpinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_dropdown_item,
-            RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
+            RamerConfigEngine.PSIPHON_TURBO_PROFILES.map { it.second }
         )
-        val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
-        var lastAppliedDirectIdx = initialDirectIdx
-        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
-        psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
+        var lastAppliedTurboIdx = initialTurboIdx
+        psiphonTurboProtoSpinner.setSelection(initialTurboIdx, false)
+        psiphonTurboProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
-                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
-                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
-                lastAppliedDirectIdx = pos
+                if (pos !in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) return
+                val picked = RamerConfigEngine.PSIPHON_TURBO_PROFILES[pos].first
+                if (pos == lastAppliedTurboIdx && picked == psiphonDirectProto) return
+                lastAppliedTurboIdx = pos
                 psiphonDirectProto = picked
                 savePsiphonPrefs()
                 updatePsiphonUI()
@@ -1720,15 +1708,12 @@ class MainActivity : AppCompatActivity() {
             RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
         }
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
-        val sshEp = psiphonSshEndpointInput.text.toString().trim()
-        val sshUser = psiphonSshUserInput.text.toString().trim()
-        val sshPass = psiphonSshPassInput.text.toString()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
             regime = currentRegime,
-            endpoint = sshEp,
+            endpoint = "",
             sni = cdnHost,
             sharedSecret = "ramer-psiphon-session",
             fragmentSize = if (currentRegime == "standard") 0 else 5,
@@ -1744,8 +1729,8 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
             psiphonCdnEdgeIps = cdnEdgeIps,
-            psiphonSshUser = sshUser,
-            psiphonSshPass = sshPass,
+            psiphonSshUser = "",
+            psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir
         )
         startVpnWithProfile(nativeJson)
@@ -2115,11 +2100,12 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
-                    "direct" -> "پروتکل: $psiphonDirectProto · $regionLabel"
+                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonDirectProto) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
                     else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
                 }
-                homeProtocolSummaryText.text = "Psiphon رایگان · $psiphonMode ($detail)"
+                val modeTitle = if (psiphonMode == "turbo-steady") "Turbo Steady" else psiphonMode
+                homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
             }
@@ -2162,7 +2148,7 @@ class MainActivity : AppCompatActivity() {
     private fun updatePsiphonUI() {
         val modeBtns = listOf(
             "auto" to psiphonModeAutoBtn,
-            "direct" to psiphonModeDirectBtn,
+            "turbo-steady" to psiphonModeTurboBtn,
             "conduit" to psiphonModeConduitBtn,
             "cdn-fronting" to psiphonModeCdnBtn
         )
@@ -2173,16 +2159,11 @@ class MainActivity : AppCompatActivity() {
             )
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
-        // Strict conditional visibility:
-        // - "direct": show ONLY direct protocol + optional SSH fields; HIDE CDN scanner/inputs!
-        // - "cdn-fronting": show ONLY CDN provider, SNI, clean edge IP scanner; HIDE direct SSH fields!
-        // - "auto" / "conduit": keep clean minimal UI without clutter
-        psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
-        psiphonSshSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
+        psiphonTurboSection.visibility = if (psiphonMode == "turbo-steady") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
         psiphonSummaryText.text = when (psiphonMode) {
-            "direct" -> "حالت مستقیم (Direct) · زیرپروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · اسکنر CDN مخفی شد."
+            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
             else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"

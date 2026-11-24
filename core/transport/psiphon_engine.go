@@ -22,9 +22,26 @@ var (
 	psiphonCoreControllerMu sync.Mutex
 )
 
-// buildPsiphonProtocolPlan maps user tunnel mode & direct sub-protocol to exact psiphon-tunnel-core protocol constraints.
+// psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
+func psiphonTunnelPoolSize(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "turbo-steady", "direct":
+		return 4
+	case "auto", "cdn-fronting":
+		return 2
+	case "conduit":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// buildPsiphonProtocolPlan maps user tunnel mode & sub-strategy to exact psiphon-tunnel-core protocol constraints.
 func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial []string, initialCount int) {
 	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "direct" {
+		m = "turbo-steady"
+	}
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	switch m {
 	case "cdn-fronting":
@@ -35,31 +52,40 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 			"FRONTED-MEEK-QUIC-OSSH",
 		}, nil, 0
-	case "direct":
+	case "turbo-steady":
 		switch dp {
-		case "ssh":
-			return []string{"SSH"}, nil, 0
-		case "ossh":
-			return []string{"OSSH"}, nil, 0
-		case "tls-ossh":
-			return []string{"TLS-OSSH"}, nil, 0
-		case "meek":
+		case "multi-cdn":
 			return []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"FRONTED-MEEK-QUIC-OSSH",
+			}, nil, 0
+		case "quic-tls":
+			return []string{
+				"TLS-OSSH",
+				"FRONTED-MEEK-QUIC-OSSH",
+				"QUIC-OSSH",
+				"OSSH",
+				"FRONTED-MEEK-OSSH",
+			}, nil, 0
+		case "meek-stealth":
+			return []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-HTTPS-OSSH",
 				"UNFRONTED-MEEK-OSSH",
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
-		case "quic-obfs":
-			return []string{"QUIC-OSSH"}, nil, 0
 		default:
-			return []string{
-				"UNFRONTED-MEEK-HTTPS-OSSH",
-				"UNFRONTED-MEEK-OSSH",
-				"OSSH",
-				"QUIC-OSSH",
+			// Turbo Steady Auto: prioritize diversified multi-transport protocols across 16 candidates
+			// feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4) to sustain throughput.
+			return nil, []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
 				"TLS-OSSH",
-				"SSH",
-			}, nil, 0
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+			}, 16
 		}
 	case "conduit":
 		return []string{
@@ -155,7 +181,7 @@ func resolveFrontingDialStrategy(
 		}
 	}
 
-	// "auto" Beast Mode & "cdn-fronting" with pref=="auto"/"cloudflare":
+	// "auto" Beast Mode, "turbo-steady", & "cdn-fronting" with pref=="auto"/"cloudflare":
 	// Race BOTH Shir-o-Khorshid Fastly strategies (pypi.org TLS on 443 + HTTP No-SNI on 80) + Akamai native SNI!
 	switch detectedProv {
 	case "fastly":
@@ -218,7 +244,7 @@ type psiphonNoticeEvent struct {
 
 // runDirectPsiphonController executes psiphon-tunnel-core directly with:
 // - 72 embedded live signed servers (all Fastly/Akamai FRONTED-MEEK + diverse OSSH/QUIC)
-// - 30 concurrent Beast Mode connection workers
+// - 30-36 concurrent connection workers + TunnelPoolSize multiplexing (4 in Turbo-Steady)
 // - Alternate uncensored DoH/DNS resolvers
 // - Proper Controller.Run(ctx) lifetime (never killing itself on connect) and guaranteed CloseDataStore().
 func runDirectPsiphonController(
@@ -253,6 +279,11 @@ func runDirectPsiphonController(
 		egressRegion = ""
 	}
 	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
+	workerPool := 30
+	if strings.EqualFold(mode, "turbo-steady") || strings.EqualFold(mode, "direct") {
+		workerPool = 36
+	}
+	tunnelPool := psiphonTunnelPoolSize(mode)
 
 	cfg := psiphon.Config{
 		EgressRegion:                       egressRegion,
@@ -264,8 +295,8 @@ func runDirectPsiphonController(
 		SponsorId:                          "FFFFFFFFFFFFFFFF",
 		ClientPlatform:                     "Android_14_org.ramer.client",
 		ClientVersion:                      "453",
-		ConnectionWorkerPoolSize:           30,
-		TunnelPoolSize:                     1,
+		ConnectionWorkerPoolSize:           workerPool,
+		TunnelPoolSize:                     tunnelPool,
 		LimitTunnelProtocols:               limitProtos,
 		InitialLimitTunnelProtocols:        initProtos,
 		InitialLimitTunnelProtocolsCandidateCount: initCount,

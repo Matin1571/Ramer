@@ -27,8 +27,8 @@ export interface WarpAccountCredentials {
   statusNote: string;
 }
 
-export type PsiphonTunnelMode = 'auto' | 'direct' | 'conduit' | 'cdn-fronting';
-export type PsiphonDirectProto = 'auto' | 'ssh' | 'ossh' | 'tls-ossh' | 'meek' | 'quic-obfs';
+export type PsiphonTunnelMode = 'auto' | 'turbo-steady' | 'conduit' | 'cdn-fronting';
+export type PsiphonDirectProto = 'auto' | 'multi-cdn' | 'quic-tls' | 'meek-stealth';
 export type PsiphonCdnProvider =
   | 'auto'
   | 'fastly-pypi'

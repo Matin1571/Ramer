@@ -605,39 +605,74 @@ func TestWarpProactiveRoamingAndSwarmDiversity(t *testing.T) {
 }
 
 func TestPsiphonSelectionStrictness(t *testing.T) {
-	// 1. Explicit country MUST NOT silently fall back to Auto ("")
-	if got := resolvePsiphonRegionPasses("de"); len(got) != 1 || got[0] != "DE" {
-		t.Fatalf("expected strict [DE] passes with no auto fallback, got %v", got)
+	// 1. Explicit countries (including newly expanded list) MUST NOT silently fall back to Auto ("")
+	for _, cc := range []string{"de", "fr", "ca", "ch", "se", "au", "rs", "lt"} {
+		got := resolvePsiphonRegionPasses(cc)
+		want := strings.ToUpper(cc)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("expected strict [%s] passes with no auto fallback, got %v", want, got)
+		}
 	}
 	if got := resolvePsiphonRegionPasses("auto"); len(got) != 1 || got[0] != "" {
 		t.Fatalf("expected [\"\"] for auto region, got %v", got)
 	}
 
-	// 2. Direct + quic-obfs must omit TCP-only UpstreamProxyURL so QUIC UDP can traverse directly
-	ap := netip.MustParseAddrPort("127.0.0.1:10855")
-	if got := psiphonUpstreamProxyURL("direct", "quic-obfs", ap); got != "" {
-		t.Fatalf("expected empty UpstreamProxyURL for direct quic-obfs, got %q", got)
+	// 2. Turbo-Steady activates 4 parallel tunnels to defeat post-connect ISP speed shaping
+	if got := psiphonTunnelPoolSize("turbo-steady"); got != 4 {
+		t.Fatalf("expected TunnelPoolSize=4 for turbo-steady, got %d", got)
 	}
-	if got := psiphonUpstreamProxyURL("direct", "ossh", ap); got != "socks5://127.0.0.1:10855" {
-		t.Fatalf("expected bridge socks5 URL for direct ossh, got %q", got)
+	if got := psiphonTunnelPoolSize("auto"); got != 2 {
+		t.Fatalf("expected TunnelPoolSize=2 for auto, got %d", got)
+	}
+	limTurboAuto, initTurboAuto, cntTurboAuto := buildPsiphonProtocolPlan("turbo-steady", "auto")
+	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 3 {
+		t.Fatalf("unexpected turbo-steady auto plan: lim=%v init=%v cnt=%d", limTurboAuto, initTurboAuto, cntTurboAuto)
+	}
+	limMultiCdn, _, _ := buildPsiphonProtocolPlan("turbo-steady", "multi-cdn")
+	if len(limMultiCdn) < 3 || limMultiCdn[0] != "FRONTED-MEEK-HTTP-OSSH" {
+		t.Fatalf("unexpected turbo-steady multi-cdn plan: %v", limMultiCdn)
+	}
+	limQuicTls, _, _ := buildPsiphonProtocolPlan("turbo-steady", "quic-tls")
+	if len(limQuicTls) < 3 || limQuicTls[0] != "TLS-OSSH" {
+		t.Fatalf("unexpected turbo-steady quic-tls plan: %v", limQuicTls)
 	}
 
-	// 3. Strict direct non-meek mode must NOT hijack server dials with leftover CDN edge IPs
+	// 3. UpstreamProxyURL routes turbo-steady through our edge-rotating & throttle-guarded SOCKS5 bridge
+	ap := netip.MustParseAddrPort("127.0.0.1:10855")
+	if got := psiphonUpstreamProxyURL("turbo-steady", "auto", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for turbo-steady auto, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("turbo-steady", "quic-tls", ap); got != "socks5://127.0.0.1:10855" {
+		t.Fatalf("expected bridge socks5 URL for turbo-steady quic-tls, got %q", got)
+	}
+
+	// 4. Turbo-Steady rotates CDN edge IPs across parallel tunnel connections (seq=0 vs seq=1)
 	stopCh := make(chan struct{})
 	defer close(stopCh)
-	bridge, ln, _, err := startPsiphonSocks5Bridge("standard", nil, "151.101.1.57:443", stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("severe", nil, "", stopCh)
 	if err != nil {
 		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
 	}
 	defer ln.Close()
 	defer bridge.closeAllConns()
-	bridge.setOptions("direct", "ossh", "fastly-pypi", "pypi.org", []string{"151.101.1.57:443"})
-	targets := bridge.buildCandidateTargets("example.com", 443)
-	for _, tgt := range targets {
-		if strings.HasPrefix(tgt, "151.101.1.57:") {
-			t.Fatalf("strict direct mode hijacked non-fronted target with Fastly edge IP: %v", targets)
-		}
+	bridge.setOptions("turbo-steady", "auto", "auto", "pypi.org", []string{"151.101.2.132:443", "151.101.66.132:443", "151.101.130.132:443"})
+	tSeq0 := bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, 0)
+	tSeq1 := bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, 1)
+	if len(tSeq0) < 3 || len(tSeq1) < 3 || tSeq0[0] == tSeq1[0] {
+		t.Fatalf("expected distinct leading edge IPs across turbo-steady seq rotation, seq0=%v seq1=%v", tSeq0, tSeq1)
+	}
+
+	// 5. Post-connect DPI throttle detector catches blackholes & trickles without dropping idle tunnels
+	if !evaluatePsiphonCarrierThrottle(24*1024, 5*time.Second, 500*time.Millisecond, 6*time.Second, 24*1024, 0) {
+		t.Fatalf("expected active-TX zero-RX blackhole to trigger carrier failover")
+	}
+	if !evaluatePsiphonCarrierThrottle(2*1024, 3500*time.Millisecond, 1*time.Second, 8*time.Second, 40*1024, 4*1024) {
+		t.Fatalf("expected sustained low-rate DPI trickle under active TX to trigger carrier failover")
+	}
+	if evaluatePsiphonCarrierThrottle(0, 30*time.Second, 30*time.Second, 10*time.Second, 0, 0) {
+		t.Fatalf("idle tunnel must NEVER be dropped by carrier throttle watchdog")
+	}
+	if evaluatePsiphonCarrierThrottle(1024, 200*time.Millisecond, 200*time.Millisecond, 8*time.Second, 64*1024, 256*1024) {
+		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 }
-
-
