@@ -353,6 +353,7 @@ type Engine struct {
 	lastError          atomic.Value
 	stopCh             chan struct{}
 	stopOnce           sync.Once
+	stopping           atomic.Bool
 	baseUp             int64
 	baseDown           int64
 	bytesUp            atomic.Int64
@@ -618,6 +619,7 @@ type warpChaosBind struct {
 	reserved   [3]byte
 	junkCount  int
 	junkActive atomic.Bool
+	closed     atomic.Bool
 }
 
 func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
@@ -643,13 +645,16 @@ func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	return wrapped, actualPort, nil
 }
 
-func (b *warpChaosBind) Close() error                                { return b.inner.Close() }
+func (b *warpChaosBind) Close() error {
+	b.closed.Store(true)
+	return b.inner.Close()
+}
 func (b *warpChaosBind) SetMark(mark uint32) error                   { return b.inner.SetMark(mark) }
 func (b *warpChaosBind) ParseEndpoint(s string) (conn.Endpoint, error) { return b.inner.ParseEndpoint(s) }
 func (b *warpChaosBind) BatchSize() int                              { return b.inner.BatchSize() }
 
 func (b *warpChaosBind) emitJunkAsync(ep conn.Endpoint) {
-	if ep == nil || b.junkCount <= 0 {
+	if b.closed.Load() || ep == nil || b.junkCount <= 0 {
 		return
 	}
 	if !b.junkActive.CompareAndSwap(false, true) {
@@ -658,8 +663,12 @@ func (b *warpChaosBind) emitJunkAsync(ep conn.Endpoint) {
 	count := b.junkCount
 	inner := b.inner
 	go func() {
+		defer func() { _ = recover() }()
 		defer b.junkActive.Store(false)
 		for k := 0; k < count; k++ {
+			if b.closed.Load() {
+				return
+			}
 			var szBuf [1]byte
 			_, _ = rand.Read(szBuf[:])
 			sz := 44 + int(szBuf[0]%76)
@@ -673,7 +682,7 @@ func (b *warpChaosBind) emitJunkAsync(ep conn.Endpoint) {
 }
 
 func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
-	if ep == nil || len(bufs) == 0 {
+	if b.closed.Load() || ep == nil || len(bufs) == 0 {
 		return nil
 	}
 
@@ -1467,14 +1476,17 @@ func (e *Engine) resolveAutoPsiphonRegime() string {
 
 	wg.Add(3)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		fastlyRes = probeTLS("151.101.2.132:443", "pypi.org")
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		akamaiRes = probeTLS("23.215.0.206:443", "digikala.com")
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		c, err := net.DialTimeout("tcp4", "1.1.1.1:443", 1400*time.Millisecond)
 		if err == nil {
@@ -2149,6 +2161,7 @@ func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []stri
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(item cand) {
+			defer func() { _ = recover() }()
 			defer wg.Done()
 			defer func() { <-sem }()
 			rem := time.Until(stopDeadline)
@@ -2231,7 +2244,7 @@ func buildPsiphonCountryCycle(preferred string) []string {
 	if norm == "AUTO" {
 		norm = ""
 	}
-	defaults := []string{"", "DE", "NL", "GB", "AT", "CH", "US", "FI", "FR"}
+	defaults := []string{"DE", "NL", "GB", "FI", "SE", "CH", "FR", "AT", "", "US"}
 	out := make([]string, 0, len(defaults)+1)
 	seen := make(map[string]bool, len(defaults)+1)
 	out = append(out, norm)
@@ -2480,6 +2493,7 @@ func (e *Engine) ensurePsiphonMasqueLeg(ctx context.Context) *mciSwarmLeg {
 		ep := endpoints[i]
 		wg.Add(1)
 		go func(idx int, epAddr string) {
+			defer func() { _ = recover() }()
 			defer wg.Done()
 			leg, dErr := e.dialMciMasqueLeg(dialCtx, id, epAddr, fmt.Sprintf("psi-masq-%d", idx))
 			if dErr != nil || leg == nil {
@@ -2494,6 +2508,7 @@ func (e *Engine) ensurePsiphonMasqueLeg(ctx context.Context) *mciSwarmLeg {
 	}
 	doneAll := make(chan struct{})
 	go func() {
+		defer func() { _ = recover() }()
 		wg.Wait()
 		close(doneAll)
 	}()
@@ -2705,9 +2720,53 @@ func probePsiphonSavedEdgeReachable(edgeEP, sni string, timeout time.Duration) b
 	return true
 }
 
-// establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with 72 embedded live servers,
-// 30 Beast-Mode workers, Shir-o-Khorshid TLS pypi.org / HTTP No-SNI / Akamai CDN fronting,
-// last-working method+edge fast retry, and persistent lifetime management.
+type psiphonActiveHandle struct {
+	cancel          context.CancelFunc
+	done            chan struct{}
+	runErrCh        chan error
+	connectedAt     time.Time
+	savedConfig     psiphonLastGoodConfig
+	connectedProto  string
+	connectedRegion string
+	edgeEndpoint    string
+}
+
+// evaluatePsiphonEarlyHealth detects stalls, speed collapse, or tunnel disconnects within the
+// critical 15-second post-connect window and sustained post-connect stalls afterward.
+// Never flags purely idle tunnels with zero active TX.
+func evaluatePsiphonEarlyHealth(
+	elapsed time.Duration,
+	exited bool,
+	activeTxDelta int64,
+	rxDelta int64,
+	sinceLastRx time.Duration,
+	peakRxBps int64,
+	currentRxBps int64,
+) (bool, string) {
+	if exited {
+		return true, "disconnect"
+	}
+	if elapsed <= 18*time.Second {
+		if activeTxDelta >= 16*1024 && rxDelta < 2*1024 && sinceLastRx >= 4500*time.Millisecond {
+			return true, "blackhole"
+		}
+		if activeTxDelta >= 24*1024 && currentRxBps < 8*1024 && sinceLastRx >= 3500*time.Millisecond {
+			return true, "slow_trickle"
+		}
+		if peakRxBps >= 80*1024 && currentRxBps < 12*1024 && activeTxDelta >= 12*1024 && sinceLastRx >= 3*time.Second {
+			return true, "speed_drop"
+		}
+		return false, ""
+	}
+	if activeTxDelta >= 32*1024 && rxDelta < 2*1024 && sinceLastRx >= 8*time.Second {
+		return true, "stalled"
+	}
+	return false, ""
+}
+
+// establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with embedded live servers,
+// strict last-working connection Phase 0 test, 50 Beast-Mode workers, strong European PoP priority,
+// and an active 15-second post-connect speed-drop & disconnect switcher (preserving Android TUN).
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -2793,25 +2852,28 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 	runControllerPass := func(
 		passAttempt int,
+		passDeadline time.Time,
 		passMode string,
 		passDirectProto string,
 		passCdnProv string,
 		passCdnHost string,
 		passCountry string,
 		passHintProto string,
+		strictHint bool,
 		passBudget time.Duration,
 		passDesc string,
-	) (connected bool, errMsg string) {
+	) (*psiphonActiveHandle, bool, string) {
 		if !e.running.Load() || passBudget < 3*time.Second {
-			return false, ""
+			return nil, false, ""
 		}
 
+		bridge.resetWin()
 		bridge.attempt.Store(int32(passAttempt))
 		bridge.strictWebPorts.Store(passMode == "cdn-fronting")
 
 		psiphonAddrPort, apErr := allocateFreeLoopbackAddrPort()
 		if apErr != nil {
-			return false, apErr.Error()
+			return nil, false, apErr.Error()
 		}
 		psiphonAddrStr := psiphonAddrPort.String()
 
@@ -2822,7 +2884,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			e.mu.Unlock()
 			pCancel()
 			close(attemptDone)
-			return false, ""
+			return nil, false, ""
 		}
 		e.psiphonCancel = pCancel
 		e.psiphonDone = attemptDone
@@ -2849,7 +2911,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithHint(
+			err := runDirectPsiphonControllerWithOptions(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
@@ -2858,6 +2920,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				passMode,
 				passDirectProto,
 				passHintProto,
+				strictHint,
 				int(passBudget.Seconds()),
 				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
@@ -2909,16 +2972,17 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		e.activeTransport.Store(passDesc)
 
 		attemptDeadline := time.Now().Add(passBudget)
-		if attemptDeadline.After(deadline) {
-			attemptDeadline = deadline
+		if attemptDeadline.After(passDeadline) {
+			attemptDeadline = passDeadline
 		}
 		attemptStart := time.Now()
 		bgWarmupTriggered := false
 		exitedEarly := false
 		connectedViaNotice := false
 		connectedProtoName := passDesc
+		var errMsg string
 
-		persistConnectedDetails := func(bannerText string) {
+		buildSavedConfig := func() psiphonLastGoodConfig {
 			win := bridge.snapshotWin()
 			tpRaw, _ := connectedProto.Load().(string)
 			if tpRaw == "" {
@@ -2940,7 +3004,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			if effRoute == "" {
 				effRoute = bridge.lastRouteLabel()
 			}
-			_ = savePsiphonLastGood(baseDir, psiphonLastGoodConfig{
+			return psiphonLastGoodConfig{
 				Mode:           passMode,
 				DirectProto:    passDirectProto,
 				TunnelProtocol: tpRaw,
@@ -2951,11 +3015,26 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				RouteLabel:     effRoute,
 				UsedMasque:     win.UsedMasque,
 				SavedAtUnix:    time.Now().Unix(),
-			})
-			if len(srvReg) == 2 && srvReg != "AUTO" {
-				e.activeCountry.Store(srvReg)
+			}
+		}
+
+		markPassConnected := func(bannerText string) *psiphonActiveHandle {
+			saved := buildSavedConfig()
+			_ = savePsiphonLastGood(baseDir, saved)
+			if len(saved.ServerRegion) == 2 && saved.ServerRegion != "AUTO" {
+				e.activeCountry.Store(saved.ServerRegion)
 			}
 			e.markConnected(bannerText, false)
+			return &psiphonActiveHandle{
+				cancel:          pCancel,
+				done:            attemptDone,
+				runErrCh:        runErrCh,
+				connectedAt:     time.Now(),
+				savedConfig:     saved,
+				connectedProto:  saved.TunnelProtocol,
+				connectedRegion: saved.ServerRegion,
+				edgeEndpoint:    saved.EdgeEndpoint,
+			}
 		}
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
@@ -2968,7 +3047,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			select {
 			case <-e.stopCh:
 				pCancel()
-				return false, ""
+				return nil, false, ""
 			case protoName := <-tunnelUpCh:
 				connectedViaNotice = true
 				if protoName != "" {
@@ -2979,15 +3058,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					errMsg = rErr.Error()
 				}
 				exitedEarly = true
-			case <-time.After(350 * time.Millisecond):
+			case <-time.After(300 * time.Millisecond):
 			}
 			if exitedEarly {
 				break
 			}
 
 			// When Tunnels count > 0, confirm local SOCKS5 port accepts data and markConnected WITHOUT canceling pCtx!
-			if connectedViaNotice || time.Since(attemptStart) >= 2200*time.Millisecond {
-				stepBudget := 2500 * time.Millisecond
+			if connectedViaNotice || time.Since(attemptStart) >= 2000*time.Millisecond {
+				stepBudget := 2200 * time.Millisecond
 				if rem := time.Until(attemptDeadline); rem < stepBudget {
 					stepBudget = rem
 				}
@@ -2999,7 +3078,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if !e.running.Load() {
 								e.mu.Unlock()
 								pCancel()
-								return false, ""
+								return nil, false, ""
 							}
 							e.psiphonSocksAddr = psiphonAddrStr
 							e.mu.Unlock()
@@ -3013,26 +3092,26 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if routeInfo != "" {
 								bannerParts = append(bannerParts, routeInfo)
 							}
-							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")))
-							return true, ""
+							h := markPassConnected(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")))
+							return h, true, ""
 						}
 					} else if probeErr := probePsiphonSocks5Ready(psiphonAddrStr, stepBudget); probeErr == nil {
 						e.mu.Lock()
 						if !e.running.Load() {
 							e.mu.Unlock()
 							pCancel()
-							return false, ""
+							return nil, false, ""
 						}
 						e.psiphonSocksAddr = psiphonAddrStr
 						e.mu.Unlock()
 						e.psiphonReady.Store(true)
 						srvReg, _ := connectedRegion.Load().(string)
+						banner := fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName)
 						if srvReg != "" {
-							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName))
-						} else {
-							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName))
+							banner = fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName)
 						}
-						return true, ""
+						h := markPassConnected(banner)
+						return h, true, ""
 					}
 				}
 			}
@@ -3044,176 +3123,352 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
-			return false, ""
+			return nil, false, ""
 		case <-time.After(2200 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
 		}
-		return false, errMsg
+		return nil, false, errMsg
 	}
 
-	// Phase 0: Save-and-Retry-First — test the exact last-working IP, SNI, CDN & protocol BEFORE scanning/searching!
+	prevLastGood, hasPrevLastGood := loadPsiphonLastGood(baseDir)
 	lastErrMsg := ""
-	if lastGood, hasLastGood := loadPsiphonLastGood(baseDir); hasLastGood && isPsiphonLastGoodCompatible(mode, directProto, lastGood) {
-		if e.running.Load() && time.Until(deadline) > 10*time.Second {
-			lgMode := lastGood.Mode
-			if lgMode == "" {
-				lgMode = mode
-			}
-			lgDirectProto := lastGood.DirectProto
-			if lgDirectProto == "" {
-				lgDirectProto = directProto
-			}
-			lgCdnProv := lastGood.CdnProvider
-			if lgCdnProv == "" {
-				lgCdnProv = cdnProvider
-			}
-			lgCdnHost := lastGood.CdnHost
-			if lgCdnHost == "" {
-				lgCdnHost = cdnHost
-			}
-			lgRegion := ""
-			reqReg := strings.ToUpper(strings.TrimSpace(e.profile.PsiphonRegion))
-			if reqReg != "" && reqReg != "AUTO" {
-				lgRegion = reqReg
-			} else {
-				lgRegion = strings.ToUpper(strings.TrimSpace(lastGood.ServerRegion))
-			}
-
-			edgeReachable := true
-			if lgMode != "direct" && !lastGood.UsedMasque && lastGood.EdgeEndpoint != "" {
-				e.activeTransport.Store(fmt.Sprintf("Psiphon: بررسی سریع مسیر موفق قبلی (%s)...", lastGood.EdgeEndpoint))
-				edgeReachable = probePsiphonSavedEdgeReachable(lastGood.EdgeEndpoint, lgCdnHost, 1700*time.Millisecond)
-			}
-			if edgeReachable {
-				mergedEdges := prependUniqueEdge(lastGood.EdgeEndpoint, userEdges)
-				bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
-				bridge.setPreferredEdge(lastGood.EdgeEndpoint, true)
-				if lastGood.EdgeEndpoint != "" && lgCdnProv != "" {
-					bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
-						Provider:  lgCdnProv,
-						Endpoint:  lastGood.EdgeEndpoint,
-						Sni:       lgCdnHost,
-						LatencyMs: 40,
-					}})
-				}
-
-				fastBudget := 14 * time.Second
-				if rem := time.Until(deadline); rem < fastBudget*2 {
-					fastBudget = rem / 2
-				}
-				hintDesc := lastGood.RouteLabel
-				if hintDesc == "" {
-					hintDesc = lastGood.TunnelProtocol
-				}
-				if hintDesc == "" {
-					hintDesc = lgMode
-				}
-				if lastGood.EdgeEndpoint != "" {
-					hintDesc = fmt.Sprintf("%s · %s", hintDesc, lastGood.EdgeEndpoint)
-				}
-				ok, err0 := runControllerPass(
-					0,
-					lgMode,
-					lgDirectProto,
-					lgCdnProv,
-					lgCdnHost,
-					lgRegion,
-					lastGood.TunnelProtocol,
-					fastBudget,
-					fmt.Sprintf("Psiphon: تست اول مسیر موفق قبلی (%s)...", hintDesc),
-				)
-				if ok {
-					return
-				}
-				if err0 != "" {
-					lastErrMsg = err0
-				}
-			} else if e.psiphonDialTracker != nil && lastGood.EdgeEndpoint != "" {
-				if eh, _, sErr := net.SplitHostPort(lastGood.EdgeEndpoint); sErr == nil && eh != "" {
-					e.psiphonDialTracker.markBad(eh, 25*time.Second)
-				}
-			}
-			// Fallback cleanly to full user-configured search
-			bridge.setPreferredEdge("", false)
-			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
-			e.activeTransport.Store("Psiphon: مسیر قبلی پاسخ نداد؛ ورود به اسکن و جست‌وجوی کامل...")
-		}
-	}
-
-	// Pre-scan clean CDN edge IPs only if last-good fast retry didn't already connect
-	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
-		if e.running.Load() && time.Until(deadline) > 10*time.Second {
-			scanBudget := 2600 * time.Millisecond
-			if e.profile.PsiphonDeepScan {
-				scanBudget = 4500 * time.Millisecond
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
-			}
-			edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
-			if len(edges) > 0 {
-				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
-			}
-		}
-	}
-
+	tryLastGoodPhase0 := true
+	activeDeadline := deadline
 	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
 	preferredCountry := regionPasses[0]
 	workerTag := "16W"
 	if e.profile.isPsiphonBeastMode() {
 		workerTag = "Beast 50W"
 	}
+	preScanned := false
 
-	for attempt, country := range regionPasses {
-		if !e.running.Load() || time.Now().After(deadline) {
-			break
-		}
-		remTotal := time.Until(deadline)
-		if remTotal < 3*time.Second {
-			break
-		}
+	for e.running.Load() {
+		var activeHandle *psiphonActiveHandle
 
-		countryLabel := country
-		if countryLabel == "" {
-			countryLabel = "Auto"
-		}
-		stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
-		if mode == "cdn-fronting" {
-			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
-		} else if mode == "turbo-steady" {
-			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
-		} else if mode == "direct" {
-			stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
-		} else if mode == "auto" {
-			stageDesc = fmt.Sprintf("Auto · %s (%s)", workerTag, countryLabel)
-		}
+		// Phase 0: Strict Save-and-Retry-First — test ONLY the verified last successful protocol, IP, SNI & region first!
+		if tryLastGoodPhase0 {
+			tryLastGoodPhase0 = false
+			if hasPrevLastGood && isPsiphonLastGoodCompatible(mode, directProto, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
+				lgMode := prevLastGood.Mode
+				if lgMode == "" {
+					lgMode = mode
+				}
+				lgDirectProto := prevLastGood.DirectProto
+				if lgDirectProto == "" {
+					lgDirectProto = directProto
+				}
+				lgCdnProv := prevLastGood.CdnProvider
+				if lgCdnProv == "" {
+					lgCdnProv = cdnProvider
+				}
+				lgCdnHost := prevLastGood.CdnHost
+				if lgCdnHost == "" {
+					lgCdnHost = cdnHost
+				}
+				lgRegion := ""
+				reqReg := strings.ToUpper(strings.TrimSpace(e.profile.PsiphonRegion))
+				if reqReg != "" && reqReg != "AUTO" {
+					lgRegion = reqReg
+				} else {
+					lgRegion = strings.ToUpper(strings.TrimSpace(prevLastGood.ServerRegion))
+				}
 
-		stageBudget := remTotal
-		if len(regionPasses) > 1 && attempt == 0 {
-			stageBudget = remTotal * 2 / 3
-			if stageBudget < 35*time.Second && remTotal > 40*time.Second {
-				stageBudget = 35 * time.Second
+				edgeReachable := true
+				if lgMode != "direct" && !prevLastGood.UsedMasque && prevLastGood.EdgeEndpoint != "" {
+					e.activeTransport.Store(fmt.Sprintf("Psiphon: تست اول آخرین اتصال موفق (%s)...", prevLastGood.EdgeEndpoint))
+					edgeReachable = probePsiphonSavedEdgeReachable(prevLastGood.EdgeEndpoint, lgCdnHost, 1600*time.Millisecond)
+				}
+				if edgeReachable {
+					mergedEdges := prependUniqueEdge(prevLastGood.EdgeEndpoint, userEdges)
+					bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
+					bridge.setPreferredEdge(prevLastGood.EdgeEndpoint, true)
+					if prevLastGood.EdgeEndpoint != "" && lgCdnProv != "" {
+						bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
+							Provider:  lgCdnProv,
+							Endpoint:  prevLastGood.EdgeEndpoint,
+							Sni:       lgCdnHost,
+							LatencyMs: 40,
+						}})
+					}
+
+					fastBudget := 13 * time.Second
+					if rem := time.Until(activeDeadline); rem < fastBudget*2 {
+						fastBudget = rem / 2
+					}
+					hintDesc := prevLastGood.TunnelProtocol
+					if hintDesc == "" {
+						hintDesc = prevLastGood.RouteLabel
+					}
+					if hintDesc == "" {
+						hintDesc = lgMode
+					}
+					if prevLastGood.EdgeEndpoint != "" {
+						hintDesc = fmt.Sprintf("%s · %s", hintDesc, prevLastGood.EdgeEndpoint)
+					}
+					if lgRegion != "" {
+						hintDesc = fmt.Sprintf("%s · %s", hintDesc, lgRegion)
+					}
+					h, ok, err0 := runControllerPass(
+						0,
+						activeDeadline,
+						lgMode,
+						lgDirectProto,
+						lgCdnProv,
+						lgCdnHost,
+						lgRegion,
+						prevLastGood.TunnelProtocol,
+						true,
+						fastBudget,
+						fmt.Sprintf("Psiphon: تست آخرین اتصال موفق (%s)...", hintDesc),
+					)
+					if ok && h != nil {
+						activeHandle = h
+					} else if err0 != "" {
+						lastErrMsg = err0
+					}
+				} else if e.psiphonDialTracker != nil && prevLastGood.EdgeEndpoint != "" {
+					if eh, _, sErr := net.SplitHostPort(prevLastGood.EdgeEndpoint); sErr == nil && eh != "" {
+						e.psiphonDialTracker.markBad(eh, 30*time.Second)
+					}
+				}
+				if activeHandle == nil && e.running.Load() {
+					bridge.setPreferredEdge("", false)
+					bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+					e.activeTransport.Store("Psiphon: آخرین مسیر پاسخ نداد؛ ورود سریع به سرورهای پرسرعت...")
+				}
 			}
 		}
 
-		ok, errStr := runControllerPass(
-			attempt+1,
-			mode,
-			directProto,
-			cdnProvider,
-			cdnHost,
-			country,
-			"",
-			stageBudget,
-			fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
-		)
-		if ok {
+		// Pre-scan CDN edges when needed (lighter 1400ms budget in "auto" unless Deep Scan is ON so direct OSSH/TLS/QUIC starts fast)
+		if activeHandle == nil && !preScanned && (mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady") {
+			preScanned = true
+			if e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
+				scanBudget := 2400 * time.Millisecond
+				if mode == "auto" {
+					scanBudget = 1400 * time.Millisecond
+				}
+				if e.profile.PsiphonDeepScan {
+					scanBudget = 4500 * time.Millisecond
+					e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
+				}
+				edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
+				if len(edges) > 0 {
+					bridge.updateVerifiedEdges(edges)
+					e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
+				}
+			}
+		}
+
+		// Search country passes with crisp per-pass budgets (DE -> NL -> GB -> FI -> Auto fallback)
+		if activeHandle == nil {
+			for attempt, country := range regionPasses {
+				if !e.running.Load() || time.Now().After(activeDeadline) {
+					break
+				}
+				remTotal := time.Until(activeDeadline)
+				if remTotal < 3*time.Second {
+					break
+				}
+
+				countryLabel := country
+				if countryLabel == "" {
+					countryLabel = "Auto"
+				}
+				stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
+				if mode == "cdn-fronting" {
+					stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
+				} else if mode == "turbo-steady" {
+					stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
+				} else if mode == "direct" {
+					stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
+				} else if mode == "auto" {
+					stageDesc = fmt.Sprintf("Auto پرسرعت · %s (%s)", workerTag, countryLabel)
+				}
+
+				stageBudget := remTotal
+				if len(regionPasses) > 1 && attempt < len(regionPasses)-1 {
+					budgetsSec := []int{18, 15, 12, 10}
+					capDur := 12 * time.Second
+					if attempt < len(budgetsSec) {
+						capDur = time.Duration(budgetsSec[attempt]) * time.Second
+					}
+					if remTotal > capDur {
+						stageBudget = capDur
+					}
+				}
+
+				h, ok, errStr := runControllerPass(
+					attempt+1,
+					activeDeadline,
+					mode,
+					directProto,
+					cdnProvider,
+					cdnHost,
+					country,
+					"",
+					false,
+					stageBudget,
+					fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
+				)
+				if ok && h != nil {
+					activeHandle = h
+					break
+				}
+				if errStr != "" {
+					lastErrMsg = errStr
+				}
+			}
+		}
+
+		if activeHandle == nil {
+			break
+		}
+
+		// Active post-connect monitor: 15-second speed-drop / disconnect guard + ongoing disconnect failover
+		stabilized := false
+		shouldSwitch := false
+		switchReason := ""
+		prevTx := e.bytesUp.Load() + bridge.totalTxBytes.Load()
+		prevRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
+		lastSampleAt := time.Now()
+		var peakRxBps int64
+
+		e.triggerCountryProbeAsync()
+
+		ticker := time.NewTicker(1500 * time.Millisecond)
+		for e.running.Load() {
+			select {
+			case <-e.stopCh:
+				ticker.Stop()
+				activeHandle.cancel()
+				bridge.closeAllConns()
+				select {
+				case <-activeHandle.done:
+				case <-time.After(2200 * time.Millisecond):
+				}
+				return
+			case <-activeHandle.done:
+				shouldSwitch = true
+				switchReason = "disconnect"
+			case rErr := <-activeHandle.runErrCh:
+				if rErr != nil {
+					lastErrMsg = rErr.Error()
+				}
+				shouldSwitch = true
+				switchReason = "disconnect"
+			case now := <-ticker.C:
+				curTx := e.bytesUp.Load() + bridge.totalTxBytes.Load()
+				curRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
+				dt := now.Sub(lastSampleAt)
+				if dt <= 0 {
+					dt = 1500 * time.Millisecond
+				}
+				txDelta := curTx - prevTx
+				rxDelta := curRx - prevRx
+				curRxBps := int64(float64(rxDelta) / dt.Seconds())
+				if curRxBps > peakRxBps {
+					peakRxBps = curRxBps
+				}
+
+				lastRxNs := bridge.lastRxNano.Load()
+				if flowNs := e.lastFlowNano.Load(); flowNs > lastRxNs {
+					lastRxNs = flowNs
+				}
+				sinceLastRx := time.Duration(0)
+				if lastRxNs > 0 {
+					sinceLastRx = time.Duration(now.UnixNano() - lastRxNs)
+				}
+
+				elapsed := now.Sub(activeHandle.connectedAt)
+				if !stabilized && elapsed >= 15*time.Second {
+					stabilized = true
+					// Lock the verified latest working server details once it survives the 15s window
+					latest := activeHandle.savedConfig
+					if curReg, _ := e.activeCountry.Load().(string); len(curReg) == 2 {
+						latest.ServerRegion = curReg
+					}
+					if win := bridge.snapshotWin(); win.EdgeEndpoint != "" {
+						latest.EdgeEndpoint = win.EdgeEndpoint
+						if win.RouteLabel != "" {
+							latest.RouteLabel = win.RouteLabel
+						}
+					}
+					latest.SavedAtUnix = time.Now().Unix()
+					_ = savePsiphonLastGood(baseDir, latest)
+					prevLastGood = latest
+					hasPrevLastGood = true
+				}
+
+				if unhealthy, why := evaluatePsiphonEarlyHealth(
+					elapsed,
+					false,
+					txDelta,
+					rxDelta,
+					sinceLastRx,
+					peakRxBps,
+					curRxBps,
+				); unhealthy {
+					shouldSwitch = true
+					switchReason = why
+				}
+
+				prevTx = curTx
+				prevRx = curRx
+				lastSampleAt = now
+			}
+
+			if shouldSwitch {
+				break
+			}
+		}
+		ticker.Stop()
+
+		if !shouldSwitch || !e.running.Load() {
+			activeHandle.cancel()
+			bridge.closeAllConns()
+			select {
+			case <-activeHandle.done:
+			case <-time.After(2200 * time.Millisecond):
+			}
 			return
 		}
-		if errStr != "" {
-			lastErrMsg = errStr
+
+		// Fast server failover (within 15s speed drop or tunnel disconnect):
+		// Roll back last_good if this server failed before 15s stabilization so a flaky server never becomes Phase 0 priority!
+		if !stabilized && hasPrevLastGood {
+			_ = savePsiphonLastGood(baseDir, prevLastGood)
 		}
+		if e.psiphonDialTracker != nil {
+			if activeHandle.edgeEndpoint != "" {
+				if eh, _, sErr := net.SplitHostPort(activeHandle.edgeEndpoint); sErr == nil && eh != "" {
+					e.psiphonDialTracker.markBad(eh, 60*time.Second)
+				}
+			}
+			e.psiphonDialTracker.quarantineRecent(45 * time.Second)
+		}
+
+		e.psiphonReady.Store(false)
+		e.connectState.Store("connecting")
+		if switchReason == "speed_drop" || switchReason == "slow_trickle" || switchReason == "blackhole" {
+			e.activeTransport.Store("Psiphon: افت سرعت در ۱۵ ثانیه اول شناسایی شد؛ سوئیچ سریع به سرور پرسرعت...")
+		} else {
+			e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
+		}
+
+		activeHandle.cancel()
+		bridge.closeAllConns()
+		select {
+		case <-activeHandle.done:
+		case <-e.stopCh:
+			return
+		case <-time.After(2200 * time.Millisecond):
+		}
+
+		bridge.setPreferredEdge("", false)
+		bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		activeDeadline = time.Now().Add(65 * time.Second)
 	}
 
 	if e.running.Load() {
@@ -3267,6 +3522,10 @@ type psiphonSocksBridge struct {
 	masqueLeg        atomic.Pointer[mciSwarmLeg]
 	winMu            sync.Mutex
 	lastWin          psiphonBridgeWinDetails
+	totalTxBytes     atomic.Int64
+	totalRxBytes     atomic.Int64
+	lastTxNano       atomic.Int64
+	lastRxNano       atomic.Int64
 	connsMu          sync.Mutex
 	activeConns      map[net.Conn]struct{}
 }
@@ -3283,6 +3542,13 @@ func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost 
 func (b *psiphonSocksBridge) setPreferredEdge(edge string, exactFirst bool) {
 	b.preferredEdge.Store(strings.TrimSpace(edge))
 	b.preferExactFirst.Store(exactFirst)
+}
+
+func (b *psiphonSocksBridge) resetWin() {
+	b.winMu.Lock()
+	b.lastWin = psiphonBridgeWinDetails{}
+	b.winMu.Unlock()
+	b.lastRoute.Store("")
 }
 
 func (b *psiphonSocksBridge) recordWin(edgeEP, cdnProv, cdnHost, routeLabel string, usedMasque bool) {
@@ -3544,6 +3810,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	for i := 0; i < maxRace; i++ {
 		addr := candidates[i]
 		go func(idx int, tgt string) {
+			defer func() { _ = recover() }()
 			if idx > 0 {
 				select {
 				case <-ctx.Done():
@@ -3878,7 +4145,10 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 			if n > 0 {
 				txTotal.Add(int64(n))
 				txSinceRx.Add(int64(n))
-				lastTxNano.Store(time.Now().UnixNano())
+				nowTs := time.Now().UnixNano()
+				lastTxNano.Store(nowTs)
+				b.totalTxBytes.Add(int64(n))
+				b.lastTxNano.Store(nowTs)
 				if _, wErr := dst.Write(cpBuf[:n]); wErr != nil {
 					break
 				}
@@ -3905,7 +4175,10 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 				}
 				rxTotal.Add(int64(n))
 				txSinceRx.Store(0)
-				lastRxNano.Store(time.Now().UnixNano())
+				nowTs := time.Now().UnixNano()
+				lastRxNano.Store(nowTs)
+				b.totalRxBytes.Add(int64(n))
+				b.lastRxNano.Store(nowTs)
 				if _, wErr := c.Write(cpBuf[:n]); wErr != nil {
 					break
 				}
@@ -4106,6 +4379,7 @@ func (e *Engine) probeWarpEndpoint(
 
 	probeDone := make(chan error, 1)
 	go func() {
+		defer func() { _ = recover() }()
 		probeDone <- probeNetstackTLS(ctx, tnet)
 	}()
 
@@ -4217,6 +4491,7 @@ func (e *Engine) resolveAutoWarpRegimeWithCreds(
 
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		ok, rtt := e.probeMasqueH2Auto()
 		masqueOk.Store(ok)
@@ -4224,6 +4499,7 @@ func (e *Engine) resolveAutoWarpRegimeWithCreds(
 	}()
 
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		ep := normalizeWarpEndpoint(warpEp)
 		if ep == "" {
@@ -4462,6 +4738,7 @@ func (e *Engine) startWarpSession() {
 			}(ep, idx)
 		}
 		go func() {
+			defer func() { _ = recover() }()
 			wg.Wait()
 			close(winCh)
 		}()
@@ -4470,6 +4747,7 @@ func (e *Engine) startWarpSession() {
 		batchCancel()
 		if winner != nil {
 			go func() {
+				defer func() { _ = recover() }()
 				for extra := range winCh {
 					if extra != nil && extra.dev != nil {
 						extra.dev.Close()
@@ -4700,6 +4978,7 @@ type mciMultiBind struct {
 	reserved                 [3]byte
 	sendDecoys               bool
 	decoyActive              atomic.Bool
+	closed                   atomic.Bool
 	proactiveRotIntervalNano int64
 	activeIdx                atomic.Int32
 	txSinceRx                atomic.Int64
@@ -4803,6 +5082,7 @@ func (b *mciMultiBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 }
 
 func (b *mciMultiBind) Close() error {
+	b.closed.Store(true)
 	var firstErr error
 	for _, s := range b.slots {
 		if s != nil {
@@ -4952,26 +5232,33 @@ func (b *mciMultiBind) sendDecoyBurst(slot conn.Bind, ep conn.Endpoint, full boo
 		}
 	}
 	for _, d := range decoys {
+		if b.closed.Load() {
+			return
+		}
 		_ = slot.Send([][]byte{d}, ep)
 		time.Sleep(time.Duration(300+int(mciRandByte()%140)*4) * time.Microsecond)
 	}
 }
 
 func (b *mciMultiBind) emitDecoyBurstAsync(slot conn.Bind, ep conn.Endpoint, full bool) {
-	if slot == nil || ep == nil || !b.sendDecoys {
+	if b.closed.Load() || slot == nil || ep == nil || !b.sendDecoys {
 		return
 	}
 	if !b.decoyActive.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
+		defer func() { _ = recover() }()
 		defer b.decoyActive.Store(false)
+		if b.closed.Load() {
+			return
+		}
 		b.sendDecoyBurst(slot, ep, full)
 	}()
 }
 
 func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
-	if ep == nil || len(bufs) == 0 || len(b.slots) == 0 {
+	if b.closed.Load() || ep == nil || len(bufs) == 0 || len(b.slots) == 0 {
 		return nil
 	}
 
@@ -5382,6 +5669,7 @@ func (e *Engine) probeMciWarpEndpointWithSpeed(
 	}
 	probeDone := make(chan probeRes, 1)
 	go func() {
+		defer func() { _ = recover() }()
 		if requireThroughput {
 			bps, sErr := probeMciNetstackSpeed(ctx, tnet, mciProbeTargetBytes, mciMinSustainedBps)
 			probeDone <- probeRes{bps: bps, err: sErr}
@@ -6369,6 +6657,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 
 	handshakeDone := make(chan struct{})
 	go func() {
+		defer func() { _ = recover() }()
 		select {
 		case <-ctx.Done():
 			streamCancel()
@@ -6622,6 +6911,7 @@ func (e *Engine) startMciWarpSession(
 				}(ep, j)
 			}
 			go func() {
+				defer func() { _ = recover() }()
 				bwg.Wait()
 				close(gotCh)
 			}()
@@ -6629,6 +6919,7 @@ func (e *Engine) startMciWarpSession(
 			bCancel()
 			if winner != nil {
 				go func() {
+					defer func() { _ = recover() }()
 					for extra := range gotCh {
 						if extra != nil {
 							extra.closeNow()
@@ -6700,6 +6991,7 @@ func (e *Engine) startMciWarpSession(
 				}(ep)
 			}
 			go func() {
+				defer func() { _ = recover() }()
 				bwg.Wait()
 				close(gotCh)
 			}()
@@ -6707,6 +6999,7 @@ func (e *Engine) startMciWarpSession(
 			bCancel()
 			if wWin != nil {
 				go func() {
+					defer func() { _ = recover() }()
 					for extra := range gotCh {
 						if extra != nil && extra.dev != nil {
 							extra.dev.Close()
@@ -6789,6 +7082,7 @@ func (e *Engine) startMciWarpSession(
 					// Keep WireGuard UDP race alive briefly so healthy native UDP joins the swarm alongside MASQUE
 					if wgWinCh != nil {
 						go func() {
+							defer func() { _ = recover() }()
 							defer wgCancel()
 							select {
 							case wWin, okW := <-wgWinCh:
@@ -6835,6 +7129,7 @@ func (e *Engine) startMciWarpSession(
 					e.addMciSwarmLeg(wgLeg)
 					if masqueWinCh != nil {
 						go func() {
+							defer func() { _ = recover() }()
 							defer masqueCancel()
 							select {
 							case mLeg, ok2 := <-masqueWinCh:
@@ -6887,6 +7182,7 @@ func (e *Engine) startMciWarpSession(
 				e.addMciSwarmLeg(mLeg)
 				if wgWinCh != nil {
 					go func() {
+						defer func() { _ = recover() }()
 						defer wgCancel()
 						select {
 						case wWin, okW := <-wgWinCh:
@@ -6937,6 +7233,7 @@ func (e *Engine) startMciWarpSession(
 				e.addMciSwarmLeg(wgLeg)
 				if masqueWinCh != nil {
 					go func() {
+						defer func() { _ = recover() }()
 						defer masqueCancel()
 						select {
 						case mLeg, ok2 := <-masqueWinCh:
@@ -8147,6 +8444,15 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 }
 
 func StopTunnel() {
+	defer func() { _ = recover() }()
+	// Signal teardown immediately so GetStatsJSON stops touching live engine/tun2socks state
+	activeMu.Lock()
+	peekEng := activeEngine
+	if peekEng != nil {
+		peekEng.stopping.Store(true)
+	}
+	activeMu.Unlock()
+
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
@@ -8160,10 +8466,11 @@ func StopTunnel() {
 }
 
 func GetStatsJSON() string {
+	defer func() { _ = recover() }()
 	activeMu.Lock()
 	eng := activeEngine
 	activeMu.Unlock()
-	if eng == nil || !eng.running.Load() {
+	if eng == nil || eng.stopping.Load() || !eng.running.Load() {
 		return fmt.Sprintf(`{"running":false,"tun_active":false,"connect_state":"idle","warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","country_code":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}`, xraycore.Version())
 	}
 	tr, _ := eng.activeTransport.Load().(string)
@@ -8257,6 +8564,7 @@ func (e *Engine) closeAllClientConns() {
 }
 
 func (e *Engine) Stop() {
+	e.stopping.Store(true)
 	e.stopOnce.Do(func() {
 		defer func() { _ = recover() }()
 		e.running.Store(false)
@@ -8350,7 +8658,7 @@ func (e *Engine) Stop() {
 			}()
 			select {
 			case <-tunDone:
-			case <-time.After(2500 * time.Millisecond):
+			case <-time.After(4500 * time.Millisecond):
 			}
 		} else if fd := e.tunFd.Swap(-1); fd > 0 {
 			_ = syscall.Close(int(fd))
@@ -8360,7 +8668,7 @@ func (e *Engine) Stop() {
 		if pDone != nil {
 			select {
 			case <-pDone:
-			case <-time.After(2500 * time.Millisecond):
+			case <-time.After(4500 * time.Millisecond):
 			}
 		}
 		_ = pTmpDir
@@ -8550,6 +8858,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
@@ -8560,6 +8869,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		_ = remote.Close()
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
@@ -8573,6 +8883,7 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 }
 
 func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
+	defer func() { _ = recover() }()
 	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -8580,7 +8891,11 @@ func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 	}
 	defer udpConn.Close()
 
-	localAddr := udpConn.LocalAddr().(*net.UDPAddr)
+	localAddr, ok := udpConn.LocalAddr().(*net.UDPAddr)
+	if !ok || localAddr == nil {
+		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
 	reply := []byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(localAddr.Port >> 8), byte(localAddr.Port & 0xff)}
 	if _, err := ctrlConn.Write(reply); err != nil {
 		return
@@ -8588,11 +8903,13 @@ func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 
 	done := make(chan struct{})
 	go func() {
+		defer func() { _ = recover() }()
 		defer close(done)
 		_, _ = io.Copy(io.Discard, ctrlConn)
 	}()
 
 	go func() {
+		defer func() { _ = recover() }()
 		<-done
 		_ = udpConn.Close()
 	}()

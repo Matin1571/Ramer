@@ -6,21 +6,27 @@
     android:layoutDirection="rtl"
     android:orientation="vertical">
 
-    <!-- Branded Top Bar with RAM VPN Logo -->
+    <!-- Floating Glass Branded Top Bar with RAM VPN Logo -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="6dp"
+        android:background="@drawable/bg_header_glass"
+        android:elevation="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingTop="14dp"
-        android:paddingEnd="16dp"
+        android:paddingStart="14dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="14dp"
         android:paddingBottom="10dp">
 
         <ImageView
             android:id="@+id/brandLogoImage"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_marginEnd="10dp"
             android:contentDescription="لوگوی RAM VPN"
             android:scaleType="centerCrop"
@@ -35,10 +41,10 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.03"
+                android:letterSpacing="0.04"
                 android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -47,7 +53,7 @@
                 android:layout_height="wrap_content"
                 android:text="Matin Zero · WARP رایگان"
                 android:textColor="#38BDF8"
-                android:textSize="11.5sp"
+                android:textSize="11sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -262,17 +268,19 @@
                         <Button
                             android:id="@+id/btnDismissError"
                             android:layout_width="wrap_content"
-                            android:layout_height="32dp"
-                            android:layout_marginTop="6dp"
-                            android:backgroundTint="#7F1D1D"
+                            android:layout_height="34dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
                             android:text="متوجه شدم"
                             android:textAllCaps="false"
-                            android:textColor="#FEE2E2"
+                            android:textColor="#FECACA"
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <!-- Live Telemetry Cards -->
+                    <!-- Live Telemetry Glass Cards -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -284,29 +292,43 @@
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
-                            android:background="@drawable/bg_input"
+                            android:background="@drawable/bg_telemetry_down"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="11dp">
+                            android:padding="12dp">
 
-                            <TextView
+                            <LinearLayout
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="دریافت ↓"
-                                android:textColor="#6EE7B7"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <ImageView
+                                    android:layout_width="14dp"
+                                    android:layout_height="14dp"
+                                    android:layout_marginEnd="5dp"
+                                    android:contentDescription="دریافت"
+                                    android:src="@drawable/ic_speed_down" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="دریافت"
+                                    android:textColor="#6EE7B7"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
 
                             <TextView
                                 android:id="@+id/downTrafficText"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="3dp"
+                                android:layout_marginTop="4dp"
                                 android:fontFamily="monospace"
                                 android:text="0 B"
                                 android:textColor="#34D399"
                                 android:textDirection="ltr"
-                                android:textSize="14.5sp"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -315,65 +337,86 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
-                            android:background="@drawable/bg_input"
+                            android:background="@drawable/bg_telemetry_up"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="11dp">
+                            android:padding="12dp">
 
-                            <TextView
+                            <LinearLayout
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="ارسال ↑"
-                                android:textColor="#7DD3FC"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <ImageView
+                                    android:layout_width="14dp"
+                                    android:layout_height="14dp"
+                                    android:layout_marginEnd="5dp"
+                                    android:contentDescription="ارسال"
+                                    android:src="@drawable/ic_speed_up" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="ارسال"
+                                    android:textColor="#7DD3FC"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
 
                             <TextView
                                 android:id="@+id/upTrafficText"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="3dp"
+                                android:layout_marginTop="4dp"
                                 android:fontFamily="monospace"
                                 android:text="0 B"
                                 android:textColor="#38BDF8"
                                 android:textDirection="ltr"
-                                android:textSize="14.5sp"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Protocol Picker Card (5 Distinct Protocols) -->
+                <!-- Protocol Picker Card (5 Distinct Layered Tiles) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:elevation="4dp"
                     android:orientation="vertical"
-                    android:padding="15dp">
+                    android:padding="16dp">
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="انتخاب سرویس و پروتکل اتصال"
                         android:textColor="#F8FAFC"
-                        android:textSize="13.5sp"
+                        android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="11dp"
                         android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/protoWarpBtn"
                             android:layout_width="0dp"
-                            android:layout_height="44dp"
+                            android:layout_height="46dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_warp"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
-                            android:text="⚡ WARP رایگان"
+                            android:text="WARP رایگان"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -381,11 +424,17 @@
                         <Button
                             android:id="@+id/protoPsiphonBtn"
                             android:layout_width="0dp"
-                            android:layout_height="44dp"
+                            android:layout_height="46dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_psiphon"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
-                            android:text="🌐 Psiphon رایگان"
+                            android:text="Psiphon رایگان"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -400,11 +449,17 @@
                         <Button
                             android:id="@+id/protoV2rayBtn"
                             android:layout_width="0dp"
-                            android:layout_height="44dp"
+                            android:layout_height="46dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_v2ray"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
-                            android:text="🛡 کانفیگ V2Ray"
+                            android:text="کانفیگ V2Ray"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -412,11 +467,17 @@
                         <Button
                             android:id="@+id/protoLegacyBtn"
                             android:layout_width="0dp"
-                            android:layout_height="44dp"
+                            android:layout_height="46dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_ikev2"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
-                            android:text="🔐 IKEv2 EAP"
+                            android:text="IKEv2 EAP"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -425,10 +486,16 @@
                     <Button
                         android:id="@+id/protoDnsBtn"
                         android:layout_width="match_parent"
-                        android:layout_height="42dp"
+                        android:layout_height="44dp"
                         android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:drawablePadding="6dp"
+                        android:drawableStart="@drawable/ic_proto_dns"
+                        android:gravity="center"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
                         android:stateListAnimator="@null"
-                        android:text="✈ تونل DNS (فقط تلگرام در زمان قطعی)"
+                        android:text="تونل DNS (فقط تلگرام در زمان قطعی)"
                         android:textAllCaps="false"
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
@@ -438,10 +505,10 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_input"
+                        android:background="@drawable/bg_section_glass"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:padding="10dp">
+                        android:padding="11dp">
 
                         <TextView
                             android:id="@+id/homeProtocolSummaryText"
@@ -457,12 +524,15 @@
                             android:layout_width="wrap_content"
                             android:layout_height="34dp"
                             android:layout_marginStart="8dp"
-                            android:backgroundTint="#1E293B"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
                             android:text="تنظیم"
                             android:textAllCaps="false"
                             android:textColor="#38BDF8"
-                            android:textSize="11sp" />
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
 
@@ -472,15 +542,16 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:elevation="4dp"
                     android:orientation="vertical"
-                    android:padding="15dp">
+                    android:padding="16dp">
 
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="حالت شبکه و دور زدن فیلترینگ"
                         android:textColor="#F8FAFC"
-                        android:textSize="13.5sp"
+                        android:textSize="14sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -495,50 +566,56 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="11dp"
                         android:orientation="horizontal">
 
                         <Button
                             android:id="@+id/regimeAutoBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="خودکار (Auto)"
                             android:textAllCaps="false"
                             android:textSize="11sp"
+                            android:textStyle="bold"
                             android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeMciBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginStart="3dp"
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="همراه اول (MCI)"
                             android:textAllCaps="false"
                             android:textSize="11sp"
+                            android:textStyle="bold"
                             android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeStandardBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginStart="3dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="عادی / مستقیم"
                             android:textAllCaps="false"
-                            android:textSize="11sp" />
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -550,27 +627,31 @@
                         <Button
                             android:id="@+id/regimeHyperBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="هایپر پرسرعت (Hyper)"
                             android:textAllCaps="false"
                             android:textSize="11sp"
+                            android:textStyle="bold"
                             android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeNormalBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="DPI عادی"
                             android:textAllCaps="false"
-                            android:textSize="11sp" />
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -582,43 +663,49 @@
                         <Button
                             android:id="@+id/regimeExtremeBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="فیلترینگ شدید"
                             android:textAllCaps="false"
                             android:textSize="10.5sp"
+                            android:textStyle="bold"
                             android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeSevereBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginStart="3dp"
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="اختلال شدید"
                             android:textAllCaps="false"
-                            android:textSize="10.5sp" />
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
 
                         <Button
                             android:id="@+id/regimeBlackoutBtn"
                             android:layout_width="0dp"
-                            android:layout_height="40dp"
+                            android:layout_height="42dp"
                             android:layout_marginStart="3dp"
                             android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
                             android:text="قطعی ۱۸-۱۹ دی"
                             android:textAllCaps="false"
-                            android:textSize="10.5sp" />
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
@@ -635,7 +722,8 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="@drawable/bg_card"
+                    android:background="@drawable/bg_section_glass"
+                    android:elevation="3dp"
                     android:orientation="horizontal"
                     android:padding="5dp">
 
@@ -645,12 +733,14 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1"
+                        android:background="@drawable/bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="V2Ray"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/subTabWarp"
@@ -658,12 +748,14 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1"
+                        android:background="@drawable/bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="WARP"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/subTabPsiphon"
@@ -671,12 +763,14 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1.15"
+                        android:background="@drawable/bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="Psiphon"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/subTabLegacy"
@@ -684,12 +778,14 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="1"
+                        android:background="@drawable/bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="IKEv2"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/subTabDns"
@@ -697,12 +793,14 @@
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
                         android:layout_weight="0.9"
+                        android:background="@drawable/bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
                         android:text="DNS"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp" />
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <!-- Sub-panel A: V2Ray / Xray Configs -->
@@ -748,24 +846,25 @@
                             <Button
                                 android:id="@+id/btnPasteV2rayUri"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1.2"
-                                android:backgroundTint="#0D9488"
+                                android:background="@drawable/bg_btn_tile_active_teal"
                                 android:stateListAnimator="@null"
                                 android:text="چسباندن از کلیپ‌بورد"
                                 android:textAllCaps="false"
                                 android:textColor="#FFFFFF"
-                                android:textSize="11.5sp" />
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnLoadSampleUri"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginStart="2dp"
                                 android:layout_marginEnd="2dp"
                                 android:layout_weight="0.8"
-                                android:backgroundTint="#1E293B"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="نمونه"
                                 android:textAllCaps="false"
@@ -775,10 +874,10 @@
                             <Button
                                 android:id="@+id/btnClearV2rayUri"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="0.7"
-                                android:backgroundTint="#1E293B"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="پاک"
                                 android:textAllCaps="false"
@@ -837,22 +936,23 @@
                             <Button
                                 android:id="@+id/btnSaveV2rayConfig"
                                 android:layout_width="0dp"
-                                android:layout_height="42dp"
+                                android:layout_height="44dp"
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
-                                android:backgroundTint="#1E293B"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="افزودن به لیست"
                                 android:textAllCaps="false"
                                 android:textColor="#E2E8F0"
-                                android:textSize="12sp" />
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnApplyV2ray"
                                 android:layout_width="0dp"
-                                android:layout_height="42dp"
+                                android:layout_height="44dp"
                                 android:layout_weight="1.3"
-                                android:backgroundTint="#10B981"
+                                android:background="@drawable/bg_btn_cta_emerald"
                                 android:stateListAnimator="@null"
                                 android:text="انتخاب و اتصال V2Ray"
                                 android:textAllCaps="false"
@@ -889,7 +989,7 @@
                                 android:id="@+id/btnTestAllV2rayDelay"
                                 android:layout_width="wrap_content"
                                 android:layout_height="34dp"
-                                android:backgroundTint="#0F2942"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
@@ -954,7 +1054,9 @@
                             android:id="@+id/btnClearSavedWarpIp"
                             android:layout_width="wrap_content"
                             android:layout_height="32dp"
-                            android:backgroundTint="#1E293B"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
                             android:stateListAnimator="@null"
                             android:text="پاک"
                             android:textAllCaps="false"
@@ -978,10 +1080,10 @@
                             <Button
                                 android:id="@+id/btnGenerateWarp"
                                 android:layout_width="0dp"
-                                android:layout_height="42dp"
+                                android:layout_height="44dp"
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
-                                android:backgroundTint="#0D9488"
+                                android:background="@drawable/bg_btn_tile_active_teal"
                                 android:stateListAnimator="@null"
                                 android:text="ساخت کلید جدید"
                                 android:textAllCaps="false"
@@ -992,14 +1094,15 @@
                             <Button
                                 android:id="@+id/btnScanIps"
                                 android:layout_width="0dp"
-                                android:layout_height="42dp"
+                                android:layout_height="44dp"
                                 android:layout_weight="1"
-                                android:backgroundTint="#1E293B"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="اسکن و ذخیره IP تمیز"
                                 android:textAllCaps="false"
                                 android:textColor="#E2E8F0"
-                                android:textSize="12sp" />
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -1125,14 +1228,14 @@
                     <Button
                         android:id="@+id/btnApplyWarp"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="12dp"
-                        android:backgroundTint="#10B981"
+                        android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
                         android:text="انتخاب و اتصال WARP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
-                        android:textSize="13sp"
+                        android:textSize="13.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -1159,7 +1262,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="هسته اصلی سایفون با حالت Auto (تا ۵۰ Worker در Beast Mode)، تونل Fastly pypi.org، پورت ۸۰ بدون SNI و ۷۲ سرور امضاشده"
+                        android:text="اولین تست با آخرین اتصال موفق، اولویت سرورهای پرسرعت اروپا (DE/NL/GB/FI)، حالت Auto با تمرکز بر اتصال سریع مستقیم + ضدافت ۱۵ ثانیه‌ای"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
@@ -1188,24 +1291,28 @@
                             <Button
                                 android:id="@+id/psiphonModeAutoBtn"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="خودکار (Auto)"
                                 android:textAllCaps="false"
-                                android:textSize="11sp" />
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/psiphonModeTurboBtn"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="توربو ضدافت (Turbo)"
                                 android:textAllCaps="false"
-                                android:textSize="11sp" />
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -1217,24 +1324,28 @@
                             <Button
                                 android:id="@+id/psiphonModeDirectBtn"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="مستقیم (Direct)"
                                 android:textAllCaps="false"
-                                android:textSize="11sp" />
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/psiphonModeCdnBtn"
                                 android:layout_width="0dp"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="CDN Fronting"
                                 android:textAllCaps="false"
-                                android:textSize="11sp" />
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -1246,11 +1357,13 @@
                             <Button
                                 android:id="@+id/psiphonModeConduitBtn"
                                 android:layout_width="match_parent"
-                                android:layout_height="38dp"
+                                android:layout_height="40dp"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="کاندویت (Conduit P2P)"
                                 android:textAllCaps="false"
-                                android:textSize="11sp" />
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -1505,7 +1618,9 @@
                                 android:id="@+id/btnScanPsiphonCdn"
                                 android:layout_width="wrap_content"
                                 android:layout_height="42dp"
-                                android:backgroundTint="#0F2942"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
                                 android:stateListAnimator="@null"
                                 android:text="اسکن IP تمیز CDN"
                                 android:textAllCaps="false"
@@ -1531,21 +1646,21 @@
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:padding="10dp"
-                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و Fastly pypi.org"
+                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و اولویت اروپا"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
                     <Button
                         android:id="@+id/btnApplyPsiphon"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="10dp"
-                        android:backgroundTint="#6366F1"
+                        android:background="@drawable/bg_btn_cta_indigo"
                         android:stateListAnimator="@null"
                         android:text="انتخاب و اتصال Psiphon رایگان"
                         android:textAllCaps="false"
                         android:textColor="#FFFFFF"
-                        android:textSize="13sp"
+                        android:textSize="13.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -1579,7 +1694,9 @@
                             android:id="@+id/btnLoadSampleLegacy"
                             android:layout_width="wrap_content"
                             android:layout_height="34dp"
-                            android:backgroundTint="#1E293B"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
                             android:text="نمونه"
                             android:textAllCaps="false"
@@ -1713,14 +1830,14 @@
                     <Button
                         android:id="@+id/btnApplyLegacy"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="12dp"
-                        android:backgroundTint="#10B981"
+                        android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
                         android:text="انتخاب و اتصال IKEv2 EAP"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
-                        android:textSize="13sp"
+                        android:textSize="13.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -1836,12 +1953,15 @@
                             android:id="@+id/btnAddResolver"
                             android:layout_width="wrap_content"
                             android:layout_height="40dp"
-                            android:backgroundTint="#0D9488"
+                            android:background="@drawable/bg_btn_tile_active_teal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
                             android:stateListAnimator="@null"
                             android:text="افزودن"
                             android:textAllCaps="false"
                             android:textColor="#FFFFFF"
-                            android:textSize="12sp" />
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <TextView
@@ -1863,14 +1983,14 @@
                     <Button
                         android:id="@+id/btnApplyDns"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="12dp"
-                        android:backgroundTint="#10B981"
+                        android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
                         android:text="انتخاب و اتصال تونل DNS (تلگرام)"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
-                        android:textSize="13sp"
+                        android:textSize="13.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
@@ -1923,36 +2043,42 @@
                             <Button
                                 android:id="@+id/timeout30Btn"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="42dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۳۰ ثانیه"
                                 android:textAllCaps="false"
-                                android:textSize="11.5sp" />
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/timeout60Btn"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="42dp"
                                 android:layout_marginStart="2dp"
                                 android:layout_marginEnd="2dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۶۰ ثانیه"
                                 android:textAllCaps="false"
-                                android:textSize="11.5sp" />
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/timeout90Btn"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="42dp"
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۹۰ ثانیه"
                                 android:textAllCaps="false"
-                                android:textSize="11.5sp" />
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <LinearLayout
@@ -1964,20 +2090,23 @@
                             <Button
                                 android:id="@+id/timeout120Btn"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="42dp"
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۱۲۰ ثانیه"
                                 android:textAllCaps="false"
-                                android:textSize="11.5sp" />
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/timeout300Btn"
                                 android:layout_width="0dp"
-                                android:layout_height="40dp"
+                                android:layout_height="42dp"
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1.35"
+                                android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۵ دقیقه (پیش‌فرض)"
                                 android:textAllCaps="false"
@@ -2135,9 +2264,9 @@
                     <Button
                         android:id="@+id/btnToggleRawProfile"
                         android:layout_width="match_parent"
-                        android:layout_height="38dp"
+                        android:layout_height="40dp"
                         android:layout_marginTop="12dp"
-                        android:backgroundTint="#162238"
+                        android:background="@drawable/bg_btn_tile_idle"
                         android:stateListAnimator="@null"
                         android:text="مشاهده پروفایل JSON فعال (پیشرفته) ▾"
                         android:textAllCaps="false"
@@ -2171,7 +2300,9 @@
                             android:layout_width="wrap_content"
                             android:layout_height="36dp"
                             android:layout_marginTop="8dp"
-                            android:backgroundTint="#1E293B"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
                             android:stateListAnimator="@null"
                             android:text="کپی JSON"
                             android:textAllCaps="false"
@@ -2187,7 +2318,7 @@
     <LinearLayout
         android:id="@+id/bottomNavDock"
         android:layout_width="match_parent"
-        android:layout_height="62dp"
+        android:layout_height="64dp"
         android:layout_marginStart="14dp"
         android:layout_marginTop="4dp"
         android:layout_marginEnd="14dp"
@@ -2196,42 +2327,60 @@
         android:elevation="10dp"
         android:gravity="center"
         android:orientation="horizontal"
-        android:padding="5dp">
+        android:padding="6dp">
 
         <Button
             android:id="@+id/navConnect"
             android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_height="48dp"
+            android:layout_margin="2dp"
             android:layout_weight="1"
+            android:background="@drawable/bg_nav_active"
+            android:drawablePadding="5dp"
+            android:drawableStart="@drawable/ic_nav_connect"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:stateListAnimator="@null"
             android:text="اتصال"
             android:textAllCaps="false"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/navConfigs"
             android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_height="48dp"
+            android:layout_margin="2dp"
             android:layout_weight="1"
+            android:background="@drawable/bg_nav_idle"
+            android:drawablePadding="5dp"
+            android:drawableStart="@drawable/ic_nav_configs"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:stateListAnimator="@null"
             android:text="کانفیگ‌ها"
             android:textAllCaps="false"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/navSettings"
             android:layout_width="0dp"
-            android:layout_height="46dp"
-            android:layout_margin="3dp"
+            android:layout_height="48dp"
+            android:layout_margin="2dp"
             android:layout_weight="1"
+            android:background="@drawable/bg_nav_idle"
+            android:drawablePadding="5dp"
+            android:drawableStart="@drawable/ic_nav_settings"
+            android:gravity="center"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:stateListAnimator="@null"
             android:text="تنظیمات"
             android:textAllCaps="false"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

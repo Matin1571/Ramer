@@ -2,6 +2,7 @@ package org.ramer.client
 
 import android.Manifest
 import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
@@ -92,6 +93,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
     }
 
+    @Volatile
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
     private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
@@ -123,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private var psiphonRegion = "auto"
     private var psiphonCdnProvider = "auto"
 
+    @Volatile
     private var ikev2VpnActive = false
     private var ikev2StartedAtMs = 0L
     private var pendingIkev2ProfileObj: Any? = null
@@ -285,35 +288,41 @@ class MainActivity : AppCompatActivity() {
     private val stateReceiver: BroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (isFinishing || isDestroyed) return
-            val state = intent?.getStringExtra(RamerVpnService.EXTRA_STATE) ?: "disconnected"
-            val errMsg = intent?.getStringExtra(RamerVpnService.EXTRA_ERROR)
-            when (state) {
-                "connecting" -> {
-                    connectionState = "connecting"
-                    hideHomeError()
-                    renderHeroState()
+            try {
+                val state = intent?.getStringExtra(RamerVpnService.EXTRA_STATE) ?: "disconnected"
+                val errMsg = intent?.getStringExtra(RamerVpnService.EXTRA_ERROR)
+                when (state) {
+                    "connecting" -> {
+                        connectionState = "connecting"
+                        hideHomeError()
+                        renderHeroState()
+                    }
+                    "connected" -> {
+                        connectionState = "connected"
+                        if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                        hideHomeError()
+                        renderHeroState()
+                    }
+                    "failed" -> {
+                        connectionState = "disconnected"
+                        connectedSinceMs = 0L
+                        uiHandler.removeCallbacks(statsTicker)
+                        val msg = errMsg ?: "اتصال برقرار نشد."
+                        showHomeError(msg)
+                        renderHeroState()
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                    else -> {
+                        val wasActive = connectionState != "disconnected"
+                        connectionState = "disconnected"
+                        connectedSinceMs = 0L
+                        uiHandler.removeCallbacks(statsTicker)
+                        if (wasActive || lastAnimatedState != "disconnected") {
+                            renderHeroState()
+                        }
+                    }
                 }
-                "connected" -> {
-                    connectionState = "connected"
-                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                    hideHomeError()
-                    renderHeroState()
-                }
-                "failed" -> {
-                    connectionState = "disconnected"
-                    connectedSinceMs = 0L
-                    uiHandler.removeCallbacks(statsTicker)
-                    val msg = errMsg ?: "اتصال برقرار نشد."
-                    showHomeError(msg)
-                    renderHeroState()
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                }
-                else -> {
-                    connectionState = "disconnected"
-                    connectedSinceMs = 0L
-                    uiHandler.removeCallbacks(statsTicker)
-                    renderHeroState()
-                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -359,11 +368,13 @@ class MainActivity : AppCompatActivity() {
             if (!statsExecutor.isShutdown) {
                 try {
                     statsExecutor.execute {
+                        if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@execute
                         val raw = try {
                             RamerNative.getStatsJson()
                         } catch (_: Throwable) {
                             return@execute
                         }
+                        if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@execute
                         runOnUiThread {
                             if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@runOnUiThread
                             try {
@@ -976,10 +987,12 @@ class MainActivity : AppCompatActivity() {
         val buttons = listOf(navConnect, navConfigs, navSettings)
         buttons.forEachIndexed { i, btn ->
             val active = i == idx
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#0C152B")
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_nav_active else R.drawable.bg_nav_idle,
+                textColorHex = if (active) "#FFFFFF" else "#94A3B8",
+                iconColorHex = if (active) "#FFFFFF" else "#94A3B8"
             )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
         }
         if (idx == 1) {
             switchConfigSubTab(selectedProtocol)
@@ -1035,10 +1048,12 @@ class MainActivity : AppCompatActivity() {
         )
         map.forEach { (key, btn) ->
             val active = norm == key
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#162238")
+            val activeRes = if (key == "psiphon") R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) activeRes else R.drawable.bg_btn_tile_idle,
+                textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
             )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
     }
 
@@ -1742,7 +1757,9 @@ class MainActivity : AppCompatActivity() {
                 text = delayStr ?: "تست"
                 textSize = 10.5f
                 setAllCaps(false)
-                backgroundTintList = ColorStateList.valueOf(Color.parseColor("#0F2942"))
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(R.drawable.bg_btn_tile_idle)
                 val pingColor = when {
                     delayStr == null || delayStr == "..." -> "#38BDF8"
                     delayStr.endsWith("ms") -> "#34D399"
@@ -1754,7 +1771,9 @@ class MainActivity : AppCompatActivity() {
             val del = Button(this).apply {
                 text = "✕"
                 textSize = 11f
-                backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(R.drawable.bg_btn_tile_idle)
                 setTextColor(Color.parseColor("#F87171"))
                 setOnClickListener {
                     savedV2rayUris.remove(uriStr)
@@ -1787,7 +1806,9 @@ class MainActivity : AppCompatActivity() {
             val del = Button(this).apply {
                 text = "حذف"
                 textSize = 11f
-                backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(R.drawable.bg_btn_tile_idle)
                 setTextColor(Color.parseColor("#F87171"))
                 isEnabled = resolversList.size > 1
                 setOnClickListener {
@@ -2201,26 +2222,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun disconnectVpn(@Suppress("UNUSED_PARAMETER") showToast: Boolean = false) {
         if (isFinishing || isDestroyed) return
-        connectAttemptId++
-        connectionState = "disconnected"
-        connectedSinceMs = 0L
-        lastCountryCode = ""
-        uiHandler.removeCallbacks(statsTicker)
-        if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        try {
+            connectAttemptId++
+            connectionState = "disconnected"
+            connectedSinceMs = 0L
+            lastCountryCode = ""
+            uiHandler.removeCallbacks(statsTicker)
+            if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
+                } catch (_: Throwable) {
+                }
+            }
+            ikev2VpnActive = false
+            unregisterIkev2NetworkCallback()
             try {
-                getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
+                if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
+                    RamerVpnService.requestDisconnectFromUi(this)
+                }
             } catch (_: Throwable) {
             }
-        }
-        ikev2VpnActive = false
-        unregisterIkev2NetworkCallback()
-        try {
-            if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
-                RamerVpnService.requestDisconnectFromUi(this)
-            }
+            renderHeroState()
         } catch (_: Throwable) {
         }
-        renderHeroState()
     }
 
     private fun cancelOrbAnimations() {
@@ -2229,10 +2253,13 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         activeOrbAnimator = null
-        connectButton.animate().cancel()
-        orbPulseRingOuter.animate().cancel()
-        orbPulseRingInner.animate().cancel()
-        orbHaloSpinner.animate().cancel()
+        try {
+            connectButton.animate().cancel()
+            orbPulseRingOuter.animate().cancel()
+            orbPulseRingInner.animate().cancel()
+            orbHaloSpinner.animate().cancel()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun resetOrbTransforms() {
@@ -2408,33 +2435,57 @@ class MainActivity : AppCompatActivity() {
     private fun playDisconnectRecoilThenIdle() {
         cancelOrbAnimations()
         resetOrbTransforms()
-        orbPulseRingInner.alpha = 0.55f
-        orbPulseRingInner.animate()
-            .scaleX(0.84f)
-            .scaleY(0.84f)
-            .alpha(0f)
-            .setDuration(320L)
-            .start()
-        connectButton.animate()
-            .scaleX(0.93f)
-            .scaleY(0.93f)
-            .setDuration(150L)
-            .withEndAction {
-                if (!isFinishing && !isDestroyed && connectionState == "disconnected") {
-                    connectButton.animate()
-                        .scaleX(1f)
-                        .scaleY(1f)
-                        .setDuration(240L)
-                        .setInterpolator(OvershootInterpolator(1.4f))
-                        .withEndAction {
-                            if (!isFinishing && !isDestroyed && connectionState == "disconnected") {
-                                startIdleOrbAnimation()
-                            }
-                        }
-                        .start()
-                }
+        if (isFinishing || isDestroyed) return
+        try {
+            orbPulseRingInner.alpha = 0.55f
+            val ringCollapse = ObjectAnimator.ofPropertyValuesHolder(
+                orbPulseRingInner,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 0.84f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 0.84f),
+                PropertyValuesHolder.ofFloat(View.ALPHA, 0.55f, 0f)
+            ).apply {
+                duration = 280L
+                interpolator = AccelerateDecelerateInterpolator()
             }
-            .start()
+            val pressDown = ObjectAnimator.ofPropertyValuesHolder(
+                connectButton,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 0.93f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 0.93f)
+            ).apply {
+                duration = 140L
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+            val springBack = ObjectAnimator.ofPropertyValuesHolder(
+                connectButton,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 0.93f, 1f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.93f, 1f)
+            ).apply {
+                duration = 220L
+                interpolator = OvershootInterpolator(1.3f)
+            }
+            val buttonChain = AnimatorSet().apply {
+                playSequentially(pressDown, springBack)
+            }
+            val recoilSet = AnimatorSet().apply {
+                playTogether(ringCollapse, buttonChain)
+                var cancelled = false
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        cancelled = true
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!cancelled && !isFinishing && !isDestroyed && connectionState == "disconnected") {
+                            startIdleOrbAnimation()
+                        }
+                    }
+                })
+                start()
+            }
+            activeOrbAnimator = recoilSet
+        } catch (_: Throwable) {
+            resetOrbTransforms()
+        }
     }
 
     private fun updateHeroCountryBadge(rawCode: String) {
@@ -2469,7 +2520,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyLayeredTileStyle(
+        btn: Button,
+        bgRes: Int,
+        textColorHex: String,
+        iconColorHex: String? = null
+    ) {
+        btn.backgroundTintList = null
+        btn.setBackgroundResource(bgRes)
+        btn.setTextColor(Color.parseColor(textColorHex))
+        if (iconColorHex != null) {
+            val tint = Color.parseColor(iconColorHex)
+            val drawables = btn.compoundDrawablesRelative
+            var mutated = false
+            for (i in drawables.indices) {
+                val d = drawables[i]
+                if (d != null) {
+                    val copy = d.mutate()
+                    copy.setTint(tint)
+                    drawables[i] = copy
+                    mutated = true
+                }
+            }
+            if (mutated) {
+                btn.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                    drawables[0],
+                    drawables[1],
+                    drawables[2],
+                    drawables[3]
+                )
+            }
+        }
+    }
+
     private fun renderHeroState() {
+        if (isFinishing || isDestroyed) return
         val protoTitle = RamerConfigEngine.protocolTitle(selectedProtocol)
         val prevState = lastAnimatedState
         val stateChanged = prevState != connectionState
@@ -2537,15 +2622,24 @@ class MainActivity : AppCompatActivity() {
         )
         list.forEach { (key, btn) ->
             val active = selectedProtocol == key
-            val activeColor = when (key) {
-                "psiphon" -> "#6366F1"
-                "dns" -> "#0284C7"
-                else -> "#0D9488"
+            val activeBg = when (key) {
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "dns" -> R.drawable.bg_btn_tile_active_sky
+                else -> R.drawable.bg_btn_tile_active_teal
             }
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) activeColor else "#162238")
+            val idleIconTint = when (key) {
+                "warp" -> "#FBBF24"
+                "psiphon" -> "#818CF8"
+                "v2ray" -> "#34D399"
+                "relay" -> "#FCD34D"
+                else -> "#38BDF8"
+            }
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) activeBg else R.drawable.bg_btn_tile_idle,
+                textColorHex = if (active) "#FFFFFF" else "#CBD5E1",
+                iconColorHex = if (active) "#FFFFFF" else idleIconTint
             )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
 
         headerSubtitleText.text = "Matin Zero · ${RamerConfigEngine.protocolTitle(selectedProtocol)}"
@@ -2565,7 +2659,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "psiphon" -> {
-                val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
+                val regionLabel = if (psiphonRegion == "auto") "Auto · اروپا" else psiphonRegion.uppercase(Locale.US)
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
                 val detail = when (psiphonMode) {
@@ -2631,15 +2725,16 @@ class MainActivity : AppCompatActivity() {
         )
         modeBtns.forEach { (key, btn) ->
             val active = psiphonMode == key
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#6366F1" else "#162238")
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_idle,
+                textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
             )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
         psiphonTurboSection.visibility = if (psiphonMode == "turbo-steady") View.VISIBLE else View.GONE
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
-        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
+        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (اولویت اروپا DE/NL/GB/FI)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
         val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
         val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
@@ -2647,7 +2742,7 @@ class MainActivity : AppCompatActivity() {
             "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · اتصال سریع مستقیم + ضدافت ۱۵ ثانیه‌ای"
         }
     }
 
@@ -2667,15 +2762,16 @@ class MainActivity : AppCompatActivity() {
             if (key in allowed) {
                 btn.visibility = View.VISIBLE
                 val active = currentRegime == key
-                val activeColor = when (key) {
-                    "auto" -> "#6366F1"
-                    "mci", "extreme", "hyper" -> "#0D9488"
-                    else -> "#0284C7"
+                val activeBg = when (key) {
+                    "auto" -> R.drawable.bg_btn_tile_active_indigo
+                    "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    else -> R.drawable.bg_btn_tile_active_sky
                 }
-                btn.backgroundTintList = ColorStateList.valueOf(
-                    Color.parseColor(if (active) activeColor else "#162238")
+                applyLayeredTileStyle(
+                    btn = btn,
+                    bgRes = if (active) activeBg else R.drawable.bg_btn_tile_idle,
+                    textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
                 )
-                btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
             } else {
                 btn.visibility = View.GONE
             }
@@ -2716,10 +2812,11 @@ class MainActivity : AppCompatActivity() {
         )
         btns.forEach { (sec, btn) ->
             val active = connectTimeoutSec == sec
-            btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#162238")
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else R.drawable.bg_btn_tile_idle,
+                textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
             )
-            btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#CBD5E1"))
         }
     }
 

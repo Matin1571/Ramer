@@ -613,8 +613,38 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 			t.Fatalf("expected strict [%s] passes with no auto fallback, got %v", want, got)
 		}
 	}
-	if got := resolvePsiphonRegionPasses("auto"); len(got) != 1 || got[0] != "" {
-		t.Fatalf("expected [\"\"] for auto region, got %v", got)
+	// 1b. Auto region prioritizes fast European hubs (DE -> NL -> GB -> FI) before global fallback
+	autoPasses := resolvePsiphonRegionPasses("auto")
+	if len(autoPasses) != 5 || autoPasses[0] != "DE" || autoPasses[1] != "NL" || autoPasses[2] != "GB" || autoPasses[3] != "FI" || autoPasses[4] != "" {
+		t.Fatalf("expected Auto region priority [DE NL GB FI \"\"], got %v", autoPasses)
+	}
+	cycle := buildPsiphonCountryCycle("auto")
+	if len(cycle) < 4 || cycle[0] != "" || cycle[1] != "DE" || cycle[2] != "NL" {
+		t.Fatalf("expected country cycle [\"\" DE NL ...], got %v", cycle)
+	}
+	usIdx, deIdx := -1, -1
+	for i, c := range cycle {
+		if c == "US" {
+			usIdx = i
+		}
+		if c == "DE" {
+			deIdx = i
+		}
+	}
+	if deIdx < 0 || usIdx < 0 || deIdx >= usIdx {
+		t.Fatalf("expected DE ahead of US in Psiphon country cycle, got %v", cycle)
+	}
+
+	// 1c. Auto protocol plan prioritizes fast direct/unfronted transports ahead of lighter CDN fronting
+	limAuto, initAuto, cntAuto := buildPsiphonProtocolPlan("auto", "")
+	if len(limAuto) != 0 || cntAuto < 8 || len(initAuto) < 6 {
+		t.Fatalf("unexpected Auto protocol plan: lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
+	}
+	if initAuto[0] != "TLS-OSSH" || initAuto[1] != "QUIC-OSSH" {
+		t.Fatalf("expected TLS-OSSH and QUIC-OSSH to lead Auto protocol plan ahead of CDN fronting, got %v", initAuto)
+	}
+	if !containsStringFold(initAuto, "FRONTED-MEEK-HTTP-OSSH") || !containsStringFold(initAuto, "FRONTED-MEEK-OSSH") {
+		t.Fatalf("expected Auto plan to retain lighter CDN Fronting fallback, got %v", initAuto)
 	}
 
 	// 2. Turbo-Steady activates 4 parallel tunnels to defeat post-connect ISP speed shaping
@@ -675,6 +705,29 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 	if evaluatePsiphonCarrierThrottle(1024, 200*time.Millisecond, 200*time.Millisecond, 8*time.Second, 64*1024, 256*1024) {
 		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
+
+	// 6. 15-second post-connect speed-drop & disconnect health evaluator
+	if bad, why := evaluatePsiphonEarlyHealth(4*time.Second, true, 0, 0, 0, 0, 0); !bad || why != "disconnect" {
+		t.Fatalf("expected early disconnect detection, got bad=%v why=%q", bad, why)
+	}
+	if bad, why := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 4*1024); !bad || why != "speed_drop" {
+		t.Fatalf("expected 15s post-connect speed collapse to trigger server switch, got bad=%v why=%q", bad, why)
+	}
+	if bad, _ := evaluatePsiphonEarlyHealth(9*time.Second, false, 0, 0, 9*time.Second, 0, 0); bad {
+		t.Fatalf("idle tunnel during first 15s must NOT trigger false switch")
+	}
+	if bad, _ := evaluatePsiphonEarlyHealth(10*time.Second, false, 32*1024, 240*1024, 200*time.Millisecond, 200*1024, 160*1024); bad {
+		t.Fatalf("fast healthy tunnel must NOT trigger switch")
+	}
+}
+
+func containsStringFold(items []string, needle string) bool {
+	for _, it := range items {
+		if strings.EqualFold(it, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAutoRegimesAndDirectMode(t *testing.T) {
@@ -774,32 +827,50 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 		t.Fatalf("loaded last-good mismatch: %+v", loaded)
 	}
 
-	// Verify async region refinement updates ServerRegion without clobbering EdgeEndpoint/Protocol
-	updatePsiphonLastGoodRegion(tmpDir, "DE")
+	// Verify newer successful config cleanly overwrites previous last-good
+	newer := psiphonLastGoodConfig{
+		Mode:           "auto",
+		DirectProto:    "auto",
+		TunnelProtocol: "TLS-OSSH",
+		ServerRegion:   "DE",
+		RouteLabel:     "Auto TLS-OSSH",
+		SavedAtUnix:    time.Now().Unix() + 5,
+	}
+	if err := savePsiphonLastGood(tmpDir, newer); err != nil {
+		t.Fatalf("savePsiphonLastGood overwrite failed: %v", err)
+	}
+	loadedNew, ok := loadPsiphonLastGood(tmpDir)
+	if !ok || loadedNew.TunnelProtocol != "TLS-OSSH" || loadedNew.ServerRegion != "DE" {
+		t.Fatalf("expected newest saved config TLS-OSSH/DE, got %+v", loadedNew)
+	}
+
+	// Verify async region refinement updates ServerRegion cleanly
+	updatePsiphonLastGoodRegion(tmpDir, "NL")
 	updated, ok := loadPsiphonLastGood(tmpDir)
-	if !ok || updated.ServerRegion != "DE" || updated.EdgeEndpoint != saved.EdgeEndpoint {
-		t.Fatalf("expected updated ServerRegion=DE with preserved EdgeEndpoint, got %+v", updated)
+	if !ok || updated.ServerRegion != "NL" || updated.TunnelProtocol != "TLS-OSSH" {
+		t.Fatalf("expected updated ServerRegion=NL with preserved TunnelProtocol, got %+v", updated)
 	}
 
 	// Verify compatibility rules across Auto, matching mode, mismatched mode, and strict directProto
 	if !isPsiphonLastGoodCompatible("auto", "auto", updated) {
-		t.Fatalf("auto mode must accept saved cdn-fronting last-good config")
+		t.Fatalf("auto mode must accept saved auto last-good config")
 	}
-	if !isPsiphonLastGoodCompatible("cdn-fronting", "auto", updated) {
-		t.Fatalf("matching mode must accept saved last-good config")
-	}
-	if isPsiphonLastGoodCompatible("direct", "tls-ossh", updated) {
+	if isPsiphonLastGoodCompatible("direct", "tls-ossh", saved) {
 		t.Fatalf("strict direct mode must reject saved cdn-fronting last-good config")
 	}
 
-	// Verify buildPsiphonProtocolPlanWithHint promotes hint inside allowed limit without breaking strict boundaries
+	// Verify strictHint locks Phase 0 to exact last-working protocol without overriding strict boundaries
+	strictAutoLim, strictAutoInit, strictAutoCnt := buildPsiphonProtocolPlanWithStrictHint("auto", "auto", "QUIC-OSSH", true)
+	if len(strictAutoLim) != 1 || strictAutoLim[0] != "QUIC-OSSH" || len(strictAutoInit) != 0 || strictAutoCnt != 0 {
+		t.Fatalf("expected Phase 0 strictHint to lock [QUIC-OSSH], got lim=%v init=%v cnt=%d", strictAutoLim, strictAutoInit, strictAutoCnt)
+	}
 	limCdn, _, _ := buildPsiphonProtocolPlanWithHint("cdn-fronting", "auto", "FRONTED-MEEK-OSSH")
 	if len(limCdn) == 0 || limCdn[0] != "FRONTED-MEEK-OSSH" {
 		t.Fatalf("expected FRONTED-MEEK-OSSH promoted first in cdn-fronting plan, got %v", limCdn)
 	}
-	limStrictDirect, _, _ := buildPsiphonProtocolPlanWithHint("direct", "tls-ossh", "FRONTED-MEEK-HTTP-OSSH")
+	limStrictDirect, _, _ := buildPsiphonProtocolPlanWithStrictHint("direct", "tls-ossh", "FRONTED-MEEK-HTTP-OSSH", true)
 	if len(limStrictDirect) != 1 || limStrictDirect[0] != "TLS-OSSH" {
-		t.Fatalf("disallowed hint must NEVER override strict direct tls-ossh boundary, got %v", limStrictDirect)
+		t.Fatalf("disallowed strictHint must NEVER override strict direct tls-ossh boundary, got %v", limStrictDirect)
 	}
 
 	// Verify setPreferredEdge(..., true) pins exact saved edge IP at index 0 even when seq > 0
@@ -866,17 +937,33 @@ func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
 		t.Fatalf("expected T1 (Tor/unknown) to be rejected, got %q", cc)
 	}
 
-	// 4. Stats JSON exposes country_code and Deep Scan wrapper returns valid JSON
+	// 4. Stats JSON exposes country_code and returns idle safely when stopping
 	statsRaw := GetStatsJSON()
 	if !strings.Contains(statsRaw, `"country_code"`) {
 		t.Fatalf("expected country_code field in GetStatsJSON: %s", statsRaw)
 	}
+	dummy := &Engine{stopCh: make(chan struct{})}
+	dummy.running.Store(true)
+	dummy.stopping.Store(true)
+	activeMu.Lock()
+	prev := activeEngine
+	activeEngine = dummy
+	activeMu.Unlock()
+	stoppingStats := GetStatsJSON()
+	activeMu.Lock()
+	activeEngine = prev
+	activeMu.Unlock()
+	if !strings.Contains(stoppingStats, `"connect_state":"idle"`) {
+		t.Fatalf("expected idle stats when Engine.stopping=true, got %s", stoppingStats)
+	}
+
 	warpDeepRaw := ScanWarpEndpointsDeepJSON("", "", true)
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(warpDeepRaw), &parsed); err != nil {
 		t.Fatalf("ScanWarpEndpointsDeepJSON returned invalid JSON: %v", err)
 	}
 }
+
 
 
 

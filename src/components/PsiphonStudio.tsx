@@ -25,7 +25,7 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
   {
     id: 'auto',
     title: 'خودکار (Auto)',
-    desc: 'رقابت همزمان بین Fastly pypi.org (TLS)، Fastly HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور امضاشده',
+    desc: 'اولویت با آخرین اتصال موفق تاییدشده و پروتکل‌های مستقیم پرسرعت (TLS-OSSH، QUIC، OSSH)، همراه با CDN Fronting سبک فقط در صورت نیاز و تعویض خودکار در صورت افت سرعت ۱۵ ثانیه اول',
   },
   {
     id: 'turbo-steady',
@@ -65,7 +65,7 @@ const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
 ];
 
 const PSIPHON_REGION_OPTIONS: Array<{ code: string; label: string }> = [
-  { code: 'auto', label: 'خودکار (سریع‌ترین)' },
+  { code: 'auto', label: 'خودکار (اولویت اروپا DE/NL/GB/FI)' },
   { code: 'de', label: 'آلمان (DE)' },
   { code: 'nl', label: 'هلند (NL)' },
   { code: 'gb', label: 'انگلیس (GB)' },
@@ -158,15 +158,15 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="psiphon-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل رایگان سایفون (حالت Auto + CDN Fronting شیر و خورشید)
+            پروتکل رایگان سایفون (Auto پرسرعت · اولویت اروپا + ضدافت ۱۵ ثانیه)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            بازطراحی کامل سایفون با قابلیت Beast Mode (۵۰ Worker همزمان)، اسکن عمیق Deep Scan، ۷۲ سرور امضاشده داخلی، ارتقای مسیر :80 به Fastly TLS (pypi.org) و HTTP بدون SNI، پشتیبانی از Akamai بومی و جداسازی کامل تنظیمات هر حالت تونل.
+            بازطراحی هوشمند سایفون با تست قطعی آخرین سرور موفق (Last-Good)، اولویت سرورهای سریع اروپا (DE/NL/GB/FI) به‌جای آمریکا، حالت Beast Mode (۵۰ Worker)، پایش سرعت ۱۵ ثانیه نخست برای تعویض فوری مسیر کند یا قطع‌شده، و کاهش سهم CDN Fronting در حالت Auto برای سرعت بیشتر.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>Auto + Beast Mode (50W) + Fastly pypi.org</span>
+          <span>Auto EU PoP + 15s Anti-Throttle + Last-Good</span>
         </div>
       </div>
 
@@ -368,7 +368,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             <div data-testid="psiphon-auto-summary" className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-900">
               {config.tunnelMode === 'conduit'
                 ? 'در حالت Conduit تمام تمرکز روی رله‌های همتا (InProxy WebRTC) و fallback به مسیرهای Fronted-Meek است؛ نیازی به وارد کردن IP یا SSH نیست.'
-                : `در حالت خودکار (Auto)، ${config.beastMode ? '۵۰ Worker همزمان با Beast Mode' : '۱۶ ریس سبک'} بین مسیرهای Fastly TLS (pypi.org)، HTTP بدون SNI روی پورت ۸۰ و Akamai مسابقه می‌دهند تا سریع‌ترین مسیر خودکار وصل شود.`}
+                : `در حالت خودکار (Auto)، ابتدا آخرین اتصال موفق ذخیره‌شده به‌صورت دقیق تست می‌شود، سپس ${config.beastMode ? '۵۰ Worker همزمان با Beast Mode' : '۱۶ ریس سبک'} مسیرهای سریع اروپا (آلمان، هلند، انگلیس، فنلاند) را با اولویت پروتکل‌های مستقیم و CDN Fronting سبک تست کرده و در ۱۵ ثانیه اول هرگونه افت سرعت یا قطعی را با سرور سریع‌تر جایگزین می‌کنند.`}
             </div>
           )}
 

@@ -15,7 +15,10 @@ import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * RamerVpnService
@@ -61,13 +64,14 @@ class RamerVpnService : VpnService() {
             cancelledBeforeStart = true
             val wasPending = pendingStartRequest
             pendingStartRequest = false
-            isServiceRunning = false
-            currentConnectionState = "disconnected"
             val inst = activeInstance
             if (inst != null) {
+                // Delegate atomically to active service instance before flipping state flags
                 inst.triggerUiDisconnect()
                 return
             }
+            isServiceRunning = false
+            currentConnectionState = "disconnected"
             try {
                 nativeExecutor.execute {
                     synchronized(nativeLifecycleLock) {
@@ -279,7 +283,9 @@ class RamerVpnService : VpnService() {
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                 try {
+                    if (sessionToken != myToken || !isServiceRunning || serviceDestroyed) break
                     val raw = RamerNative.getStatsJson()
+                    if (sessionToken != myToken || !isServiceRunning || serviceDestroyed) break
                     val obj = JSONObject(raw)
                     val state = obj.optString("connect_state", "connecting")
                     val lastErr = obj.optString("last_error", "")
@@ -287,6 +293,9 @@ class RamerVpnService : VpnService() {
                     val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode)
                     val nowMs = System.currentTimeMillis()
 
+                    if (state == "idle") {
+                        break
+                    }
                     if (state == "failed" && sessionToken == myToken) {
                         val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
                         shutdownTunnelAndService(msg, "failed")
@@ -357,6 +366,7 @@ class RamerVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        cancelledBeforeStart = false
         shutdownTunnelAndService(null, "disconnected")
         super.onRevoke()
     }
@@ -395,7 +405,11 @@ class RamerVpnService : VpnService() {
             notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
         }
 
+        val stopDoneLatch = CountDownLatch(1)
+        val finished = AtomicBoolean(false)
+
         fun finishForegroundAndStopSelf() {
+            if (!finished.compareAndSet(false, true)) return
             mainHandler.post {
                 if (!serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
                     try {
@@ -415,29 +429,34 @@ class RamerVpnService : VpnService() {
             }
         }
 
-        // Daemon fallback ensures foreground removal & stopSelf only after generous teardown budget (4200ms)
+        // Wait cleanly for native StopTunnel() completion (bounded by 6500ms) so service teardown never races JNI unwind
         Thread({
             try {
-                Thread.sleep(4200)
+                stopDoneLatch.await(6500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
             }
             finishForegroundAndStopSelf()
         }, "ramvpn-stop-watchdog").apply {
-            setDaemon(true)
+            isDaemon = true
             start()
         }
 
         // Never block the Android Main Thread calling native Go StopTunnel(); serialize cleanly via shared executor
         try {
             nativeExecutor.execute {
-                synchronized(nativeLifecycleLock) {
-                    if (sessionToken == 0L) {
-                        stopActiveCoreLocked()
+                try {
+                    synchronized(nativeLifecycleLock) {
+                        if (sessionToken == 0L) {
+                            stopActiveCoreLocked()
+                        }
                     }
+                } finally {
+                    stopDoneLatch.countDown()
                 }
                 finishForegroundAndStopSelf()
             }
         } catch (_: Throwable) {
+            stopDoneLatch.countDown()
             finishForegroundAndStopSelf()
         }
     }

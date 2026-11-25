@@ -356,7 +356,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -480,14 +480,19 @@ test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android r
   assert.match(transportGo.content, /PsiphonDeepScan/);
   assert.match(transportGo.content, /WarpDeepScan/);
   assert.match(transportGo.content, /country_code/);
+  assert.match(transportGo.content, /evaluatePsiphonEarlyHealth/);
+  assert.match(transportGo.content, /psiphonSocksBridge/);
+  assert.match(transportGo.content, /stopping/);
 
   const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
   assert.ok(psiphonEngineGo);
   assert.match(psiphonEngineGo.content, /runDirectPsiphonController/);
+  assert.match(psiphonEngineGo.content, /runDirectPsiphonControllerWithOptions/);
   assert.match(psiphonEngineGo.content, /psiphonTunnelPoolSize/);
   assert.match(psiphonEngineGo.content, /resolveFrontingDialStrategy/);
   assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlan/);
   assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlanWithHint/);
+  assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlanWithStrictHint/);
   assert.match(psiphonEngineGo.content, /resolvePsiphonRegionPasses/);
   assert.match(psiphonEngineGo.content, /psiphonUpstreamProxyURL/);
   assert.match(psiphonEngineGo.content, /pypi\.org/);
@@ -508,7 +513,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android r
   assert.match(transportTestGo.content, /TestPsiphonLastGoodPersistenceAndPriority/);
   assert.match(transportTestGo.content, /TestBeastModeDeepScanAndCountryDetection/);
 
-  assert.equal(files.length, 49);
+  assert.equal(files.length, 70);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 8/);
@@ -542,6 +547,27 @@ test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android r
     'android/app/src/main/res/drawable/bg_country_badge.xml',
     'android/app/src/main/res/drawable/bg_section_glass.xml',
     'android/app/src/main/res/drawable/bg_switch_card.xml',
+    'android/app/src/main/res/drawable/bg_header_glass.xml',
+    'android/app/src/main/res/drawable/bg_telemetry_down.xml',
+    'android/app/src/main/res/drawable/bg_telemetry_up.xml',
+    'android/app/src/main/res/drawable/bg_btn_tile_idle.xml',
+    'android/app/src/main/res/drawable/bg_btn_tile_active_teal.xml',
+    'android/app/src/main/res/drawable/bg_btn_tile_active_indigo.xml',
+    'android/app/src/main/res/drawable/bg_btn_tile_active_sky.xml',
+    'android/app/src/main/res/drawable/bg_btn_cta_emerald.xml',
+    'android/app/src/main/res/drawable/bg_btn_cta_indigo.xml',
+    'android/app/src/main/res/drawable/bg_nav_active.xml',
+    'android/app/src/main/res/drawable/bg_nav_idle.xml',
+    'android/app/src/main/res/drawable/ic_proto_warp.xml',
+    'android/app/src/main/res/drawable/ic_proto_psiphon.xml',
+    'android/app/src/main/res/drawable/ic_proto_v2ray.xml',
+    'android/app/src/main/res/drawable/ic_proto_ikev2.xml',
+    'android/app/src/main/res/drawable/ic_proto_dns.xml',
+    'android/app/src/main/res/drawable/ic_nav_connect.xml',
+    'android/app/src/main/res/drawable/ic_nav_configs.xml',
+    'android/app/src/main/res/drawable/ic_nav_settings.xml',
+    'android/app/src/main/res/drawable/ic_speed_down.xml',
+    'android/app/src/main/res/drawable/ic_speed_up.xml',
   ];
   for (const dp of drawablePaths) {
     const entry = files.find((f) => f.path === dp);
@@ -571,6 +597,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android r
   assert.match(vpnServiceKt.content, /ic_notif_lock_closed/);
   assert.match(vpnServiceKt.content, /countryDisplayLabel/);
   assert.match(vpnServiceKt.content, /stopSelfResult/);
+  assert.match(vpnServiceKt.content, /CountDownLatch/);
   assert.match(vpnServiceKt.content, /"connect_timeout_sec":300/);
   assert.doesNotMatch(vpnServiceKt.content, /setUsesChronometer/);
   assert.doesNotMatch(vpnServiceKt.content, /setLargeIcon/);
@@ -593,6 +620,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android r
   assert.match(mainActivityKt.content, /switchPsiphonDeepScan/);
   assert.match(mainActivityKt.content, /startConnectingOrbAnimation/);
   assert.match(mainActivityKt.content, /startConnectedOrbAnimation/);
+  assert.match(mainActivityKt.content, /applyLayeredTileStyle/);
+  assert.match(mainActivityKt.content, /bg_nav_active/);
+  assert.match(mainActivityKt.content, /playDisconnectRecoilThenIdle/);
   assert.doesNotMatch(mainActivityKt.content, /اتصال VPN قطع شد/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
@@ -636,6 +666,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android r
   assert.match(layoutXml.content, /id\/timeout300Btn/);
   assert.match(layoutXml.content, /خودکار \(Auto\)/);
   assert.match(layoutXml.content, /id\/heroCard/);
+  assert.match(layoutXml.content, /bg_header_glass/);
+  assert.match(layoutXml.content, /bg_telemetry_down/);
+  assert.match(layoutXml.content, /bg_btn_cta_emerald/);
+  assert.match(layoutXml.content, /ic_proto_warp/);
+  assert.doesNotMatch(layoutXml.content, /android:text="[⚡🌐🛡️🔐✈️]\s*(?:WARP|Psiphon|کانفیگ|IKEv2|تونل)/u);
   assert.doesNotMatch(layoutXml.content, /com\.google\.android\.material/);
   assert.doesNotMatch(layoutXml.content, /هیولا/);
   assert.doesNotMatch(layoutXml.content, /id\/psiphonSshSection/);

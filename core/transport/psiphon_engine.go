@@ -116,28 +116,40 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Auto mode: race 12 CDN-Fronting / Meek candidates first across active workers (50 in Beast Mode),
-		// then seamlessly open up to all Psiphon protocols if needed.
+		// Auto mode: prioritize high-speed direct/unfronted OSSH protocols first while keeping lighter
+		// CDN-Fronting coverage as fallback across active workers, then seamlessly expand to all protocols.
 		return nil, []string{
+			"TLS-OSSH",
+			"QUIC-OSSH",
+			"OSSH",
+			"UNFRONTED-MEEK-HTTPS-OSSH",
 			"FRONTED-MEEK-HTTP-OSSH",
 			"FRONTED-MEEK-OSSH",
-			"UNFRONTED-MEEK-HTTPS-OSSH",
-		}, 12
+		}, 10
 	}
 }
 
 // buildPsiphonProtocolPlanWithHint prioritizes a verified last-working Psiphon tunnel protocol
 // while honoring strict user mode/sub-protocol boundaries.
 func buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto string) (limit []string, initial []string, initialCount int) {
+	return buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto, false)
+}
+
+// buildPsiphonProtocolPlanWithStrictHint prioritizes (or strictly locks when strictHint=true)
+// the last verified working tunnel protocol while respecting mode/sub-protocol boundaries.
+func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string, strictHint bool) (limit []string, initial []string, initialCount int) {
 	limit, initial, initialCount = buildPsiphonProtocolPlan(mode, directProto)
 	h := strings.ToUpper(strings.TrimSpace(hintProto))
 	if h == "" {
 		return limit, initial, initialCount
 	}
-	// If strict protocol limit exists (e.g. direct tls-ossh, cdn-fronting), only promote hint if it is allowed inside limit
+	// If strict protocol limit exists (e.g. direct tls-ossh, cdn-fronting), only use hint if allowed inside limit
 	if len(limit) > 0 {
 		for idx, p := range limit {
 			if strings.EqualFold(p, h) {
+				if strictHint {
+					return []string{p}, nil, 0
+				}
 				if idx == 0 {
 					return limit, initial, initialCount
 				}
@@ -150,7 +162,11 @@ func buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto string) (limi
 		}
 		return limit, initial, initialCount
 	}
-	// Open candidate modes ("auto", "turbo-steady"): try hint protocol first across initial candidates
+	// Open candidate modes ("auto", "turbo-steady"): lock strictly in Phase 0 when strictHint=true,
+	// otherwise promote hint first across initial candidates.
+	if strictHint {
+		return []string{h}, nil, 0
+	}
 	reordered := make([]string, 0, len(initial)+1)
 	reordered = append(reordered, h)
 	for _, p := range initial {
@@ -277,7 +293,9 @@ func resolveFrontingDialStrategy(
 func resolvePsiphonRegionPasses(preferredRegion string) []string {
 	norm := strings.ToUpper(strings.TrimSpace(preferredRegion))
 	if norm == "" || norm == "AUTO" {
-		return []string{""}
+		// Prioritize low-latency, high-bandwidth European PoPs first (avoiding slow US defaults),
+		// keeping Auto ("") at the end as global fallback.
+		return []string{"DE", "NL", "GB", "FI", ""}
 	}
 	return []string{norm}
 }
@@ -344,6 +362,36 @@ func runDirectPsiphonControllerWithHint(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithOptions(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		hintProto,
+		false,
+		timeoutSec,
+		beastMode,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithOptions(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	hintProto string,
+	strictHint bool,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	psiphonCoreControllerMu.Lock()
 	defer psiphonCoreControllerMu.Unlock()
 
@@ -351,10 +399,10 @@ func runDirectPsiphonControllerWithHint(
 		return ctx.Err()
 	}
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto)
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto, strictHint)
 	estTimeout := timeoutSec
-	if estTimeout < 8 {
-		estTimeout = 8
+	if estTimeout < 6 {
+		estTimeout = 6
 	}
 	if estTimeout > 240 {
 		estTimeout = 240
@@ -366,7 +414,10 @@ func runDirectPsiphonControllerWithHint(
 	}
 	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
 	workerPool := 16
-	if beastMode {
+	if strictHint {
+		// Deterministic fast retry of the last verified connection without racing unrelated servers
+		workerPool = 12
+	} else if beastMode {
 		workerPool = 50
 	}
 	tunnelPool := psiphonTunnelPoolSize(mode)
@@ -407,6 +458,7 @@ func runDirectPsiphonControllerWithHint(
 	}
 
 	psiphon.SetNoticeWriter(psiphon.NewNoticeReceiver(func(notice []byte) {
+		defer func() { _ = recover() }()
 		var ev psiphonNoticeEvent
 		if err := json.Unmarshal(notice, &ev); err != nil {
 			return
