@@ -1,5 +1,6 @@
 package org.ramer.client
 
+import android.Manifest
 import android.animation.Animator
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
@@ -12,6 +13,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -46,6 +48,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -60,13 +63,14 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_REGIME = "active_regime"
         private const val KEY_PROTOCOL = "active_protocol"
         private const val KEY_TIMEOUT_SEC = "connect_timeout_sec"
-        private const val KEY_TIMEOUT_DEFAULT_V106 = "timeout_v106_default_120"
+        private const val KEY_TIMEOUT_DEFAULT_V108 = "timeout_v108_default_300"
         private const val KEY_SAVED_WARP_EP = "last_working_warp_ep"
         private const val KEY_WARP_CREDS_JSON = "verified_warp_creds_json"
         private const val KEY_SAVED_V2RAY_LIST = "saved_v2ray_uris"
         private const val KEY_LAST_V2RAY_URI = "last_v2ray_uri"
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
+        private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_LEGACY_HOST = "legacy_host"
@@ -81,6 +85,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_CDN_PROVIDER = "psiphon_cdn_provider"
         private const val KEY_PSIPHON_CDN_HOST = "psiphon_cdn_host"
         private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
+        private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
+        private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -89,8 +95,10 @@ class MainActivity : AppCompatActivity() {
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
     private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
-    private var connectTimeoutSec = 120
+    private var connectTimeoutSec = 300
     private var connectedSinceMs = 0L
+    private var lastConnectClickMs = 0L
+    private var lastCountryCode = ""
 
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
@@ -147,6 +155,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectIconImage: ImageView
     private lateinit var connectButtonLabel: TextView
     private lateinit var statusText: TextView
+    private lateinit var connectedCountryBadge: LinearLayout
+    private lateinit var connectedFlagText: TextView
+    private lateinit var connectedCountryNameText: TextView
     private lateinit var connectionTimerText: TextView
     private lateinit var statsSubText: TextView
     private lateinit var homeErrorBanner: LinearLayout
@@ -203,6 +214,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearSavedWarpIp: Button
     private lateinit var btnGenerateWarp: Button
     private lateinit var btnScanIps: Button
+    private lateinit var switchWarpDeepScan: SwitchCompat
     private lateinit var scanResultsText: TextView
     private lateinit var warpEndpointSpinner: Spinner
     private lateinit var warpIpInput: EditText
@@ -216,6 +228,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonModeDirectBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
+    private lateinit var switchPsiphonBeastMode: SwitchCompat
+    private lateinit var switchPsiphonDeepScan: SwitchCompat
     private lateinit var psiphonTurboSection: LinearLayout
     private lateinit var psiphonTurboProtoSpinner: Spinner
     private lateinit var psiphonDirectSection: LinearLayout
@@ -257,6 +271,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timeout60Btn: Button
     private lateinit var timeout90Btn: Button
     private lateinit var timeout120Btn: Button
+    private lateinit var timeout300Btn: Button
     private lateinit var chkV2rayFragment: CheckBox
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
@@ -358,6 +373,7 @@ class MainActivity : AppCompatActivity() {
                                 val cstate = obj.optString("connect_state", "connecting")
                                 val warpOk = obj.optBoolean("warp_ready", false)
                                 val activeEp = obj.optString("active_warp_endpoint", "")
+                                val countryCode = obj.optString("country_code", "").trim()
                                 val transport = obj.optString("transport", "در حال بررسی...")
                                 val lastErr = obj.optString("last_error", "")
                                 val xrayVer = obj.optString("xray_version", "")
@@ -396,6 +412,7 @@ class MainActivity : AppCompatActivity() {
                                     // Never show countdown timer while connecting!
                                     statusText.text = "در حال برقراری اتصال..."
                                     connectionTimerText.visibility = View.GONE
+                                    updateHeroCountryBadge("")
                                     statsSubText.text = transport
                                     transportChipText.text = "در حال اتصال"
                                     transportChipText.setTextColor(Color.parseColor("#FBBF24"))
@@ -406,6 +423,7 @@ class MainActivity : AppCompatActivity() {
                                     val ss = secTotal % 60
                                     connectionTimerText.visibility = View.VISIBLE
                                     connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                                    updateHeroCountryBadge(countryCode)
                                     statsSubText.text = transport
                                     transportChipText.text = "متصل"
                                     transportChipText.setTextColor(Color.parseColor("#34D399"))
@@ -421,6 +439,9 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed(this, 1200)
         }
     }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -471,6 +492,7 @@ class MainActivity : AppCompatActivity() {
         setupConnectTab()
         setupConfigsTab()
         setupSettingsTab()
+        requestNotificationPermissionIfNeeded()
 
         val filter = IntentFilter(RamerVpnService.ACTION_STATE_CHANGED)
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -495,6 +517,17 @@ class MainActivity : AppCompatActivity() {
 
         if (connectionState != "disconnected") {
             uiHandler.post(statsTicker)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -577,6 +610,9 @@ class MainActivity : AppCompatActivity() {
         connectIconImage = findViewById(R.id.connectIconImage)
         connectButtonLabel = findViewById(R.id.connectButtonLabel)
         statusText = findViewById(R.id.statusText)
+        connectedCountryBadge = findViewById(R.id.connectedCountryBadge)
+        connectedFlagText = findViewById(R.id.connectedFlagText)
+        connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
         connectionTimerText = findViewById(R.id.connectionTimerText)
         statsSubText = findViewById(R.id.statsSubText)
         homeErrorBanner = findViewById(R.id.homeErrorBanner)
@@ -630,6 +666,7 @@ class MainActivity : AppCompatActivity() {
         btnClearSavedWarpIp = findViewById(R.id.btnClearSavedWarpIp)
         btnGenerateWarp = findViewById(R.id.btnGenerateWarp)
         btnScanIps = findViewById(R.id.btnScanIps)
+        switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
         scanResultsText = findViewById(R.id.scanResultsText)
         warpEndpointSpinner = findViewById(R.id.warpEndpointSpinner)
         warpIpInput = findViewById(R.id.warpIpInput)
@@ -642,6 +679,8 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
+        switchPsiphonBeastMode = findViewById(R.id.switchPsiphonBeastMode)
+        switchPsiphonDeepScan = findViewById(R.id.switchPsiphonDeepScan)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
         psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
         psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
@@ -680,6 +719,7 @@ class MainActivity : AppCompatActivity() {
         timeout60Btn = findViewById(R.id.timeout60Btn)
         timeout90Btn = findViewById(R.id.timeout90Btn)
         timeout120Btn = findViewById(R.id.timeout120Btn)
+        timeout300Btn = findViewById(R.id.timeout300Btn)
         chkV2rayFragment = findViewById(R.id.chkV2rayFragment)
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
@@ -696,19 +736,20 @@ class MainActivity : AppCompatActivity() {
         selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
         val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
-        if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V106, false)) {
-            connectTimeoutSec = 120
+        if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V108, false)) {
+            connectTimeoutSec = 300
             prefs.edit()
-                .putInt(KEY_TIMEOUT_SEC, 120)
-                .putBoolean(KEY_TIMEOUT_DEFAULT_V106, true)
+                .putInt(KEY_TIMEOUT_SEC, 300)
+                .putBoolean(KEY_TIMEOUT_DEFAULT_V108, true)
                 .apply()
         } else {
-            connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 120).coerceIn(15, 180)
+            connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 300).coerceIn(15, 360)
         }
         savedWarpEndpoint = prefs.getString(KEY_SAVED_WARP_EP, "") ?: ""
 
         chkV2rayFragment.isChecked = prefs.getBoolean(KEY_V2RAY_FRAG, false)
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
+        switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
         chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
 
@@ -781,6 +822,8 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
+        switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
+        switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
 
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
         legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
@@ -802,6 +845,7 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
+            .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
             .apply()
@@ -833,6 +877,8 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
+            .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
+            .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
             .apply()
     }
 
@@ -1024,10 +1070,16 @@ class MainActivity : AppCompatActivity() {
     private fun setupConnectTab() {
         setupConnectButtonTouchSpring()
         connectButton.setOnClickListener {
-            if (connectionState == "connected" || connectionState == "connecting") {
-                disconnectVpn(showToast = true)
-            } else {
-                connectSelectedProtocol()
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastConnectClickMs < 350L) return@setOnClickListener
+            lastConnectClickMs = nowMs
+            try {
+                if (connectionState == "connected" || connectionState == "connecting") {
+                    disconnectVpn(showToast = false)
+                } else {
+                    connectSelectedProtocol()
+                }
+            } catch (_: Throwable) {
             }
         }
 
@@ -1042,11 +1094,6 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             if (changed && connectionState != "disconnected") {
-                Toast.makeText(
-                    this,
-                    "سوئیچ به ${RamerConfigEngine.protocolTitle(proto)}...",
-                    Toast.LENGTH_SHORT
-                ).show()
                 connectSelectedProtocol()
             }
         }
@@ -1074,11 +1121,6 @@ class MainActivity : AppCompatActivity() {
                 saveSelectionPrefs()
                 updateRegimeUI()
                 if (changed && connectionState != "disconnected") {
-                    Toast.makeText(
-                        this,
-                        "اعمال حالت ${RamerConfigEngine.regimeTitle(key)}...",
-                        Toast.LENGTH_SHORT
-                    ).show()
                     connectSelectedProtocol()
                 }
             }
@@ -1206,11 +1248,20 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-warp-reg").start()
         }
 
+        switchWarpDeepScan.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
+
         btnScanIps.setOnClickListener {
+            val isDeep = switchWarpDeepScan.isChecked
             btnScanIps.isEnabled = false
-            scanResultsText.text = "در حال تست پینگ ۱۲ پورت کلودفلر..."
+            scanResultsText.text = if (isDeep) {
+                "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
+            } else {
+                "در حال تست پینگ ۱۲ پورت کلودفلر..."
+            }
+            val privKey = warpCreds?.privateKey ?: ""
+            val peerPub = warpCreds?.peerPublicKey ?: ""
             Thread({
-                val results = RamerConfigEngine.scanCleanEndpoints()
+                val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub)
                 val top3 = results.take(3).joinToString(" | ") { r ->
                     if (r.reachable) "${r.endpoint.ip}:${r.endpoint.port} (${r.latencyMs}ms)" else "${r.endpoint.ip} (بسته)"
                 }
@@ -1251,6 +1302,16 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
+        switchPsiphonBeastMode.setOnCheckedChangeListener { _, _ ->
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
+        switchPsiphonDeepScan.setOnCheckedChangeListener { _, _ ->
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
 
         psiphonTurboProtoSpinner.adapter = ArrayAdapter(
             this,
@@ -1363,12 +1424,17 @@ class MainActivity : AppCompatActivity() {
             val sniNow = psiphonCdnHostInput.text.toString().trim().ifEmpty {
                 RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
             }
+            val deepNow = switchPsiphonDeepScan.isChecked
             btnScanPsiphonCdn.isEnabled = false
-            psiphonScanStatusText.text = "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
+            psiphonScanStatusText.text = if (deepNow) {
+                "در حال اجرای Deep Scan عمیق روی لبه Fastly، Akamai، CloudFront و Cloudflare..."
+            } else {
+                "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
+            }
             psiphonScanStatusText.setTextColor(Color.parseColor("#FBBF24"))
             Thread({
                 val raw = try {
-                    RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow)
+                    RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow, deepNow)
                 } catch (_: Throwable) {
                     "{}"
                 }
@@ -1510,6 +1576,7 @@ class MainActivity : AppCompatActivity() {
         timeout60Btn.setOnClickListener { setTimeout(60) }
         timeout90Btn.setOnClickListener { setTimeout(90) }
         timeout120Btn.setOnClickListener { setTimeout(120) }
+        timeout300Btn.setOnClickListener { setTimeout(300) }
 
         chkV2rayFragment.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
         chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
@@ -1827,6 +1894,7 @@ class MainActivity : AppCompatActivity() {
             warpCreds = creds,
             savedWarpEndpoint = savedWarpEndpoint,
             warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
             psiphonDataDir = mciDataDir
         )
         startVpnWithProfile(nativeJson)
@@ -1861,6 +1929,8 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
             psiphonCdnEdgeIps = cdnEdgeIps,
+            psiphonBeastMode = switchPsiphonBeastMode.isChecked,
+            psiphonDeepScan = switchPsiphonDeepScan.isChecked,
             psiphonSshUser = "",
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir
@@ -2129,11 +2199,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun disconnectVpn(showToast: Boolean) {
+    private fun disconnectVpn(@Suppress("UNUSED_PARAMETER") showToast: Boolean = false) {
         if (isFinishing || isDestroyed) return
         connectAttemptId++
         connectionState = "disconnected"
         connectedSinceMs = 0L
+        lastCountryCode = ""
         uiHandler.removeCallbacks(statsTicker)
         if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -2143,13 +2214,13 @@ class MainActivity : AppCompatActivity() {
         }
         ikev2VpnActive = false
         unregisterIkev2NetworkCallback()
-        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
-            RamerVpnService.requestDisconnectFromUi(this)
+        try {
+            if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
+                RamerVpnService.requestDisconnectFromUi(this)
+            }
+        } catch (_: Throwable) {
         }
         renderHeroState()
-        if (showToast) {
-            Toast.makeText(this, "اتصال VPN قطع شد.", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun cancelOrbAnimations() {
@@ -2366,6 +2437,38 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    private fun updateHeroCountryBadge(rawCode: String) {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (connectionState != "connected" || code.length != 2) {
+            lastCountryCode = ""
+            connectedCountryBadge.visibility = View.GONE
+            return
+        }
+        val flag = RamerConfigEngine.countryFlagEmoji(code)
+        val name = RamerConfigEngine.countryPersianName(code)
+        if (flag.isEmpty() || name.isEmpty()) {
+            connectedCountryBadge.visibility = View.GONE
+            return
+        }
+        connectedFlagText.text = flag
+        connectedCountryNameText.text = name
+        val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
+        if (wasHidden || lastCountryCode != code) {
+            lastCountryCode = code
+            connectedCountryBadge.visibility = View.VISIBLE
+            connectedCountryBadge.alpha = 0f
+            connectedCountryBadge.scaleX = 0.90f
+            connectedCountryBadge.scaleY = 0.90f
+            connectedCountryBadge.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260L)
+                .setInterpolator(OvershootInterpolator(1.3f))
+                .start()
+        }
+    }
+
     private fun renderHeroState() {
         val protoTitle = RamerConfigEngine.protocolTitle(selectedProtocol)
         val prevState = lastAnimatedState
@@ -2392,6 +2495,7 @@ class MainActivity : AppCompatActivity() {
                 connectIconImage.setColorFilter(Color.parseColor("#FDE68A"))
                 connectButtonLabel.text = "لغو"
                 statusText.text = "در حال اتصال به $protoTitle..."
+                updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 transportChipText.text = "در حال اتصال"
                 transportChipText.setTextColor(Color.parseColor("#FBBF24"))
@@ -2405,6 +2509,7 @@ class MainActivity : AppCompatActivity() {
                 connectIconImage.setColorFilter(Color.parseColor("#7DD3FC"))
                 connectButtonLabel.text = "اتصال"
                 statusText.text = "آماده اتصال ($protoTitle)"
+                updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
                 transportChipText.text = "آماده"
@@ -2461,16 +2566,19 @@ class MainActivity : AppCompatActivity() {
             }
             "psiphon" -> {
                 val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
+                val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
+                val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
                     "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
                     "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
-                    else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
+                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel"
                 }
                 val modeTitle = when (psiphonMode) {
                     "turbo-steady" -> "Turbo Steady"
                     "direct" -> "Direct"
+                    "auto" -> "Auto"
                     else -> psiphonMode
                 }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
@@ -2532,12 +2640,14 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
+        val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
+        val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
-            "direct" -> "حالت مستقیم (Direct · بدون CDN) · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
-            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
-            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
+            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
+            "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
+            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
+            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
         }
     }
 
@@ -2601,7 +2711,8 @@ class MainActivity : AppCompatActivity() {
             30 to timeout30Btn,
             60 to timeout60Btn,
             90 to timeout90Btn,
-            120 to timeout120Btn
+            120 to timeout120Btn,
+            300 to timeout300Btn
         )
         btns.forEach { (sec, btn) ->
             val active = connectTimeoutSec == sec

@@ -87,6 +87,16 @@ type ClientProfile struct {
 	PsiphonSshUser     string   `json:"psiphon_ssh_user"`
 	PsiphonSshPass     string   `json:"psiphon_ssh_pass"`
 	PsiphonDataDir     string   `json:"psiphon_data_dir"`
+	PsiphonBeastMode   *bool    `json:"psiphon_beast_mode"`
+	PsiphonDeepScan    bool     `json:"psiphon_deep_scan"`
+	WarpDeepScan       bool     `json:"warp_deep_scan"`
+}
+
+func (p ClientProfile) isPsiphonBeastMode() bool {
+	if p.PsiphonBeastMode == nil {
+		return true
+	}
+	return *p.PsiphonBeastMode
 }
 
 type WarpAccountInfo struct {
@@ -210,6 +220,79 @@ var psiphonGoogleCdnIps = []string{
 	"142.251.36.46:443",
 }
 
+// Expanded Deep Scan clean CDN edge pools across multiple /16 & /24 CIDRs
+var psiphonDeepFastlyIps = []string{
+	"151.101.1.194:443",
+	"151.101.65.194:443",
+	"151.101.129.194:443",
+	"151.101.193.194:443",
+	"146.75.34.132:443",
+	"146.75.78.132:443",
+	"199.232.34.132:443",
+	"199.232.64.132:443",
+	"151.101.3.132:443",
+	"151.101.195.132:443",
+}
+
+var psiphonDeepFastlyHttpIps = []string{
+	"151.101.1.194:80",
+	"151.101.65.194:80",
+	"146.75.34.132:80",
+	"199.232.34.132:80",
+}
+
+var psiphonDeepAkamaiIps = []string{
+	"23.215.0.195:443",
+	"23.215.0.198:443",
+	"23.48.200.140:443",
+	"92.123.102.40:443",
+	"104.86.110.145:443",
+	"23.203.160.45:443",
+	"23.59.240.20:443",
+}
+
+var psiphonDeepCloudFrontIps = []string{
+	"13.224.29.10:443",
+	"13.35.16.12:443",
+	"18.65.25.14:443",
+	"52.85.151.40:443",
+	"99.86.4.18:443",
+	"108.157.4.22:443",
+}
+
+var psiphonDeepCloudflareIps = []string{
+	"104.16.132.229:443",
+	"104.17.175.85:443",
+	"104.18.25.120:443",
+	"162.159.136.42:443",
+	"162.159.138.42:443",
+	"172.64.148.10:443",
+}
+
+// Expanded Deep Scan Cloudflare WARP UDP endpoints across clean IP ranges & ports
+var warpDeepScanExtraEndpoints = []string{
+	"162.159.192.3:864",
+	"162.159.192.5:890",
+	"162.159.192.12:908",
+	"162.159.193.3:878",
+	"162.159.193.8:928",
+	"162.159.193.12:1701",
+	"162.159.195.3:500",
+	"162.159.195.11:939",
+	"162.159.196.1:2408",
+	"162.159.197.1:2408",
+	"188.114.96.2:859",
+	"188.114.96.19:880",
+	"188.114.97.5:942",
+	"188.114.97.11:1018",
+	"188.114.98.3:2371",
+	"188.114.98.18:3854",
+	"188.114.99.2:4177",
+	"188.114.99.12:7559",
+	"188.114.96.45:8854",
+	"8.6.112.1:2408",
+}
+
 var (
 	lifecycleMu       sync.Mutex
 	activeMu          sync.Mutex
@@ -265,6 +348,8 @@ type Engine struct {
 	connectState       atomic.Value // "connecting" | "connected" | "failed"
 	activeWarpEP       atomic.Value
 	activeTransport    atomic.Value
+	activeCountry      atomic.Value
+	countryProbeOnce   sync.Once
 	lastError          atomic.Value
 	stopCh             chan struct{}
 	stopOnce           sync.Once
@@ -273,7 +358,7 @@ type Engine struct {
 	bytesUp            atomic.Int64
 	bytesDown          atomic.Int64
 	lastFlowNano       atomic.Int64
-	tunActive          bool
+	tunActive          atomic.Bool
 }
 
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
@@ -655,8 +740,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if prof.Regime == "" {
 		prof.Regime = "normal"
 	}
-	if prof.ConnectTimeoutSec < 15 || prof.ConnectTimeoutSec > 180 {
-		prof.ConnectTimeoutSec = 120
+	if prof.ConnectTimeoutSec < 15 || prof.ConnectTimeoutSec > 360 {
+		prof.ConnectTimeoutSec = 300
 	}
 	if prof.FragmentSize < 0 || prof.FragmentSize > 64 {
 		if prof.Regime == "standard" {
@@ -701,6 +786,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	}
 	eng.tunFd.Store(tunFd)
 	eng.activeWarpEP.Store("")
+	eng.activeCountry.Store("")
 	eng.lastError.Store("")
 	eng.connectState.Store("connecting")
 	eng.activeTransport.Store("در حال آماده‌سازی هسته اتصال...")
@@ -819,7 +905,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		engine.Start()
 		tunEngineOn = true
 		tunMu.Unlock()
-		eng.tunActive = true
+		eng.tunActive.Store(true)
 	}
 
 	return nil
@@ -834,6 +920,106 @@ func (e *Engine) markFailed(errMsg, transportMsg string) {
 	e.connectState.Store("failed")
 }
 
+func parseCloudflareTraceCountry(body string) string {
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "loc=") {
+			code := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "loc=")))
+			if len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z' && code != "XX" && code != "T1" {
+				return code
+			}
+		}
+	}
+	return ""
+}
+
+func fetchCloudflareTraceCountry(rawConn net.Conn) string {
+	if rawConn == nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
+	tConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         "1.1.1.1",
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+	})
+	if err := tConn.Handshake(); err != nil {
+		_ = tConn.Close()
+		return ""
+	}
+	defer tConn.Close()
+	if _, wErr := io.WriteString(tConn, "GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nUser-Agent: RAMVPN\r\nConnection: close\r\n\r\n"); wErr != nil {
+		return ""
+	}
+	buf := make([]byte, 2048)
+	n, _ := io.ReadFull(tConn, buf)
+	if n <= 0 {
+		// Short responses return io.ErrUnexpectedEOF with n > 0; check raw Read fallback
+		if n == 0 {
+			return ""
+		}
+	}
+	return parseCloudflareTraceCountry(string(buf[:n]))
+}
+
+func (e *Engine) triggerCountryProbeAsync() {
+	if !e.running.Load() || e.profile.Mode == "blackout-dns" {
+		return
+	}
+	e.countryProbeOnce.Do(func() {
+		go func() {
+			defer func() { _ = recover() }()
+			if cur, _ := e.activeCountry.Load().(string); cur != "" {
+				return
+			}
+			for attempt := 0; attempt < 2 && e.running.Load(); attempt++ {
+				if cur, _ := e.activeCountry.Load().(string); cur != "" {
+					return
+				}
+				var code string
+				switch e.profile.Mode {
+				case "psiphon":
+					if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
+						if c, err := dialViaSocks5(sAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
+				case "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http":
+					if c, err := dialViaSocks5(e.profile.LocalSocksAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+						code = fetchCloudflareTraceCountry(c)
+					}
+				case "warp":
+					if wgN := e.getActiveMciWgNet(); wgN != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
+					if code == "" {
+						if sAddr := e.getMciRescueSocks(); sAddr != "" {
+							if c, err := dialViaSocks5(sAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+								code = fetchCloudflareTraceCountry(c)
+							}
+						}
+					}
+				}
+				if code != "" && e.running.Load() {
+					e.activeCountry.Store(code)
+					return
+				}
+				select {
+				case <-e.stopCh:
+					return
+				case <-time.After(1200 * time.Millisecond):
+				}
+			}
+		}()
+	})
+}
+
 func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 	if !e.running.Load() {
 		return
@@ -845,6 +1031,7 @@ func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 	e.lastError.Store("")
 	e.activeTransport.Store(transportMsg)
 	e.connectState.Store("connected")
+	e.triggerCountryProbeAsync()
 }
 
 // verifyXrayConnectivity dials through local Xray SOCKS5 and verifies real end-to-end HTTP or TLS data transfer.
@@ -1508,28 +1695,65 @@ func parsePsiphonEdgeIPs(raw string) []string {
 }
 
 func poolForPsiphonProvider(provider string) []string {
+	return poolForPsiphonProviderWithMode(provider, false)
+}
+
+func poolForPsiphonProviderWithMode(provider string, deepScan bool) []string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "fastly-pypi", "fastly":
-		return append([]string(nil), psiphonFastlyIps...)
+		out := append([]string(nil), psiphonFastlyIps...)
+		if deepScan {
+			out = append(out, psiphonDeepFastlyIps...)
+		}
+		return out
 	case "fastly-http":
-		return append([]string(nil), psiphonFastlyHttpIps...)
+		out := append([]string(nil), psiphonFastlyHttpIps...)
+		if deepScan {
+			out = append(out, psiphonDeepFastlyHttpIps...)
+		}
+		return out
 	case "akamai":
-		return append([]string(nil), psiphonAkamaiIps...)
+		out := append([]string(nil), psiphonAkamaiIps...)
+		if deepScan {
+			out = append(out, psiphonDeepAkamaiIps...)
+		}
+		return out
 	case "cloudfront":
-		return append([]string(nil), psiphonCloudFrontIps...)
+		out := append([]string(nil), psiphonCloudFrontIps...)
+		if deepScan {
+			out = append(out, psiphonDeepCloudFrontIps...)
+		}
+		return out
 	case "cloudflare":
-		return append([]string(nil), psiphonCloudflareCdnIps...)
+		out := append([]string(nil), psiphonCloudflareCdnIps...)
+		if deepScan {
+			out = append(out, psiphonDeepCloudflareIps...)
+		}
+		return out
 	case "azure":
 		return append([]string(nil), psiphonAzureCdnIps...)
 	case "google":
 		return append([]string(nil), psiphonGoogleCdnIps...)
 	default:
-		out := make([]string, 0, 24)
-		out = append(out, psiphonFastlyIps[:6]...)
-		out = append(out, psiphonAkamaiIps[:4]...)
-		out = append(out, psiphonFastlyHttpIps[:3]...)
-		out = append(out, psiphonCloudFrontIps[:3]...)
-		out = append(out, psiphonCloudflareCdnIps[:3]...)
+		out := make([]string, 0, 64)
+		if deepScan {
+			out = append(out, psiphonFastlyIps...)
+			out = append(out, psiphonDeepFastlyIps...)
+			out = append(out, psiphonAkamaiIps...)
+			out = append(out, psiphonDeepAkamaiIps...)
+			out = append(out, psiphonFastlyHttpIps...)
+			out = append(out, psiphonDeepFastlyHttpIps...)
+			out = append(out, psiphonCloudFrontIps...)
+			out = append(out, psiphonDeepCloudFrontIps...)
+			out = append(out, psiphonCloudflareCdnIps...)
+			out = append(out, psiphonDeepCloudflareIps...)
+		} else {
+			out = append(out, psiphonFastlyIps[:6]...)
+			out = append(out, psiphonAkamaiIps[:4]...)
+			out = append(out, psiphonFastlyHttpIps[:3]...)
+			out = append(out, psiphonCloudFrontIps[:3]...)
+			out = append(out, psiphonCloudflareCdnIps[:3]...)
+		}
 		return out
 	}
 }
@@ -1834,6 +2058,10 @@ type psiphonCdnScanResponse struct {
 }
 
 func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxBudget time.Duration) []PsiphonCdnScannedEdge {
+	return scanPsiphonCdnEdgesWithMode(provider, sni, regime, extraEdges, maxBudget, false)
+}
+
+func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []string, maxBudget time.Duration, deepScan bool) []PsiphonCdnScannedEdge {
 	provNorm := strings.ToLower(strings.TrimSpace(provider))
 	if provNorm == "" {
 		provNorm = "auto"
@@ -1862,24 +2090,36 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 		addCand(u, classifyPsiphonCdnProvider("", provNorm), effSni)
 	}
 	if provNorm == "auto" {
-		for _, ep := range psiphonFastlyIps[:6] {
+		fastlyList := psiphonFastlyIps[:6]
+		akamaiList := psiphonAkamaiIps[:4]
+		fastlyHttpList := psiphonFastlyHttpIps[:3]
+		cfFrontList := psiphonCloudFrontIps[:3]
+		cfCdnList := psiphonCloudflareCdnIps[:3]
+		if deepScan {
+			fastlyList = append(append([]string(nil), psiphonFastlyIps...), psiphonDeepFastlyIps...)
+			akamaiList = append(append([]string(nil), psiphonAkamaiIps...), psiphonDeepAkamaiIps...)
+			fastlyHttpList = append(append([]string(nil), psiphonFastlyHttpIps...), psiphonDeepFastlyHttpIps...)
+			cfFrontList = append(append([]string(nil), psiphonCloudFrontIps...), psiphonDeepCloudFrontIps...)
+			cfCdnList = append(append([]string(nil), psiphonCloudflareCdnIps...), psiphonDeepCloudflareIps...)
+		}
+		for _, ep := range fastlyList {
 			addCand(ep, "fastly", "pypi.org")
 		}
-		for _, ep := range psiphonAkamaiIps[:4] {
+		for _, ep := range akamaiList {
 			addCand(ep, "akamai", "digikala.com")
 		}
-		for _, ep := range psiphonFastlyHttpIps[:3] {
+		for _, ep := range fastlyHttpList {
 			addCand(ep, "fastly", "no-sni")
 		}
-		for _, ep := range psiphonCloudFrontIps[:3] {
+		for _, ep := range cfFrontList {
 			addCand(ep, "cloudfront", "d1.cloudfront.net")
 		}
-		for _, ep := range psiphonCloudflareCdnIps[:3] {
+		for _, ep := range cfCdnList {
 			addCand(ep, "cloudflare", "cloudflare-dns.com")
 		}
 	} else {
 		pKey := classifyPsiphonCdnProvider("", provNorm)
-		for _, ep := range poolForPsiphonProvider(provNorm) {
+		for _, ep := range poolForPsiphonProviderWithMode(provNorm, deepScan) {
 			addCand(ep, pKey, effSni)
 		}
 	}
@@ -1891,9 +2131,14 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 		maxBudget = 2800 * time.Millisecond
 	}
 
+	workers := 8
+	if deepScan {
+		workers = 12
+	}
+
 	var mu sync.Mutex
 	var results []PsiphonCdnScannedEdge
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	stopDeadline := time.Now().Add(maxBudget)
 
@@ -1939,8 +2184,13 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 	return results
 }
 
-// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare) for Shir-o-Khorshid CDN Fronting.
+// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare).
 func ScanPsiphonCdnJSON(provider, sni string) string {
+	return ScanPsiphonCdnDeepJSON(provider, sni, false)
+}
+
+// ScanPsiphonCdnDeepJSON runs standard or expanded Deep Scan over multi-CDN edge IPs for Psiphon.
+func ScanPsiphonCdnDeepJSON(provider, sni string, deepScan bool) string {
 	encode := func(r psiphonCdnScanResponse) string {
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -1948,12 +2198,16 @@ func ScanPsiphonCdnJSON(provider, sni string) string {
 		}
 		return string(b)
 	}
-	results := scanPsiphonCdnEdges(provider, sni, "severe", nil, 5500*time.Millisecond)
+	budget := 5500 * time.Millisecond
+	if deepScan {
+		budget = 8500 * time.Millisecond
+	}
+	results := scanPsiphonCdnEdgesWithMode(provider, sni, "severe", nil, budget, deepScan)
 	if len(results) == 0 {
 		return encode(psiphonCdnScanResponse{
 			Ok:        false,
 			Endpoints: []PsiphonCdnScannedEdge{},
-			Error:     "هیچ IP تمیز CDN به تونل سایفون پاسخ نداد؛ حالت خودکار (Fastly pypi.org / No SNI) را امتحان کنید.",
+			Error:     "هیچ IP تمیز CDN به تونل سایفون پاسخ نداد؛ حالت Auto (Fastly pypi.org / No SNI) را امتحان کنید.",
 		})
 	}
 	return encode(psiphonCdnScanResponse{
@@ -2605,6 +2859,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				passDirectProto,
 				passHintProto,
 				int(passBudget.Seconds()),
+				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
 					switch evType {
 					case "ConnectingServer":
@@ -2613,13 +2868,17 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						}
 					case "ConnectedServerRegion":
 						if reg, ok := data["serverRegion"].(string); ok && reg != "" {
-							connectedRegion.Store(reg)
+							regUpper := strings.ToUpper(strings.TrimSpace(reg))
+							connectedRegion.Store(regUpper)
+							if len(regUpper) == 2 {
+								e.activeCountry.Store(regUpper)
+							}
 							if e.running.Load() && e.psiphonReady.Load() {
 								tp, _ := connectedProto.Load().(string)
 								if tp != "" {
-									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, reg))
+									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
 								}
-								updatePsiphonLastGoodRegion(baseDir, reg)
+								updatePsiphonLastGoodRegion(baseDir, regUpper)
 							}
 						}
 					case "Tunnels":
@@ -2693,6 +2952,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				UsedMasque:     win.UsedMasque,
 				SavedAtUnix:    time.Now().Unix(),
 			})
+			if len(srvReg) == 2 && srvReg != "AUTO" {
+				e.activeCountry.Store(srvReg)
+			}
 			e.markConnected(bannerText, false)
 		}
 
@@ -2883,16 +3145,25 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	// Pre-scan clean CDN edge IPs only if last-good fast retry didn't already connect
 	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
 		if e.running.Load() && time.Until(deadline) > 10*time.Second {
-			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
+			scanBudget := 2600 * time.Millisecond
+			if e.profile.PsiphonDeepScan {
+				scanBudget = 4500 * time.Millisecond
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
+			}
+			edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
 			if len(edges) > 0 {
 				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · چندتونله", modeLabel, len(edges), edges[0].LatencyMs))
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
 			}
 		}
 	}
 
 	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
 	preferredCountry := regionPasses[0]
+	workerTag := "16W"
+	if e.profile.isPsiphonBeastMode() {
+		workerTag = "Beast 50W"
+	}
 
 	for attempt, country := range regionPasses {
 		if !e.running.Load() || time.Now().After(deadline) {
@@ -2907,15 +3178,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		if countryLabel == "" {
 			countryLabel = "Auto"
 		}
-		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
+		stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
 		if mode == "cdn-fronting" {
-			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
+			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
 		} else if mode == "turbo-steady" {
-			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
+			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
 		} else if mode == "direct" {
-			stageDesc = fmt.Sprintf("Direct %s (%s)", strings.ToUpper(directProto), countryLabel)
+			stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
 		} else if mode == "auto" {
-			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
+			stageDesc = fmt.Sprintf("Auto · %s (%s)", workerTag, countryLabel)
 		}
 
 		stageBudget := remTotal
@@ -2946,9 +3217,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Auto یا CDN Fronting را امتحان کنید.", modeLabel, e.timeoutSec)
 		if mode == "cdn-fronting" && preferredCountry != "" {
-			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG/CA یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت (Turbo Steady) یا Beast Mode استفاده کنید.", preferredCountry)
+			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت استفاده کنید.", preferredCountry)
 		}
 		if lastErrMsg != "" {
 			failMsg += " (" + lastErrMsg + ")"
@@ -3599,6 +3870,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 64*1024)
 		for {
@@ -3618,6 +3890,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 64*1024)
 		for {
@@ -4058,6 +4331,14 @@ func (e *Engine) startWarpSession() {
 	}
 	for _, def := range defaultWarpFallbackEndpoints {
 		addCand(def)
+	}
+	if e.profile.WarpDeepScan {
+		for _, ep := range mciWarpExtraEndpoints {
+			addCand(ep)
+		}
+		for _, ep := range warpDeepScanExtraEndpoints {
+			addCand(ep)
+		}
 	}
 
 	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
@@ -5633,6 +5914,7 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		buf := make([]byte, 16*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
@@ -5644,6 +5926,7 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 		}
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		buf := make([]byte, 16*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
@@ -7451,12 +7734,14 @@ func serveMciSocks5ConnWithGuard(c net.Conn, guard *mciDialGuard) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 16*1024)
 		_, _ = io.CopyBuffer(dst, c, cpBuf)
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 16*1024)
 		_, _ = io.CopyBuffer(c, dst, cpBuf)
@@ -7709,6 +7994,11 @@ type warpScanResponse struct {
 
 // ScanWarpEndpointsJSON probes candidate Cloudflare WARP endpoints and returns reachable ones sorted by latency.
 func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
+	return ScanWarpEndpointsDeepJSON(privB64, peerPubB64, false)
+}
+
+// ScanWarpEndpointsDeepJSON runs standard or expanded Deep Scan over Cloudflare WARP IP/port ranges.
+func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string {
 	encodeScan := func(resp warpScanResponse) string {
 		if resp.Endpoints == nil {
 			resp.Endpoints = []WarpScannedEndpoint{}
@@ -7746,8 +8036,12 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 	peerHex := hex.EncodeToString(peerRaw)
 	localAddr := netip.MustParseAddr("172.16.0.2")
 
-	candidates := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints))
-	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints))
+	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints)
+	if deepScan {
+		capHint += len(warpDeepScanExtraEndpoints)
+	}
+	candidates := make([]string, 0, capHint)
+	seen := make(map[string]bool, capHint)
 	addCand := func(raw string) {
 		nep := normalizeWarpEndpoint(raw)
 		if nep != "" && !seen[nep] {
@@ -7761,8 +8055,19 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 	for _, ep := range mciWarpExtraEndpoints {
 		addCand(ep)
 	}
+	if deepScan {
+		for _, ep := range warpDeepScanExtraEndpoints {
+			addCand(ep)
+		}
+	}
 
-	scanCtx, scanCancel := context.WithTimeout(context.Background(), 7*time.Second)
+	budget := 7 * time.Second
+	workers := 6
+	if deepScan {
+		budget = 11 * time.Second
+		workers = 10
+	}
+	scanCtx, scanCancel := context.WithTimeout(context.Background(), budget)
 	defer scanCancel()
 
 	tmpEng := &Engine{
@@ -7774,7 +8079,7 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 
 	var mu sync.Mutex
 	results := make([]WarpScannedEndpoint, 0, len(candidates))
-	sem := make(chan struct{}, 6)
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 
 	for _, ep := range candidates {
@@ -7859,10 +8164,11 @@ func GetStatsJSON() string {
 	eng := activeEngine
 	activeMu.Unlock()
 	if eng == nil || !eng.running.Load() {
-		return fmt.Sprintf(`{"running":false,"tun_active":false,"connect_state":"idle","warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}`, xraycore.Version())
+		return fmt.Sprintf(`{"running":false,"tun_active":false,"connect_state":"idle","warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","country_code":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}`, xraycore.Version())
 	}
 	tr, _ := eng.activeTransport.Load().(string)
 	ep, _ := eng.activeWarpEP.Load().(string)
+	cc, _ := eng.activeCountry.Load().(string)
 	lerr, _ := eng.lastError.Load().(string)
 	cstate, _ := eng.connectState.Load().(string)
 	if cstate == "" {
@@ -7886,14 +8192,15 @@ func GetStatsJSON() string {
 	}
 
 	return fmt.Sprintf(
-		`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}`,
+		`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"country_code":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}`,
 		eng.running.Load(),
-		eng.tunActive,
+		eng.tunActive.Load(),
 		cstate,
 		eng.timeoutSec,
 		eng.warpReady.Load(),
 		eng.proxyReady.Load(),
 		ep,
+		cc,
 		tr,
 		lerr,
 		eng.profile.Regime,
@@ -8026,8 +8333,10 @@ func (e *Engine) Stop() {
 		e.wgNet = nil
 		e.warpMu.Unlock()
 
-		// 2. Stop tun2socks with bounded wait; if read loop stalls on TUN FD, close FD to wake it cleanly
-		if e.tunActive {
+		// 2. Stop tun2socks cleanly; tun2socks owns and closes the TUN FD once engine.Start() runs,
+		// so never call syscall.Close on an active FD (avoids Android Bionic fdsan SIGABRT double-close!).
+		if e.tunActive.Load() {
+			e.tunFd.Store(-1)
 			tunDone := make(chan struct{})
 			go func() {
 				defer close(tunDone)
@@ -8041,15 +8350,7 @@ func (e *Engine) Stop() {
 			}()
 			select {
 			case <-tunDone:
-				e.tunFd.Store(-1)
-			case <-time.After(1100 * time.Millisecond):
-				if fd := e.tunFd.Swap(-1); fd > 0 {
-					_ = syscall.Close(int(fd))
-				}
-				select {
-				case <-tunDone:
-				case <-time.After(350 * time.Millisecond):
-				}
+			case <-time.After(2500 * time.Millisecond):
 			}
 		} else if fd := e.tunFd.Swap(-1); fd > 0 {
 			_ = syscall.Close(int(fd))
@@ -8059,7 +8360,7 @@ func (e *Engine) Stop() {
 		if pDone != nil {
 			select {
 			case <-pDone:
-			case <-time.After(1600 * time.Millisecond):
+			case <-time.After(2500 * time.Millisecond):
 			}
 		}
 		_ = pTmpDir

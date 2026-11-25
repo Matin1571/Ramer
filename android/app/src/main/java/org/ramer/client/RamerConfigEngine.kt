@@ -114,6 +114,21 @@ object RamerConfigEngine {
         CleanEndpoint("188.114.97.14", 4177, "WARP-UDP", "Anycast Clean Port 4177")
     )
 
+    val DEEP_WARP_ENDPOINTS = listOf(
+        CleanEndpoint("162.159.192.2", 500, "WARP-UDP", "Cloudflare Deep Pool 500"),
+        CleanEndpoint("162.159.192.10", 4500, "WARP-UDP", "Cloudflare Deep Pool 4500"),
+        CleanEndpoint("162.159.193.10", 854, "WARP-UDP", "Cloudflare Deep Pool 854"),
+        CleanEndpoint("162.159.195.2", 859, "WARP-UDP", "Cloudflare Deep Pool 859"),
+        CleanEndpoint("162.159.198.1", 2408, "WARP-UDP", "Cloudflare Deep Edge 2408"),
+        CleanEndpoint("162.159.198.2", 894, "WARP-UDP", "Cloudflare Deep Edge 894"),
+        CleanEndpoint("188.114.96.3", 864, "WARP-UDP", "Anycast Deep EU 864"),
+        CleanEndpoint("188.114.96.66", 939, "WARP-UDP", "Anycast Deep EU 939"),
+        CleanEndpoint("188.114.97.7", 942, "WARP-UDP", "Anycast Deep EU 942"),
+        CleanEndpoint("188.114.97.99", 987, "WARP-UDP", "Anycast Deep EU 987"),
+        CleanEndpoint("188.114.98.5", 1074, "WARP-UDP", "Anycast Deep Pool 1074"),
+        CleanEndpoint("188.114.99.22", 2408, "WARP-UDP", "Anycast Deep Pool 2408")
+    )
+
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
         "178.22.122.100",
         "185.51.200.2",
@@ -238,6 +253,63 @@ object RamerConfigEngine {
         else -> "WARP رایگان"
     }
 
+    fun countryFlagEmoji(rawCode: String): String {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.length != 2 || code[0] !in 'A'..'Z' || code[1] !in 'A'..'Z') return ""
+        val first = Character.toChars(0x1F1E6 + (code[0].code - 'A'.code))
+        val second = Character.toChars(0x1F1E6 + (code[1].code - 'A'.code))
+        return String(first) + String(second)
+    }
+
+    fun countryPersianName(rawCode: String): String = when (rawCode.trim().uppercase(Locale.US)) {
+        "DE" -> "آلمان"
+        "NL" -> "هلند"
+        "GB", "UK" -> "انگلیس"
+        "US" -> "آمریکا"
+        "FR" -> "فرانسه"
+        "CA" -> "کانادا"
+        "CH" -> "سوئیس"
+        "AT" -> "اتریش"
+        "SE" -> "سوئد"
+        "NO" -> "نروژ"
+        "FI" -> "فنلاند"
+        "DK" -> "دانمارک"
+        "BE" -> "بلژیک"
+        "ES" -> "اسپانیا"
+        "IT" -> "ایتالیا"
+        "IE" -> "ایرلند"
+        "PL" -> "لهستان"
+        "CZ" -> "جمهوری چک"
+        "RO" -> "رومانی"
+        "RS" -> "صربستان"
+        "LT" -> "لیتوانی"
+        "JP" -> "ژاپن"
+        "SG" -> "سنگاپور"
+        "IN" -> "هند"
+        "ID" -> "اندونزی"
+        "AU" -> "استرالیا"
+        "TR" -> "ترکیه"
+        "AE" -> "امارات"
+        "HK" -> "هنگ‌کنگ"
+        "KR" -> "کره جنوبی"
+        "BG" -> "بلغارستان"
+        "HU" -> "مجارستان"
+        "LV" -> "لتونی"
+        "EE" -> "استونی"
+        "PT" -> "پرتغال"
+        "UA" -> "اوکراین"
+        "IR" -> "ایران"
+        else -> rawCode.trim().uppercase(Locale.US)
+    }
+
+    fun countryDisplayLabel(rawCode: String): String {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.length != 2) return ""
+        val flag = countryFlagEmoji(code)
+        val name = countryPersianName(code)
+        return "$flag $name".trim()
+    }
+
     fun registerWarpCredentials(): WarpCredentials {
         try {
             val raw = RamerNative.registerWarp()
@@ -293,21 +365,64 @@ object RamerConfigEngine {
         )
     }
 
-    fun scanCleanEndpoints(): List<EndpointScanResult> {
-        return CLEAN_WARP_ENDPOINTS.map { ep ->
+    fun scanCleanEndpoints(
+        deepScan: Boolean = false,
+        warpPrivKey: String = "",
+        warpPeerPubKey: String = ""
+    ): List<EndpointScanResult> {
+        if (deepScan && warpPrivKey.isNotEmpty()) {
+            try {
+                val raw = RamerNative.scanWarpEndpoints(
+                    warpPrivKey,
+                    warpPeerPubKey.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" },
+                    true
+                )
+                val obj = JSONObject(raw)
+                val arr = obj.optJSONArray("endpoints")
+                if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
+                    val out = mutableListOf<EndpointScanResult>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val epStr = item.optString("endpoint", "").trim()
+                        val parts = epStr.split(":")
+                        if (parts.size == 2) {
+                            val portNum = parts[1].toIntOrNull() ?: 2408
+                            val rtt = item.optInt("latency_ms", 9999)
+                            val isOk = item.optBoolean("ok", true)
+                            out.add(
+                                EndpointScanResult(
+                                    CleanEndpoint(parts[0], portNum, "WARP-Deep", "Cloudflare Deep Edge $portNum"),
+                                    rtt,
+                                    isOk
+                                )
+                            )
+                        }
+                    }
+                    if (out.isNotEmpty()) {
+                        return out.sortedWith(compareBy<EndpointScanResult> { !it.reachable }.thenBy { it.latencyMs })
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val pool = if (deepScan) CLEAN_WARP_ENDPOINTS + DEEP_WARP_ENDPOINTS else CLEAN_WARP_ENDPOINTS
+        val tcpTimeout = if (deepScan) 800 else 1200
+        val udpTimeout = if (deepScan) 650 else 900
+        return pool.map { ep ->
             var latency = 9999
             var ok = false
             val start = System.currentTimeMillis()
             try {
                 Socket().use { sock ->
-                    sock.connect(InetSocketAddress(ep.ip, 443), 1200)
+                    sock.connect(InetSocketAddress(ep.ip, 443), tcpTimeout)
                     latency = max(1, (System.currentTimeMillis() - start).toInt())
                     ok = true
                 }
             } catch (_: Throwable) {
                 try {
                     DatagramSocket().use { udp ->
-                        udp.soTimeout = 900
+                        udp.soTimeout = udpTimeout
                         val probe = ByteArray(48)
                         SecureRandom().nextBytes(probe)
                         udp.send(DatagramPacket(probe, probe.size, InetAddress.getByName(ep.ip), ep.port))
@@ -1091,10 +1206,11 @@ object RamerConfigEngine {
         domesticSplit: Boolean,
         enforceE2E: Boolean,
         antiAmp: Boolean,
-        connectTimeoutSec: Int = 120,
+        connectTimeoutSec: Int = 300,
         warpCreds: WarpCredentials? = null,
         savedWarpEndpoint: String = "",
         warpJunkCount: Int = 4,
+        warpDeepScan: Boolean = false,
         xrayConfigJson: String = "",
         proxyUuid: String = "",
         proxyPassword: String = "",
@@ -1108,6 +1224,8 @@ object RamerConfigEngine {
         psiphonCdnProvider: String = "auto",
         psiphonCdnHost: String = "",
         psiphonCdnEdgeIps: String = "",
+        psiphonBeastMode: Boolean = true,
+        psiphonDeepScan: Boolean = false,
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = ""
@@ -1123,7 +1241,7 @@ object RamerConfigEngine {
             put("mode", mode)
             put("regime", regime)
             put("endpoint", endpoint)
-            put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 180))
+            put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 360))
             put("sni", sni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
@@ -1137,15 +1255,24 @@ object RamerConfigEngine {
             when (mode) {
                 "warp" -> {
                     val fallbacksArr = JSONArray()
+                    val seenEps = HashSet<String>()
                     if (savedWarpEndpoint.isNotEmpty()) {
                         fallbacksArr.put(savedWarpEndpoint)
+                        seenEps.add(savedWarpEndpoint)
                     }
                     CLEAN_WARP_ENDPOINTS.forEach {
                         val ep = "${it.ip}:${it.port}"
-                        if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
+                        if (seenEps.add(ep)) fallbacksArr.put(ep)
+                    }
+                    if (warpDeepScan) {
+                        DEEP_WARP_ENDPOINTS.forEach {
+                            val ep = "${it.ip}:${it.port}"
+                            if (seenEps.add(ep)) fallbacksArr.put(ep)
+                        }
                     }
                     if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
                     put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
+                    put("warp_deep_scan", warpDeepScan)
                     put("warp_fallbacks", fallbacksArr)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
                     if (warpCreds != null) {
@@ -1163,6 +1290,8 @@ object RamerConfigEngine {
                     put("psiphon_region", psiphonRegion)
                     put("psiphon_cdn_provider", effCdnProvider)
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
+                    put("psiphon_beast_mode", psiphonBeastMode)
+                    put("psiphon_deep_scan", psiphonDeepScan)
                     if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)

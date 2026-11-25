@@ -228,7 +228,7 @@ func Java_${jniPkg}_RamerNative_registerWarp(env *C.JNIEnv, cls C.jclass) (out C
 }
 
 //export Java_${jniPkg}_RamerNative_scanWarpEndpoints
-func Java_${jniPkg}_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jclass, privJ C.jstring, peerPubJ C.jstring) (out C.jstring) {
+func Java_${jniPkg}_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jclass, privJ C.jstring, peerPubJ C.jstring, deepJ C.jboolean) (out C.jstring) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = returnCStringToJava(env, \`{"ok":false,"endpoints":[],"error":"native panic recovered"}\`)
@@ -246,7 +246,7 @@ func Java_${jniPkg}_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jclass, p
 		peerStr = C.GoString(peerC)
 		C.ramerReleaseJstr(env, peerPubJ, peerC)
 	}
-	return returnCStringToJava(env, transport.ScanWarpEndpointsJSON(privStr, peerStr))
+	return returnCStringToJava(env, transport.ScanWarpEndpointsDeepJSON(privStr, peerStr, deepJ != 0))
 }
 
 //export Java_${jniPkg}_RamerNative_testProxyDelay
@@ -266,7 +266,7 @@ func Java_${jniPkg}_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclass, prof
 }
 
 //export Java_${jniPkg}_RamerNative_scanPsiphonCdn
-func Java_${jniPkg}_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, providerJ C.jstring, sniJ C.jstring) (out C.jstring) {
+func Java_${jniPkg}_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, providerJ C.jstring, sniJ C.jstring, deepJ C.jboolean) (out C.jstring) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = returnCStringToJava(env, \`{"ok":false,"endpoints":[],"error":"native panic recovered"}\`)
@@ -284,7 +284,7 @@ func Java_${jniPkg}_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, prov
 		sniStr = C.GoString(sniC)
 		C.ramerReleaseJstr(env, sniJ, sniC)
 	}
-	return returnCStringToJava(env, transport.ScanPsiphonCdnJSON(provStr, sniStr))
+	return returnCStringToJava(env, transport.ScanPsiphonCdnDeepJSON(provStr, sniStr, deepJ != 0))
 }
 
 //export Java_${jniPkg}_RamerNative_version
@@ -389,6 +389,16 @@ type ClientProfile struct {
 	PsiphonSshUser     string   \`json:"psiphon_ssh_user"\`
 	PsiphonSshPass     string   \`json:"psiphon_ssh_pass"\`
 	PsiphonDataDir     string   \`json:"psiphon_data_dir"\`
+	PsiphonBeastMode   *bool    \`json:"psiphon_beast_mode"\`
+	PsiphonDeepScan    bool     \`json:"psiphon_deep_scan"\`
+	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
+}
+
+func (p ClientProfile) isPsiphonBeastMode() bool {
+	if p.PsiphonBeastMode == nil {
+		return true
+	}
+	return *p.PsiphonBeastMode
 }
 
 type WarpAccountInfo struct {
@@ -512,6 +522,79 @@ var psiphonGoogleCdnIps = []string{
 	"142.251.36.46:443",
 }
 
+// Expanded Deep Scan clean CDN edge pools across multiple /16 & /24 CIDRs
+var psiphonDeepFastlyIps = []string{
+	"151.101.1.194:443",
+	"151.101.65.194:443",
+	"151.101.129.194:443",
+	"151.101.193.194:443",
+	"146.75.34.132:443",
+	"146.75.78.132:443",
+	"199.232.34.132:443",
+	"199.232.64.132:443",
+	"151.101.3.132:443",
+	"151.101.195.132:443",
+}
+
+var psiphonDeepFastlyHttpIps = []string{
+	"151.101.1.194:80",
+	"151.101.65.194:80",
+	"146.75.34.132:80",
+	"199.232.34.132:80",
+}
+
+var psiphonDeepAkamaiIps = []string{
+	"23.215.0.195:443",
+	"23.215.0.198:443",
+	"23.48.200.140:443",
+	"92.123.102.40:443",
+	"104.86.110.145:443",
+	"23.203.160.45:443",
+	"23.59.240.20:443",
+}
+
+var psiphonDeepCloudFrontIps = []string{
+	"13.224.29.10:443",
+	"13.35.16.12:443",
+	"18.65.25.14:443",
+	"52.85.151.40:443",
+	"99.86.4.18:443",
+	"108.157.4.22:443",
+}
+
+var psiphonDeepCloudflareIps = []string{
+	"104.16.132.229:443",
+	"104.17.175.85:443",
+	"104.18.25.120:443",
+	"162.159.136.42:443",
+	"162.159.138.42:443",
+	"172.64.148.10:443",
+}
+
+// Expanded Deep Scan Cloudflare WARP UDP endpoints across clean IP ranges & ports
+var warpDeepScanExtraEndpoints = []string{
+	"162.159.192.3:864",
+	"162.159.192.5:890",
+	"162.159.192.12:908",
+	"162.159.193.3:878",
+	"162.159.193.8:928",
+	"162.159.193.12:1701",
+	"162.159.195.3:500",
+	"162.159.195.11:939",
+	"162.159.196.1:2408",
+	"162.159.197.1:2408",
+	"188.114.96.2:859",
+	"188.114.96.19:880",
+	"188.114.97.5:942",
+	"188.114.97.11:1018",
+	"188.114.98.3:2371",
+	"188.114.98.18:3854",
+	"188.114.99.2:4177",
+	"188.114.99.12:7559",
+	"188.114.96.45:8854",
+	"8.6.112.1:2408",
+}
+
 var (
 	lifecycleMu       sync.Mutex
 	activeMu          sync.Mutex
@@ -567,6 +650,8 @@ type Engine struct {
 	connectState       atomic.Value // "connecting" | "connected" | "failed"
 	activeWarpEP       atomic.Value
 	activeTransport    atomic.Value
+	activeCountry      atomic.Value
+	countryProbeOnce   sync.Once
 	lastError          atomic.Value
 	stopCh             chan struct{}
 	stopOnce           sync.Once
@@ -575,7 +660,7 @@ type Engine struct {
 	bytesUp            atomic.Int64
 	bytesDown          atomic.Int64
 	lastFlowNano       atomic.Int64
-	tunActive          bool
+	tunActive          atomic.Bool
 }
 
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
@@ -957,8 +1042,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if prof.Regime == "" {
 		prof.Regime = "normal"
 	}
-	if prof.ConnectTimeoutSec < 15 || prof.ConnectTimeoutSec > 180 {
-		prof.ConnectTimeoutSec = 120
+	if prof.ConnectTimeoutSec < 15 || prof.ConnectTimeoutSec > 360 {
+		prof.ConnectTimeoutSec = 300
 	}
 	if prof.FragmentSize < 0 || prof.FragmentSize > 64 {
 		if prof.Regime == "standard" {
@@ -1003,6 +1088,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	}
 	eng.tunFd.Store(tunFd)
 	eng.activeWarpEP.Store("")
+	eng.activeCountry.Store("")
 	eng.lastError.Store("")
 	eng.connectState.Store("connecting")
 	eng.activeTransport.Store("در حال آماده‌سازی هسته اتصال...")
@@ -1102,7 +1188,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
 		tunMtu := 1280
-		if prof.Mode == "warp" && (prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
+		if prof.Mode == "warp" && (prof.Regime == "auto" || prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
 			tunMtu = 1200
 		}
 		key := &engine.Key{
@@ -1121,7 +1207,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		engine.Start()
 		tunEngineOn = true
 		tunMu.Unlock()
-		eng.tunActive = true
+		eng.tunActive.Store(true)
 	}
 
 	return nil
@@ -1136,6 +1222,106 @@ func (e *Engine) markFailed(errMsg, transportMsg string) {
 	e.connectState.Store("failed")
 }
 
+func parseCloudflareTraceCountry(body string) string {
+	for _, rawLine := range strings.Split(body, "\\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "loc=") {
+			code := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(line, "loc=")))
+			if len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z' && code != "XX" && code != "T1" {
+				return code
+			}
+		}
+	}
+	return ""
+}
+
+func fetchCloudflareTraceCountry(rawConn net.Conn) string {
+	if rawConn == nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
+	tConn := tls.Client(rawConn, &tls.Config{
+		ServerName:         "1.1.1.1",
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+	})
+	if err := tConn.Handshake(); err != nil {
+		_ = tConn.Close()
+		return ""
+	}
+	defer tConn.Close()
+	if _, wErr := io.WriteString(tConn, "GET /cdn-cgi/trace HTTP/1.1\\r\\nHost: 1.1.1.1\\r\\nUser-Agent: RAMVPN\\r\\nConnection: close\\r\\n\\r\\n"); wErr != nil {
+		return ""
+	}
+	buf := make([]byte, 2048)
+	n, _ := io.ReadFull(tConn, buf)
+	if n <= 0 {
+		// Short responses return io.ErrUnexpectedEOF with n > 0; check raw Read fallback
+		if n == 0 {
+			return ""
+		}
+	}
+	return parseCloudflareTraceCountry(string(buf[:n]))
+}
+
+func (e *Engine) triggerCountryProbeAsync() {
+	if !e.running.Load() || e.profile.Mode == "blackout-dns" {
+		return
+	}
+	e.countryProbeOnce.Do(func() {
+		go func() {
+			defer func() { _ = recover() }()
+			if cur, _ := e.activeCountry.Load().(string); cur != "" {
+				return
+			}
+			for attempt := 0; attempt < 2 && e.running.Load(); attempt++ {
+				if cur, _ := e.activeCountry.Load().(string); cur != "" {
+					return
+				}
+				var code string
+				switch e.profile.Mode {
+				case "psiphon":
+					if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
+						if c, err := dialViaSocks5(sAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
+				case "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http":
+					if c, err := dialViaSocks5(e.profile.LocalSocksAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+						code = fetchCloudflareTraceCountry(c)
+					}
+				case "warp":
+					if wgN := e.getActiveMciWgNet(); wgN != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
+					if code == "" {
+						if sAddr := e.getMciRescueSocks(); sAddr != "" {
+							if c, err := dialViaSocks5(sAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+								code = fetchCloudflareTraceCountry(c)
+							}
+						}
+					}
+				}
+				if code != "" && e.running.Load() {
+					e.activeCountry.Store(code)
+					return
+				}
+				select {
+				case <-e.stopCh:
+					return
+				case <-time.After(1200 * time.Millisecond):
+				}
+			}
+		}()
+	})
+}
+
 func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 	if !e.running.Load() {
 		return
@@ -1147,6 +1333,7 @@ func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 	e.lastError.Store("")
 	e.activeTransport.Store(transportMsg)
 	e.connectState.Store("connected")
+	e.triggerCountryProbeAsync()
 }
 
 // verifyXrayConnectivity dials through local Xray SOCKS5 and verifies real end-to-end HTTP or TLS data transfer.
@@ -1810,28 +1997,65 @@ func parsePsiphonEdgeIPs(raw string) []string {
 }
 
 func poolForPsiphonProvider(provider string) []string {
+	return poolForPsiphonProviderWithMode(provider, false)
+}
+
+func poolForPsiphonProviderWithMode(provider string, deepScan bool) []string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "fastly-pypi", "fastly":
-		return append([]string(nil), psiphonFastlyIps...)
+		out := append([]string(nil), psiphonFastlyIps...)
+		if deepScan {
+			out = append(out, psiphonDeepFastlyIps...)
+		}
+		return out
 	case "fastly-http":
-		return append([]string(nil), psiphonFastlyHttpIps...)
+		out := append([]string(nil), psiphonFastlyHttpIps...)
+		if deepScan {
+			out = append(out, psiphonDeepFastlyHttpIps...)
+		}
+		return out
 	case "akamai":
-		return append([]string(nil), psiphonAkamaiIps...)
+		out := append([]string(nil), psiphonAkamaiIps...)
+		if deepScan {
+			out = append(out, psiphonDeepAkamaiIps...)
+		}
+		return out
 	case "cloudfront":
-		return append([]string(nil), psiphonCloudFrontIps...)
+		out := append([]string(nil), psiphonCloudFrontIps...)
+		if deepScan {
+			out = append(out, psiphonDeepCloudFrontIps...)
+		}
+		return out
 	case "cloudflare":
-		return append([]string(nil), psiphonCloudflareCdnIps...)
+		out := append([]string(nil), psiphonCloudflareCdnIps...)
+		if deepScan {
+			out = append(out, psiphonDeepCloudflareIps...)
+		}
+		return out
 	case "azure":
 		return append([]string(nil), psiphonAzureCdnIps...)
 	case "google":
 		return append([]string(nil), psiphonGoogleCdnIps...)
 	default:
-		out := make([]string, 0, 24)
-		out = append(out, psiphonFastlyIps[:6]...)
-		out = append(out, psiphonAkamaiIps[:4]...)
-		out = append(out, psiphonFastlyHttpIps[:3]...)
-		out = append(out, psiphonCloudFrontIps[:3]...)
-		out = append(out, psiphonCloudflareCdnIps[:3]...)
+		out := make([]string, 0, 64)
+		if deepScan {
+			out = append(out, psiphonFastlyIps...)
+			out = append(out, psiphonDeepFastlyIps...)
+			out = append(out, psiphonAkamaiIps...)
+			out = append(out, psiphonDeepAkamaiIps...)
+			out = append(out, psiphonFastlyHttpIps...)
+			out = append(out, psiphonDeepFastlyHttpIps...)
+			out = append(out, psiphonCloudFrontIps...)
+			out = append(out, psiphonDeepCloudFrontIps...)
+			out = append(out, psiphonCloudflareCdnIps...)
+			out = append(out, psiphonDeepCloudflareIps...)
+		} else {
+			out = append(out, psiphonFastlyIps[:6]...)
+			out = append(out, psiphonAkamaiIps[:4]...)
+			out = append(out, psiphonFastlyHttpIps[:3]...)
+			out = append(out, psiphonCloudFrontIps[:3]...)
+			out = append(out, psiphonCloudflareCdnIps[:3]...)
+		}
 		return out
 	}
 }
@@ -2136,6 +2360,10 @@ type psiphonCdnScanResponse struct {
 }
 
 func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxBudget time.Duration) []PsiphonCdnScannedEdge {
+	return scanPsiphonCdnEdgesWithMode(provider, sni, regime, extraEdges, maxBudget, false)
+}
+
+func scanPsiphonCdnEdgesWithMode(provider, sni, regime string, extraEdges []string, maxBudget time.Duration, deepScan bool) []PsiphonCdnScannedEdge {
 	provNorm := strings.ToLower(strings.TrimSpace(provider))
 	if provNorm == "" {
 		provNorm = "auto"
@@ -2164,24 +2392,36 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 		addCand(u, classifyPsiphonCdnProvider("", provNorm), effSni)
 	}
 	if provNorm == "auto" {
-		for _, ep := range psiphonFastlyIps[:6] {
+		fastlyList := psiphonFastlyIps[:6]
+		akamaiList := psiphonAkamaiIps[:4]
+		fastlyHttpList := psiphonFastlyHttpIps[:3]
+		cfFrontList := psiphonCloudFrontIps[:3]
+		cfCdnList := psiphonCloudflareCdnIps[:3]
+		if deepScan {
+			fastlyList = append(append([]string(nil), psiphonFastlyIps...), psiphonDeepFastlyIps...)
+			akamaiList = append(append([]string(nil), psiphonAkamaiIps...), psiphonDeepAkamaiIps...)
+			fastlyHttpList = append(append([]string(nil), psiphonFastlyHttpIps...), psiphonDeepFastlyHttpIps...)
+			cfFrontList = append(append([]string(nil), psiphonCloudFrontIps...), psiphonDeepCloudFrontIps...)
+			cfCdnList = append(append([]string(nil), psiphonCloudflareCdnIps...), psiphonDeepCloudflareIps...)
+		}
+		for _, ep := range fastlyList {
 			addCand(ep, "fastly", "pypi.org")
 		}
-		for _, ep := range psiphonAkamaiIps[:4] {
+		for _, ep := range akamaiList {
 			addCand(ep, "akamai", "digikala.com")
 		}
-		for _, ep := range psiphonFastlyHttpIps[:3] {
+		for _, ep := range fastlyHttpList {
 			addCand(ep, "fastly", "no-sni")
 		}
-		for _, ep := range psiphonCloudFrontIps[:3] {
+		for _, ep := range cfFrontList {
 			addCand(ep, "cloudfront", "d1.cloudfront.net")
 		}
-		for _, ep := range psiphonCloudflareCdnIps[:3] {
+		for _, ep := range cfCdnList {
 			addCand(ep, "cloudflare", "cloudflare-dns.com")
 		}
 	} else {
 		pKey := classifyPsiphonCdnProvider("", provNorm)
-		for _, ep := range poolForPsiphonProvider(provNorm) {
+		for _, ep := range poolForPsiphonProviderWithMode(provNorm, deepScan) {
 			addCand(ep, pKey, effSni)
 		}
 	}
@@ -2193,9 +2433,14 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 		maxBudget = 2800 * time.Millisecond
 	}
 
+	workers := 8
+	if deepScan {
+		workers = 12
+	}
+
 	var mu sync.Mutex
 	var results []PsiphonCdnScannedEdge
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	stopDeadline := time.Now().Add(maxBudget)
 
@@ -2241,8 +2486,13 @@ func scanPsiphonCdnEdges(provider, sni, regime string, extraEdges []string, maxB
 	return results
 }
 
-// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare) for Shir-o-Khorshid CDN Fronting.
+// ScanPsiphonCdnJSON scans clean multi-CDN edge IPs (Fastly pypi.org/HTTP, Akamai, CloudFront, Cloudflare).
 func ScanPsiphonCdnJSON(provider, sni string) string {
+	return ScanPsiphonCdnDeepJSON(provider, sni, false)
+}
+
+// ScanPsiphonCdnDeepJSON runs standard or expanded Deep Scan over multi-CDN edge IPs for Psiphon.
+func ScanPsiphonCdnDeepJSON(provider, sni string, deepScan bool) string {
 	encode := func(r psiphonCdnScanResponse) string {
 		b, err := json.Marshal(r)
 		if err != nil {
@@ -2250,12 +2500,16 @@ func ScanPsiphonCdnJSON(provider, sni string) string {
 		}
 		return string(b)
 	}
-	results := scanPsiphonCdnEdges(provider, sni, "severe", nil, 5500*time.Millisecond)
+	budget := 5500 * time.Millisecond
+	if deepScan {
+		budget = 8500 * time.Millisecond
+	}
+	results := scanPsiphonCdnEdgesWithMode(provider, sni, "severe", nil, budget, deepScan)
 	if len(results) == 0 {
 		return encode(psiphonCdnScanResponse{
 			Ok:        false,
 			Endpoints: []PsiphonCdnScannedEdge{},
-			Error:     "هیچ IP تمیز CDN به تونل سایفون پاسخ نداد؛ حالت خودکار (Fastly pypi.org / No SNI) را امتحان کنید.",
+			Error:     "هیچ IP تمیز CDN به تونل سایفون پاسخ نداد؛ حالت Auto (Fastly pypi.org / No SNI) را امتحان کنید.",
 		})
 	}
 	return encode(psiphonCdnScanResponse{
@@ -2604,9 +2858,158 @@ func clonePsiphonDbInto(srcDir, dstDir string) {
 	}
 }
 
+const psiphonLastGoodFileName = "ramer_psiphon_last_good.json"
+
+type psiphonLastGoodConfig struct {
+	Mode           string \`json:"mode"\`
+	DirectProto    string \`json:"direct_proto"\`
+	TunnelProtocol string \`json:"tunnel_protocol"\`
+	CdnProvider    string \`json:"cdn_provider"\`
+	CdnHost        string \`json:"cdn_host"\`
+	EdgeEndpoint   string \`json:"edge_endpoint"\`
+	ServerRegion   string \`json:"server_region"\`
+	RouteLabel     string \`json:"route_label"\`
+	UsedMasque     bool   \`json:"used_masque"\`
+	SavedAtUnix    int64  \`json:"saved_at_unix"\`
+}
+
+var psiphonLastGoodMu sync.Mutex
+
+func savePsiphonLastGood(baseDir string, cfg psiphonLastGoodConfig) error {
+	if strings.TrimSpace(baseDir) == "" {
+		return errors.New("empty psiphon baseDir")
+	}
+	if cfg.SavedAtUnix == 0 {
+		cfg.SavedAtUnix = time.Now().Unix()
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	psiphonLastGoodMu.Lock()
+	defer psiphonLastGoodMu.Unlock()
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return err
+	}
+	target := filepath.Join(baseDir, psiphonLastGoodFileName)
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
+}
+
+func loadPsiphonLastGood(baseDir string) (psiphonLastGoodConfig, bool) {
+	var cfg psiphonLastGoodConfig
+	if strings.TrimSpace(baseDir) == "" {
+		return cfg, false
+	}
+	psiphonLastGoodMu.Lock()
+	defer psiphonLastGoodMu.Unlock()
+	raw, err := os.ReadFile(filepath.Join(baseDir, psiphonLastGoodFileName))
+	if err != nil || len(raw) == 0 {
+		return cfg, false
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return psiphonLastGoodConfig{}, false
+	}
+	if cfg.Mode == "" && cfg.EdgeEndpoint == "" && cfg.TunnelProtocol == "" {
+		return psiphonLastGoodConfig{}, false
+	}
+	return cfg, true
+}
+
+func updatePsiphonLastGoodRegion(baseDir, region string) {
+	reg := strings.ToUpper(strings.TrimSpace(region))
+	if reg == "" || strings.TrimSpace(baseDir) == "" {
+		return
+	}
+	cfg, ok := loadPsiphonLastGood(baseDir)
+	if !ok || strings.EqualFold(cfg.ServerRegion, reg) {
+		return
+	}
+	cfg.ServerRegion = reg
+	cfg.SavedAtUnix = time.Now().Unix()
+	_ = savePsiphonLastGood(baseDir, cfg)
+}
+
+func isPsiphonLastGoodCompatible(mode, directProto string, cfg psiphonLastGoodConfig) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	cm := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if cm == "" {
+		return false
+	}
+	if m != "" && m != "auto" && m != cm {
+		return false
+	}
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	cdp := strings.ToLower(strings.TrimSpace(cfg.DirectProto))
+	if m == "direct" && dp != "" && dp != "auto" && cdp != "" && dp != cdp {
+		return false
+	}
+	return cfg.EdgeEndpoint != "" || cfg.TunnelProtocol != "" || cfg.RouteLabel != "" || cfg.UsedMasque
+}
+
+func prependUniqueEdge(edge string, edges []string) []string {
+	cleaned := strings.TrimSpace(edge)
+	out := make([]string, 0, len(edges)+1)
+	seen := map[string]bool{}
+	if cleaned != "" {
+		seen[cleaned] = true
+		out = append(out, cleaned)
+	}
+	for _, item := range edges {
+		t := strings.TrimSpace(item)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func probePsiphonSavedEdgeReachable(edgeEP, sni string, timeout time.Duration) bool {
+	edgeEP = strings.TrimSpace(edgeEP)
+	if edgeEP == "" {
+		return false
+	}
+	h, p, err := net.SplitHostPort(edgeEP)
+	if err != nil || h == "" {
+		return false
+	}
+	if p == "" {
+		p = "443"
+		edgeEP = net.JoinHostPort(h, p)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	d := &net.Dialer{Timeout: timeout}
+	raw, err := d.DialContext(ctx, "tcp", edgeEP)
+	if err != nil {
+		return false
+	}
+	if p == "443" || p == "8443" {
+		srvName := strings.TrimSpace(sni)
+		if srvName == "" {
+			srvName = "pypi.org"
+		}
+		tc := tls.Client(raw, &tls.Config{
+			ServerName:         srvName,
+			MinVersion:         tls.VersionTLS12,
+			NextProtos:         []string{"http/1.1"},
+			InsecureSkipVerify: true,
+		})
+		hsErr := tc.HandshakeContext(ctx)
+		_ = tc.Close()
+		return hsErr == nil
+	}
+	_ = raw.Close()
+	return true
+}
+
 // establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with 72 embedded live servers,
 // 30 Beast-Mode workers, Shir-o-Khorshid TLS pypi.org / HTTP No-SNI / Akamai CDN fronting,
-// and persistent lifetime management (never self-canceling after tunnel connects).
+// last-working method+edge fast retry, and persistent lifetime management.
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -2651,17 +3054,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	e.psiphonBridgeSrv = bridge
 	e.mu.Unlock()
 
-	// Pre-scan clean CDN edge IPs in CDN Fronting / Beast Mode / Turbo Steady
-	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
-		if e.running.Load() && time.Until(deadline) > 12*time.Second {
-			edges := scanPsiphonCdnEdges(cdnProvider, cdnHost, e.profile.Regime, userEdges, 2600*time.Millisecond)
-			if len(edges) > 0 {
-				bridge.updateVerifiedEdges(edges)
-				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms) · چندتونله", modeLabel, len(edges), edges[0].LatencyMs))
-			}
-		}
-	}
-
 	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
 	baseDir := strings.TrimSpace(e.profile.PsiphonDataDir)
 	if baseDir == "" {
@@ -2676,8 +3068,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 	// Background Ghost-MASQUE warmer in Auto / Turbo-Steady / Conduit (never interrupts CDN Fronting)
 	var bgMasqueOnce sync.Once
-	startBgMasqueWarmup := func() {
-		if mode == "cdn-fronting" {
+	startBgMasqueWarmup := func(curMode string) {
+		if curMode == "cdn-fronting" {
 			return
 		}
 		bgMasqueOnce.Do(func() {
@@ -2701,49 +3093,27 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		})
 	}
 
-	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
-	preferredCountry := regionPasses[0]
-
-	lastErrMsg := ""
-	for attempt, country := range regionPasses {
-		if !e.running.Load() || time.Now().After(deadline) {
-			break
-		}
-		remTotal := time.Until(deadline)
-		if remTotal < 3*time.Second {
-			break
-		}
-
-		bridge.attempt.Store(int32(attempt))
-		bridge.strictWebPorts.Store(mode == "cdn-fronting")
-
-		countryLabel := country
-		if countryLabel == "" {
-			countryLabel = "Auto"
-		}
-		stageDesc := fmt.Sprintf("30 کارگر · %s", countryLabel)
-		if mode == "cdn-fronting" {
-			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s)", cdnProvider, countryLabel)
-		} else if mode == "turbo-steady" {
-			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s)", countryLabel)
-		} else if mode == "direct" {
-			stageDesc = fmt.Sprintf("Direct %s (%s)", strings.ToUpper(directProto), countryLabel)
-		} else if mode == "auto" {
-			stageDesc = fmt.Sprintf("Beast Mode 30W (%s)", countryLabel)
+	runControllerPass := func(
+		passAttempt int,
+		passMode string,
+		passDirectProto string,
+		passCdnProv string,
+		passCdnHost string,
+		passCountry string,
+		passHintProto string,
+		passBudget time.Duration,
+		passDesc string,
+	) (connected bool, errMsg string) {
+		if !e.running.Load() || passBudget < 3*time.Second {
+			return false, ""
 		}
 
-		stageBudget := remTotal
-		if len(regionPasses) > 1 && attempt == 0 {
-			stageBudget = remTotal * 2 / 3
-			if stageBudget < 35*time.Second && remTotal > 40*time.Second {
-				stageBudget = 35 * time.Second
-			}
-		}
+		bridge.attempt.Store(int32(passAttempt))
+		bridge.strictWebPorts.Store(passMode == "cdn-fronting")
 
 		psiphonAddrPort, apErr := allocateFreeLoopbackAddrPort()
 		if apErr != nil {
-			lastErrMsg = apErr.Error()
-			continue
+			return false, apErr.Error()
 		}
 		psiphonAddrStr := psiphonAddrPort.String()
 
@@ -2754,7 +3124,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			e.mu.Unlock()
 			pCancel()
 			close(attemptDone)
-			return
+			return false, ""
 		}
 		e.psiphonCancel = pCancel
 		e.psiphonDone = attemptDone
@@ -2781,15 +3151,17 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 			}()
-			err := runDirectPsiphonController(
+			err := runDirectPsiphonControllerWithHint(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
 				ap,
 				cCode,
-				mode,
-				directProto,
-				int(stageBudget.Seconds()),
+				passMode,
+				passDirectProto,
+				passHintProto,
+				int(passBudget.Seconds()),
+				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
 					switch evType {
 					case "ConnectingServer":
@@ -2798,19 +3170,24 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						}
 					case "ConnectedServerRegion":
 						if reg, ok := data["serverRegion"].(string); ok && reg != "" {
-							connectedRegion.Store(reg)
+							regUpper := strings.ToUpper(strings.TrimSpace(reg))
+							connectedRegion.Store(regUpper)
+							if len(regUpper) == 2 {
+								e.activeCountry.Store(regUpper)
+							}
 							if e.running.Load() && e.psiphonReady.Load() {
 								tp, _ := connectedProto.Load().(string)
 								if tp != "" {
-									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, reg))
+									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
 								}
+								updatePsiphonLastGoodRegion(baseDir, regUpper)
 							}
 						}
 					case "Tunnels":
 						if cnt, ok := data["count"].(float64); ok && cnt > 0 {
 							tp, _ := connectedProto.Load().(string)
 							if tp == "" {
-								tp = stageDesc
+								tp = passDesc
 							}
 							select {
 							case tunnelUpCh <- tp:
@@ -2829,11 +3206,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			case runErrCh <- err:
 			default:
 			}
-		}(country, psiphonAddrPort)
+		}(passCountry, psiphonAddrPort)
 
-		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc))
+		e.activeTransport.Store(passDesc)
 
-		attemptDeadline := time.Now().Add(stageBudget)
+		attemptDeadline := time.Now().Add(passBudget)
 		if attemptDeadline.After(deadline) {
 			attemptDeadline = deadline
 		}
@@ -2841,19 +3218,59 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		bgWarmupTriggered := false
 		exitedEarly := false
 		connectedViaNotice := false
-		connectedProtoName := stageDesc
+		connectedProtoName := passDesc
+
+		persistConnectedDetails := func(bannerText string) {
+			win := bridge.snapshotWin()
+			tpRaw, _ := connectedProto.Load().(string)
+			if tpRaw == "" {
+				tpRaw = passHintProto
+			}
+			srvReg, _ := connectedRegion.Load().(string)
+			if srvReg == "" {
+				srvReg = strings.ToUpper(strings.TrimSpace(passCountry))
+			}
+			effProv := win.CdnProvider
+			if effProv == "" {
+				effProv = passCdnProv
+			}
+			effHost := win.CdnHost
+			if effHost == "" {
+				effHost = passCdnHost
+			}
+			effRoute := win.RouteLabel
+			if effRoute == "" {
+				effRoute = bridge.lastRouteLabel()
+			}
+			_ = savePsiphonLastGood(baseDir, psiphonLastGoodConfig{
+				Mode:           passMode,
+				DirectProto:    passDirectProto,
+				TunnelProtocol: tpRaw,
+				CdnProvider:    effProv,
+				CdnHost:        effHost,
+				EdgeEndpoint:   win.EdgeEndpoint,
+				ServerRegion:   srvReg,
+				RouteLabel:     effRoute,
+				UsedMasque:     win.UsedMasque,
+				SavedAtUnix:    time.Now().Unix(),
+			})
+			if len(srvReg) == 2 && srvReg != "AUTO" {
+				e.activeCountry.Store(srvReg)
+			}
+			e.markConnected(bannerText, false)
+		}
 
 		for e.running.Load() && time.Now().Before(attemptDeadline) {
 			if !bgWarmupTriggered && time.Since(attemptStart) >= 12*time.Second &&
-				(mode == "conduit" || e.profile.Regime == "hyper" || ((mode == "auto" || mode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
+				(passMode == "conduit" || e.profile.Regime == "hyper" || ((passMode == "auto" || passMode == "turbo-steady") && (e.profile.Regime == "severe" || e.profile.Regime == "blackout"))) {
 				bgWarmupTriggered = true
-				startBgMasqueWarmup()
+				startBgMasqueWarmup(passMode)
 			}
 
 			select {
 			case <-e.stopCh:
 				pCancel()
-				return
+				return false, ""
 			case protoName := <-tunnelUpCh:
 				connectedViaNotice = true
 				if protoName != "" {
@@ -2861,7 +3278,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 			case rErr := <-runErrCh:
 				if rErr != nil {
-					lastErrMsg = rErr.Error()
+					errMsg = rErr.Error()
 				}
 				exitedEarly = true
 			case <-time.After(350 * time.Millisecond):
@@ -2878,14 +3295,13 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 				if stepBudget >= 600*time.Millisecond {
 					if connectedViaNotice {
-						// Psiphon reported active tunnel; bind SOCKS address immediately so traffic routes smoothly
 						if lnTest, dErr := net.DialTimeout("tcp", psiphonAddrStr, 1200*time.Millisecond); dErr == nil {
 							_ = lnTest.Close()
 							e.mu.Lock()
 							if !e.running.Load() {
 								e.mu.Unlock()
 								pCancel()
-								return
+								return false, ""
 							}
 							e.psiphonSocksAddr = psiphonAddrStr
 							e.mu.Unlock()
@@ -2899,49 +3315,213 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if routeInfo != "" {
 								bannerParts = append(bannerParts, routeInfo)
 							}
-							e.markConnected(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")), false)
-							return
+							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")))
+							return true, ""
 						}
 					} else if probeErr := probePsiphonSocks5Ready(psiphonAddrStr, stepBudget); probeErr == nil {
 						e.mu.Lock()
 						if !e.running.Load() {
 							e.mu.Unlock()
 							pCancel()
-							return
+							return false, ""
 						}
 						e.psiphonSocksAddr = psiphonAddrStr
 						e.mu.Unlock()
 						e.psiphonReady.Store(true)
 						srvReg, _ := connectedRegion.Load().(string)
 						if srvReg != "" {
-							e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName), false)
+							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s · %s · %s)", modeLabel, srvReg, connectedProtoName))
 						} else {
-							e.markConnected(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName), false)
+							persistConnectedDetails(fmt.Sprintf("Psiphon متصل (%s · %s)", modeLabel, connectedProtoName))
 						}
-						return
+						return true, ""
 					}
 				}
 			}
 		}
 
-		// Failed or timed out on this region pass -> cancel cleanly and wait for CloseDataStore before retrying
+		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before next pass
 		pCancel()
 		bridge.closeAllConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
-			return
+			return false, ""
 		case <-time.After(2200 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
 		}
+		return false, errMsg
+	}
+
+	// Phase 0: Save-and-Retry-First — test the exact last-working IP, SNI, CDN & protocol BEFORE scanning/searching!
+	lastErrMsg := ""
+	if lastGood, hasLastGood := loadPsiphonLastGood(baseDir); hasLastGood && isPsiphonLastGoodCompatible(mode, directProto, lastGood) {
+		if e.running.Load() && time.Until(deadline) > 10*time.Second {
+			lgMode := lastGood.Mode
+			if lgMode == "" {
+				lgMode = mode
+			}
+			lgDirectProto := lastGood.DirectProto
+			if lgDirectProto == "" {
+				lgDirectProto = directProto
+			}
+			lgCdnProv := lastGood.CdnProvider
+			if lgCdnProv == "" {
+				lgCdnProv = cdnProvider
+			}
+			lgCdnHost := lastGood.CdnHost
+			if lgCdnHost == "" {
+				lgCdnHost = cdnHost
+			}
+			lgRegion := ""
+			reqReg := strings.ToUpper(strings.TrimSpace(e.profile.PsiphonRegion))
+			if reqReg != "" && reqReg != "AUTO" {
+				lgRegion = reqReg
+			} else {
+				lgRegion = strings.ToUpper(strings.TrimSpace(lastGood.ServerRegion))
+			}
+
+			edgeReachable := true
+			if lgMode != "direct" && !lastGood.UsedMasque && lastGood.EdgeEndpoint != "" {
+				e.activeTransport.Store(fmt.Sprintf("Psiphon: بررسی سریع مسیر موفق قبلی (%s)...", lastGood.EdgeEndpoint))
+				edgeReachable = probePsiphonSavedEdgeReachable(lastGood.EdgeEndpoint, lgCdnHost, 1700*time.Millisecond)
+			}
+			if edgeReachable {
+				mergedEdges := prependUniqueEdge(lastGood.EdgeEndpoint, userEdges)
+				bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
+				bridge.setPreferredEdge(lastGood.EdgeEndpoint, true)
+				if lastGood.EdgeEndpoint != "" && lgCdnProv != "" {
+					bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
+						Provider:  lgCdnProv,
+						Endpoint:  lastGood.EdgeEndpoint,
+						Sni:       lgCdnHost,
+						LatencyMs: 40,
+					}})
+				}
+
+				fastBudget := 14 * time.Second
+				if rem := time.Until(deadline); rem < fastBudget*2 {
+					fastBudget = rem / 2
+				}
+				hintDesc := lastGood.RouteLabel
+				if hintDesc == "" {
+					hintDesc = lastGood.TunnelProtocol
+				}
+				if hintDesc == "" {
+					hintDesc = lgMode
+				}
+				if lastGood.EdgeEndpoint != "" {
+					hintDesc = fmt.Sprintf("%s · %s", hintDesc, lastGood.EdgeEndpoint)
+				}
+				ok, err0 := runControllerPass(
+					0,
+					lgMode,
+					lgDirectProto,
+					lgCdnProv,
+					lgCdnHost,
+					lgRegion,
+					lastGood.TunnelProtocol,
+					fastBudget,
+					fmt.Sprintf("Psiphon: تست اول مسیر موفق قبلی (%s)...", hintDesc),
+				)
+				if ok {
+					return
+				}
+				if err0 != "" {
+					lastErrMsg = err0
+				}
+			} else if e.psiphonDialTracker != nil && lastGood.EdgeEndpoint != "" {
+				if eh, _, sErr := net.SplitHostPort(lastGood.EdgeEndpoint); sErr == nil && eh != "" {
+					e.psiphonDialTracker.markBad(eh, 25*time.Second)
+				}
+			}
+			// Fallback cleanly to full user-configured search
+			bridge.setPreferredEdge("", false)
+			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+			e.activeTransport.Store("Psiphon: مسیر قبلی پاسخ نداد؛ ورود به اسکن و جست‌وجوی کامل...")
+		}
+	}
+
+	// Pre-scan clean CDN edge IPs only if last-good fast retry didn't already connect
+	if mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady" {
+		if e.running.Load() && time.Until(deadline) > 10*time.Second {
+			scanBudget := 2600 * time.Millisecond
+			if e.profile.PsiphonDeepScan {
+				scanBudget = 4500 * time.Millisecond
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
+			}
+			edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
+			if len(edges) > 0 {
+				bridge.updateVerifiedEdges(edges)
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
+			}
+		}
+	}
+
+	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
+	preferredCountry := regionPasses[0]
+	workerTag := "16W"
+	if e.profile.isPsiphonBeastMode() {
+		workerTag = "Beast 50W"
+	}
+
+	for attempt, country := range regionPasses {
+		if !e.running.Load() || time.Now().After(deadline) {
+			break
+		}
+		remTotal := time.Until(deadline)
+		if remTotal < 3*time.Second {
+			break
+		}
+
+		countryLabel := country
+		if countryLabel == "" {
+			countryLabel = "Auto"
+		}
+		stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
+		if mode == "cdn-fronting" {
+			stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
+		} else if mode == "turbo-steady" {
+			stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
+		} else if mode == "direct" {
+			stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
+		} else if mode == "auto" {
+			stageDesc = fmt.Sprintf("Auto · %s (%s)", workerTag, countryLabel)
+		}
+
+		stageBudget := remTotal
+		if len(regionPasses) > 1 && attempt == 0 {
+			stageBudget = remTotal * 2 / 3
+			if stageBudget < 35*time.Second && remTotal > 40*time.Second {
+				stageBudget = 35 * time.Second
+			}
+		}
+
+		ok, errStr := runControllerPass(
+			attempt+1,
+			mode,
+			directProto,
+			cdnProvider,
+			cdnHost,
+			country,
+			"",
+			stageBudget,
+			fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
+		)
+		if ok {
+			return
+		}
+		if errStr != "" {
+			lastErrMsg = errStr
+		}
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Beast Mode (خودکار) یا CDN Fronting (Fastly pypi.org / No SNI) را امتحان کنید.", modeLabel, e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Auto یا CDN Fronting را امتحان کنید.", modeLabel, e.timeoutSec)
 		if mode == "cdn-fronting" && preferredCountry != "" {
-			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد (در لیست آفلاین CDN Fronting بیشتر برای US/GB/JP/SG/CA یا Auto در دسترس است)؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت (Turbo Steady) یا Beast Mode استفاده کنید.", preferredCountry)
+			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت استفاده کنید.", preferredCountry)
 		}
 		if lastErrMsg != "" {
 			failMsg += " (" + lastErrMsg + ")"
@@ -2960,25 +3540,37 @@ func allocateFreeLoopbackAddrPort() (netip.AddrPort, error) {
 	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(port)), nil
 }
 
+type psiphonBridgeWinDetails struct {
+	EdgeEndpoint string
+	CdnProvider  string
+	CdnHost      string
+	RouteLabel   string
+	UsedMasque   bool
+}
+
 type psiphonSocksBridge struct {
-	regime         string
-	mode           string
-	directProto    string
-	cdnProvider    string
-	cdnHost        string
-	userEdges      []string
-	edgesMu        sync.RWMutex
-	edgesByProv    map[string][]string
-	allScanned     []string
-	guard          *mciDialGuard
-	frontIp        string
-	attempt        atomic.Int32
-	connSeq        atomic.Uint64
-	lastRoute      atomic.Value
-	strictWebPorts atomic.Bool
-	masqueLeg      atomic.Pointer[mciSwarmLeg]
-	connsMu        sync.Mutex
-	activeConns    map[net.Conn]struct{}
+	regime           string
+	mode             string
+	directProto      string
+	cdnProvider      string
+	cdnHost          string
+	userEdges        []string
+	edgesMu          sync.RWMutex
+	edgesByProv      map[string][]string
+	allScanned       []string
+	guard            *mciDialGuard
+	frontIp          string
+	attempt          atomic.Int32
+	connSeq          atomic.Uint64
+	lastRoute        atomic.Value
+	preferredEdge    atomic.Value
+	preferExactFirst atomic.Bool
+	strictWebPorts   atomic.Bool
+	masqueLeg        atomic.Pointer[mciSwarmLeg]
+	winMu            sync.Mutex
+	lastWin          psiphonBridgeWinDetails
+	connsMu          sync.Mutex
+	activeConns      map[net.Conn]struct{}
 }
 
 func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost string, userEdges []string) {
@@ -2988,6 +3580,29 @@ func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost 
 	b.cdnHost = strings.TrimSpace(cdnHost)
 	b.userEdges = append([]string(nil), userEdges...)
 	b.lastRoute.Store("")
+}
+
+func (b *psiphonSocksBridge) setPreferredEdge(edge string, exactFirst bool) {
+	b.preferredEdge.Store(strings.TrimSpace(edge))
+	b.preferExactFirst.Store(exactFirst)
+}
+
+func (b *psiphonSocksBridge) recordWin(edgeEP, cdnProv, cdnHost, routeLabel string, usedMasque bool) {
+	b.winMu.Lock()
+	b.lastWin = psiphonBridgeWinDetails{
+		EdgeEndpoint: strings.TrimSpace(edgeEP),
+		CdnProvider:  strings.TrimSpace(cdnProv),
+		CdnHost:      strings.TrimSpace(cdnHost),
+		RouteLabel:   strings.TrimSpace(routeLabel),
+		UsedMasque:   usedMasque,
+	}
+	b.winMu.Unlock()
+}
+
+func (b *psiphonSocksBridge) snapshotWin() psiphonBridgeWinDetails {
+	b.winMu.Lock()
+	defer b.winMu.Unlock()
+	return b.lastWin
 }
 
 func (b *psiphonSocksBridge) lastRouteLabel() string {
@@ -3113,6 +3728,17 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 	prov := classifyPsiphonCdnProvider(host, provFallback)
 
 	var cdnCandidates []string
+	// 0. Saved last-good edge IP stays un-rotated at index 0 when exact-first retry is active
+	prefEdge, _ := b.preferredEdge.Load().(string)
+	exactFirst := b.preferExactFirst.Load() && prefEdge != ""
+	if exactFirst && !isStrictDirect && isWebPort {
+		if ph, _, pErr := net.SplitHostPort(prefEdge); pErr == nil && ph != "" {
+			addTargetTo(&out, net.JoinHostPort(ph, portStr))
+		} else if cleanPref := strings.Trim(prefEdge, "[]"); cleanPref != "" {
+			addTargetTo(&out, net.JoinHostPort(cleanPref, portStr))
+		}
+	}
+
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
 	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || b.mode == "turbo-steady" || isCdnFrontingDomain(host)) {
 		for _, ue := range b.userEdges {
@@ -3152,8 +3778,8 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 		b.edgesMu.RUnlock()
 	}
 
-	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes
-	if len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
+	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes (skipping rotation during exact-first probe)
+	if !exactFirst && len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
 		cdnCandidates = rotateSliceByOffset(cdnCandidates, seq)
 	}
 	out = append(out, cdnCandidates...)
@@ -3382,7 +4008,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	}
 
 	seq := b.connSeq.Add(1)
-	allowed, _, upgradeToTLS, effPort, frontSni, routeLabel := resolveFrontingDialStrategy(
+	allowed, detectedProv, upgradeToTLS, effPort, frontSni, routeLabel := resolveFrontingDialStrategy(
 		host, port, b.mode, b.cdnProvider, b.cdnHost, seq,
 	)
 	if !allowed {
@@ -3546,6 +4172,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 64*1024)
 		for {
@@ -3565,12 +4192,19 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 64*1024)
 		for {
 			n, rErr := dst.Read(cpBuf)
 			if n > 0 {
-				firstReadOk.Store(true)
+				if firstReadOk.CompareAndSwap(false, true) {
+					edgeEP := ""
+					if !usedMasque && dialHost != "" {
+						edgeEP = net.JoinHostPort(dialHost, strconv.Itoa(effPort))
+					}
+					b.recordWin(edgeEP, detectedProv, frontSni, routeLabel, usedMasque)
+				}
 				rxTotal.Add(int64(n))
 				txSinceRx.Store(0)
 				lastRxNano.Store(time.Now().UnixNano())
@@ -3820,8 +4454,8 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 	return lastErr
 }
 
-func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, udpOk bool, udpRttMs int64) string {
-	if !udpOk {
+func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, wgUdpOk bool, wgUdpRttMs int64) string {
+	if !wgUdpOk {
 		if !masqueH2Ok || masqueRttMs > 500 {
 			return "extreme"
 		}
@@ -3830,83 +4464,97 @@ func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, udpOk bool, udp
 		}
 		return "mci"
 	}
-	if masqueH2Ok && (udpRttMs > 280 || (udpRttMs-masqueRttMs) > 90) {
+	if masqueH2Ok && (wgUdpRttMs > 240 || (wgUdpRttMs-masqueRttMs) > 65) {
 		return "mci"
 	}
-	if udpRttMs <= 160 {
+	if wgUdpRttMs <= 140 {
 		return "normal"
 	}
 	return "mci"
 }
 
-func (e *Engine) resolveAutoWarpRegime() string {
-	var wg sync.WaitGroup
-	var masqueOk atomic.Bool
-	var masqueRtt atomic.Int64
-	var udpOk atomic.Bool
-	var udpRtt atomic.Int64
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		targets := []string{"162.159.198.2:443", "188.114.97.3:443"}
-		for _, tgt := range targets {
-			start := time.Now()
-			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
-			ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond)
-			raw, err := d.DialContext(ctx, "tcp4", tgt)
-			if err != nil {
-				cancel()
-				continue
-			}
-			tc := tls.Client(raw, &tls.Config{
-				ServerName:         "consumer-masque.cloudflareclient.com",
-				NextProtos:         []string{"h2"},
-				MinVersion:         tls.VersionTLS12,
-				InsecureSkipVerify: true,
-			})
-			hErr := tc.HandshakeContext(ctx)
-			cancel()
-			_ = tc.Close()
-			if hErr == nil {
-				rtt := time.Since(start).Milliseconds()
-				if rtt < 1 {
-					rtt = 1
-				}
-				masqueOk.Store(true)
-				masqueRtt.Store(rtt)
-				return
-			}
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
+func (e *Engine) probeMasqueH2Auto() (bool, int64) {
+	targets := []string{"162.159.198.2:443", "188.114.97.3:443", "162.159.198.3:8443"}
+	for _, tgt := range targets {
 		start := time.Now()
-		conn, err := net.DialTimeout("udp4", "1.1.1.1:53", 1200*time.Millisecond)
+		d := &net.Dialer{Timeout: 1600 * time.Millisecond}
+		ctx, cancel := context.WithTimeout(context.Background(), 1700*time.Millisecond)
+		raw, err := d.DialContext(ctx, "tcp4", tgt)
 		if err != nil {
-			return
+			cancel()
+			continue
 		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(1200 * time.Millisecond))
-		// Minimal valid DNS A query for "." to confirm live two-way UDP path
-		query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01}
-		if _, err := conn.Write(query); err != nil {
-			return
-		}
-		var resp [256]byte
-		if n, err := conn.Read(resp[:]); err == nil && n >= 12 {
+		tc := tls.Client(raw, &tls.Config{
+			ServerName:         "consumer-masque.cloudflareclient.com",
+			NextProtos:         []string{"h2"},
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: true,
+		})
+		hErr := tc.HandshakeContext(ctx)
+		cancel()
+		_ = tc.Close()
+		if hErr == nil {
 			rtt := time.Since(start).Milliseconds()
 			if rtt < 1 {
 				rtt = 1
 			}
-			udpOk.Store(true)
-			udpRtt.Store(rtt)
+			return true, rtt
+		}
+	}
+	return false, 0
+}
+
+func (e *Engine) resolveAutoWarpRegimeWithCreds(
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	warpEp string,
+) string {
+	var wg sync.WaitGroup
+	var masqueOk atomic.Bool
+	var masqueRtt atomic.Int64
+	var wgUdpOk atomic.Bool
+	var wgUdpRtt atomic.Int64
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ok, rtt := e.probeMasqueH2Auto()
+		masqueOk.Store(ok)
+		masqueRtt.Store(rtt)
+	}()
+
+	go func() {
+		defer wg.Done()
+		ep := normalizeWarpEndpoint(warpEp)
+		if ep == "" {
+			ep = "162.159.192.1:2408"
+		}
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 2300*time.Millisecond)
+		defer cancel()
+		// Real Noise_IK WireGuard + inner TLS handshake to 1.1.1.1:443 (immune to ISP DNS UDP:53 hijacking!)
+		win, err := e.probeWarpEndpoint(ctx, ep, privHex, peerHex, localAddr, reservedBytes, 4)
+		if err == nil && win != nil {
+			win.dev.Close()
+			rtt := time.Since(start).Milliseconds()
+			if rtt < 1 {
+				rtt = 1
+			}
+			wgUdpOk.Store(true)
+			wgUdpRtt.Store(rtt)
 		}
 	}()
 
 	wg.Wait()
-	return selectOptimalWarpRegime(masqueOk.Load(), masqueRtt.Load(), udpOk.Load(), udpRtt.Load())
+	return selectOptimalWarpRegime(masqueOk.Load(), masqueRtt.Load(), wgUdpOk.Load(), wgUdpRtt.Load())
+}
+
+func (e *Engine) resolveAutoWarpRegime() string {
+	// Fallback probe avoiding hijacked port 53 when called without WireGuard credentials
+	masqueOk, masqueRtt := e.probeMasqueH2Auto()
+	return selectOptimalWarpRegime(masqueOk, masqueRtt, false, 0)
 }
 
 func (e *Engine) startWarpSession() {
@@ -3986,10 +4634,25 @@ func (e *Engine) startWarpSession() {
 	for _, def := range defaultWarpFallbackEndpoints {
 		addCand(def)
 	}
+	if e.profile.WarpDeepScan {
+		for _, ep := range mciWarpExtraEndpoints {
+			addCand(ep)
+		}
+		for _, ep := range warpDeepScanExtraEndpoints {
+			addCand(ep)
+		}
+	}
 
-	if strings.EqualFold(e.profile.Regime, "auto") {
-		e.activeTransport.Store("WARP (Auto): سنجش لحظه‌ای UDP و MASQUE برای انتخاب سریع‌ترین حالت شبکه...")
-		e.profile.Regime = e.resolveAutoWarpRegime()
+	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
+	if wasAuto {
+		probeEp := "162.159.192.1:2408"
+		if len(candidates) > 0 {
+			probeEp = candidates[0]
+		}
+		e.activeTransport.Store("WARP (Auto): تست واقعی WireGuard UDP و Ghost-MASQUE برای انتخاب سریع‌ترین شبکه...")
+		resolved := e.resolveAutoWarpRegimeWithCreds(privHex, peerHex, localAddr, reservedBytes, probeEp)
+		e.profile.Regime = resolved
+		e.activeTransport.Store(fmt.Sprintf("WARP (Auto ← %s): برقراری اتصال پایدار...", resolved))
 	}
 
 	baseJunk := e.profile.WarpJunkCount
@@ -4118,6 +4781,14 @@ func (e *Engine) startWarpSession() {
 			e.activateWarpWinner(winner, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 			return
 		}
+	}
+
+	// Auto fallback escalation: if UDP-only pass finished and time remains, escalate seamlessly to Ghost-MASQUE + 12P + TLS-Frag!
+	if wasAuto && e.running.Load() && time.Until(deadline) > 6*time.Second {
+		e.profile.Regime = "extreme"
+		e.activeTransport.Store("WARP (Auto): ارتقای خودکار به Ghost-MASQUE + TLS-Frag برای عبور از اختلال...")
+		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, 6, savedEp, candidates)
+		return
 	}
 
 	if e.running.Load() {
@@ -5545,6 +6216,7 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		buf := make([]byte, 16*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
@@ -5556,6 +6228,7 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 		}
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		buf := make([]byte, 16*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
@@ -7363,12 +8036,14 @@ func serveMciSocks5ConnWithGuard(c net.Conn, guard *mciDialGuard) {
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 16*1024)
 		_, _ = io.CopyBuffer(dst, c, cpBuf)
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
+		defer func() { _ = recover() }()
 		defer wg.Done()
 		cpBuf := make([]byte, 16*1024)
 		_, _ = io.CopyBuffer(c, dst, cpBuf)
@@ -7621,6 +8296,11 @@ type warpScanResponse struct {
 
 // ScanWarpEndpointsJSON probes candidate Cloudflare WARP endpoints and returns reachable ones sorted by latency.
 func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
+	return ScanWarpEndpointsDeepJSON(privB64, peerPubB64, false)
+}
+
+// ScanWarpEndpointsDeepJSON runs standard or expanded Deep Scan over Cloudflare WARP IP/port ranges.
+func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string {
 	encodeScan := func(resp warpScanResponse) string {
 		if resp.Endpoints == nil {
 			resp.Endpoints = []WarpScannedEndpoint{}
@@ -7658,8 +8338,12 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 	peerHex := hex.EncodeToString(peerRaw)
 	localAddr := netip.MustParseAddr("172.16.0.2")
 
-	candidates := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints))
-	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints))
+	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints)
+	if deepScan {
+		capHint += len(warpDeepScanExtraEndpoints)
+	}
+	candidates := make([]string, 0, capHint)
+	seen := make(map[string]bool, capHint)
 	addCand := func(raw string) {
 		nep := normalizeWarpEndpoint(raw)
 		if nep != "" && !seen[nep] {
@@ -7673,8 +8357,19 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 	for _, ep := range mciWarpExtraEndpoints {
 		addCand(ep)
 	}
+	if deepScan {
+		for _, ep := range warpDeepScanExtraEndpoints {
+			addCand(ep)
+		}
+	}
 
-	scanCtx, scanCancel := context.WithTimeout(context.Background(), 7*time.Second)
+	budget := 7 * time.Second
+	workers := 6
+	if deepScan {
+		budget = 11 * time.Second
+		workers = 10
+	}
+	scanCtx, scanCancel := context.WithTimeout(context.Background(), budget)
 	defer scanCancel()
 
 	tmpEng := &Engine{
@@ -7686,7 +8381,7 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 
 	var mu sync.Mutex
 	results := make([]WarpScannedEndpoint, 0, len(candidates))
-	sem := make(chan struct{}, 6)
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 
 	for _, ep := range candidates {
@@ -7771,10 +8466,11 @@ func GetStatsJSON() string {
 	eng := activeEngine
 	activeMu.Unlock()
 	if eng == nil || !eng.running.Load() {
-		return fmt.Sprintf(\`{"running":false,"tun_active":false,"connect_state":"idle","warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}\`, xraycore.Version())
+		return fmt.Sprintf(\`{"running":false,"tun_active":false,"connect_state":"idle","warp_ready":false,"proxy_ready":false,"active_warp_endpoint":"","country_code":"","transport":"قطع","last_error":"","bytes_up":0,"bytes_down":0,"xray_version":%q}\`, xraycore.Version())
 	}
 	tr, _ := eng.activeTransport.Load().(string)
 	ep, _ := eng.activeWarpEP.Load().(string)
+	cc, _ := eng.activeCountry.Load().(string)
 	lerr, _ := eng.lastError.Load().(string)
 	cstate, _ := eng.connectState.Load().(string)
 	if cstate == "" {
@@ -7798,14 +8494,15 @@ func GetStatsJSON() string {
 	}
 
 	return fmt.Sprintf(
-		\`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}\`,
+		\`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"country_code":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}\`,
 		eng.running.Load(),
-		eng.tunActive,
+		eng.tunActive.Load(),
 		cstate,
 		eng.timeoutSec,
 		eng.warpReady.Load(),
 		eng.proxyReady.Load(),
 		ep,
+		cc,
 		tr,
 		lerr,
 		eng.profile.Regime,
@@ -7938,8 +8635,10 @@ func (e *Engine) Stop() {
 		e.wgNet = nil
 		e.warpMu.Unlock()
 
-		// 2. Stop tun2socks with bounded wait; if read loop stalls on TUN FD, close FD to wake it cleanly
-		if e.tunActive {
+		// 2. Stop tun2socks cleanly; tun2socks owns and closes the TUN FD once engine.Start() runs,
+		// so never call syscall.Close on an active FD (avoids Android Bionic fdsan SIGABRT double-close!).
+		if e.tunActive.Load() {
+			e.tunFd.Store(-1)
 			tunDone := make(chan struct{})
 			go func() {
 				defer close(tunDone)
@@ -7953,15 +8652,7 @@ func (e *Engine) Stop() {
 			}()
 			select {
 			case <-tunDone:
-				e.tunFd.Store(-1)
-			case <-time.After(1100 * time.Millisecond):
-				if fd := e.tunFd.Swap(-1); fd > 0 {
-					_ = syscall.Close(int(fd))
-				}
-				select {
-				case <-tunDone:
-				case <-time.After(350 * time.Millisecond):
-				}
+			case <-time.After(2500 * time.Millisecond):
 			}
 		} else if fd := e.tunFd.Swap(-1); fd > 0 {
 			_ = syscall.Close(int(fd))
@@ -7971,7 +8662,7 @@ func (e *Engine) Stop() {
 		if pDone != nil {
 			select {
 			case <-pDone:
-			case <-time.After(1600 * time.Millisecond):
+			case <-time.After(2500 * time.Millisecond):
 			}
 		}
 		_ = pTmpDir
@@ -8750,7 +9441,7 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Beast Mode ("auto"): race 12 CDN-Fronting / Meek candidates first across 30 workers,
+		// Auto mode: race 12 CDN-Fronting / Meek candidates first across active workers (50 in Beast Mode),
 		// then seamlessly open up to all Psiphon protocols if needed.
 		return nil, []string{
 			"FRONTED-MEEK-HTTP-OSSH",
@@ -8758,6 +9449,44 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"UNFRONTED-MEEK-HTTPS-OSSH",
 		}, 12
 	}
+}
+
+// buildPsiphonProtocolPlanWithHint prioritizes a verified last-working Psiphon tunnel protocol
+// while honoring strict user mode/sub-protocol boundaries.
+func buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto string) (limit []string, initial []string, initialCount int) {
+	limit, initial, initialCount = buildPsiphonProtocolPlan(mode, directProto)
+	h := strings.ToUpper(strings.TrimSpace(hintProto))
+	if h == "" {
+		return limit, initial, initialCount
+	}
+	// If strict protocol limit exists (e.g. direct tls-ossh, cdn-fronting), only promote hint if it is allowed inside limit
+	if len(limit) > 0 {
+		for idx, p := range limit {
+			if strings.EqualFold(p, h) {
+				if idx == 0 {
+					return limit, initial, initialCount
+				}
+				promoted := make([]string, 0, len(limit))
+				promoted = append(promoted, p)
+				promoted = append(promoted, limit[:idx]...)
+				promoted = append(promoted, limit[idx+1:]...)
+				return promoted, initial, initialCount
+			}
+		}
+		return limit, initial, initialCount
+	}
+	// Open candidate modes ("auto", "turbo-steady"): try hint protocol first across initial candidates
+	reordered := make([]string, 0, len(initial)+1)
+	reordered = append(reordered, h)
+	for _, p := range initial {
+		if !strings.EqualFold(p, h) {
+			reordered = append(reordered, p)
+		}
+	}
+	if initialCount < 16 {
+		initialCount = 16
+	}
+	return nil, reordered, initialCount
 }
 
 func isCdnFrontingDomain(host string) bool {
@@ -8898,7 +9627,7 @@ type psiphonNoticeEvent struct {
 
 // runDirectPsiphonController executes psiphon-tunnel-core directly with:
 // - 72 embedded live signed servers (all Fastly/Akamai FRONTED-MEEK + diverse OSSH/QUIC)
-// - 30-36 concurrent connection workers + TunnelPoolSize multiplexing (4 in Turbo-Steady)
+// - 50 concurrent connection workers in Beast Mode (or 16 standard) + TunnelPoolSize multiplexing (4 in Turbo-Steady)
 // - Alternate uncensored DoH/DNS resolvers
 // - Proper Controller.Run(ctx) lifetime (never killing itself on connect) and guaranteed CloseDataStore().
 func runDirectPsiphonController(
@@ -8912,6 +9641,34 @@ func runDirectPsiphonController(
 	timeoutSec int,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithHint(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		"",
+		timeoutSec,
+		true,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithHint(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	hintProto string,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	psiphonCoreControllerMu.Lock()
 	defer psiphonCoreControllerMu.Unlock()
 
@@ -8919,13 +9676,13 @@ func runDirectPsiphonController(
 		return ctx.Err()
 	}
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlan(mode, directProto)
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto)
 	estTimeout := timeoutSec
-	if estTimeout < 20 {
-		estTimeout = 20
+	if estTimeout < 8 {
+		estTimeout = 8
 	}
-	if estTimeout > 150 {
-		estTimeout = 150
+	if estTimeout > 240 {
+		estTimeout = 240
 	}
 	fragProb := 1.0
 	egressRegion := strings.ToUpper(strings.TrimSpace(country))
@@ -8933,9 +9690,9 @@ func runDirectPsiphonController(
 		egressRegion = ""
 	}
 	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
-	workerPool := 30
-	if strings.EqualFold(mode, "turbo-steady") || strings.EqualFold(mode, "direct") {
-		workerPool = 36
+	workerPool := 16
+	if beastMode {
+		workerPool = 50
 	}
 	tunnelPool := psiphonTunnelPoolSize(mode)
 
@@ -10542,6 +11299,137 @@ func TestAutoRegimesAndDirectMode(t *testing.T) {
 	}
 }
 
+func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
+	tmpDir := t.TempDir()
+	saved := psiphonLastGoodConfig{
+		Mode:           "cdn-fronting",
+		DirectProto:    "auto",
+		TunnelProtocol: "FRONTED-MEEK-OSSH",
+		CdnProvider:    "fastly",
+		CdnHost:        "pypi.org",
+		EdgeEndpoint:   "151.101.66.132:443",
+		ServerRegion:   "NL",
+		RouteLabel:     "Fastly + pypi.org (TLS)",
+		UsedMasque:     false,
+	}
+	if err := savePsiphonLastGood(tmpDir, saved); err != nil {
+		t.Fatalf("savePsiphonLastGood failed: %v", err)
+	}
+
+	loaded, ok := loadPsiphonLastGood(tmpDir)
+	if !ok {
+		t.Fatalf("expected loadPsiphonLastGood to find saved config")
+	}
+	if loaded.EdgeEndpoint != saved.EdgeEndpoint || loaded.TunnelProtocol != saved.TunnelProtocol || loaded.ServerRegion != "NL" {
+		t.Fatalf("loaded last-good mismatch: %+v", loaded)
+	}
+
+	// Verify async region refinement updates ServerRegion without clobbering EdgeEndpoint/Protocol
+	updatePsiphonLastGoodRegion(tmpDir, "DE")
+	updated, ok := loadPsiphonLastGood(tmpDir)
+	if !ok || updated.ServerRegion != "DE" || updated.EdgeEndpoint != saved.EdgeEndpoint {
+		t.Fatalf("expected updated ServerRegion=DE with preserved EdgeEndpoint, got %+v", updated)
+	}
+
+	// Verify compatibility rules across Auto, matching mode, mismatched mode, and strict directProto
+	if !isPsiphonLastGoodCompatible("auto", "auto", updated) {
+		t.Fatalf("auto mode must accept saved cdn-fronting last-good config")
+	}
+	if !isPsiphonLastGoodCompatible("cdn-fronting", "auto", updated) {
+		t.Fatalf("matching mode must accept saved last-good config")
+	}
+	if isPsiphonLastGoodCompatible("direct", "tls-ossh", updated) {
+		t.Fatalf("strict direct mode must reject saved cdn-fronting last-good config")
+	}
+
+	// Verify buildPsiphonProtocolPlanWithHint promotes hint inside allowed limit without breaking strict boundaries
+	limCdn, _, _ := buildPsiphonProtocolPlanWithHint("cdn-fronting", "auto", "FRONTED-MEEK-OSSH")
+	if len(limCdn) == 0 || limCdn[0] != "FRONTED-MEEK-OSSH" {
+		t.Fatalf("expected FRONTED-MEEK-OSSH promoted first in cdn-fronting plan, got %v", limCdn)
+	}
+	limStrictDirect, _, _ := buildPsiphonProtocolPlanWithHint("direct", "tls-ossh", "FRONTED-MEEK-HTTP-OSSH")
+	if len(limStrictDirect) != 1 || limStrictDirect[0] != "TLS-OSSH" {
+		t.Fatalf("disallowed hint must NEVER override strict direct tls-ossh boundary, got %v", limStrictDirect)
+	}
+
+	// Verify setPreferredEdge(..., true) pins exact saved edge IP at index 0 even when seq > 0
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	bridge, ln, _, err := startPsiphonSocks5Bridge("hyper", nil, "", stopCh)
+	if err != nil {
+		t.Fatalf("startPsiphonSocks5Bridge failed: %v", err)
+	}
+	defer ln.Close()
+	defer bridge.closeAllConns()
+	bridge.setOptions("turbo-steady", "auto", "fastly", "pypi.org", []string{"151.101.2.132:443", "151.101.66.132:443", "151.101.130.132:443"})
+	bridge.setPreferredEdge("151.101.66.132:443", true)
+	targetsExact := bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, 5)
+	if len(targetsExact) == 0 || targetsExact[0] != "151.101.66.132:443" {
+		t.Fatalf("expected preferredEdge pinned un-rotated at index 0 for seq=5, got %v", targetsExact)
+	}
+
+	// Verify additional WARP Auto edge cases (throttled UDP vs fast MASQUE H2)
+	if got := selectOptimalWarpRegime(true, 85, true, 195); got != "mci" {
+		t.Fatalf("expected mci when MASQUE H2 beats throttled UDP by >65ms, got %q", got)
+	}
+	if got := selectOptimalWarpRegime(true, 340, false, 0); got != "severe" {
+		t.Fatalf("expected severe when UDP blocked and MASQUE slow (>260ms), got %q", got)
+	}
+}
+
+func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
+	// 1. PsiphonBeastMode defaults to true when omitted, respects explicit false/true
+	var defaultProf ClientProfile
+	if !defaultProf.isPsiphonBeastMode() {
+		t.Fatalf("expected nil PsiphonBeastMode to default to true")
+	}
+	offVal := false
+	offProf := ClientProfile{PsiphonBeastMode: &offVal}
+	if offProf.isPsiphonBeastMode() {
+		t.Fatalf("expected explicit PsiphonBeastMode=false to return false")
+	}
+
+	// 2. Deep Scan CDN pools significantly expand candidate surface vs normal scan
+	normalAuto := poolForPsiphonProviderWithMode("auto", false)
+	deepAuto := poolForPsiphonProviderWithMode("auto", true)
+	if len(deepAuto) <= len(normalAuto)+10 {
+		t.Fatalf("expected Deep Scan auto CDN pool (%d) > normal pool (%d)+10", len(deepAuto), len(normalAuto))
+	}
+	normalFastly := poolForPsiphonProviderWithMode("fastly", false)
+	deepFastly := poolForPsiphonProviderWithMode("fastly", true)
+	if len(deepFastly) <= len(normalFastly) {
+		t.Fatalf("expected Deep Scan Fastly pool (%d) > normal (%d)", len(deepFastly), len(normalFastly))
+	}
+	if len(warpDeepScanExtraEndpoints) < 15 {
+		t.Fatalf("expected expanded warpDeepScanExtraEndpoints list, got %d", len(warpDeepScanExtraEndpoints))
+	}
+
+	// 3. Exit country trace parser extracts 2-letter ISO codes and rejects XX/T1
+	sampleTrace := "fl=12f34\\nh=1.1.1.1\\nip=1.2.3.4\\nts=1700000000\\nloc=DE\\ncolo=FRA\\n"
+	if cc := parseCloudflareTraceCountry(sampleTrace); cc != "DE" {
+		t.Fatalf("expected loc=DE from trace, got %q", cc)
+	}
+	if cc := parseCloudflareTraceCountry("loc=XX\\n"); cc != "" {
+		t.Fatalf("expected XX to be rejected, got %q", cc)
+	}
+	if cc := parseCloudflareTraceCountry("loc=T1\\n"); cc != "" {
+		t.Fatalf("expected T1 (Tor/unknown) to be rejected, got %q", cc)
+	}
+
+	// 4. Stats JSON exposes country_code and Deep Scan wrapper returns valid JSON
+	statsRaw := GetStatsJSON()
+	if !strings.Contains(statsRaw, \`"country_code"\`) {
+		t.Fatalf("expected country_code field in GetStatsJSON: %s", statsRaw)
+	}
+	warpDeepRaw := ScanWarpEndpointsDeepJSON("", "", true)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(warpDeepRaw), &parsed); err != nil {
+		t.Fatalf("ScanWarpEndpointsDeepJSON returned invalid JSON: %v", err)
+	}
+}
+
+
+
 `;
 
   const rootGradle = `plugins {
@@ -10682,53 +11570,72 @@ dependencies {
 `;
 
   const bgAppGradientXml = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
     <gradient
         android:angle="270"
-        android:startColor="#040815"
-        android:centerColor="#0A1429"
-        android:endColor="#071020" />
+        android:centerColor="#070E1F"
+        android:endColor="#040812"
+        android:startColor="#050B18" />
 </shape>
 `;
 
   const bgCardXml = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
     <gradient
         android:angle="315"
-        android:startColor="#131E36"
-        android:endColor="#0C1426" />
-    <stroke android:width="1.2dp" android:color="#273D66" />
-    <corners android:radius="20dp" />
+        android:centerColor="#101B32"
+        android:endColor="#0A1224"
+        android:startColor="#162442" />
+    <stroke
+        android:width="1.2dp"
+        android:color="#2C4473" />
+    <corners android:radius="22dp" />
 </shape>
 `;
 
   const bgCardAccentXml = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
     <gradient
         android:angle="315"
-        android:startColor="#07312C"
-        android:endColor="#061D22" />
-    <stroke android:width="1.5dp" android:color="#14B8A6" />
-    <corners android:radius="20dp" />
+        android:centerColor="#062B28"
+        android:endColor="#05181E"
+        android:startColor="#0A3F38" />
+    <stroke
+        android:width="1.5dp"
+        android:color="#2DD4BF" />
+    <corners android:radius="24dp" />
 </shape>
 `;
 
   const bgCardIndigoXml = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
     <gradient
         android:angle="315"
-        android:startColor="#151C42"
-        android:endColor="#0D142E" />
-    <stroke android:width="1.5dp" android:color="#6366F1" />
-    <corners android:radius="20dp" />
+        android:centerColor="#121A3E"
+        android:endColor="#091026"
+        android:startColor="#1A2657" />
+    <stroke
+        android:width="1.4dp"
+        android:color="#4F66D6" />
+    <corners android:radius="24dp" />
 </shape>
 `;
 
   const bgInputXml = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#070E1E" />
-    <stroke android:width="1dp" android:color="#283C61" />
-    <corners android:radius="14dp" />
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#070E1F"
+        android:startColor="#0B152C" />
+    <stroke
+        android:width="1dp"
+        android:color="#253A63" />
+    <corners android:radius="16dp" />
 </shape>
 `;
 
@@ -10742,24 +11649,48 @@ dependencies {
 
   const bgPowerIdleXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer soft cyan aura -->
     <item>
         <shape android:shape="oval">
-            <solid android:color="#1638BDF8" />
-            <stroke android:width="1.5dp" android:color="#3338BDF8" />
+            <gradient
+                android:centerColor="#2838BDF8"
+                android:endColor="#0038BDF8"
+                android:gradientRadius="84dp"
+                android:startColor="#4038BDF8"
+                android:type="radial" />
         </shape>
     </item>
+    <!-- Middle frosted bevel ring -->
     <item
-        android:bottom="11dp"
-        android:left="11dp"
-        android:right="11dp"
-        android:top="11dp">
+        android:bottom="10dp"
+        android:left="10dp"
+        android:right="10dp"
+        android:top="10dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="315"
-                android:centerColor="#162E59"
-                android:endColor="#0A1429"
-                android:startColor="#244B86" />
-            <stroke android:width="3.5dp" android:color="#38BDF8" />
+                android:centerColor="#132952"
+                android:endColor="#091327"
+                android:startColor="#244B8A" />
+            <stroke
+                android:width="3dp"
+                android:color="#38BDF8" />
+        </shape>
+    </item>
+    <!-- Inner subtle glass core sheen -->
+    <item
+        android:bottom="20dp"
+        android:left="20dp"
+        android:right="20dp"
+        android:top="20dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="270"
+                android:endColor="#0D1D3B"
+                android:startColor="#1D3D75" />
+            <stroke
+                android:width="1dp"
+                android:color="#407DD3FC" />
         </shape>
     </item>
 </layer-list>
@@ -10767,24 +11698,48 @@ dependencies {
 
   const bgPowerConnectingXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer amber energy aura -->
     <item>
         <shape android:shape="oval">
-            <solid android:color="#22FBBF24" />
-            <stroke android:width="2dp" android:color="#55FBBF24" />
+            <gradient
+                android:centerColor="#32FBBF24"
+                android:endColor="#00FBBF24"
+                android:gradientRadius="84dp"
+                android:startColor="#55FBBF24"
+                android:type="radial" />
         </shape>
     </item>
+    <!-- Middle golden scanning ring -->
     <item
-        android:bottom="11dp"
-        android:left="11dp"
-        android:right="11dp"
-        android:top="11dp">
+        android:bottom="10dp"
+        android:left="10dp"
+        android:right="10dp"
+        android:top="10dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="315"
                 android:centerColor="#4F2B06"
-                android:endColor="#1D1103"
-                android:startColor="#78420A" />
-            <stroke android:width="4dp" android:color="#FBBF24" />
+                android:endColor="#1B0E03"
+                android:startColor="#854B0D" />
+            <stroke
+                android:width="3.5dp"
+                android:color="#FBBF24" />
+        </shape>
+    </item>
+    <!-- Inner warm amber core -->
+    <item
+        android:bottom="20dp"
+        android:left="20dp"
+        android:right="20dp"
+        android:top="20dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="270"
+                android:endColor="#291605"
+                android:startColor="#6E3B0A" />
+            <stroke
+                android:width="1dp"
+                android:color="#55FDE68A" />
         </shape>
     </item>
 </layer-list>
@@ -10792,27 +11747,65 @@ dependencies {
 
   const bgPowerConnectedXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer emerald shield aura -->
     <item>
         <shape android:shape="oval">
-            <solid android:color="#2434D399" />
-            <stroke android:width="2dp" android:color="#6634D399" />
+            <gradient
+                android:centerColor="#3534D399"
+                android:endColor="#0034D399"
+                android:gradientRadius="84dp"
+                android:startColor="#6010B981"
+                android:type="radial" />
         </shape>
     </item>
+    <!-- Middle emerald core ring -->
     <item
-        android:bottom="11dp"
-        android:left="11dp"
-        android:right="11dp"
-        android:top="11dp">
+        android:bottom="10dp"
+        android:left="10dp"
+        android:right="10dp"
+        android:top="10dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="315"
                 android:centerColor="#076B50"
-                android:endColor="#032C24"
-                android:startColor="#0D9670" />
-            <stroke android:width="4dp" android:color="#34D399" />
+                android:endColor="#032B23"
+                android:startColor="#10A379" />
+            <stroke
+                android:width="3.5dp"
+                android:color="#34D399" />
+        </shape>
+    </item>
+    <!-- Inner crisp teal glass surface -->
+    <item
+        android:bottom="20dp"
+        android:left="20dp"
+        android:right="20dp"
+        android:top="20dp">
+        <shape android:shape="oval">
+            <gradient
+                android:angle="270"
+                android:endColor="#053E32"
+                android:startColor="#0E8768" />
+            <stroke
+                android:width="1dp"
+                android:color="#556EE7B7" />
         </shape>
     </item>
 </layer-list>
+`;
+
+  const bgPillBadgeXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="0"
+        android:endColor="#112242"
+        android:startColor="#19335E" />
+    <stroke
+        android:width="1.2dp"
+        android:color="#38BDF8" />
+    <corners android:radius="24dp" />
+</shape>
 `;
 
   const icPowerSymbolXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -10823,27 +11816,141 @@ dependencies {
     android:viewportHeight="24">
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M12,2.5 L12,11.5"
+        android:pathData="M12,2.5 L12,11.2"
         android:strokeColor="#FFFFFF"
         android:strokeLineCap="round"
-        android:strokeWidth="2.3" />
+        android:strokeWidth="2.5" />
     <path
         android:fillColor="@android:color/transparent"
-        android:pathData="M17.66,6.34 A8,8 0 1,1 6.34,6.34"
+        android:pathData="M17.8,6.2 A8.2,8.2 0 1,1 6.2,6.2"
         android:strokeColor="#FFFFFF"
         android:strokeLineCap="round"
-        android:strokeWidth="2.3" />
+        android:strokeWidth="2.5" />
 </vector>
 `;
 
-  const bgPillBadgeXml = `<?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+  const bgOrbPulseRingXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#0E38BDF8" />
+    <stroke
+        android:width="1.5dp"
+        android:color="#5538BDF8" />
+</shape>
+`;
+
+  const bgOrbHaloXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:innerRadiusRatio="2.18"
+    android:shape="ring"
+    android:thicknessRatio="42"
+    android:useLevel="false">
+    <gradient
+        android:centerColor="#4438BDF8"
+        android:endColor="#0038BDF8"
+        android:startColor="#E638BDF8"
+        android:type="sweep" />
+</shape>
+`;
+
+  const bgBottomDockXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#F2070D1B"
+        android:startColor="#EC0F1930" />
+    <stroke
+        android:width="1.2dp"
+        android:color="#2E436E" />
+    <corners android:radius="28dp" />
+</shape>
+`;
+
+  const icNotifLockOpenXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Open padlock shackle lifted and swung right -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M16.5,9.5 V6.75 C16.5,4.26 14.49,2.25 12,2.25 C9.85,2.25 8.05,3.75 7.6,5.76"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+    <!-- Padlock body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.5,10 H17.5 C18.88,10 20,11.12 20,12.5 V19.5 C20,20.88 18.88,22 17.5,22 H6.5 C5.12,22 4,20.88 4,19.5 V12.5 C4,11.12 5.12,10 6.5,10 Z M12,13.6 C11.06,13.6 10.3,14.36 10.3,15.3 C10.3,15.96 10.68,16.54 11.24,16.82 V18.6 C11.24,19.02 11.58,19.36 12,19.36 C12.42,19.36 12.76,19.02 12.76,18.6 V16.82 C13.32,16.54 13.7,15.96 13.7,15.3 C13.7,14.36 12.94,13.6 12,13.6 Z"
+        android:fillType="evenOdd" />
+</vector>
+`;
+
+  const icNotifLockClosedXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Closed padlock shackle firmly locked -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M7.5,10 V6.75 C7.5,4.26 9.51,2.25 12,2.25 C14.49,2.25 16.5,4.26 16.5,6.75 V10"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+    <!-- Padlock body with shield keyhole cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M6.5,10 H17.5 C18.88,10 20,11.12 20,12.5 V19.5 C20,20.88 18.88,22 17.5,22 H6.5 C5.12,22 4,20.88 4,19.5 V12.5 C4,11.12 5.12,10 6.5,10 Z M12,13.6 C11.06,13.6 10.3,14.36 10.3,15.3 C10.3,15.96 10.68,16.54 11.24,16.82 V18.6 C11.24,19.02 11.58,19.36 12,19.36 C12.42,19.36 12.76,19.02 12.76,18.6 V16.82 C13.32,16.54 13.7,15.96 13.7,15.3 C13.7,14.36 12.94,13.6 12,13.6 Z"
+        android:fillType="evenOdd" />
+</vector>
+`;
+
+  const bgCountryBadgeXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
     <gradient
         android:angle="0"
-        android:startColor="#16294B"
-        android:endColor="#11203B" />
-    <stroke android:width="1dp" android:color="#38BDF8" />
-    <corners android:radius="24dp" />
+        android:endColor="#072726"
+        android:startColor="#0D3B38" />
+    <stroke
+        android:width="1.1dp"
+        android:color="#34D399" />
+    <corners android:radius="14dp" />
+</shape>
+`;
+
+  const bgSectionGlassXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="315"
+        android:centerColor="#0B142B"
+        android:endColor="#070D1D"
+        android:startColor="#101D3B" />
+    <stroke
+        android:width="1dp"
+        android:color="#223559" />
+    <corners android:radius="16dp" />
+</shape>
+`;
+
+  const bgSwitchCardXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="0"
+        android:endColor="#091228"
+        android:startColor="#111E3D" />
+    <stroke
+        android:width="1dp"
+        android:color="#2A406E" />
+    <corners android:radius="14dp" />
 </shape>
 `;
 
@@ -10862,14 +11969,14 @@ dependencies {
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="16dp"
-        android:paddingTop="12dp"
+        android:paddingTop="14dp"
         android:paddingEnd="16dp"
         android:paddingBottom="10dp">
 
         <ImageView
             android:id="@+id/brandLogoImage"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
             android:layout_marginEnd="10dp"
             android:contentDescription="لوگوی RAM VPN"
             android:scaleType="centerCrop"
@@ -10884,9 +11991,10 @@ dependencies {
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:letterSpacing="0.03"
                 android:text="RAM VPN"
                 android:textColor="#F8FAFC"
-                android:textSize="19.5sp"
+                android:textSize="20sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -10904,9 +12012,9 @@ dependencies {
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_badge"
-            android:paddingStart="13dp"
+            android:paddingStart="14dp"
             android:paddingTop="6dp"
-            android:paddingEnd="13dp"
+            android:paddingEnd="14dp"
             android:paddingBottom="6dp"
             android:text="آماده"
             android:textColor="#38BDF8"
@@ -10919,7 +12027,9 @@ dependencies {
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true">
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:scrollbars="none">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -10928,7 +12038,7 @@ dependencies {
             android:paddingStart="16dp"
             android:paddingTop="4dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="20dp">
+            android:paddingBottom="18dp">
 
             <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
@@ -10938,62 +12048,137 @@ dependencies {
                 android:orientation="vertical"
                 android:visibility="visible">
 
-                <!-- Hero Power Toggle Card -->
+                <!-- Modern Cyber-Glass Hero Power Toggle Card -->
                 <LinearLayout
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_card_indigo"
+                    android:elevation="6dp"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
-                    android:padding="20dp">
+                    android:paddingStart="18dp"
+                    android:paddingTop="20dp"
+                    android:paddingEnd="18dp"
+                    android:paddingBottom="18dp">
 
-                    <LinearLayout
-                        android:id="@+id/connectButton"
-                        android:layout_width="168dp"
-                        android:layout_height="168dp"
-                        android:background="@drawable/bg_power_idle"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:orientation="vertical">
+                    <FrameLayout
+                        android:id="@+id/heroOrbContainer"
+                        android:layout_width="224dp"
+                        android:layout_height="224dp"
+                        android:clipChildren="false"
+                        android:clipToPadding="false">
 
-                        <ImageView
-                            android:id="@+id/connectIconImage"
-                            android:layout_width="46dp"
-                            android:layout_height="46dp"
-                            android:contentDescription="آیکون اتصال"
-                            android:src="@drawable/ic_power_symbol"
-                            android:tint="#7DD3FC" />
+                        <View
+                            android:id="@+id/orbPulseRingOuter"
+                            android:layout_width="216dp"
+                            android:layout_height="216dp"
+                            android:layout_gravity="center"
+                            android:alpha="0"
+                            android:background="@drawable/bg_orb_pulse_ring" />
 
-                        <TextView
-                            android:id="@+id/connectButtonLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="اتصال"
-                            android:textColor="#F8FAFC"
-                            android:textSize="16sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
+                        <View
+                            android:id="@+id/orbPulseRingInner"
+                            android:layout_width="186dp"
+                            android:layout_height="186dp"
+                            android:layout_gravity="center"
+                            android:alpha="0.35"
+                            android:background="@drawable/bg_orb_pulse_ring" />
+
+                        <View
+                            android:id="@+id/orbHaloSpinner"
+                            android:layout_width="184dp"
+                            android:layout_height="184dp"
+                            android:layout_gravity="center"
+                            android:alpha="0.45"
+                            android:background="@drawable/bg_orb_halo" />
+
+                        <LinearLayout
+                            android:id="@+id/connectButton"
+                            android:layout_width="162dp"
+                            android:layout_height="162dp"
+                            android:layout_gravity="center"
+                            android:background="@drawable/bg_power_idle"
+                            android:clickable="true"
+                            android:elevation="8dp"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="vertical">
+
+                            <ImageView
+                                android:id="@+id/connectIconImage"
+                                android:layout_width="46dp"
+                                android:layout_height="46dp"
+                                android:contentDescription="آیکون اتصال"
+                                android:src="@drawable/ic_power_symbol"
+                                android:tint="#7DD3FC" />
+
+                            <TextView
+                                android:id="@+id/connectButtonLabel"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="اتصال"
+                                android:textColor="#F8FAFC"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </FrameLayout>
 
                     <TextView
                         android:id="@+id/statusText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
+                        android:layout_marginTop="8dp"
                         android:gravity="center"
                         android:text="آماده اتصال"
-                        android:textColor="#F1F5F9"
-                        android:textSize="15.5sp"
+                        android:textColor="#F8FAFC"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/connectedCountryBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_country_badge"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="14dp"
+                        android:paddingTop="5dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="5dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/connectedFlagText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:text=""
+                            android:textSize="15sp" />
+
+                        <TextView
+                            android:id="@+id/connectedCountryNameText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text=""
+                            android:textColor="#6EE7B7"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <TextView
                         android:id="@+id/connectionTimerText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="7dp"
+                        android:background="@drawable/bg_pill_badge"
                         android:fontFamily="monospace"
+                        android:paddingStart="16dp"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="4dp"
                         android:text="00:00:00"
                         android:textColor="#34D399"
                         android:textDirection="ltr"
@@ -11005,7 +12190,7 @@ dependencies {
                         android:id="@+id/statsSubText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="6dp"
                         android:gravity="center"
                         android:text="پروتکل موردنظر را انتخاب کرده و دکمه بالا را لمس کنید"
                         android:textColor="#94A3B8"
@@ -11043,7 +12228,7 @@ dependencies {
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <!-- Clean Up / Down Metrics with Dynamic B / KB / MB / GB Units -->
+                    <!-- Live Telemetry Cards -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -11058,12 +12243,12 @@ dependencies {
                             android:background="@drawable/bg_input"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="10dp">
+                            android:padding="11dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="دانلود ↓"
+                                android:text="دریافت ↓"
                                 android:textColor="#6EE7B7"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -11073,6 +12258,7 @@ dependencies {
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
+                                android:fontFamily="monospace"
                                 android:text="0 B"
                                 android:textColor="#34D399"
                                 android:textDirection="ltr"
@@ -11088,12 +12274,12 @@ dependencies {
                             android:background="@drawable/bg_input"
                             android:gravity="center"
                             android:orientation="vertical"
-                            android:padding="10dp">
+                            android:padding="11dp">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="آپلود ↑"
+                                android:text="ارسال ↑"
                                 android:textColor="#7DD3FC"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -11103,6 +12289,7 @@ dependencies {
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="3dp"
+                                android:fontFamily="monospace"
                                 android:text="0 B"
                                 android:textColor="#38BDF8"
                                 android:textDirection="ltr"
@@ -11504,162 +12691,178 @@ dependencies {
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
 
-                        <Button
-                            android:id="@+id/btnPasteV2rayUri"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1.2"
-                            android:backgroundTint="#0D9488"
-                            android:stateListAnimator="@null"
-                            android:text="چسباندن از کلیپ‌بورد"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="11.5sp" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
 
-                        <Button
-                            android:id="@+id/btnLoadSampleUri"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="0.8"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="نمونه"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11.5sp" />
+                            <Button
+                                android:id="@+id/btnPasteV2rayUri"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1.2"
+                                android:backgroundTint="#0D9488"
+                                android:stateListAnimator="@null"
+                                android:text="چسباندن از کلیپ‌بورد"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="11.5sp" />
 
-                        <Button
-                            android:id="@+id/btnClearV2rayUri"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="0.7"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="پاک"
-                            android:textAllCaps="false"
-                            android:textColor="#F87171"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
+                            <Button
+                                android:id="@+id/btnLoadSampleUri"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="2dp"
+                                android:layout_marginEnd="2dp"
+                                android:layout_weight="0.8"
+                                android:backgroundTint="#1E293B"
+                                android:stateListAnimator="@null"
+                                android:text="نمونه"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11.5sp" />
 
-                    <EditText
-                        android:id="@+id/proxyUriInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_input"
-                        android:gravity="top|start"
-                        android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا wireguard://... یا JSON"
-                        android:inputType="textMultiLine|textNoSuggestions"
-                        android:minLines="4"
-                        android:padding="12dp"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12sp" />
+                            <Button
+                                android:id="@+id/btnClearV2rayUri"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="0.7"
+                                android:backgroundTint="#1E293B"
+                                android:stateListAnimator="@null"
+                                android:text="پاک"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
 
-                    <TextView
-                        android:id="@+id/parsedSummaryText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:padding="10dp"
-                        android:text="لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
-                        android:textColor="#94A3B8"
-                        android:textSize="11.5sp" />
-
-                    <EditText
-                        android:id="@+id/customSniInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnSaveV2rayConfig"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="افزودن به لیست"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
+                        <EditText
+                            android:id="@+id/proxyUriInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_input"
+                            android:gravity="top|start"
+                            android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا wireguard://... یا JSON"
+                            android:inputType="textMultiLine|textNoSuggestions"
+                            android:minLines="4"
+                            android:padding="12dp"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
                             android:textSize="12sp" />
 
-                        <Button
-                            android:id="@+id/btnApplyV2ray"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_weight="1.3"
-                            android:backgroundTint="#10B981"
-                            android:stateListAnimator="@null"
-                            android:text="انتخاب و اتصال V2Ray"
-                            android:textAllCaps="false"
-                            android:textColor="#042F2E"
-                            android:textSize="12.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="14dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
                         <TextView
-                            android:layout_width="0dp"
+                            android:id="@+id/parsedSummaryText"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="کانفیگ‌های ذخیره‌شده (ضربه = اتصال):"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_input"
+                            android:padding="10dp"
+                            android:text="لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
+                            android:textColor="#94A3B8"
+                            android:textSize="11.5sp" />
 
-                        <Button
-                            android:id="@+id/btnTestAllV2rayDelay"
-                            android:layout_width="wrap_content"
-                            android:layout_height="34dp"
-                            android:backgroundTint="#0F2942"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:stateListAnimator="@null"
-                            android:text="تست پینگ همه (Real Delay)"
-                            android:textAllCaps="false"
-                            android:textColor="#38BDF8"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
+                        <EditText
+                            android:id="@+id/customSniInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_input"
+                            android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="12sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnSaveV2rayConfig"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:backgroundTint="#1E293B"
+                                android:stateListAnimator="@null"
+                                android:text="افزودن به لیست"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="12sp" />
+
+                            <Button
+                                android:id="@+id/btnApplyV2ray"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_weight="1.3"
+                                android:backgroundTint="#10B981"
+                                android:stateListAnimator="@null"
+                                android:text="انتخاب و اتصال V2Ray"
+                                android:textAllCaps="false"
+                                android:textColor="#042F2E"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <LinearLayout
-                        android:id="@+id/savedConfigsContainer"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical" />
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="کانفیگ‌های ذخیره‌شده (ضربه = اتصال):"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnTestAllV2rayDelay"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:backgroundTint="#0F2942"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="تست پینگ همه (Real Delay)"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/savedConfigsContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Sub-panel B: Free WARP Endpoints and Cached Fast IP -->
@@ -11719,108 +12922,167 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
 
-                        <Button
-                            android:id="@+id/btnGenerateWarp"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#0D9488"
-                            android:stateListAnimator="@null"
-                            android:text="ساخت کلید جدید"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
 
-                        <Button
-                            android:id="@+id/btnScanIps"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#1E293B"
-                            android:stateListAnimator="@null"
-                            android:text="اسکن و ذخیره IP تمیز"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="12sp" />
+                            <Button
+                                android:id="@+id/btnGenerateWarp"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:backgroundTint="#0D9488"
+                                android:stateListAnimator="@null"
+                                android:text="ساخت کلید جدید"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanIps"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_weight="1"
+                                android:backgroundTint="#1E293B"
+                                android:stateListAnimator="@null"
+                                android:text="اسکن و ذخیره IP تمیز"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Deep Scan (اسکن عمیق WARP)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="جستجوی گسترده روی رنج‌های بیشتر و پورت‌های جایگزین کلودفلر"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchWarpDeepScan"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="false" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/scanResultsText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_input"
+                            android:padding="10dp"
+                            android:text="اسکن واقعی با هندشیک Noise-IK روی IPها و پورت‌های تمیز کلودفلر انجام می‌شود."
+                            android:textColor="#CBD5E1"
+                            android:textSize="11.5sp" />
                     </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/scanResultsText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:padding="10dp"
-                        android:text="اسکن واقعی با پکت‌های t1/t2 و هندشیک Noise-IK روی تمام رنج IPها و ۵۵ پورت کلودفلر انجام می‌شود."
-                        android:textColor="#CBD5E1"
-                        android:textSize="11.5sp" />
-
-                    <Spinner
-                        android:id="@+id/warpEndpointSpinner"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_input" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
 
-                        <EditText
-                            android:id="@+id/warpIpInput"
-                            android:layout_width="0dp"
+                        <Spinner
+                            android:id="@+id/warpEndpointSpinner"
+                            android:layout_width="match_parent"
                             android:layout_height="42dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="2"
-                            android:background="@drawable/bg_input"
-                            android:hint="IP تمیز WARP"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:text="162.159.192.1"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="13sp" />
+                            android:background="@drawable/bg_input" />
 
-                        <EditText
-                            android:id="@+id/warpPortInput"
-                            android:layout_width="0dp"
-                            android:layout_height="42dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:hint="پورت"
-                            android:inputType="number"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:text="2408"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="13sp" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/warpIpInput"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="2"
+                                android:background="@drawable/bg_input"
+                                android:hint="IP تمیز WARP"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:singleLine="true"
+                                android:text="162.159.192.1"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="13sp" />
+
+                            <EditText
+                                android:id="@+id/warpPortInput"
+                                android:layout_width="0dp"
+                                android:layout_height="42dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:hint="پورت"
+                                android:inputType="number"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:singleLine="true"
+                                android:text="2408"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="13sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/warpCredsInfoText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="حساب WARP هنگام اتصال خودکار ثبت و ذخیره می‌شود."
+                            android:textColor="#34D399"
+                            android:textSize="11.5sp" />
                     </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/warpCredsInfoText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="حساب WARP هنگام اتصال خودکار ثبت و ذخیره می‌شود."
-                        android:textColor="#34D399"
-                        android:textSize="11.5sp" />
 
                     <Button
                         android:id="@+id/btnApplyWarp"
                         android:layout_width="match_parent"
                         android:layout_height="46dp"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="12dp"
                         android:backgroundTint="#10B981"
                         android:stateListAnimator="@null"
                         android:text="انتخاب و اتصال WARP"
@@ -11844,7 +13106,7 @@ dependencies {
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="سایفون چندحالته Beast + CDN Fronting (Psiphon)"
+                        android:text="سایفون هوشمند چندحالته (Psiphon)"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -11853,91 +13115,203 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="هسته اصلی سایفون با ۳۰ Worker همزمان (Beast Mode)، تونل Fastly pypi.org، پورت ۸۰ بدون SNI، آکامای و ۷۲ سرور امضاشده"
+                        android:text="هسته اصلی سایفون با حالت Auto (تا ۵۰ Worker در Beast Mode)، تونل Fastly pypi.org، پورت ۸۰ بدون SNI و ۷۲ سرور امضاشده"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        android:text="حالت تونل Psiphon:"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/psiphonModeAutoBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="هیولا (Beast Auto)"
-                            android:textAllCaps="false"
-                            android:textSize="11sp" />
-
-                        <Button
-                            android:id="@+id/psiphonModeTurboBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="توربو ضدافت (Turbo)"
-                            android:textAllCaps="false"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/psiphonModeDirectBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="مستقیم (Direct)"
-                            android:textAllCaps="false"
-                            android:textSize="11sp" />
-
-                        <Button
-                            android:id="@+id/psiphonModeCdnBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="CDN Fronting"
-                            android:textAllCaps="false"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/psiphonModeConduitBtn"
+                        <TextView
                             android:layout_width="match_parent"
-                            android:layout_height="38dp"
-                            android:stateListAnimator="@null"
-                            android:text="کاندویت (Conduit P2P)"
-                            android:textAllCaps="false"
-                            android:textSize="11sp" />
+                            android:layout_height="wrap_content"
+                            android:text="حالت تونل Psiphon:"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/psiphonModeAutoBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="خودکار (Auto)"
+                                android:textAllCaps="false"
+                                android:textSize="11sp" />
+
+                            <Button
+                                android:id="@+id/psiphonModeTurboBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="توربو ضدافت (Turbo)"
+                                android:textAllCaps="false"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/psiphonModeDirectBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="مستقیم (Direct)"
+                                android:textAllCaps="false"
+                                android:textSize="11sp" />
+
+                            <Button
+                                android:id="@+id/psiphonModeCdnBtn"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="CDN Fronting"
+                                android:textAllCaps="false"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/psiphonModeConduitBtn"
+                                android:layout_width="match_parent"
+                                android:layout_height="38dp"
+                                android:stateListAnimator="@null"
+                                android:text="کاندویت (Conduit P2P)"
+                                android:textAllCaps="false"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Beast Mode (50 Workers, Default ON) and Deep Scan (Default OFF) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="موتور اتصال و اسکن Psiphon:"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Beast Mode (۵۰ Worker)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="تلاش همزمان با ۵۰ ورکر موازی برای اتصال سریع در فیلترینگ سنگین"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchPsiphonBeastMode"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="true" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Deep Scan (اسکن عمیق CDN)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="پایش عمیق لبه Fastly، Akamai، CloudFront و Cloudflare"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchPsiphonDeepScan"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="false" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- Turbo Steady Anti-Throttle Section (ONLY visible in turbo-steady mode) -->
@@ -11946,7 +13320,9 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
                         android:orientation="vertical"
+                        android:padding="12dp"
                         android:visibility="gone">
 
                         <TextView
@@ -11971,7 +13347,9 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
                         android:orientation="vertical"
+                        android:padding="12dp"
                         android:visibility="gone">
 
                         <TextView
@@ -11990,21 +13368,29 @@ dependencies {
                             android:background="@drawable/bg_input" />
                     </LinearLayout>
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:text="منطقه سرور:"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
 
-                    <Spinner
-                        android:id="@+id/psiphonRegionSpinner"
-                        android:layout_width="match_parent"
-                        android:layout_height="42dp"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_input" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="منطقه سرور:"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Spinner
+                            android:id="@+id/psiphonRegionSpinner"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input" />
+                    </LinearLayout>
 
                     <!-- CDN Fronting Section (ONLY visible when tunnelMode == "cdn-fronting") -->
                     <LinearLayout
@@ -12012,7 +13398,9 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
                         android:orientation="vertical"
+                        android:padding="12dp"
                         android:visibility="gone">
 
                         <TextView
@@ -12099,7 +13487,7 @@ dependencies {
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:padding="10dp"
-                        android:text="حالت هیولا (Beast Mode) · آماده اتصال با Fastly pypi.org + No SNI + Akamai"
+                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و Fastly pypi.org"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
@@ -12451,7 +13839,7 @@ dependencies {
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <!-- Timeout Settings Card (30 / 60 / 90 / 120s for Iran's High Latency) -->
+                <!-- Timeout Settings Card (30 / 60 / 90 / 120 / 300s default for Iran's High Latency) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -12471,66 +13859,87 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="برای عبور چندمرحله‌ای از فیلترینگ ایران، زمان ۱۲۰ ثانیه به‌عنوان پیش‌فرض پیشنهاد می‌شود تا اتصال با حوصله برقرار شود."
+                        android:text="برای عبور چندمرحله‌ای از فیلترینگ ایران، زمان ۵ دقیقه (۳۰۰ ثانیه) به‌عنوان پیش‌فرض تنظیم شده تا اتصال با حوصله برقرار شود."
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
 
-                        <Button
-                            android:id="@+id/timeout30Btn"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="۳۰ ثانیه"
-                            android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
 
-                        <Button
-                            android:id="@+id/timeout60Btn"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="۶۰ ثانیه"
-                            android:textAllCaps="false"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
+                            <Button
+                                android:id="@+id/timeout30Btn"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="۳۰ ثانیه"
+                                android:textAllCaps="false"
+                                android:textSize="11.5sp" />
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
+                            <Button
+                                android:id="@+id/timeout60Btn"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginStart="2dp"
+                                android:layout_marginEnd="2dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="۶۰ ثانیه"
+                                android:textAllCaps="false"
+                                android:textSize="11.5sp" />
 
-                        <Button
-                            android:id="@+id/timeout90Btn"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="4dp"
-                            android:layout_weight="1"
-                            android:stateListAnimator="@null"
-                            android:text="۹۰ ثانیه"
-                            android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                            <Button
+                                android:id="@+id/timeout90Btn"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="۹۰ ثانیه"
+                                android:textAllCaps="false"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
 
-                        <Button
-                            android:id="@+id/timeout120Btn"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="4dp"
-                            android:layout_weight="1.2"
-                            android:stateListAnimator="@null"
-                            android:text="۱۲۰ ثانیه (پیش‌فرض)"
-                            android:textAllCaps="false"
-                            android:textSize="11.5sp" />
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/timeout120Btn"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:stateListAnimator="@null"
+                                android:text="۱۲۰ ثانیه"
+                                android:textAllCaps="false"
+                                android:textSize="11.5sp" />
+
+                            <Button
+                                android:id="@+id/timeout300Btn"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1.35"
+                                android:stateListAnimator="@null"
+                                android:text="۵ دقیقه (پیش‌فرض)"
+                                android:textAllCaps="false"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
@@ -12551,42 +13960,85 @@ dependencies {
                         android:textSize="14sp"
                         android:textStyle="bold" />
 
-                    <CheckBox
-                        android:id="@+id/chkV2rayFragment"
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
+
+                        <CheckBox
+                            android:id="@+id/chkV2rayFragment"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="تقطیع TLS Hello برای V2Ray (فقط در حالت غیرعادی)"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:checked="false"
-                        android:text="تقطیع TLS Hello برای V2Ray (فقط در حالت غیرعادی)"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
 
-                    <CheckBox
-                        android:id="@+id/chkWarpJunk"
+                        <CheckBox
+                            android:id="@+id/chkWarpJunk"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="پکت گمراه‌کننده هوشمند UDP برای WARP در حالت اختلال"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="پکت گمراه‌کننده هوشمند UDP برای WARP در حالت اختلال"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
 
-                    <CheckBox
-                        android:id="@+id/chkDomesticSplit"
+                        <CheckBox
+                            android:id="@+id/chkDomesticSplit"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="عبور مستقیم سایت‌ها و بانک‌های داخلی (.ir و شاپرک)"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="عبور مستقیم سایت‌ها و بانک‌های داخلی (.ir و شاپرک)"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
 
-                    <CheckBox
-                        android:id="@+id/chkKillSwitch"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="جلوگیری از نشت DNS و Kill Switch"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
+                        <CheckBox
+                            android:id="@+id/chkKillSwitch"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="جلوگیری از نشت DNS و Kill Switch"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Brand Identity and Core Diagnostics -->
@@ -12687,26 +14139,26 @@ dependencies {
         </LinearLayout>
     </ScrollView>
 
-    <!-- Sleek 3-Tab Bottom Navigation -->
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="#1E293B" />
-
+    <!-- Floating Glass 3-Tab Bottom Navigation Dock -->
     <LinearLayout
+        android:id="@+id/bottomNavDock"
         android:layout_width="match_parent"
         android:layout_height="62dp"
-        android:background="#070E1D"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_bottom_dock"
+        android:elevation="10dp"
         android:gravity="center"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
+        android:padding="5dp">
 
         <Button
             android:id="@+id/navConnect"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="4dp"
+            android:layout_margin="3dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="اتصال"
@@ -12718,7 +14170,7 @@ dependencies {
             android:id="@+id/navConfigs"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="4dp"
+            android:layout_margin="3dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="کانفیگ‌ها"
@@ -12730,7 +14182,7 @@ dependencies {
             android:id="@+id/navSettings"
             android:layout_width="0dp"
             android:layout_height="46dp"
-            android:layout_margin="4dp"
+            android:layout_margin="3dp"
             android:layout_weight="1"
             android:stateListAnimator="@null"
             android:text="تنظیمات"
@@ -12761,10 +14213,10 @@ object RamerNative {
     external fun registerWarp(): String
 
     @JvmStatic
-    external fun scanWarpEndpoints(privKey: String, peerPubKey: String): String
+    external fun scanWarpEndpoints(privKey: String, peerPubKey: String, deepScan: Boolean = false): String
 
     @JvmStatic
-    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String): String
+    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String, deepScan: Boolean = false): String
 
     @JvmStatic
     external fun testProxyDelay(profileJson: String): String
@@ -12888,6 +14340,21 @@ object RamerConfigEngine {
         CleanEndpoint("188.114.99.5", 1018, "WARP-UDP", "Anycast Clean Port 1018"),
         CleanEndpoint("162.159.193.5", 878, "WARP-UDP", "Cloudflare Clean Port 878"),
         CleanEndpoint("188.114.97.14", 4177, "WARP-UDP", "Anycast Clean Port 4177")
+    )
+
+    val DEEP_WARP_ENDPOINTS = listOf(
+        CleanEndpoint("162.159.192.2", 500, "WARP-UDP", "Cloudflare Deep Pool 500"),
+        CleanEndpoint("162.159.192.10", 4500, "WARP-UDP", "Cloudflare Deep Pool 4500"),
+        CleanEndpoint("162.159.193.10", 854, "WARP-UDP", "Cloudflare Deep Pool 854"),
+        CleanEndpoint("162.159.195.2", 859, "WARP-UDP", "Cloudflare Deep Pool 859"),
+        CleanEndpoint("162.159.198.1", 2408, "WARP-UDP", "Cloudflare Deep Edge 2408"),
+        CleanEndpoint("162.159.198.2", 894, "WARP-UDP", "Cloudflare Deep Edge 894"),
+        CleanEndpoint("188.114.96.3", 864, "WARP-UDP", "Anycast Deep EU 864"),
+        CleanEndpoint("188.114.96.66", 939, "WARP-UDP", "Anycast Deep EU 939"),
+        CleanEndpoint("188.114.97.7", 942, "WARP-UDP", "Anycast Deep EU 942"),
+        CleanEndpoint("188.114.97.99", 987, "WARP-UDP", "Anycast Deep EU 987"),
+        CleanEndpoint("188.114.98.5", 1074, "WARP-UDP", "Anycast Deep Pool 1074"),
+        CleanEndpoint("188.114.99.22", 2408, "WARP-UDP", "Anycast Deep Pool 2408")
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -13014,6 +14481,63 @@ object RamerConfigEngine {
         else -> "WARP رایگان"
     }
 
+    fun countryFlagEmoji(rawCode: String): String {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.length != 2 || code[0] !in 'A'..'Z' || code[1] !in 'A'..'Z') return ""
+        val first = Character.toChars(0x1F1E6 + (code[0].code - 'A'.code))
+        val second = Character.toChars(0x1F1E6 + (code[1].code - 'A'.code))
+        return String(first) + String(second)
+    }
+
+    fun countryPersianName(rawCode: String): String = when (rawCode.trim().uppercase(Locale.US)) {
+        "DE" -> "آلمان"
+        "NL" -> "هلند"
+        "GB", "UK" -> "انگلیس"
+        "US" -> "آمریکا"
+        "FR" -> "فرانسه"
+        "CA" -> "کانادا"
+        "CH" -> "سوئیس"
+        "AT" -> "اتریش"
+        "SE" -> "سوئد"
+        "NO" -> "نروژ"
+        "FI" -> "فنلاند"
+        "DK" -> "دانمارک"
+        "BE" -> "بلژیک"
+        "ES" -> "اسپانیا"
+        "IT" -> "ایتالیا"
+        "IE" -> "ایرلند"
+        "PL" -> "لهستان"
+        "CZ" -> "جمهوری چک"
+        "RO" -> "رومانی"
+        "RS" -> "صربستان"
+        "LT" -> "لیتوانی"
+        "JP" -> "ژاپن"
+        "SG" -> "سنگاپور"
+        "IN" -> "هند"
+        "ID" -> "اندونزی"
+        "AU" -> "استرالیا"
+        "TR" -> "ترکیه"
+        "AE" -> "امارات"
+        "HK" -> "هنگ‌کنگ"
+        "KR" -> "کره جنوبی"
+        "BG" -> "بلغارستان"
+        "HU" -> "مجارستان"
+        "LV" -> "لتونی"
+        "EE" -> "استونی"
+        "PT" -> "پرتغال"
+        "UA" -> "اوکراین"
+        "IR" -> "ایران"
+        else -> rawCode.trim().uppercase(Locale.US)
+    }
+
+    fun countryDisplayLabel(rawCode: String): String {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (code.length != 2) return ""
+        val flag = countryFlagEmoji(code)
+        val name = countryPersianName(code)
+        return "$flag $name".trim()
+    }
+
     fun registerWarpCredentials(): WarpCredentials {
         try {
             val raw = RamerNative.registerWarp()
@@ -13069,21 +14593,64 @@ object RamerConfigEngine {
         )
     }
 
-    fun scanCleanEndpoints(): List<EndpointScanResult> {
-        return CLEAN_WARP_ENDPOINTS.map { ep ->
+    fun scanCleanEndpoints(
+        deepScan: Boolean = false,
+        warpPrivKey: String = "",
+        warpPeerPubKey: String = ""
+    ): List<EndpointScanResult> {
+        if (deepScan && warpPrivKey.isNotEmpty()) {
+            try {
+                val raw = RamerNative.scanWarpEndpoints(
+                    warpPrivKey,
+                    warpPeerPubKey.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" },
+                    true
+                )
+                val obj = JSONObject(raw)
+                val arr = obj.optJSONArray("endpoints")
+                if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
+                    val out = mutableListOf<EndpointScanResult>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val epStr = item.optString("endpoint", "").trim()
+                        val parts = epStr.split(":")
+                        if (parts.size == 2) {
+                            val portNum = parts[1].toIntOrNull() ?: 2408
+                            val rtt = item.optInt("latency_ms", 9999)
+                            val isOk = item.optBoolean("ok", true)
+                            out.add(
+                                EndpointScanResult(
+                                    CleanEndpoint(parts[0], portNum, "WARP-Deep", "Cloudflare Deep Edge $portNum"),
+                                    rtt,
+                                    isOk
+                                )
+                            )
+                        }
+                    }
+                    if (out.isNotEmpty()) {
+                        return out.sortedWith(compareBy<EndpointScanResult> { !it.reachable }.thenBy { it.latencyMs })
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        val pool = if (deepScan) CLEAN_WARP_ENDPOINTS + DEEP_WARP_ENDPOINTS else CLEAN_WARP_ENDPOINTS
+        val tcpTimeout = if (deepScan) 800 else 1200
+        val udpTimeout = if (deepScan) 650 else 900
+        return pool.map { ep ->
             var latency = 9999
             var ok = false
             val start = System.currentTimeMillis()
             try {
                 Socket().use { sock ->
-                    sock.connect(InetSocketAddress(ep.ip, 443), 1200)
+                    sock.connect(InetSocketAddress(ep.ip, 443), tcpTimeout)
                     latency = max(1, (System.currentTimeMillis() - start).toInt())
                     ok = true
                 }
             } catch (_: Throwable) {
                 try {
                     DatagramSocket().use { udp ->
-                        udp.soTimeout = 900
+                        udp.soTimeout = udpTimeout
                         val probe = ByteArray(48)
                         SecureRandom().nextBytes(probe)
                         udp.send(DatagramPacket(probe, probe.size, InetAddress.getByName(ep.ip), ep.port))
@@ -13867,10 +15434,11 @@ object RamerConfigEngine {
         domesticSplit: Boolean,
         enforceE2E: Boolean,
         antiAmp: Boolean,
-        connectTimeoutSec: Int = 120,
+        connectTimeoutSec: Int = 300,
         warpCreds: WarpCredentials? = null,
         savedWarpEndpoint: String = "",
         warpJunkCount: Int = 4,
+        warpDeepScan: Boolean = false,
         xrayConfigJson: String = "",
         proxyUuid: String = "",
         proxyPassword: String = "",
@@ -13884,6 +15452,8 @@ object RamerConfigEngine {
         psiphonCdnProvider: String = "auto",
         psiphonCdnHost: String = "",
         psiphonCdnEdgeIps: String = "",
+        psiphonBeastMode: Boolean = true,
+        psiphonDeepScan: Boolean = false,
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = ""
@@ -13899,7 +15469,7 @@ object RamerConfigEngine {
             put("mode", mode)
             put("regime", regime)
             put("endpoint", endpoint)
-            put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 180))
+            put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 360))
             put("sni", sni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
@@ -13913,15 +15483,24 @@ object RamerConfigEngine {
             when (mode) {
                 "warp" -> {
                     val fallbacksArr = JSONArray()
+                    val seenEps = HashSet<String>()
                     if (savedWarpEndpoint.isNotEmpty()) {
                         fallbacksArr.put(savedWarpEndpoint)
+                        seenEps.add(savedWarpEndpoint)
                     }
                     CLEAN_WARP_ENDPOINTS.forEach {
                         val ep = "\${it.ip}:\${it.port}"
-                        if (ep != savedWarpEndpoint) fallbacksArr.put(ep)
+                        if (seenEps.add(ep)) fallbacksArr.put(ep)
+                    }
+                    if (warpDeepScan) {
+                        DEEP_WARP_ENDPOINTS.forEach {
+                            val ep = "\${it.ip}:\${it.port}"
+                            if (seenEps.add(ep)) fallbacksArr.put(ep)
+                        }
                     }
                     if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
                     put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
+                    put("warp_deep_scan", warpDeepScan)
                     put("warp_fallbacks", fallbacksArr)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
                     if (warpCreds != null) {
@@ -13939,6 +15518,8 @@ object RamerConfigEngine {
                     put("psiphon_region", psiphonRegion)
                     put("psiphon_cdn_provider", effCdnProvider)
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
+                    put("psiphon_beast_mode", psiphonBeastMode)
+                    put("psiphon_deep_scan", psiphonDeepScan)
                     if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
@@ -13962,6 +15543,12 @@ object RamerConfigEngine {
 
   const mainActivity = `package ${safePkg}
 
+import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -13969,6 +15556,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -13985,7 +15573,11 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -13999,6 +15591,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14013,13 +15606,14 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_REGIME = "active_regime"
         private const val KEY_PROTOCOL = "active_protocol"
         private const val KEY_TIMEOUT_SEC = "connect_timeout_sec"
-        private const val KEY_TIMEOUT_DEFAULT_V106 = "timeout_v106_default_120"
+        private const val KEY_TIMEOUT_DEFAULT_V108 = "timeout_v108_default_300"
         private const val KEY_SAVED_WARP_EP = "last_working_warp_ep"
         private const val KEY_WARP_CREDS_JSON = "verified_warp_creds_json"
         private const val KEY_SAVED_V2RAY_LIST = "saved_v2ray_uris"
         private const val KEY_LAST_V2RAY_URI = "last_v2ray_uri"
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
+        private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_LEGACY_HOST = "legacy_host"
@@ -14034,6 +15628,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_CDN_PROVIDER = "psiphon_cdn_provider"
         private const val KEY_PSIPHON_CDN_HOST = "psiphon_cdn_host"
         private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
+        private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
+        private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -14042,8 +15638,10 @@ class MainActivity : AppCompatActivity() {
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
     private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
-    private var connectTimeoutSec = 120
+    private var connectTimeoutSec = 300
     private var connectedSinceMs = 0L
+    private var lastConnectClickMs = 0L
+    private var lastCountryCode = ""
 
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
@@ -14075,6 +15673,10 @@ class MainActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
+    private var activeOrbAnimator: Animator? = null
+    private var lastAnimatedState: String = ""
+    private var lastMainTabIdx: Int = -1
+
     // Header
     private lateinit var headerSubtitleText: TextView
     private lateinit var transportChipText: TextView
@@ -14089,10 +15691,16 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 0: Connect Hero & Pickers
     private lateinit var heroCard: LinearLayout
+    private lateinit var orbPulseRingOuter: View
+    private lateinit var orbPulseRingInner: View
+    private lateinit var orbHaloSpinner: View
     private lateinit var connectButton: LinearLayout
     private lateinit var connectIconImage: ImageView
     private lateinit var connectButtonLabel: TextView
     private lateinit var statusText: TextView
+    private lateinit var connectedCountryBadge: LinearLayout
+    private lateinit var connectedFlagText: TextView
+    private lateinit var connectedCountryNameText: TextView
     private lateinit var connectionTimerText: TextView
     private lateinit var statsSubText: TextView
     private lateinit var homeErrorBanner: LinearLayout
@@ -14149,6 +15757,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearSavedWarpIp: Button
     private lateinit var btnGenerateWarp: Button
     private lateinit var btnScanIps: Button
+    private lateinit var switchWarpDeepScan: SwitchCompat
     private lateinit var scanResultsText: TextView
     private lateinit var warpEndpointSpinner: Spinner
     private lateinit var warpIpInput: EditText
@@ -14162,6 +15771,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonModeDirectBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
+    private lateinit var switchPsiphonBeastMode: SwitchCompat
+    private lateinit var switchPsiphonDeepScan: SwitchCompat
     private lateinit var psiphonTurboSection: LinearLayout
     private lateinit var psiphonTurboProtoSpinner: Spinner
     private lateinit var psiphonDirectSection: LinearLayout
@@ -14203,6 +15814,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timeout60Btn: Button
     private lateinit var timeout90Btn: Button
     private lateinit var timeout120Btn: Button
+    private lateinit var timeout300Btn: Button
     private lateinit var chkV2rayFragment: CheckBox
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
@@ -14304,6 +15916,7 @@ class MainActivity : AppCompatActivity() {
                                 val cstate = obj.optString("connect_state", "connecting")
                                 val warpOk = obj.optBoolean("warp_ready", false)
                                 val activeEp = obj.optString("active_warp_endpoint", "")
+                                val countryCode = obj.optString("country_code", "").trim()
                                 val transport = obj.optString("transport", "در حال بررسی...")
                                 val lastErr = obj.optString("last_error", "")
                                 val xrayVer = obj.optString("xray_version", "")
@@ -14342,6 +15955,7 @@ class MainActivity : AppCompatActivity() {
                                     // Never show countdown timer while connecting!
                                     statusText.text = "در حال برقراری اتصال..."
                                     connectionTimerText.visibility = View.GONE
+                                    updateHeroCountryBadge("")
                                     statsSubText.text = transport
                                     transportChipText.text = "در حال اتصال"
                                     transportChipText.setTextColor(Color.parseColor("#FBBF24"))
@@ -14352,6 +15966,7 @@ class MainActivity : AppCompatActivity() {
                                     val ss = secTotal % 60
                                     connectionTimerText.visibility = View.VISIBLE
                                     connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                                    updateHeroCountryBadge(countryCode)
                                     statsSubText.text = transport
                                     transportChipText.text = "متصل"
                                     transportChipText.setTextColor(Color.parseColor("#34D399"))
@@ -14367,6 +15982,9 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed(this, 1200)
         }
     }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -14407,8 +16025,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#040815")
-        window.navigationBarColor = Color.parseColor("#070E1D")
+        window.statusBarColor = Color.parseColor("#050B18")
+        window.navigationBarColor = Color.parseColor("#040812")
         setContentView(R.layout.activity_main)
 
         bindViews()
@@ -14417,6 +16035,7 @@ class MainActivity : AppCompatActivity() {
         setupConnectTab()
         setupConfigsTab()
         setupSettingsTab()
+        requestNotificationPermissionIfNeeded()
 
         val filter = IntentFilter(RamerVpnService.ACTION_STATE_CHANGED)
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -14444,6 +16063,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         val liveRunning = RamerVpnService.isServiceRunning || (ikev2VpnActive && isSystemVpnTransportActive())
@@ -14462,16 +16092,21 @@ class MainActivity : AppCompatActivity() {
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
             uiHandler.post(statsTicker)
+        } else {
+            renderHeroState()
         }
     }
 
     override fun onPause() {
         super.onPause()
-        // Stop polling UI stats while screen is backgrounded to avoid warming up the phone
+        // Stop polling UI stats & ambient orb animations while screen is backgrounded to avoid warming up the phone
         uiHandler.removeCallbacks(statsTicker)
+        cancelOrbAnimations()
+        lastAnimatedState = ""
     }
 
     override fun onDestroy() {
+        cancelOrbAnimations()
         uiHandler.removeCallbacks(statsTicker)
         unregisterIkev2NetworkCallback()
         try {
@@ -14511,10 +16146,16 @@ class MainActivity : AppCompatActivity() {
         navSettings = findViewById(R.id.navSettings)
 
         heroCard = findViewById(R.id.heroCard)
+        orbPulseRingOuter = findViewById(R.id.orbPulseRingOuter)
+        orbPulseRingInner = findViewById(R.id.orbPulseRingInner)
+        orbHaloSpinner = findViewById(R.id.orbHaloSpinner)
         connectButton = findViewById(R.id.connectButton)
         connectIconImage = findViewById(R.id.connectIconImage)
         connectButtonLabel = findViewById(R.id.connectButtonLabel)
         statusText = findViewById(R.id.statusText)
+        connectedCountryBadge = findViewById(R.id.connectedCountryBadge)
+        connectedFlagText = findViewById(R.id.connectedFlagText)
+        connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
         connectionTimerText = findViewById(R.id.connectionTimerText)
         statsSubText = findViewById(R.id.statsSubText)
         homeErrorBanner = findViewById(R.id.homeErrorBanner)
@@ -14568,6 +16209,7 @@ class MainActivity : AppCompatActivity() {
         btnClearSavedWarpIp = findViewById(R.id.btnClearSavedWarpIp)
         btnGenerateWarp = findViewById(R.id.btnGenerateWarp)
         btnScanIps = findViewById(R.id.btnScanIps)
+        switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
         scanResultsText = findViewById(R.id.scanResultsText)
         warpEndpointSpinner = findViewById(R.id.warpEndpointSpinner)
         warpIpInput = findViewById(R.id.warpIpInput)
@@ -14580,6 +16222,8 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
+        switchPsiphonBeastMode = findViewById(R.id.switchPsiphonBeastMode)
+        switchPsiphonDeepScan = findViewById(R.id.switchPsiphonDeepScan)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
         psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
         psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
@@ -14618,6 +16262,7 @@ class MainActivity : AppCompatActivity() {
         timeout60Btn = findViewById(R.id.timeout60Btn)
         timeout90Btn = findViewById(R.id.timeout90Btn)
         timeout120Btn = findViewById(R.id.timeout120Btn)
+        timeout300Btn = findViewById(R.id.timeout300Btn)
         chkV2rayFragment = findViewById(R.id.chkV2rayFragment)
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
@@ -14634,19 +16279,20 @@ class MainActivity : AppCompatActivity() {
         selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
         val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
-        if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V106, false)) {
-            connectTimeoutSec = 120
+        if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V108, false)) {
+            connectTimeoutSec = 300
             prefs.edit()
-                .putInt(KEY_TIMEOUT_SEC, 120)
-                .putBoolean(KEY_TIMEOUT_DEFAULT_V106, true)
+                .putInt(KEY_TIMEOUT_SEC, 300)
+                .putBoolean(KEY_TIMEOUT_DEFAULT_V108, true)
                 .apply()
         } else {
-            connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 120).coerceIn(15, 180)
+            connectTimeoutSec = prefs.getInt(KEY_TIMEOUT_SEC, 300).coerceIn(15, 360)
         }
         savedWarpEndpoint = prefs.getString(KEY_SAVED_WARP_EP, "") ?: ""
 
         chkV2rayFragment.isChecked = prefs.getBoolean(KEY_V2RAY_FRAG, false)
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
+        switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
         chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
 
@@ -14719,6 +16365,8 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
+        switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
+        switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
 
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
         legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
@@ -14740,6 +16388,7 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
+            .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
             .apply()
@@ -14771,6 +16420,8 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
+            .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
+            .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
             .apply()
     }
 
@@ -14836,16 +16487,40 @@ class MainActivity : AppCompatActivity() {
         navSettings.setOnClickListener { switchMainTab(2) }
     }
 
+    private fun animateTabIn(target: View) {
+        target.animate().cancel()
+        target.alpha = 0f
+        target.translationY = 18f
+        target.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
+    }
+
     private fun switchMainTab(idx: Int) {
+        val tabChanged = lastMainTabIdx != idx && lastMainTabIdx != -1
+        lastMainTabIdx = idx
+
         tabConnect.visibility = if (idx == 0) View.VISIBLE else View.GONE
         tabConfigs.visibility = if (idx == 1) View.VISIBLE else View.GONE
         tabSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
+
+        if (tabChanged) {
+            val activeView = when (idx) {
+                0 -> tabConnect
+                1 -> tabConfigs
+                else -> tabSettings
+            }
+            animateTabIn(activeView)
+        }
 
         val buttons = listOf(navConnect, navConfigs, navSettings)
         buttons.forEachIndexed { i, btn ->
             val active = i == idx
             btn.backgroundTintList = ColorStateList.valueOf(
-                Color.parseColor(if (active) "#0D9488" else "#0F172A")
+                Color.parseColor(if (active) "#0D9488" else "#0C152B")
             )
             btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#94A3B8"))
         }
@@ -14877,11 +16552,22 @@ class MainActivity : AppCompatActivity() {
             "v2ray", "warp", "psiphon", "relay", "dns" -> proto
             else -> "v2ray"
         }
+        val activePanel = when (norm) {
+            "v2ray" -> panelConfigV2ray
+            "warp" -> panelConfigWarp
+            "psiphon" -> panelConfigPsiphon
+            "relay" -> panelConfigLegacy
+            else -> panelConfigDns
+        }
+        val wasVisible = activePanel.visibility == View.VISIBLE
         panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
         panelConfigWarp.visibility = if (norm == "warp") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
+        if (!wasVisible) {
+            animateTabIn(activePanel)
+        }
 
         val map = listOf(
             "v2ray" to subTabV2ray,
@@ -14899,12 +16585,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("ClickableViewAccessibility")
+    private fun setupConnectButtonTouchSpring() {
+        connectButton.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate()
+                        .scaleX(0.92f)
+                        .scaleY(0.92f)
+                        .setDuration(110L)
+                        .setInterpolator(AccelerateDecelerateInterpolator())
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(240L)
+                        .setInterpolator(OvershootInterpolator(1.6f))
+                        .start()
+                }
+            }
+            false
+        }
+    }
+
     private fun setupConnectTab() {
+        setupConnectButtonTouchSpring()
         connectButton.setOnClickListener {
-            if (connectionState == "connected" || connectionState == "connecting") {
-                disconnectVpn(showToast = true)
-            } else {
-                connectSelectedProtocol()
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastConnectClickMs < 350L) return@setOnClickListener
+            lastConnectClickMs = nowMs
+            try {
+                if (connectionState == "connected" || connectionState == "connecting") {
+                    disconnectVpn(showToast = false)
+                } else {
+                    connectSelectedProtocol()
+                }
+            } catch (_: Throwable) {
             }
         }
 
@@ -14919,11 +16637,6 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             if (changed && connectionState != "disconnected") {
-                Toast.makeText(
-                    this,
-                    "سوئیچ به \${RamerConfigEngine.protocolTitle(proto)}...",
-                    Toast.LENGTH_SHORT
-                ).show()
                 connectSelectedProtocol()
             }
         }
@@ -14951,11 +16664,6 @@ class MainActivity : AppCompatActivity() {
                 saveSelectionPrefs()
                 updateRegimeUI()
                 if (changed && connectionState != "disconnected") {
-                    Toast.makeText(
-                        this,
-                        "اعمال حالت \${RamerConfigEngine.regimeTitle(key)}...",
-                        Toast.LENGTH_SHORT
-                    ).show()
                     connectSelectedProtocol()
                 }
             }
@@ -15083,11 +16791,20 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-warp-reg").start()
         }
 
+        switchWarpDeepScan.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
+
         btnScanIps.setOnClickListener {
+            val isDeep = switchWarpDeepScan.isChecked
             btnScanIps.isEnabled = false
-            scanResultsText.text = "در حال تست پینگ ۱۲ پورت کلودفلر..."
+            scanResultsText.text = if (isDeep) {
+                "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
+            } else {
+                "در حال تست پینگ ۱۲ پورت کلودفلر..."
+            }
+            val privKey = warpCreds?.privateKey ?: ""
+            val peerPub = warpCreds?.peerPublicKey ?: ""
             Thread({
-                val results = RamerConfigEngine.scanCleanEndpoints()
+                val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub)
                 val top3 = results.take(3).joinToString(" | ") { r ->
                     if (r.reachable) "\${r.endpoint.ip}:\${r.endpoint.port} (\${r.latencyMs}ms)" else "\${r.endpoint.ip} (بسته)"
                 }
@@ -15128,6 +16845,16 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
+        switchPsiphonBeastMode.setOnCheckedChangeListener { _, _ ->
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
+        switchPsiphonDeepScan.setOnCheckedChangeListener { _, _ ->
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
 
         psiphonTurboProtoSpinner.adapter = ArrayAdapter(
             this,
@@ -15240,12 +16967,17 @@ class MainActivity : AppCompatActivity() {
             val sniNow = psiphonCdnHostInput.text.toString().trim().ifEmpty {
                 RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
             }
+            val deepNow = switchPsiphonDeepScan.isChecked
             btnScanPsiphonCdn.isEnabled = false
-            psiphonScanStatusText.text = "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
+            psiphonScanStatusText.text = if (deepNow) {
+                "در حال اجرای Deep Scan عمیق روی لبه Fastly، Akamai، CloudFront و Cloudflare..."
+            } else {
+                "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
+            }
             psiphonScanStatusText.setTextColor(Color.parseColor("#FBBF24"))
             Thread({
                 val raw = try {
-                    RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow)
+                    RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow, deepNow)
                 } catch (_: Throwable) {
                     "{}"
                 }
@@ -15387,6 +17119,7 @@ class MainActivity : AppCompatActivity() {
         timeout60Btn.setOnClickListener { setTimeout(60) }
         timeout90Btn.setOnClickListener { setTimeout(90) }
         timeout120Btn.setOnClickListener { setTimeout(120) }
+        timeout300Btn.setOnClickListener { setTimeout(300) }
 
         chkV2rayFragment.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
         chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
@@ -15704,6 +17437,7 @@ class MainActivity : AppCompatActivity() {
             warpCreds = creds,
             savedWarpEndpoint = savedWarpEndpoint,
             warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
             psiphonDataDir = mciDataDir
         )
         startVpnWithProfile(nativeJson)
@@ -15738,6 +17472,8 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
             psiphonCdnEdgeIps = cdnEdgeIps,
+            psiphonBeastMode = switchPsiphonBeastMode.isChecked,
+            psiphonDeepScan = switchPsiphonDeepScan.isChecked,
             psiphonSshUser = "",
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir
@@ -16006,11 +17742,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun disconnectVpn(showToast: Boolean) {
+    private fun disconnectVpn(@Suppress("UNUSED_PARAMETER") showToast: Boolean = false) {
         if (isFinishing || isDestroyed) return
         connectAttemptId++
         connectionState = "disconnected"
         connectedSinceMs = 0L
+        lastCountryCode = ""
         uiHandler.removeCallbacks(statsTicker)
         if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
@@ -16020,17 +17757,267 @@ class MainActivity : AppCompatActivity() {
         }
         ikev2VpnActive = false
         unregisterIkev2NetworkCallback()
-        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
-            RamerVpnService.requestDisconnectFromUi(this)
+        try {
+            if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
+                RamerVpnService.requestDisconnectFromUi(this)
+            }
+        } catch (_: Throwable) {
         }
         renderHeroState()
-        if (showToast) {
-            Toast.makeText(this, "اتصال VPN قطع شد.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cancelOrbAnimations() {
+        try {
+            activeOrbAnimator?.cancel()
+        } catch (_: Throwable) {
+        }
+        activeOrbAnimator = null
+        connectButton.animate().cancel()
+        orbPulseRingOuter.animate().cancel()
+        orbPulseRingInner.animate().cancel()
+        orbHaloSpinner.animate().cancel()
+    }
+
+    private fun resetOrbTransforms() {
+        connectButton.scaleX = 1f
+        connectButton.scaleY = 1f
+        connectIconImage.rotation = 0f
+        orbPulseRingOuter.scaleX = 1f
+        orbPulseRingOuter.scaleY = 1f
+        orbPulseRingOuter.alpha = 0f
+        orbPulseRingInner.scaleX = 1f
+        orbPulseRingInner.scaleY = 1f
+        orbPulseRingInner.alpha = 0.25f
+        orbHaloSpinner.scaleX = 1f
+        orbHaloSpinner.scaleY = 1f
+        orbHaloSpinner.rotation = 0f
+    }
+
+    private fun startIdleOrbAnimation() {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbHaloSpinner.alpha = 0.35f
+        orbPulseRingInner.alpha = 0.28f
+
+        val orbBreath = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.022f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.022f)
+        ).apply {
+            duration = 2600L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val ringBreath = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingInner,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.96f, 1.05f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.96f, 1.05f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.16f, 0.38f)
+        ).apply {
+            duration = 2600L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val haloGlide = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 14000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+
+        activeOrbAnimator = AnimatorSet().apply {
+            playTogether(orbBreath, ringBreath, haloGlide)
+            start()
+        }
+    }
+
+    private fun startConnectingOrbAnimation() {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbHaloSpinner.alpha = 0.95f
+
+        val haloSpin = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 1250L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+
+        val waveInner = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingInner,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.86f, 1.24f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.86f, 1.24f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.78f, 0f)
+        ).apply {
+            duration = 1500L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val waveOuter = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingOuter,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.88f, 1.34f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.88f, 1.34f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0f)
+        ).apply {
+            startDelay = 620L
+            duration = 1500L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val coreBeat = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.985f, 1.045f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.985f, 1.045f)
+        ).apply {
+            duration = 750L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        activeOrbAnimator = AnimatorSet().apply {
+            playTogether(haloSpin, waveInner, waveOuter, coreBeat)
+            start()
+        }
+    }
+
+    private fun startConnectedOrbAnimation(withCelebrationPop: Boolean) {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbHaloSpinner.alpha = 0.72f
+        orbPulseRingInner.alpha = 0.42f
+
+        val haloOrbit = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 6500L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+
+        val steadyShieldPulse = ObjectAnimator.ofPropertyValuesHolder(
+            orbPulseRingInner,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.98f, 1.08f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.98f, 1.08f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.48f, 0.18f)
+        ).apply {
+            duration = 2200L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        val steadyOrbBreath = ObjectAnimator.ofPropertyValuesHolder(
+            connectButton,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.028f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.028f)
+        ).apply {
+            duration = 2200L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+
+        if (withCelebrationPop) {
+            connectButton.scaleX = 0.90f
+            connectButton.scaleY = 0.90f
+            connectButton.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(420L)
+                .setInterpolator(OvershootInterpolator(2.1f))
+                .start()
+
+            orbPulseRingOuter.scaleX = 0.90f
+            orbPulseRingOuter.scaleY = 0.90f
+            orbPulseRingOuter.alpha = 0.92f
+            orbPulseRingOuter.animate()
+                .scaleX(1.42f)
+                .scaleY(1.42f)
+                .alpha(0f)
+                .setDuration(680L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .start()
+        }
+
+        activeOrbAnimator = AnimatorSet().apply {
+            playTogether(haloOrbit, steadyShieldPulse, steadyOrbBreath)
+            start()
+        }
+    }
+
+    private fun playDisconnectRecoilThenIdle() {
+        cancelOrbAnimations()
+        resetOrbTransforms()
+        orbPulseRingInner.alpha = 0.55f
+        orbPulseRingInner.animate()
+            .scaleX(0.84f)
+            .scaleY(0.84f)
+            .alpha(0f)
+            .setDuration(320L)
+            .start()
+        connectButton.animate()
+            .scaleX(0.93f)
+            .scaleY(0.93f)
+            .setDuration(150L)
+            .withEndAction {
+                if (!isFinishing && !isDestroyed && connectionState == "disconnected") {
+                    connectButton.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(240L)
+                        .setInterpolator(OvershootInterpolator(1.4f))
+                        .withEndAction {
+                            if (!isFinishing && !isDestroyed && connectionState == "disconnected") {
+                                startIdleOrbAnimation()
+                            }
+                        }
+                        .start()
+                }
+            }
+            .start()
+    }
+
+    private fun updateHeroCountryBadge(rawCode: String) {
+        val code = rawCode.trim().uppercase(Locale.US)
+        if (connectionState != "connected" || code.length != 2) {
+            lastCountryCode = ""
+            connectedCountryBadge.visibility = View.GONE
+            return
+        }
+        val flag = RamerConfigEngine.countryFlagEmoji(code)
+        val name = RamerConfigEngine.countryPersianName(code)
+        if (flag.isEmpty() || name.isEmpty()) {
+            connectedCountryBadge.visibility = View.GONE
+            return
+        }
+        connectedFlagText.text = flag
+        connectedCountryNameText.text = name
+        val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
+        if (wasHidden || lastCountryCode != code) {
+            lastCountryCode = code
+            connectedCountryBadge.visibility = View.VISIBLE
+            connectedCountryBadge.alpha = 0f
+            connectedCountryBadge.scaleX = 0.90f
+            connectedCountryBadge.scaleY = 0.90f
+            connectedCountryBadge.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(260L)
+                .setInterpolator(OvershootInterpolator(1.3f))
+                .start()
         }
     }
 
     private fun renderHeroState() {
         val protoTitle = RamerConfigEngine.protocolTitle(selectedProtocol)
+        val prevState = lastAnimatedState
+        val stateChanged = prevState != connectionState
+        lastAnimatedState = connectionState
+
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
@@ -16041,6 +18028,9 @@ class MainActivity : AppCompatActivity() {
                 connectionTimerText.visibility = View.VISIBLE
                 transportChipText.text = "متصل"
                 transportChipText.setTextColor(Color.parseColor("#34D399"))
+                if (stateChanged) {
+                    startConnectedOrbAnimation(withCelebrationPop = prevState == "connecting")
+                }
             }
             "connecting" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
@@ -16048,9 +18038,13 @@ class MainActivity : AppCompatActivity() {
                 connectIconImage.setColorFilter(Color.parseColor("#FDE68A"))
                 connectButtonLabel.text = "لغو"
                 statusText.text = "در حال اتصال به $protoTitle..."
+                updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 transportChipText.text = "در حال اتصال"
                 transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                if (stateChanged) {
+                    startConnectingOrbAnimation()
+                }
             }
             else -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_idle)
@@ -16058,12 +18052,20 @@ class MainActivity : AppCompatActivity() {
                 connectIconImage.setColorFilter(Color.parseColor("#7DD3FC"))
                 connectButtonLabel.text = "اتصال"
                 statusText.text = "آماده اتصال ($protoTitle)"
+                updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
                 transportChipText.text = "آماده"
                 transportChipText.setTextColor(Color.parseColor("#38BDF8"))
                 downTrafficText.text = "0 B"
                 upTrafficText.text = "0 B"
+                if (stateChanged) {
+                    if (prevState == "connected" || prevState == "connecting") {
+                        playDisconnectRecoilThenIdle()
+                    } else {
+                        startIdleOrbAnimation()
+                    }
+                }
             }
         }
     }
@@ -16107,16 +18109,19 @@ class MainActivity : AppCompatActivity() {
             }
             "psiphon" -> {
                 val regionLabel = if (psiphonRegion == "auto") "Auto" else psiphonRegion.uppercase(Locale.US)
+                val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
+                val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
                     "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
                     "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
-                    else -> "حالت هیولا (۳۰ Worker) · $regionLabel"
+                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel"
                 }
                 val modeTitle = when (psiphonMode) {
                     "turbo-steady" -> "Turbo Steady"
                     "direct" -> "Direct"
+                    "auto" -> "Auto"
                     else -> psiphonMode
                 }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
@@ -16178,12 +18183,14 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (Auto)" else "کشور انتخابی: \${psiphonRegion.uppercase(Locale.US)}"
+        val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
+        val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge · ۴ تونل همزمان + چرخش لبه + تعویض خودکار مسیر کند"
-            "direct" -> "حالت مستقیم (Direct · بدون CDN) · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
-            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $regionBadge"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)} · $regionBadge + TLS Record Split"
-            else -> "حالت هیولا (Beast Mode · ۳۰ ریس همزمان) · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
+            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
+            "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
+            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
+            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · Fastly (pypi.org) + No SNI + Akamai"
         }
     }
 
@@ -16247,7 +18254,8 @@ class MainActivity : AppCompatActivity() {
             30 to timeout30Btn,
             60 to timeout60Btn,
             90 to timeout90Btn,
-            120 to timeout120Btn
+            120 to timeout120Btn,
+            300 to timeout300Btn
         )
         btns.forEach { (sec, btn) ->
             val active = connectTimeoutSec == sec
@@ -16306,8 +18314,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -16401,9 +18407,14 @@ class RamerVpnService : VpnService() {
     private var foregroundPromoted: Boolean = false
 
     @Volatile
+    private var serviceDestroyed: Boolean = false
+
+    @Volatile
+    private var latestStartId: Int = 0
+
+    @Volatile
     private var lastCompletedSessionToken: Long = -1L
 
-    private var cachedLargeIcon: Bitmap? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun triggerUiDisconnect() {
@@ -16413,11 +18424,14 @@ class RamerVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        serviceDestroyed = false
         activeInstance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeInstance = this
+        serviceDestroyed = false
+        latestStartId = startId
         pendingStartRequest = false
         if (intent?.action == ACTION_DISCONNECT) {
             cancelledBeforeStart = false
@@ -16429,15 +18443,15 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":120,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "warp"
         var tunnelRegime = "mci"
         var modeLabel = "WARP رایگان"
-        var timeoutSec = 120
+        var timeoutSec = 300
         try {
             val obj = JSONObject(profileJson)
-            timeoutSec = obj.optInt("connect_timeout_sec", 120).coerceIn(15, 180)
+            timeoutSec = obj.optInt("connect_timeout_sec", 300).coerceIn(15, 360)
             tunnelMode = obj.optString("mode", "warp")
             tunnelRegime = obj.optString("regime", "mci")
             modeLabel = when (tunnelMode) {
@@ -16453,8 +18467,12 @@ class RamerVpnService : VpnService() {
         sessionToken = myToken
         lastCompletedSessionToken = -1L
 
-        // Guarantee foreground promotion IMMEDIATELY before any return path
-        promoteToForegroundSafely("در حال برقراری اتصال ($modeLabel)...", "در حال آماده‌سازی تونل امن...")
+        // Guarantee foreground promotion IMMEDIATELY before any return path (open padlock = connecting)
+        promoteToForegroundSafely(
+            title = modeLabel,
+            subtitle = "در حال اتصال...",
+            isConnected = false
+        )
 
         if (cancelledBeforeStart) {
             cancelledBeforeStart = false
@@ -16464,7 +18482,7 @@ class RamerVpnService : VpnService() {
 
         val tunMtu = when {
             tunnelMode == "warp" && tunnelRegime == "mci" -> 1120
-            tunnelMode == "warp" && tunnelRegime in listOf("severe", "blackout") -> 1200
+            tunnelMode == "warp" && tunnelRegime in listOf("auto", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && tunnelRegime in listOf("severe", "blackout") -> 1200
             else -> 1280
         }
@@ -16560,39 +18578,65 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        // Watchdog thread: patient timeout with graceful error notification
+        // Watchdog thread: patient handshake timeout + minimal open/closed padlock notification (protocol + country only)
         Thread({
             val deadlineMs = System.currentTimeMillis() + (timeoutSec + 4) * 1000L
-            while (sessionToken == myToken && isServiceRunning) {
+            var hasConnected = false
+            var lastNotifCountry = ""
+
+            while (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                 try {
                     val raw = RamerNative.getStatsJson()
                     val obj = JSONObject(raw)
                     val state = obj.optString("connect_state", "connecting")
                     val lastErr = obj.optString("last_error", "")
+                    val countryCode = obj.optString("country_code", "").trim()
+                    val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode)
+                    val nowMs = System.currentTimeMillis()
 
-                    if (state == "connected" && sessionToken == myToken) {
-                        currentConnectionState = "connected"
-                        promoteToForegroundSafely("متصل و ایمن ($modeLabel)", "تونل RAM VPN فعال است")
-                        notifyStateChanged(connected = true, state = "connected", errorMsg = null)
-                        break
-                    }
                     if (state == "failed" && sessionToken == myToken) {
                         val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
                         shutdownTunnelAndService(msg, "failed")
                         break
                     }
-                } catch (_: Throwable) {
-                }
 
-                if (System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
-                    shutdownTunnelAndService(
-                        "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
-                        "failed"
-                    )
-                    break
+                    if (!hasConnected) {
+                        if (state == "connected" && sessionToken == myToken) {
+                            hasConnected = true
+                            lastNotifCountry = countryLabel
+                            currentConnectionState = "connected"
+                            promoteToForegroundSafely(
+                                title = modeLabel,
+                                subtitle = countryLabel.ifEmpty { "متصل" },
+                                isConnected = true
+                            )
+                            notifyStateChanged(connected = true, state = "connected", errorMsg = null)
+                        } else if (nowMs >= deadlineMs && sessionToken == myToken) {
+                            shutdownTunnelAndService(
+                                "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                                "failed"
+                            )
+                            break
+                        }
+                    } else if (countryLabel.isNotEmpty() && countryLabel != lastNotifCountry && sessionToken == myToken) {
+                        lastNotifCountry = countryLabel
+                        updateLiveNotification(
+                            title = modeLabel,
+                            subtitle = countryLabel,
+                            isConnected = true
+                        )
+                    }
+                } catch (_: Throwable) {
+                    if (!hasConnected && System.currentTimeMillis() >= deadlineMs && sessionToken == myToken) {
+                        shutdownTunnelAndService(
+                            "اتصال در زمان مجاز برقرار نشد. لطفاً حالت شبکه را تغییر دهید یا از پروتکل دیگری استفاده کنید.",
+                            "failed"
+                        )
+                        break
+                    }
                 }
                 try {
-                    Thread.sleep(450)
+                    Thread.sleep(if (hasConnected) 2200L else 450L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -16625,6 +18669,7 @@ class RamerVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        serviceDestroyed = true
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -16644,6 +18689,7 @@ class RamerVpnService : VpnService() {
     }
 
     private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
+        val targetStartId = latestStartId
         synchronized(shutdownLock) {
             val prevToken = sessionToken
             if (prevToken == 0L && lastCompletedSessionToken == 0L && finalState == currentConnectionState && !isServiceRunning) {
@@ -16658,24 +18704,28 @@ class RamerVpnService : VpnService() {
 
         fun finishForegroundAndStopSelf() {
             mainHandler.post {
-                if (sessionToken == 0L && !pendingStartRequest) {
+                if (!serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
                     try {
                         ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     } catch (_: Throwable) {
                     }
                     foregroundPromoted = false
                     try {
-                        stopSelf()
+                        if (targetStartId > 0) {
+                            stopSelfResult(targetStartId)
+                        } else {
+                            stopSelf()
+                        }
                     } catch (_: Throwable) {
                     }
                 }
             }
         }
 
-        // Daemon fallback ensures foreground removal & stopSelf complete even if nativeExecutor is momentarily busy
+        // Daemon fallback ensures foreground removal & stopSelf only after generous teardown budget (4200ms)
         Thread({
             try {
-                Thread.sleep(1000)
+                Thread.sleep(4200)
             } catch (_: InterruptedException) {
             }
             finishForegroundAndStopSelf()
@@ -16743,7 +18793,63 @@ class RamerVpnService : VpnService() {
         }
     }
 
-    private fun promoteToForegroundSafely(title: String, subtitle: String) {
+    private fun buildVpnNotification(
+        title: String,
+        subtitle: String,
+        isConnected: Boolean
+    ): android.app.Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val disconnectIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
+        val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
+        val actionLabel = if (isConnected) "قطع اتصال" else "لغو"
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setSmallIcon(lockSmallIcon)
+            .setColor(accentColor)
+            .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, actionLabel, disconnectIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+    }
+
+    private fun updateLiveNotification(
+        title: String,
+        subtitle: String,
+        isConnected: Boolean
+    ) {
+        if (!foregroundPromoted || serviceDestroyed) return
+        try {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(NOTIF_ID, buildVpnNotification(title, subtitle, isConnected))
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun promoteToForegroundSafely(
+        title: String,
+        subtitle: String,
+        isConnected: Boolean = false
+    ) {
+        if (serviceDestroyed) return
         ensureNotificationChannel()
         val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -16752,40 +18858,8 @@ class RamerVpnService : VpnService() {
         }
 
         try {
-            val openIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val disconnectIntent = PendingIntent.getService(
-                this,
-                1,
-                Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            if (cachedLargeIcon == null) {
-                cachedLargeIcon = try {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    BitmapFactory.decodeResource(resources, R.drawable.ic_brand_logo, opts)
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-
-            val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(title)
-                .setContentText(subtitle)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
-                .setContentIntent(openIntent)
-                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "قطع اتصال", disconnectIntent)
-                .setOngoing(true)
-
-            cachedLargeIcon?.let { builder.setLargeIcon(it) }
-
-            ServiceCompat.startForeground(this, NOTIF_ID, builder.build(), serviceType)
+            val notification = buildVpnNotification(title, subtitle, isConnected)
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, serviceType)
             foregroundPromoted = true
             return
         } catch (_: Throwable) {
@@ -16796,8 +18870,10 @@ class RamerVpnService : VpnService() {
             val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(subtitle)
-                .setSmallIcon(android.R.drawable.ic_lock_lock)
+                .setSmallIcon(R.drawable.ic_notif_lock_open)
+                .setOnlyAlertOnce(true)
                 .setOngoing(true)
+                .setShowWhen(false)
                 .build()
             startForeground(NOTIF_ID, fallback)
             foregroundPromoted = true
@@ -16844,7 +18920,7 @@ class RamerVpnService : VpnService() {
     {
       path: "core/transport/psiphon_engine.go",
       language: "go",
-      description: "موتور مستقیم Psiphon (حالت هیولا با ۳۰ Worker، انتخاب پروتکل Fastly/Akamai و ارتقای :80 به pypi.org TLS یا HTTP No-SNI)",
+      description: "موتور مستقیم Psiphon (حالت Auto با Beast Mode ۵۰ Worker، Deep Scan، انتخاب پروتکل Fastly/Akamai و ارتقای :80 به pypi.org TLS یا HTTP No-SNI)",
       content: goPsiphonEngine,
     },
     {
@@ -16971,6 +19047,54 @@ class RamerVpnService : VpnService() {
             language: "xml",
             description: "آیکون برداری دکمه پاور در مرکز صفحه اتصال",
             content: icPowerSymbolXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_orb_pulse_ring.xml",
+            language: "xml",
+            description: "حلقه پالس انیمیشن دکمه اتصال",
+            content: bgOrbPulseRingXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_orb_halo.xml",
+            language: "xml",
+            description: "هاله نور چرخان دور دکمه اتصال",
+            content: bgOrbHaloXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_bottom_dock.xml",
+            language: "xml",
+            description: "پس‌زمینه شیشه‌ای تیره نوار پایین",
+            content: bgBottomDockXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/ic_notif_lock_open.xml",
+            language: "xml",
+            description: "آیکون قفل باز نوتیفیکیشن هنگام اتصال",
+            content: icNotifLockOpenXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/ic_notif_lock_closed.xml",
+            language: "xml",
+            description: "آیکون قفل بسته نوتیفیکیشن پس از برقراری VPN",
+            content: icNotifLockClosedXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_country_badge.xml",
+            language: "xml",
+            description: "پس‌زمینه نشانگر کشور متصل در کارت اصلی",
+            content: bgCountryBadgeXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_section_glass.xml",
+            language: "xml",
+            description: "پس‌زمینه کارت شیشه‌ای تیره برای بخش‌های تنظیمات",
+            content: bgSectionGlassXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_switch_card.xml",
+            language: "xml",
+            description: "پس‌زمینه کارت کلیدهای سوئیچ مدرن",
+            content: bgSwitchCardXml,
           },
           {
             path: "android/app/src/main/res/layout/activity_main.xml",

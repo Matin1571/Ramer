@@ -120,6 +120,7 @@ test('buildWarpMasqueConfig supports mci MTU 1120 with Anti-DPI flags and h2-fal
   assert.equal(obf.mci_cps_mimicry, 'quic-dns');
   assert.equal(obf.mci_http_data_probe, true);
   assert.equal(obf.mci_tls_frag_rescue, true);
+  assert.equal(obf.warp_deep_scan, false);
 
   const severeCfg = buildWarpMasqueConfig(creds, {
     regime: 'severe',
@@ -130,9 +131,12 @@ test('buildWarpMasqueConfig supports mci MTU 1120 with Anti-DPI flags and h2-fal
     paddingRange: [64, 256],
     enableH2Fallback: true,
     domesticSplitTunnel: true,
+    deepScan: true,
   });
   const outbounds = severeCfg.outbounds as Array<Record<string, unknown>>;
   assert.equal(outbounds[0].transport_mode, 'h2-fallback');
+  const severeObf = outbounds[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(severeObf.warp_deep_scan, true);
   const tls = outbounds[0].tls as Record<string, unknown>;
   assert.deepEqual(tls.alpn, ['h2']);
 
@@ -243,7 +247,9 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(psi.psiphon_cdn_provider, 'cloudfront');
   assert.equal(psi.psiphon_cdn_host, 'd1.cloudfront.net');
   assert.equal(psi.psiphon_cdn_edge_ips, '13.224.161.90, 151.101.1.57:8443');
-  assert.equal(psi.connect_timeout_sec, 120);
+  assert.equal(psi.psiphon_beast_mode, true);
+  assert.equal(psi.psiphon_deep_scan, false);
+  assert.equal(psi.connect_timeout_sec, 300);
 
   const psiTurbo = buildPsiphonProfile(
     {
@@ -257,6 +263,8 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
       sshUser: '',
       sshPass: '',
       domesticSplitTunnel: true,
+      beastMode: false,
+      deepScan: true,
     },
     'hyper'
   );
@@ -267,6 +275,8 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(psiTurbo.psiphon_region, 'FR');
   assert.equal(psiTurbo.psiphon_cdn_provider, 'fastly');
   assert.equal(psiTurbo.psiphon_cdn_host, 'global.fastly.net');
+  assert.equal(psiTurbo.psiphon_beast_mode, false);
+  assert.equal(psiTurbo.psiphon_deep_scan, true);
 
   const psiDirect = buildPsiphonProfile(
     {
@@ -346,7 +356,7 @@ test('evaluateSafetyGuardrails flags unsafe states and rewards safe defaults', (
   assert.equal(scheduler.qps_cap_per_resolver, 8);
 });
 
-test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
+test('generateGithubRepoFiles and buildZipArchive create valid 49-file Android repo, PNG assets, flat artifact upload, and PKZIP archive', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -466,6 +476,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(transportGo.content, /selectOptimalPsiphonRegime/);
   assert.match(transportGo.content, /resolveAutoPsiphonRegime/);
   assert.match(transportGo.content, /emitDecoyBurstAsync/);
+  assert.match(transportGo.content, /PsiphonBeastMode/);
+  assert.match(transportGo.content, /PsiphonDeepScan/);
+  assert.match(transportGo.content, /WarpDeepScan/);
+  assert.match(transportGo.content, /country_code/);
 
   const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
   assert.ok(psiphonEngineGo);
@@ -492,8 +506,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(transportTestGo.content, /TestPsiphonSelectionStrictness/);
   assert.match(transportTestGo.content, /TestAutoRegimesAndDirectMode/);
   assert.match(transportTestGo.content, /TestPsiphonLastGoodPersistenceAndPriority/);
+  assert.match(transportTestGo.content, /TestBeastModeDeepScanAndCountryDetection/);
 
-  assert.equal(files.length, 46);
+  assert.equal(files.length, 49);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 8/);
@@ -524,6 +539,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
     'android/app/src/main/res/drawable/bg_bottom_dock.xml',
     'android/app/src/main/res/drawable/ic_notif_lock_open.xml',
     'android/app/src/main/res/drawable/ic_notif_lock_closed.xml',
+    'android/app/src/main/res/drawable/bg_country_badge.xml',
+    'android/app/src/main/res/drawable/bg_section_glass.xml',
+    'android/app/src/main/res/drawable/bg_switch_card.xml',
   ];
   for (const dp of drawablePaths) {
     const entry = files.find((f) => f.path === dp);
@@ -551,7 +569,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(vpnServiceKt.content, /addAllowedApplication/);
   assert.match(vpnServiceKt.content, /ic_notif_lock_open/);
   assert.match(vpnServiceKt.content, /ic_notif_lock_closed/);
-  assert.match(vpnServiceKt.content, /setUsesChronometer/);
+  assert.match(vpnServiceKt.content, /countryDisplayLabel/);
+  assert.match(vpnServiceKt.content, /stopSelfResult/);
+  assert.match(vpnServiceKt.content, /"connect_timeout_sec":300/);
+  assert.doesNotMatch(vpnServiceKt.content, /setUsesChronometer/);
+  assert.doesNotMatch(vpnServiceKt.content, /setLargeIcon/);
 
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
   assert.ok(mainActivityKt);
@@ -561,10 +583,17 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
   assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
-  assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V106/);
+  assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V108/);
   assert.match(mainActivityKt.content, /timeout120Btn/);
+  assert.match(mainActivityKt.content, /timeout300Btn/);
+  assert.match(mainActivityKt.content, /POST_NOTIFICATIONS/);
+  assert.match(mainActivityKt.content, /connectedCountryBadge/);
+  assert.match(mainActivityKt.content, /switchWarpDeepScan/);
+  assert.match(mainActivityKt.content, /switchPsiphonBeastMode/);
+  assert.match(mainActivityKt.content, /switchPsiphonDeepScan/);
   assert.match(mainActivityKt.content, /startConnectingOrbAnimation/);
   assert.match(mainActivityKt.content, /startConnectedOrbAnimation/);
+  assert.doesNotMatch(mainActivityKt.content, /اتصال VPN قطع شد/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
   assert.ok(layoutXml);
@@ -575,6 +604,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(layoutXml.content, /id\/orbPulseRingOuter/);
   assert.match(layoutXml.content, /id\/bottomNavDock/);
   assert.match(layoutXml.content, /id\/homeErrorBanner/);
+  assert.match(layoutXml.content, /id\/connectedCountryBadge/);
+  assert.match(layoutXml.content, /id\/connectedFlagText/);
+  assert.match(layoutXml.content, /id\/connectedCountryNameText/);
   assert.match(layoutXml.content, /id\/protoWarpBtn/);
   assert.match(layoutXml.content, /id\/protoPsiphonBtn/);
   assert.match(layoutXml.content, /id\/protoV2rayBtn/);
@@ -595,10 +627,17 @@ test('generateGithubRepoFiles and buildZipArchive create valid 41-file Android r
   assert.match(layoutXml.content, /id\/psiphonCdnProviderSpinner/);
   assert.match(layoutXml.content, /id\/psiphonCdnEdgeIpInput/);
   assert.match(layoutXml.content, /id\/btnScanPsiphonCdn/);
+  assert.match(layoutXml.content, /id\/switchWarpDeepScan/);
+  assert.match(layoutXml.content, /id\/switchPsiphonBeastMode/);
+  assert.match(layoutXml.content, /id\/switchPsiphonDeepScan/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
   assert.match(layoutXml.content, /id\/timeout120Btn/);
+  assert.match(layoutXml.content, /id\/timeout300Btn/);
+  assert.match(layoutXml.content, /خودکار \(Auto\)/);
   assert.match(layoutXml.content, /id\/heroCard/);
+  assert.doesNotMatch(layoutXml.content, /com\.google\.android\.material/);
+  assert.doesNotMatch(layoutXml.content, /هیولا/);
   assert.doesNotMatch(layoutXml.content, /id\/psiphonSshSection/);
   assert.doesNotMatch(layoutXml.content, /id\/warpProtocolSingleBtn/);
   assert.doesNotMatch(layoutXml.content, /id\/warpProtocolInWarpBtn/);

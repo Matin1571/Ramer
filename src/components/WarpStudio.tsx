@@ -32,6 +32,7 @@ export function WarpStudio({
   const [enableCryptoSplit, setEnableCryptoSplit] = useState<boolean>(true);
   const [enableH2Fallback, setEnableH2Fallback] = useState<boolean>(true);
   const [domesticSplitTunnel, setDomesticSplitTunnel] = useState<boolean>(true);
+  const [deepScan, setDeepScan] = useState<boolean>(false);
   const [paddingMin, setPaddingMin] = useState<number>(64);
   const [paddingMax, setPaddingMax] = useState<number>(256);
   const [copied, setCopied] = useState<boolean>(false);
@@ -50,6 +51,7 @@ export function WarpStudio({
       paddingRange: [paddingMin, Math.max(paddingMin, paddingMax)],
       enableH2Fallback,
       domesticSplitTunnel,
+      deepScan,
     };
     return JSON.stringify(buildWarpMasqueConfig(credentials, req), null, 2);
   }, [
@@ -63,6 +65,7 @@ export function WarpStudio({
     paddingMax,
     enableH2Fallback,
     domesticSplitTunnel,
+    deepScan,
   ]);
 
   const handleCopy = async () => {
@@ -285,6 +288,19 @@ export function WarpStudio({
               />
               <span className="text-xs leading-relaxed text-slate-700">
                 <strong className="font-semibold text-slate-900">عبور مستقیم سایت‌ها و بانک‌های ایرانی (.ir):</strong> حفظ سرعت و امنیت اپ‌های بانکی داخلی.
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 cursor-pointer hover:border-teal-400 transition-colors">
+              <input
+                type="checkbox"
+                data-testid="warp-deep-scan-toggle"
+                checked={deepScan}
+                onChange={(e) => setDeepScan(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-teal-700 rounded"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="font-semibold text-slate-900">Deep Scan (اسکن عمیق رنج IP و پورت‌های WARP):</strong> بررسی رنج‌های گسترده 162.159 و 188.114 همراه پورت‌های جایگزین (پیش‌فرض خاموش).
               </span>
             </label>
           </div>

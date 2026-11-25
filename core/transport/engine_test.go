@@ -827,4 +827,56 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 	}
 }
 
+func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
+	// 1. PsiphonBeastMode defaults to true when omitted, respects explicit false/true
+	var defaultProf ClientProfile
+	if !defaultProf.isPsiphonBeastMode() {
+		t.Fatalf("expected nil PsiphonBeastMode to default to true")
+	}
+	offVal := false
+	offProf := ClientProfile{PsiphonBeastMode: &offVal}
+	if offProf.isPsiphonBeastMode() {
+		t.Fatalf("expected explicit PsiphonBeastMode=false to return false")
+	}
+
+	// 2. Deep Scan CDN pools significantly expand candidate surface vs normal scan
+	normalAuto := poolForPsiphonProviderWithMode("auto", false)
+	deepAuto := poolForPsiphonProviderWithMode("auto", true)
+	if len(deepAuto) <= len(normalAuto)+10 {
+		t.Fatalf("expected Deep Scan auto CDN pool (%d) > normal pool (%d)+10", len(deepAuto), len(normalAuto))
+	}
+	normalFastly := poolForPsiphonProviderWithMode("fastly", false)
+	deepFastly := poolForPsiphonProviderWithMode("fastly", true)
+	if len(deepFastly) <= len(normalFastly) {
+		t.Fatalf("expected Deep Scan Fastly pool (%d) > normal (%d)", len(deepFastly), len(normalFastly))
+	}
+	if len(warpDeepScanExtraEndpoints) < 15 {
+		t.Fatalf("expected expanded warpDeepScanExtraEndpoints list, got %d", len(warpDeepScanExtraEndpoints))
+	}
+
+	// 3. Exit country trace parser extracts 2-letter ISO codes and rejects XX/T1
+	sampleTrace := "fl=12f34\nh=1.1.1.1\nip=1.2.3.4\nts=1700000000\nloc=DE\ncolo=FRA\n"
+	if cc := parseCloudflareTraceCountry(sampleTrace); cc != "DE" {
+		t.Fatalf("expected loc=DE from trace, got %q", cc)
+	}
+	if cc := parseCloudflareTraceCountry("loc=XX\n"); cc != "" {
+		t.Fatalf("expected XX to be rejected, got %q", cc)
+	}
+	if cc := parseCloudflareTraceCountry("loc=T1\n"); cc != "" {
+		t.Fatalf("expected T1 (Tor/unknown) to be rejected, got %q", cc)
+	}
+
+	// 4. Stats JSON exposes country_code and Deep Scan wrapper returns valid JSON
+	statsRaw := GetStatsJSON()
+	if !strings.Contains(statsRaw, `"country_code"`) {
+		t.Fatalf("expected country_code field in GetStatsJSON: %s", statsRaw)
+	}
+	warpDeepRaw := ScanWarpEndpointsDeepJSON("", "", true)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(warpDeepRaw), &parsed); err != nil {
+		t.Fatalf("ScanWarpEndpointsDeepJSON returned invalid JSON: %v", err)
+	}
+}
+
+
 

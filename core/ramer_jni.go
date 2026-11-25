@@ -100,7 +100,7 @@ func Java_org_ramer_client_RamerNative_registerWarp(env *C.JNIEnv, cls C.jclass)
 }
 
 //export Java_org_ramer_client_RamerNative_scanWarpEndpoints
-func Java_org_ramer_client_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jclass, privJ C.jstring, peerPubJ C.jstring) (out C.jstring) {
+func Java_org_ramer_client_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jclass, privJ C.jstring, peerPubJ C.jstring, deepJ C.jboolean) (out C.jstring) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = returnCStringToJava(env, `{"ok":false,"endpoints":[],"error":"native panic recovered"}`)
@@ -118,7 +118,7 @@ func Java_org_ramer_client_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jc
 		peerStr = C.GoString(peerC)
 		C.ramerReleaseJstr(env, peerPubJ, peerC)
 	}
-	return returnCStringToJava(env, transport.ScanWarpEndpointsJSON(privStr, peerStr))
+	return returnCStringToJava(env, transport.ScanWarpEndpointsDeepJSON(privStr, peerStr, deepJ != 0))
 }
 
 //export Java_org_ramer_client_RamerNative_testProxyDelay
@@ -138,7 +138,7 @@ func Java_org_ramer_client_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclas
 }
 
 //export Java_org_ramer_client_RamerNative_scanPsiphonCdn
-func Java_org_ramer_client_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, providerJ C.jstring, sniJ C.jstring) (out C.jstring) {
+func Java_org_ramer_client_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, providerJ C.jstring, sniJ C.jstring, deepJ C.jboolean) (out C.jstring) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = returnCStringToJava(env, `{"ok":false,"endpoints":[],"error":"native panic recovered"}`)
@@ -156,7 +156,7 @@ func Java_org_ramer_client_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclas
 		sniStr = C.GoString(sniC)
 		C.ramerReleaseJstr(env, sniJ, sniC)
 	}
-	return returnCStringToJava(env, transport.ScanPsiphonCdnJSON(provStr, sniStr))
+	return returnCStringToJava(env, transport.ScanPsiphonCdnDeepJSON(provStr, sniStr, deepJ != 0))
 }
 
 //export Java_org_ramer_client_RamerNative_version

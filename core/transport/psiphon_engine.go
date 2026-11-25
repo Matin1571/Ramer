@@ -116,7 +116,7 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Beast Mode ("auto"): race 12 CDN-Fronting / Meek candidates first across 30 workers,
+		// Auto mode: race 12 CDN-Fronting / Meek candidates first across active workers (50 in Beast Mode),
 		// then seamlessly open up to all Psiphon protocols if needed.
 		return nil, []string{
 			"FRONTED-MEEK-HTTP-OSSH",
@@ -302,7 +302,7 @@ type psiphonNoticeEvent struct {
 
 // runDirectPsiphonController executes psiphon-tunnel-core directly with:
 // - 72 embedded live signed servers (all Fastly/Akamai FRONTED-MEEK + diverse OSSH/QUIC)
-// - 30-36 concurrent connection workers + TunnelPoolSize multiplexing (4 in Turbo-Steady)
+// - 50 concurrent connection workers in Beast Mode (or 16 standard) + TunnelPoolSize multiplexing (4 in Turbo-Steady)
 // - Alternate uncensored DoH/DNS resolvers
 // - Proper Controller.Run(ctx) lifetime (never killing itself on connect) and guaranteed CloseDataStore().
 func runDirectPsiphonController(
@@ -326,6 +326,7 @@ func runDirectPsiphonController(
 		directProto,
 		"",
 		timeoutSec,
+		true,
 		onNotice,
 	)
 }
@@ -340,6 +341,7 @@ func runDirectPsiphonControllerWithHint(
 	directProto string,
 	hintProto string,
 	timeoutSec int,
+	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
 	psiphonCoreControllerMu.Lock()
@@ -354,8 +356,8 @@ func runDirectPsiphonControllerWithHint(
 	if estTimeout < 8 {
 		estTimeout = 8
 	}
-	if estTimeout > 150 {
-		estTimeout = 150
+	if estTimeout > 240 {
+		estTimeout = 240
 	}
 	fragProb := 1.0
 	egressRegion := strings.ToUpper(strings.TrimSpace(country))
@@ -363,9 +365,9 @@ func runDirectPsiphonControllerWithHint(
 		egressRegion = ""
 	}
 	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
-	workerPool := 30
-	if strings.EqualFold(mode, "turbo-steady") || strings.EqualFold(mode, "direct") {
-		workerPool = 36
+	workerPool := 16
+	if beastMode {
+		workerPool = 50
 	}
 	tunnelPool := psiphonTunnelPoolSize(mode)
 

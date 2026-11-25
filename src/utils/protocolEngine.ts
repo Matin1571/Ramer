@@ -210,6 +210,7 @@ export function buildWarpMasqueConfig(
               : 35,
           junk_packet_count:
             safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme' ? 6 : safeRegime === 'normal' ? 2 : 4,
+          warp_deep_scan: Boolean(req.deepScan),
           ...(safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme'
             ? {
                 mci_multi_port_roaming: true,
@@ -276,7 +277,9 @@ export function buildPsiphonProfile(
     psiphon_ssh_pass: cfg.sshPass ? '***configured***' : '',
     fragment_size: regime === 'standard' ? 0 : 5,
     domestic_suffixes: cfg.domesticSplitTunnel ? ['.ir', '.shaparak.ir', '.gov.ir'] : [],
-    connect_timeout_sec: 120,
+    psiphon_beast_mode: cfg.beastMode ?? true,
+    psiphon_deep_scan: Boolean(cfg.deepScan),
+    connect_timeout_sec: 300,
   };
 }
 

@@ -14,6 +14,7 @@ export interface WarpProfileRequest {
   paddingRange: [number, number];
   enableH2Fallback: boolean;
   domesticSplitTunnel: boolean;
+  deepScan?: boolean;
 }
 
 export interface WarpAccountCredentials {
@@ -53,6 +54,8 @@ export interface PsiphonConfig {
   sshUser: string;
   sshPass: string;
   domesticSplitTunnel: boolean;
+  beastMode?: boolean;
+  deepScan?: boolean;
 }
 
 export interface ParsedProxyUri {

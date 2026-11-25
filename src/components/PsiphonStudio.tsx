@@ -24,7 +24,7 @@ interface PsiphonStudioProps {
 const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }> = [
   {
     id: 'auto',
-    title: 'هیولا (Beast Auto · ۳۰ Worker)',
+    title: 'خودکار (Auto)',
     desc: 'رقابت همزمان بین Fastly pypi.org (TLS)، Fastly HTTP بدون SNI (پورت ۸۰)، Akamai و ۷۲ سرور امضاشده',
   },
   {
@@ -124,6 +124,8 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
     sshUser: '',
     sshPass: '',
     domesticSplitTunnel: true,
+    beastMode: true,
+    deepScan: false,
   });
   const [copied, setCopied] = useState(false);
 
@@ -156,15 +158,15 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="psiphon-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل رایگان سایفون (موتور Beast + CDN Fronting شیر و خورشید)
+            پروتکل رایگان سایفون (حالت Auto + CDN Fronting شیر و خورشید)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            بازطراحی کامل سایفون با Controller بومی ۳۰ Worker، ۷۲ سرور امضاشده داخلی، ارتقای مسیر :80 به Fastly TLS (pypi.org) و HTTP بدون SNI، پشتیبانی از Akamai بومی و جداسازی کامل تنظیمات هر حالت تونل.
+            بازطراحی کامل سایفون با قابلیت Beast Mode (۵۰ Worker همزمان)، اسکن عمیق Deep Scan، ۷۲ سرور امضاشده داخلی، ارتقای مسیر :80 به Fastly TLS (pypi.org) و HTTP بدون SNI، پشتیبانی از Akamai بومی و جداسازی کامل تنظیمات هر حالت تونل.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>Beast Mode (30 Workers) + Fastly pypi.org</span>
+          <span>Auto + Beast Mode (50W) + Fastly pypi.org</span>
         </div>
       </div>
 
@@ -366,9 +368,39 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             <div data-testid="psiphon-auto-summary" className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-900">
               {config.tunnelMode === 'conduit'
                 ? 'در حالت Conduit تمام تمرکز روی رله‌های همتا (InProxy WebRTC) و fallback به مسیرهای Fronted-Meek است؛ نیازی به وارد کردن IP یا SSH نیست.'
-                : 'در حالت هیولا (Beast Auto)، ۳۰ ریس همزمان بین مسیرهای Fastly TLS (pypi.org)، HTTP بدون SNI روی پورت ۸۰ و Akamai مسابقه می‌دهند تا سریع‌ترین مسیر خودکار وصل شود.'}
+                : `در حالت خودکار (Auto)، ${config.beastMode ? '۵۰ Worker همزمان با Beast Mode' : '۱۶ ریس سبک'} بین مسیرهای Fastly TLS (pypi.org)، HTTP بدون SNI روی پورت ۸۰ و Akamai مسابقه می‌دهند تا سریع‌ترین مسیر خودکار وصل شود.`}
             </div>
           )}
+
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 cursor-pointer hover:border-indigo-300 transition-colors">
+              <input
+                type="checkbox"
+                data-testid="psiphon-beast-mode-toggle"
+                checked={config.beastMode ?? true}
+                onChange={(e) => setConfig((prev) => ({ ...prev, beastMode: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 accent-indigo-600 rounded"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="block font-semibold text-slate-900">Beast Mode (۵۰ Worker)</strong>
+                اتصال همزمان ۵۰ کارگر موازی روی CDN و سرورهای داخلی (پیش‌فرض روشن)
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 cursor-pointer hover:border-indigo-300 transition-colors">
+              <input
+                type="checkbox"
+                data-testid="psiphon-deep-scan-toggle"
+                checked={Boolean(config.deepScan)}
+                onChange={(e) => setConfig((prev) => ({ ...prev, deepScan: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 accent-indigo-600 rounded"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="block font-semibold text-slate-900">Deep Scan (اسکن عمیق CDN)</strong>
+                پایش گسترده رنج‌های Fastly، Akamai و CloudFront هنگام اختلال شدید (پیش‌فرض خاموش)
+              </span>
+            </label>
+          </div>
 
           <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
             <input

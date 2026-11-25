@@ -18,10 +18,10 @@ object RamerNative {
     external fun registerWarp(): String
 
     @JvmStatic
-    external fun scanWarpEndpoints(privKey: String, peerPubKey: String): String
+    external fun scanWarpEndpoints(privKey: String, peerPubKey: String, deepScan: Boolean = false): String
 
     @JvmStatic
-    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String): String
+    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String, deepScan: Boolean = false): String
 
     @JvmStatic
     external fun testProxyDelay(profileJson: String): String
