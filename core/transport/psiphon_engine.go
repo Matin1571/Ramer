@@ -22,12 +22,12 @@ var (
 	psiphonCoreControllerMu sync.Mutex
 )
 
-// psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
+// psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "turbo-steady", "auto":
+	case "turbo-steady":
 		return 4
-	case "cdn-fronting", "direct":
+	case "auto", "cdn-fronting", "direct":
 		return 2
 	case "conduit":
 		return 1
@@ -75,13 +75,14 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
 		default:
-			// Turbo Steady Auto: prioritize diversified multi-transport protocols across 16 candidates
-			// feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4) to sustain throughput.
+			// Turbo Steady Auto: prioritize fast direct TLS-OSSH/OSSH/Unfronted ahead of CDN fronting
+			// across 16 candidates feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4).
 			return nil, []string{
+				"TLS-OSSH",
+				"OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-				"TLS-OSSH",
-				"UNFRONTED-MEEK-HTTPS-OSSH",
 			}, 16
 		}
 	case "direct":
@@ -116,15 +117,13 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Auto mode: speed-first race across fast direct OSSH/QUIC/TLS and CDN-Fronting transports
-		// across 16 initial candidates feeding 4 parallel multiplexed tunnels.
+		// Auto mode: speed-first direct race (OSSH / TLS-OSSH / Unfronted Meek) with zero throttled CDN fronting
+		// in initial candidates; native UDP QUIC & CDN-Fronting run as dedicated fallback rounds.
 		return nil, []string{
-			"TLS-OSSH",
-			"QUIC-OSSH",
 			"OSSH",
-			"FRONTED-MEEK-HTTP-OSSH",
-			"FRONTED-MEEK-OSSH",
+			"TLS-OSSH",
 			"UNFRONTED-MEEK-HTTPS-OSSH",
+			"UNFRONTED-MEEK-OSSH",
 		}, 16
 	}
 }
@@ -303,7 +302,7 @@ func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.Addr
 	m := strings.ToLower(strings.TrimSpace(mode))
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	// QUIC-OSSH uses UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
-	if m == "direct" && dp == "quic-obfs" {
+	if dp == "quic-obfs" || m == "auto-quic" {
 		return ""
 	}
 	if !bridgeAddrPort.IsValid() {

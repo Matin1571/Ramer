@@ -1076,8 +1076,10 @@ class MainActivity : AppCompatActivity() {
     @Suppress("ClickableViewAccessibility")
     private fun setupConnectButtonTouchSpring() {
         connectButton.setOnTouchListener { v, event ->
+            if (isFinishing || isDestroyed) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
                     v.animate()
                         .scaleX(0.92f)
                         .scaleY(0.92f)
@@ -1085,12 +1087,24 @@ class MainActivity : AppCompatActivity() {
                         .setInterpolator(AccelerateDecelerateInterpolator())
                         .start()
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
+                    // Only spring back for idle->connecting; active disconnect runs playDisconnectRecoilThenIdle()
+                    if (connectionState == "disconnected") {
+                        v.animate().cancel()
+                        v.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(240L)
+                            .setInterpolator(OvershootInterpolator(1.6f))
+                            .start()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
                     v.animate()
                         .scaleX(1f)
                         .scaleY(1f)
-                        .setDuration(240L)
-                        .setInterpolator(OvershootInterpolator(1.6f))
+                        .setDuration(180L)
                         .start()
                 }
             }
@@ -2491,15 +2505,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateHeroCountryBadge(rawCode: String) {
+        if (isFinishing || isDestroyed || !::connectedCountryBadge.isInitialized) return
         val code = rawCode.trim().uppercase(Locale.US)
         if (connectionState != "connected" || code.length != 2) {
             lastCountryCode = ""
+            connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.GONE
             return
         }
         val flag = RamerConfigEngine.countryFlagEmoji(code)
         val name = RamerConfigEngine.countryPersianName(code)
         if (flag.isEmpty() || name.isEmpty()) {
+            connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.GONE
             return
         }
@@ -2508,6 +2525,7 @@ class MainActivity : AppCompatActivity() {
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
             lastCountryCode = code
+            connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.VISIBLE
             connectedCountryBadge.alpha = 0f
             connectedCountryBadge.scaleX = 0.90f

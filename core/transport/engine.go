@@ -2716,6 +2716,10 @@ func isPsiphonLastGoodCompatible(mode, directProto string, cfg psiphonLastGoodCo
 	if cm == "" {
 		return false
 	}
+	// Never lock future Auto connections into slow throttled CDN fronting; Auto should always retry fast direct routes first.
+	if m == "auto" && (cm == "cdn-fronting" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cfg.TunnelProtocol)), "FRONTED-")) {
+		return false
+	}
 	if m != "" && m != "auto" && m != cm {
 		return false
 	}
@@ -2799,7 +2803,7 @@ const psiphonMinSpeedBps int64 = 50 * 1024 // 50 KB/s speed floor before server 
 
 // evaluatePsiphonEarlyHealth detects stalls, speed collapse (< 50 KB/s under active traffic),
 // or tunnel disconnects within the 15-second post-connect window and ongoing connected operation.
-// Never flags purely idle tunnels with zero/minimal TX.
+// Never flags purely idle tunnels or light interactive web/chat traffic with continuous RX.
 func evaluatePsiphonEarlyHealth(
 	elapsed time.Duration,
 	exited bool,
@@ -2816,8 +2820,9 @@ func evaluatePsiphonEarlyHealth(
 		if activeTxDelta >= 16*1024 && rxDelta < 2*1024 && sinceLastRx >= 4500*time.Millisecond {
 			return true, "blackhole"
 		}
-		if activeTxDelta >= 12*1024 && currentRxBps < psiphonMinSpeedBps &&
-			(sinceLastRx >= 2500*time.Millisecond || peakRxBps >= 80*1024 || elapsed >= 6*time.Second) {
+		if currentRxBps < psiphonMinSpeedBps &&
+			((activeTxDelta >= 12*1024 && (sinceLastRx >= 2500*time.Millisecond || peakRxBps >= 80*1024)) ||
+				(activeTxDelta >= 32*1024 && elapsed >= 9*time.Second)) {
 			return true, "speed_drop"
 		}
 		if activeTxDelta >= 24*1024 && currentRxBps < 8*1024 && sinceLastRx >= 3500*time.Millisecond {
@@ -2828,7 +2833,7 @@ func evaluatePsiphonEarlyHealth(
 	if activeTxDelta >= 32*1024 && rxDelta < 2*1024 && sinceLastRx >= 8*time.Second {
 		return true, "stalled"
 	}
-	if activeTxDelta >= 12*1024 && currentRxBps < psiphonMinSpeedBps && sinceLastRx >= 3*time.Second {
+	if activeTxDelta >= 16*1024 && currentRxBps < psiphonMinSpeedBps && sinceLastRx >= 3*time.Second {
 		return true, "speed_drop"
 	}
 	return false, ""
@@ -3117,6 +3122,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			select {
 			case <-e.stopCh:
 				pCancel()
+				bridge.closeAllConns()
+				select {
+				case <-attemptDone:
+				case <-time.After(1200 * time.Millisecond):
+				}
 				return nil, false, ""
 			case protoName := <-tunnelUpCh:
 				connectedViaNotice = true
@@ -3148,6 +3158,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if !e.running.Load() {
 								e.mu.Unlock()
 								pCancel()
+								bridge.closeAllConns()
+								select {
+								case <-attemptDone:
+								case <-time.After(1200 * time.Millisecond):
+								}
 								return nil, false, ""
 							}
 							e.psiphonSocksAddr = psiphonAddrStr
@@ -3170,6 +3185,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						if !e.running.Load() {
 							e.mu.Unlock()
 							pCancel()
+							bridge.closeAllConns()
+							select {
+							case <-attemptDone:
+							case <-time.After(1200 * time.Millisecond):
+							}
 							return nil, false, ""
 						}
 						e.psiphonSocksAddr = psiphonAddrStr
@@ -3263,7 +3283,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						}})
 					}
 
-					fastBudget := 13 * time.Second
+					fastBudget := 9 * time.Second
 					if rem := time.Until(activeDeadline); rem < fastBudget*2 {
 						fastBudget = rem / 2
 					}
@@ -3311,44 +3331,61 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 		}
 
-		// Pre-scan CDN edges when needed (lighter 1400ms budget in "auto" unless Deep Scan is ON so direct OSSH/TLS/QUIC starts fast)
-		if activeHandle == nil && !preScanned && (mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady") {
+		// Lazy CDN edge scanner helper: runs upfront for cdn-fronting/turbo-steady, OR only when Auto escalates past direct routes.
+		ensureCdnScanned := func() {
+			if preScanned || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
+				return
+			}
 			preScanned = true
-			if e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
-				scanBudget := 2400 * time.Millisecond
-				if mode == "auto" {
-					scanBudget = 1400 * time.Millisecond
-				}
-				if e.profile.PsiphonDeepScan {
-					scanBudget = 4500 * time.Millisecond
-					e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
-				}
-				edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
-				if len(edges) > 0 {
-					bridge.updateVerifiedEdges(edges)
-					e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
-				}
+			scanBudget := 2200 * time.Millisecond
+			if e.profile.PsiphonDeepScan {
+				scanBudget = 4500 * time.Millisecond
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
+			}
+			edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
+			if len(edges) > 0 {
+				bridge.updateVerifiedEdges(edges)
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
 			}
 		}
 
+		if activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
+			ensureCdnScanned()
+		}
+
 		// Search all country passes (including US) in multi-round loops across full activeDeadline;
-		// in Auto mode, rotate between Auto -> Turbo-Steady (4 tunnels) -> CDN Fronting -> Auto until connected.
+		// in Auto mode: Direct Fast (OSSH/TLS/Unfronted) -> Direct Native UDP QUIC -> Turbo-Steady (4T) -> CDN Fronting last-resort.
 		if activeHandle == nil {
-			autoRoundModes := []string{"auto", "turbo-steady", "cdn-fronting", "auto"}
+			type autoRoundSpec struct {
+				roundMode   string
+				roundDirect string
+			}
+			autoRounds := []autoRoundSpec{
+				{roundMode: "auto", roundDirect: directProto},
+				{roundMode: "direct", roundDirect: "quic-obfs"},
+				{roundMode: "turbo-steady", roundDirect: directProto},
+				{roundMode: "cdn-fronting", roundDirect: directProto},
+			}
 			totalPassIdx := 0
 			for searchRound := 0; e.running.Load() && activeHandle == nil && time.Until(activeDeadline) > 3*time.Second; searchRound++ {
 				if searchRound > 0 {
 					select {
 					case <-e.stopCh:
 						return
-					case <-time.After(350 * time.Millisecond):
+					case <-time.After(300 * time.Millisecond):
 					}
 				}
 				roundMode := mode
+				roundDirect := directProto
 				if mode == "auto" {
-					roundMode = autoRoundModes[searchRound%len(autoRoundModes)]
+					spec := autoRounds[searchRound%len(autoRounds)]
+					roundMode = spec.roundMode
+					roundDirect = spec.roundDirect
 				}
-				bridge.setOptions(roundMode, directProto, cdnProvider, cdnHost, userEdges)
+				if roundMode == "turbo-steady" || roundMode == "cdn-fronting" {
+					ensureCdnScanned()
+				}
+				bridge.setOptions(roundMode, roundDirect, cdnProvider, cdnHost, userEdges)
 
 				for attempt, country := range regionPasses {
 					if !e.running.Load() || time.Now().After(activeDeadline) {
@@ -3365,36 +3402,41 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						countryLabel = "Auto"
 					}
 					stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
-					switch roundMode {
-					case "cdn-fronting":
+					switch {
+					case roundMode == "cdn-fronting":
 						stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
-					case "turbo-steady":
+					case roundMode == "turbo-steady":
 						stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
-					case "direct":
-						stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
-					case "auto":
-						stageDesc = fmt.Sprintf("Auto پرسرعت 4T · %s (%s)", workerTag, countryLabel)
+					case roundMode == "direct" && roundDirect == "quic-obfs":
+						stageDesc = fmt.Sprintf("QUIC-OSSH مستقیم (%s · %s)", workerTag, countryLabel)
+					case roundMode == "direct":
+						stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(roundDirect), workerTag, countryLabel)
+					case roundMode == "auto":
+						stageDesc = fmt.Sprintf("Auto مستقیم پرسرعت · %s (%s)", workerTag, countryLabel)
 					}
 
 					stageBudget := remTotal
 					if len(regionPasses) > 1 {
 						budgetsSec := []int{15, 13, 12, 11, 10, 10}
-						capDur := 10 * time.Second
+						if mode == "auto" && (roundMode == "auto" || roundMode == "direct") {
+							budgetsSec = []int{11, 10, 9, 8, 8, 8}
+						}
+						maxCap := time.Duration(budgetsSec[len(budgetsSec)-1]) * time.Second
 						if attempt < len(budgetsSec) {
-							capDur = time.Duration(budgetsSec[attempt]) * time.Second
+							maxCap = time.Duration(budgetsSec[attempt]) * time.Second
 						}
-						if remTotal > capDur {
-							stageBudget = capDur
+						if remTotal > maxCap {
+							stageBudget = maxCap
 						}
-					} else if mode == "auto" && remTotal > 25*time.Second {
-						stageBudget = 25 * time.Second
+					} else if mode == "auto" && remTotal > 22*time.Second {
+						stageBudget = 22 * time.Second
 					}
 
 					h, ok, errStr := runControllerPass(
 						totalPassIdx,
 						activeDeadline,
 						roundMode,
-						directProto,
+						roundDirect,
 						cdnProvider,
 						cdnHost,
 						country,
@@ -3769,12 +3811,12 @@ func evaluatePsiphonCarrierThrottle(
 	windowTx int64,
 	windowRx int64,
 ) bool {
-	if txSinceRx >= 12*1024 && sinceLastRx >= 4500*time.Millisecond && sinceLastTx <= 6*time.Second {
+	if txSinceRx >= 16*1024 && sinceLastRx >= 5*time.Second && sinceLastTx <= 6*time.Second {
 		return true
 	}
 	if windowElapsed >= 6*time.Second && sinceLastTx <= 5*time.Second && sinceLastRx >= 3*time.Second {
 		if (windowTx >= 24*1024 && windowRx < int64(windowElapsed.Seconds())*3*1024) ||
-			(windowTx >= 8*1024 && windowRx > 0 && windowRx < 16*1024 && windowElapsed >= 8*time.Second) {
+			(windowTx >= 16*1024 && windowRx > 0 && windowRx < 16*1024 && windowElapsed >= 8*time.Second) {
 			return true
 		}
 	}
@@ -8893,12 +8935,13 @@ func (e *Engine) Stop() {
 
 		allDone := make(chan struct{})
 		go func() {
+			defer func() { _ = recover() }()
 			stopWg.Wait()
 			close(allDone)
 		}()
 		select {
 		case <-allDone:
-		case <-time.After(3200 * time.Millisecond):
+		case <-time.After(4500 * time.Millisecond):
 		}
 		_ = pTmpDir
 	})

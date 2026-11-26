@@ -636,28 +636,33 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected DE ahead of US in Psiphon country cycle, got %v", cycle)
 	}
 
-	// 1c. Auto protocol plan races high-speed OSSH/TLS/QUIC + CDN Fronting across 16 candidates
+	// 1c. Auto protocol plan prioritizes fast direct OSSH/TLS/Unfronted protocols (zero FRONTED-MEEK-* clog in initial race)
 	limAuto, initAuto, cntAuto := buildPsiphonProtocolPlan("auto", "")
-	if len(limAuto) != 0 || cntAuto < 16 || len(initAuto) < 6 {
+	if len(limAuto) != 0 || cntAuto < 16 || len(initAuto) < 4 {
 		t.Fatalf("unexpected Auto protocol plan: lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
 	}
-	if initAuto[0] != "TLS-OSSH" || initAuto[1] != "QUIC-OSSH" {
-		t.Fatalf("expected TLS-OSSH and QUIC-OSSH to lead Auto protocol plan, got %v", initAuto)
+	if initAuto[0] != "OSSH" || initAuto[1] != "TLS-OSSH" {
+		t.Fatalf("expected OSSH and TLS-OSSH to lead Auto protocol plan, got %v", initAuto)
 	}
-	if !containsStringFold(initAuto, "FRONTED-MEEK-HTTP-OSSH") || !containsStringFold(initAuto, "FRONTED-MEEK-OSSH") {
-		t.Fatalf("expected Auto plan to include CDN Fronting protocols, got %v", initAuto)
+	for _, p := range initAuto {
+		if strings.HasPrefix(strings.ToUpper(p), "FRONTED-") {
+			t.Fatalf("expected Auto initial pool to exclude slow FRONTED CDN protocols, got %v", initAuto)
+		}
 	}
 
-	// 2. Both Turbo-Steady and Auto activate 4 parallel tunnels to maximize speed
+	// 2. Auto uses 2 clean direct tunnels to avoid cellular congestion; Turbo-Steady activates 4 parallel tunnels
 	if got := psiphonTunnelPoolSize("turbo-steady"); got != 4 {
 		t.Fatalf("expected TunnelPoolSize=4 for turbo-steady, got %d", got)
 	}
-	if got := psiphonTunnelPoolSize("auto"); got != 4 {
-		t.Fatalf("expected TunnelPoolSize=4 for auto, got %d", got)
+	if got := psiphonTunnelPoolSize("auto"); got != 2 {
+		t.Fatalf("expected TunnelPoolSize=2 for auto, got %d", got)
 	}
 	limTurboAuto, initTurboAuto, cntTurboAuto := buildPsiphonProtocolPlan("turbo-steady", "auto")
-	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 3 {
+	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 4 {
 		t.Fatalf("unexpected turbo-steady auto plan: lim=%v init=%v cnt=%d", limTurboAuto, initTurboAuto, cntTurboAuto)
+	}
+	if initTurboAuto[0] != "TLS-OSSH" || initTurboAuto[1] != "OSSH" {
+		t.Fatalf("expected fast direct TLS-OSSH & OSSH ahead of CDN fronting in turbo-steady auto, got %v", initTurboAuto)
 	}
 	limMultiCdn, _, _ := buildPsiphonProtocolPlan("turbo-steady", "multi-cdn")
 	if len(limMultiCdn) < 3 || limMultiCdn[0] != "FRONTED-MEEK-HTTP-OSSH" {
@@ -668,13 +673,16 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("unexpected turbo-steady quic-tls plan: %v", limQuicTls)
 	}
 
-	// 3. UpstreamProxyURL routes turbo-steady through our edge-rotating & throttle-guarded SOCKS5 bridge
+	// 3. UpstreamProxyURL routes turbo-steady through our SOCKS5 bridge, while leaving direct/auto QUIC-OSSH proxy-free for UDP
 	ap := netip.MustParseAddrPort("127.0.0.1:10855")
 	if got := psiphonUpstreamProxyURL("turbo-steady", "auto", ap); got != "socks5://127.0.0.1:10855" {
 		t.Fatalf("expected bridge socks5 URL for turbo-steady auto, got %q", got)
 	}
 	if got := psiphonUpstreamProxyURL("turbo-steady", "quic-tls", ap); got != "socks5://127.0.0.1:10855" {
 		t.Fatalf("expected bridge socks5 URL for turbo-steady quic-tls, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("auto", "quic-obfs", ap); got != "" {
+		t.Fatalf("expected empty upstream proxy URL whenever directProto is quic-obfs, got %q", got)
 	}
 
 	// 4. Turbo-Steady rotates CDN edge IPs across parallel tunnel connections (seq=0 vs seq=1)
@@ -739,6 +747,9 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 	}
 	if bad, _ := evaluatePsiphonEarlyHealth(10*time.Second, false, 32*1024, 240*1024, 200*time.Millisecond, 200*1024, 160*1024); bad {
 		t.Fatalf("fast healthy tunnel must NOT trigger switch")
+	}
+	if bad, _ := evaluatePsiphonEarlyHealth(8*time.Second, false, 14*1024, 32*1024, 150*time.Millisecond, 28*1024, 22*1024); bad {
+		t.Fatalf("light interactive browsing with continuous RX must NOT trigger false speed_drop")
 	}
 
 	// 7. Concurrent StopTunnel / GetStatsJSON & mciMultiBind Close must never panic
@@ -883,9 +894,12 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 		t.Fatalf("expected updated ServerRegion=NL with preserved TunnelProtocol, got %+v", updated)
 	}
 
-	// Verify compatibility rules across Auto, matching mode, mismatched mode, and strict directProto
+	// Verify compatibility rules across Auto (never locks into slow cdn-fronting), matching mode, mismatched mode, and strict directProto
 	if !isPsiphonLastGoodCompatible("auto", "auto", updated) {
 		t.Fatalf("auto mode must accept saved auto last-good config")
+	}
+	if isPsiphonLastGoodCompatible("auto", "auto", saved) {
+		t.Fatalf("auto mode must NOT lock Phase 0 into slow cdn-fronting last-good config")
 	}
 	if isPsiphonLastGoodCompatible("direct", "tls-ossh", saved) {
 		t.Fatalf("strict direct mode must reject saved cdn-fronting last-good config")
