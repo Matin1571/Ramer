@@ -129,8 +129,10 @@ export default function App() {
       const a = document.createElement('a');
       a.href = url;
       a.download = `${buildConfig.appName.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')}-source-template.zip`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 15000);
       setSourceNotice('فایل‌های اولیه مخزن و ورک‌فلو آماده Push به گیت‌هاب ذخیره شدند.');
     } catch (err) {
       setSourceNotice(err instanceof Error ? err.message : 'خطا در خروجی سورس');

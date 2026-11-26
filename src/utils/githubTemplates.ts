@@ -95,14 +95,17 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       ``,
       `      - name: Prepare Flat Android APK & SHA-256 Checksum`,
       `        run: |`,
-      `          cp android/app/build/outputs/apk/debug/*.apk "${safeName}-Android-Debug.apk"`,
+      `          APK_SRC=$(ls -1 android/app/build/outputs/apk/debug/*.apk | head -n 1)`,
+      `          cp "$APK_SRC" "${safeName}-Android-Debug.apk"`,
+      `          unzip -t "${safeName}-Android-Debug.apk" >/dev/null`,
       `          sha256sum "${safeName}-Android-Debug.apk" | tee ramer-android.sha256`,
       ``,
       `      - name: Upload Android APK Artifact`,
-      `        uses: actions/upload-artifact@v4`,
+      `        uses: actions/upload-artifact@v7`,
       `        with:`,
-      `          name: ${safeName}-Android-Debug`,
+      `          name: ${safeName}-Android-Debug.apk`,
       `          path: ${safeName}-Android-Debug.apk`,
+      `          archive: false`,
       ``
     );
   }

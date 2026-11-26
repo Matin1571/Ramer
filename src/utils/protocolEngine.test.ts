@@ -377,7 +377,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
-  assert.match(workflow.content, /name: Ramer-Android-Debug/);
+  assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
+  assert.match(workflow.content, /archive: false/);
+  assert.match(workflow.content, /unzip -t "Ramer-Android-Debug\.apk"/);
+  assert.match(workflow.content, /name: Ramer-Android-Debug\.apk/);
   assert.match(workflow.content, /path: Ramer-Android-Debug\.apk/);
   assert.doesNotMatch(workflow.content, /publish-github-release/);
   assert.doesNotMatch(workflow.content, /GOARCH=arm GOARM=7/);

@@ -55,8 +55,8 @@ export function buildZipArchive(files: ZipInputFile[]): Uint8Array {
     lv.setUint16(4, 20, true); // version needed
     lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
     lv.setUint16(8, 0, true); // compression: store (0)
-    lv.setUint16(10, 0, true);
-    lv.setUint16(12, 0, true);
+    lv.setUint16(10, 0, true); // DOS time 00:00:00
+    lv.setUint16(12, 0x5421, true); // DOS date 2022-01-01 (avoids zero-date rejection in mobile extractors)
     lv.setUint32(14, checksum, true);
     lv.setUint32(18, dataBytes.length, true);
     lv.setUint32(22, dataBytes.length, true);
@@ -75,7 +75,7 @@ export function buildZipArchive(files: ZipInputFile[]): Uint8Array {
     cv.setUint16(8, 0x0800, true);
     cv.setUint16(10, 0, true);
     cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0, true);
+    cv.setUint16(14, 0x5421, true);
     cv.setUint32(16, checksum, true);
     cv.setUint32(20, dataBytes.length, true);
     cv.setUint32(24, dataBytes.length, true);

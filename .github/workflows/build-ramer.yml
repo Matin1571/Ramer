@@ -75,11 +75,14 @@ jobs:
 
       - name: Prepare Flat Android APK & SHA-256 Checksum
         run: |
-          cp android/app/build/outputs/apk/debug/*.apk "Ramer-Android-Debug.apk"
+          APK_SRC=$(ls -1 android/app/build/outputs/apk/debug/*.apk | head -n 1)
+          cp "$APK_SRC" "Ramer-Android-Debug.apk"
+          unzip -t "Ramer-Android-Debug.apk" >/dev/null
           sha256sum "Ramer-Android-Debug.apk" | tee ramer-android.sha256
 
       - name: Upload Android APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: Ramer-Android-Debug
+          name: Ramer-Android-Debug.apk
           path: Ramer-Android-Debug.apk
+          archive: false
