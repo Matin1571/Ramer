@@ -275,11 +275,10 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        // Watchdog thread: patient handshake timeout + minimal open/closed padlock notification (protocol + country only)
+        // Watchdog thread: patient handshake timeout + minimal open/closed padlock notification + live BigTextStyle stats
         Thread({
             val deadlineMs = System.currentTimeMillis() + (timeoutSec + 4) * 1000L
             var hasConnected = false
-            var lastNotifCountry = ""
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                 try {
@@ -291,6 +290,8 @@ class RamerVpnService : VpnService() {
                     val lastErr = obj.optString("last_error", "")
                     val countryCode = obj.optString("country_code", "").trim()
                     val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode)
+                    val bytesDown = obj.optLong("bytes_down", 0L).coerceAtLeast(0L)
+                    val bytesUp = obj.optLong("bytes_up", 0L).coerceAtLeast(0L)
                     val nowMs = System.currentTimeMillis()
 
                     if (state == "idle") {
@@ -305,12 +306,14 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
-                            lastNotifCountry = countryLabel
                             currentConnectionState = "connected"
                             promoteToForegroundSafely(
-                                title = modeLabel,
-                                subtitle = countryLabel.ifEmpty { "متصل" },
-                                isConnected = true
+                                title = "وصل شد ✅ · $modeLabel",
+                                subtitle = "متصل شد",
+                                isConnected = true,
+                                countryText = countryLabel,
+                                bytesDown = bytesDown,
+                                bytesUp = bytesUp
                             )
                             notifyStateChanged(connected = true, state = "connected", errorMsg = null)
                         } else if (nowMs >= deadlineMs && sessionToken == myToken) {
@@ -320,12 +323,14 @@ class RamerVpnService : VpnService() {
                             )
                             break
                         }
-                    } else if (countryLabel.isNotEmpty() && countryLabel != lastNotifCountry && sessionToken == myToken) {
-                        lastNotifCountry = countryLabel
+                    } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                         updateLiveNotification(
-                            title = modeLabel,
-                            subtitle = countryLabel,
-                            isConnected = true
+                            title = "وصل شد ✅ · $modeLabel",
+                            subtitle = "متصل شد",
+                            isConnected = true,
+                            countryText = countryLabel,
+                            bytesDown = bytesDown,
+                            bytesUp = bytesUp
                         )
                     }
                 } catch (_: Throwable) {
@@ -373,6 +378,7 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -505,10 +511,23 @@ class RamerVpnService : VpnService() {
         }
     }
 
+    private fun formatNotifBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 B"
+        if (bytes < 1024L) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+        return String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
     private fun buildVpnNotification(
         title: String,
         subtitle: String,
-        isConnected: Boolean
+        isConnected: Boolean,
+        countryText: String = "",
+        bytesDown: Long = 0L,
+        bytesUp: Long = 0L
     ): android.app.Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -528,7 +547,7 @@ class RamerVpnService : VpnService() {
         val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
         val actionLabel = if (isConnected) "قطع اتصال" else "لغو"
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setSmallIcon(lockSmallIcon)
@@ -540,18 +559,32 @@ class RamerVpnService : VpnService() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build()
+
+        if (isConnected) {
+            val serverName = countryText.ifEmpty { "بهینه" }
+            val downStr = formatNotifBytes(bytesDown)
+            val upStr = formatNotifBytes(bytesUp)
+            builder.setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("وضعیت: وصل شد ✅\nسرور: $serverName · رمزنگاری فعال\n↓ $downStr · ↑ $upStr")
+            )
+        }
+
+        return builder.build()
     }
 
     private fun updateLiveNotification(
         title: String,
         subtitle: String,
-        isConnected: Boolean
+        isConnected: Boolean,
+        countryText: String = "",
+        bytesDown: Long = 0L,
+        bytesUp: Long = 0L
     ) {
         if (!foregroundPromoted || serviceDestroyed) return
         try {
             val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(NOTIF_ID, buildVpnNotification(title, subtitle, isConnected))
+            nm.notify(NOTIF_ID, buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp))
         } catch (_: Throwable) {
         }
     }
@@ -559,7 +592,10 @@ class RamerVpnService : VpnService() {
     private fun promoteToForegroundSafely(
         title: String,
         subtitle: String,
-        isConnected: Boolean = false
+        isConnected: Boolean = false,
+        countryText: String = "",
+        bytesDown: Long = 0L,
+        bytesUp: Long = 0L
     ) {
         if (serviceDestroyed) return
         ensureNotificationChannel()
@@ -570,7 +606,7 @@ class RamerVpnService : VpnService() {
         }
 
         try {
-            val notification = buildVpnNotification(title, subtitle, isConnected)
+            val notification = buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp)
             ServiceCompat.startForeground(this, NOTIF_ID, notification, serviceType)
             foregroundPromoted = true
             return

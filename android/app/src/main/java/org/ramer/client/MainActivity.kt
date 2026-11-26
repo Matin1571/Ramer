@@ -8,6 +8,7 @@ import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -15,7 +16,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Ikev2VpnProfile
@@ -33,28 +33,29 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.WeakHashMap
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -91,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
+        private const val KEY_APP_THEME = "app_theme"
     }
 
     @Volatile
@@ -101,6 +103,8 @@ class MainActivity : AppCompatActivity() {
     private var connectedSinceMs = 0L
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
+    private var isDayTheme = false
+    private var selectedWarpEndpointIdx = 0
 
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
@@ -136,8 +140,13 @@ class MainActivity : AppCompatActivity() {
     private var activeOrbAnimator: Animator? = null
     private var lastAnimatedState: String = ""
     private var lastMainTabIdx: Int = -1
+    private val themeBgMap = WeakHashMap<View, String>()
+    private val themeTextBaseColors = WeakHashMap<TextView, Int>()
 
-    // Header
+    // Header & Containers
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var headerGlassBar: LinearLayout
+    private lateinit var headerTitleText: TextView
     private lateinit var headerSubtitleText: TextView
     private lateinit var transportChipText: TextView
 
@@ -145,6 +154,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabConnect: LinearLayout
     private lateinit var tabConfigs: LinearLayout
     private lateinit var tabSettings: LinearLayout
+    private lateinit var bottomNavDock: LinearLayout
     private lateinit var navConnect: Button
     private lateinit var navConfigs: Button
     private lateinit var navSettings: Button
@@ -219,7 +229,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnScanIps: Button
     private lateinit var switchWarpDeepScan: SwitchCompat
     private lateinit var scanResultsText: TextView
-    private lateinit var warpEndpointSpinner: Spinner
+    private lateinit var warpEndpointPickerBtn: LinearLayout
+    private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
     private lateinit var warpPortInput: EditText
     private lateinit var warpCredsInfoText: TextView
@@ -234,12 +245,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchPsiphonBeastMode: SwitchCompat
     private lateinit var switchPsiphonDeepScan: SwitchCompat
     private lateinit var psiphonTurboSection: LinearLayout
-    private lateinit var psiphonTurboProtoSpinner: Spinner
+    private lateinit var psiphonTurboProtoBtn: LinearLayout
+    private lateinit var psiphonTurboProtoValueText: TextView
     private lateinit var psiphonDirectSection: LinearLayout
-    private lateinit var psiphonDirectProtoSpinner: Spinner
-    private lateinit var psiphonRegionSpinner: Spinner
+    private lateinit var psiphonDirectProtoBtn: LinearLayout
+    private lateinit var psiphonDirectProtoValueText: TextView
+    private lateinit var psiphonRegionPickerBtn: LinearLayout
+    private lateinit var psiphonRegionValueText: TextView
     private lateinit var psiphonCdnSection: LinearLayout
-    private lateinit var psiphonCdnProviderSpinner: Spinner
+    private lateinit var psiphonCdnProviderBtn: LinearLayout
+    private lateinit var psiphonCdnProviderValueText: TextView
     private lateinit var psiphonCdnHostInput: EditText
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
@@ -270,6 +285,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnApplyDns: Button
 
     // Tab 2: Settings & About
+    private lateinit var themeNightBtn: Button
+    private lateinit var themeDayBtn: Button
     private lateinit var timeout30Btn: Button
     private lateinit var timeout60Btn: Button
     private lateinit var timeout90Btn: Button
@@ -346,7 +363,7 @@ class MainActivity : AppCompatActivity() {
                     connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
                     statsSubText.text = "IKEv2 EAP-MSCHAPv2 · متصل (بومی سیستم)"
                     transportChipText.text = "متصل"
-                    transportChipText.setTextColor(Color.parseColor("#34D399"))
+                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 } else if (System.currentTimeMillis() - ikev2StartedAtMs > connectTimeoutSec * 1000L) {
                     ikev2VpnActive = false
                     connectionState = "disconnected"
@@ -359,7 +376,7 @@ class MainActivity : AppCompatActivity() {
                     connectionTimerText.visibility = View.GONE
                     statsSubText.text = "در حال مذاکره IKEv2 EAP-MSCHAPv2 با سرور..."
                     transportChipText.text = "در حال اتصال"
-                    transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                 }
                 uiHandler.postDelayed(this, 1000)
                 return
@@ -426,7 +443,7 @@ class MainActivity : AppCompatActivity() {
                                     updateHeroCountryBadge("")
                                     statsSubText.text = transport
                                     transportChipText.text = "در حال اتصال"
-                                    transportChipText.setTextColor(Color.parseColor("#FBBF24"))
+                                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
                                     val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
                                     val hh = secTotal / 3600
@@ -437,7 +454,7 @@ class MainActivity : AppCompatActivity() {
                                     updateHeroCountryBadge(countryCode)
                                     statsSubText.text = transport
                                     transportChipText.text = "متصل"
-                                    transportChipText.setTextColor(Color.parseColor("#34D399"))
+                                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 }
                             } catch (_: Throwable) {
                             }
@@ -498,6 +515,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         bindViews()
+        initThemeBaseline()
         restoreState()
         setupBottomNav()
         setupConnectTab()
@@ -515,6 +533,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
+        updatePickerValueLabels()
         updateProtocolUI()
         updateRegimeUI()
         updateTimeoutUI()
@@ -522,6 +541,7 @@ class MainActivity : AppCompatActivity() {
         updateSavedWarpBanner()
         renderSavedV2rayList()
         refreshDnsConfigSection()
+        applyAppTheme(isDayTheme, persist = false)
         renderHeroState()
         switchMainTab(0)
         switchConfigSubTab(selectedProtocol)
@@ -603,12 +623,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindViews() {
+        rootContainer = findViewById(R.id.rootContainer)
+        headerGlassBar = findViewById(R.id.headerGlassBar)
+        headerTitleText = findViewById(R.id.headerTitleText)
         headerSubtitleText = findViewById(R.id.headerSubtitleText)
         transportChipText = findViewById(R.id.transportChipText)
 
         tabConnect = findViewById(R.id.tabConnect)
         tabConfigs = findViewById(R.id.tabConfigs)
         tabSettings = findViewById(R.id.tabSettings)
+        bottomNavDock = findViewById(R.id.bottomNavDock)
         navConnect = findViewById(R.id.navConnect)
         navConfigs = findViewById(R.id.navConfigs)
         navSettings = findViewById(R.id.navSettings)
@@ -679,7 +703,8 @@ class MainActivity : AppCompatActivity() {
         btnScanIps = findViewById(R.id.btnScanIps)
         switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
         scanResultsText = findViewById(R.id.scanResultsText)
-        warpEndpointSpinner = findViewById(R.id.warpEndpointSpinner)
+        warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
+        warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
         warpPortInput = findViewById(R.id.warpPortInput)
         warpCredsInfoText = findViewById(R.id.warpCredsInfoText)
@@ -693,12 +718,16 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonBeastMode = findViewById(R.id.switchPsiphonBeastMode)
         switchPsiphonDeepScan = findViewById(R.id.switchPsiphonDeepScan)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
-        psiphonTurboProtoSpinner = findViewById(R.id.psiphonTurboProtoSpinner)
+        psiphonTurboProtoBtn = findViewById(R.id.psiphonTurboProtoBtn)
+        psiphonTurboProtoValueText = findViewById(R.id.psiphonTurboProtoValueText)
         psiphonDirectSection = findViewById(R.id.psiphonDirectSection)
-        psiphonDirectProtoSpinner = findViewById(R.id.psiphonDirectProtoSpinner)
-        psiphonRegionSpinner = findViewById(R.id.psiphonRegionSpinner)
+        psiphonDirectProtoBtn = findViewById(R.id.psiphonDirectProtoBtn)
+        psiphonDirectProtoValueText = findViewById(R.id.psiphonDirectProtoValueText)
+        psiphonRegionPickerBtn = findViewById(R.id.psiphonRegionPickerBtn)
+        psiphonRegionValueText = findViewById(R.id.psiphonRegionValueText)
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
-        psiphonCdnProviderSpinner = findViewById(R.id.psiphonCdnProviderSpinner)
+        psiphonCdnProviderBtn = findViewById(R.id.psiphonCdnProviderBtn)
+        psiphonCdnProviderValueText = findViewById(R.id.psiphonCdnProviderValueText)
         psiphonCdnHostInput = findViewById(R.id.psiphonCdnHostInput)
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
@@ -726,6 +755,8 @@ class MainActivity : AppCompatActivity() {
         resolversContainer = findViewById(R.id.resolversContainer)
         btnApplyDns = findViewById(R.id.btnApplyDns)
 
+        themeNightBtn = findViewById(R.id.themeNightBtn)
+        themeDayBtn = findViewById(R.id.themeDayBtn)
         timeout30Btn = findViewById(R.id.timeout30Btn)
         timeout60Btn = findViewById(R.id.timeout60Btn)
         timeout90Btn = findViewById(R.id.timeout90Btn)
@@ -744,6 +775,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun restoreState() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
         val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
@@ -863,22 +895,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
-        val turboPos = psiphonTurboProtoSpinner.selectedItemPosition
-        if (turboPos in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) {
-            psiphonTurboProto = RamerConfigEngine.PSIPHON_TURBO_PROFILES[turboPos].first
-        }
-        val directPos = psiphonDirectProtoSpinner.selectedItemPosition
-        if (directPos in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) {
-            psiphonDirectProto = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[directPos].first
-        }
-        val regionPos = psiphonRegionSpinner.selectedItemPosition
-        if (regionPos in RamerConfigEngine.PSIPHON_REGIONS.indices) {
-            psiphonRegion = RamerConfigEngine.PSIPHON_REGIONS[regionPos].first
-        }
-        val cdnPos = psiphonCdnProviderSpinner.selectedItemPosition
-        if (cdnPos in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) {
-            psiphonCdnProvider = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[cdnPos].first
-        }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
@@ -989,9 +1005,9 @@ class MainActivity : AppCompatActivity() {
             val active = i == idx
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_nav_active else R.drawable.bg_nav_idle,
-                textColorHex = if (active) "#FFFFFF" else "#94A3B8",
-                iconColorHex = if (active) "#FFFFFF" else "#94A3B8"
+                bgRes = if (active) R.drawable.bg_nav_active else navIdleBgRes(),
+                textColorHex = if (active) "#FFFFFF" else navIdleTextHex(),
+                iconColorHex = if (active) "#FFFFFF" else navIdleTextHex()
             )
         }
         if (idx == 1) {
@@ -1051,8 +1067,8 @@ class MainActivity : AppCompatActivity() {
             val activeRes = if (key == "psiphon") R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) activeRes else R.drawable.bg_btn_tile_idle,
-                textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
+                bgRes = if (active) activeRes else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
     }
@@ -1214,23 +1230,26 @@ class MainActivity : AppCompatActivity() {
             savedV2rayUris.forEach { uri -> testSingleV2rayDelay(uri) }
         }
 
-        // WARP Config Manager
-        val epLabels = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
-            "${it.ip}:${it.port} · ${it.label}"
-        }
-        var lastWarpSpinnerPos = if (savedWarpEndpoint.isNotEmpty()) 0 else -1
-        warpEndpointSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, epLabels)
-        warpEndpointSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) return
-                if (pos == lastWarpSpinnerPos) return
-                lastWarpSpinnerPos = pos
-                val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[pos]
-                warpIpInput.setText(chosen.ip)
-                warpPortInput.setText(chosen.port.toString())
+        // WARP Config Manager (Custom Modal Picker replacing native Spinner)
+        warpEndpointPickerBtn.setOnClickListener {
+            val items = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
+                "${it.ip}:${it.port}" to "${it.ip}:${it.port} · ${it.label}"
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            val currentEp = "${warpIpInput.text.toString().trim()}:${warpPortInput.text.toString().trim()}"
+            showOptionPickerDialog(
+                title = "انتخاب آی‌پی تمیز کلودفلر (WARP)",
+                options = items,
+                selectedKey = currentEp,
+                searchable = true
+            ) { idx, _ ->
+                if (idx in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) {
+                    selectedWarpEndpointIdx = idx
+                    val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[idx]
+                    warpIpInput.setText(chosen.ip)
+                    warpPortInput.setText(chosen.port.toString())
+                    updatePickerValueLabels()
+                }
+            }
         }
 
         btnClearSavedWarpIp.setOnClickListener {
@@ -1328,90 +1347,60 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
         }
 
-        psiphonTurboProtoSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            RamerConfigEngine.PSIPHON_TURBO_PROFILES.map { it.second }
-        )
-        val initialTurboIdx = RamerConfigEngine.PSIPHON_TURBO_PROFILES.indexOfFirst { it.first == psiphonTurboProto }.coerceAtLeast(0)
-        var lastAppliedTurboIdx = initialTurboIdx
-        psiphonTurboProtoSpinner.setSelection(initialTurboIdx, false)
-        psiphonTurboProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.PSIPHON_TURBO_PROFILES.indices) return
-                val picked = RamerConfigEngine.PSIPHON_TURBO_PROFILES[pos].first
-                if (pos == lastAppliedTurboIdx && picked == psiphonTurboProto) return
-                lastAppliedTurboIdx = pos
-                psiphonTurboProto = picked
+        psiphonTurboProtoBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "موتور ضدافت سرعت (Turbo Steady)",
+                options = RamerConfigEngine.PSIPHON_TURBO_PROFILES,
+                selectedKey = psiphonTurboProto,
+                searchable = false
+            ) { _, key ->
+                psiphonTurboProto = key
                 savePsiphonPrefs()
+                updatePickerValueLabels()
                 updatePsiphonUI()
                 updateProtocolUI()
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        psiphonDirectProtoSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            RamerConfigEngine.PSIPHON_DIRECT_PROTOS.map { it.second }
-        )
-        val initialDirectIdx = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indexOfFirst { it.first == psiphonDirectProto }.coerceAtLeast(0)
-        var lastAppliedDirectIdx = initialDirectIdx
-        psiphonDirectProtoSpinner.setSelection(initialDirectIdx, false)
-        psiphonDirectProtoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.PSIPHON_DIRECT_PROTOS.indices) return
-                val picked = RamerConfigEngine.PSIPHON_DIRECT_PROTOS[pos].first
-                if (pos == lastAppliedDirectIdx && picked == psiphonDirectProto) return
-                lastAppliedDirectIdx = pos
-                psiphonDirectProto = picked
+        psiphonDirectProtoBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "زیرپروتکل اتصال مستقیم (Direct)",
+                options = RamerConfigEngine.PSIPHON_DIRECT_PROTOS,
+                selectedKey = psiphonDirectProto,
+                searchable = false
+            ) { _, key ->
+                psiphonDirectProto = key
                 savePsiphonPrefs()
+                updatePickerValueLabels()
                 updatePsiphonUI()
                 updateProtocolUI()
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        psiphonRegionSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            RamerConfigEngine.PSIPHON_REGIONS.map { it.second }
-        )
-        val initialRegionIdx = RamerConfigEngine.PSIPHON_REGIONS.indexOfFirst { it.first == psiphonRegion }.coerceAtLeast(0)
-        var lastAppliedRegionIdx = initialRegionIdx
-        psiphonRegionSpinner.setSelection(initialRegionIdx, false)
-        psiphonRegionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.PSIPHON_REGIONS.indices) return
-                val picked = RamerConfigEngine.PSIPHON_REGIONS[pos].first
-                if (pos == lastAppliedRegionIdx && picked == psiphonRegion) return
-                lastAppliedRegionIdx = pos
-                psiphonRegion = picked
+        psiphonRegionPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب کشور و سرور Psiphon",
+                options = RamerConfigEngine.PSIPHON_REGIONS,
+                selectedKey = psiphonRegion,
+                searchable = true,
+                withCountryFlags = true
+            ) { _, key ->
+                psiphonRegion = key
                 savePsiphonPrefs()
+                updatePickerValueLabels()
                 updatePsiphonUI()
                 updateProtocolUI()
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        psiphonCdnProviderSpinner.adapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_dropdown_item,
-            RamerConfigEngine.PSIPHON_CDN_PROVIDERS.map { it.second }
-        )
-        val initialCdnIdx = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indexOfFirst { it.first == psiphonCdnProvider }.coerceAtLeast(0)
-        var lastAppliedCdnIdx = initialCdnIdx
-        psiphonCdnProviderSpinner.setSelection(initialCdnIdx, false)
-        psiphonCdnProviderSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos !in RamerConfigEngine.PSIPHON_CDN_PROVIDERS.indices) return
-                val picked = RamerConfigEngine.PSIPHON_CDN_PROVIDERS[pos].first
-                if (pos == lastAppliedCdnIdx && picked == psiphonCdnProvider) return
-                lastAppliedCdnIdx = pos
-                psiphonCdnProvider = picked
+        psiphonCdnProviderBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "شبکه CDN Fronting (موتور شیر و خورشید)",
+                options = RamerConfigEngine.PSIPHON_CDN_PROVIDERS,
+                selectedKey = psiphonCdnProvider,
+                searchable = false
+            ) { _, key ->
+                psiphonCdnProvider = key
                 val currentSni = psiphonCdnHostInput.text.toString().trim()
                 val standardSnis = setOf(
                     "",
@@ -1428,11 +1417,10 @@ class MainActivity : AppCompatActivity() {
                     psiphonCdnHostInput.setText(RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider))
                 }
                 savePsiphonPrefs()
+                updatePickerValueLabels()
                 updatePsiphonUI()
                 updateProtocolUI()
             }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
         btnScanPsiphonCdn.setOnClickListener {
@@ -1582,6 +1570,17 @@ class MainActivity : AppCompatActivity() {
     private fun setupSettingsTab() {
         coreVersionText.text = "Go v$cachedCoreVersion · Xray-core + Psiphon · arm64-v8a"
 
+        themeNightBtn.setOnClickListener {
+            if (isDayTheme) {
+                applyAppTheme(isDay = false, persist = true)
+            }
+        }
+        themeDayBtn.setOnClickListener {
+            if (!isDayTheme) {
+                applyAppTheme(isDay = true, persist = true)
+            }
+        }
+
         val setTimeout = { sec: Int ->
             connectTimeoutSec = sec
             saveSelectionPrefs()
@@ -1646,20 +1645,20 @@ class MainActivity : AppCompatActivity() {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             parsedSummaryText.text = "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
-            parsedSummaryText.setTextColor(Color.parseColor("#94A3B8"))
+            parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
             return
         }
         val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
         if (err != null || parsed == null) {
             parsedSummaryText.text = err ?: "ساختار لینک معتبر نیست"
-            parsedSummaryText.setTextColor(Color.parseColor("#F87171"))
+            parsedSummaryText.setTextColor(Color.parseColor("#EF4444"))
             return
         }
         val proto = parsed.scheme.uppercase(Locale.US)
         val sec = parsed.security.uppercase(Locale.US)
         val net = parsed.network.uppercase(Locale.US)
         parsedSummaryText.text = "✓ ${parsed.tag} | $proto · $net · $sec | ${parsed.host}:${parsed.port}"
-        parsedSummaryText.setTextColor(Color.parseColor("#34D399"))
+        parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
     }
 
     private fun testSingleV2rayDelay(uriStr: String) {
@@ -1717,6 +1716,8 @@ class MainActivity : AppCompatActivity() {
             savedConfigsContainer.addView(tv)
             return
         }
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         savedV2rayUris.forEach { uriStr ->
             val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
             val label = if (parsed != null) {
@@ -1728,7 +1729,7 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_input)
+                setBackgroundResource(rowBg)
                 setPadding(12, 8, 8, 8)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1738,7 +1739,7 @@ class MainActivity : AppCompatActivity() {
             val tv = TextView(this).apply {
                 text = label
                 textSize = 11.5f
-                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
                     proxyUriInput.setText(uriStr)
@@ -1759,11 +1760,11 @@ class MainActivity : AppCompatActivity() {
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
-                setBackgroundResource(R.drawable.bg_btn_tile_idle)
+                setBackgroundResource(idleTileBgRes())
                 val pingColor = when {
-                    delayStr == null || delayStr == "..." -> "#38BDF8"
-                    delayStr.endsWith("ms") -> "#34D399"
-                    else -> "#F87171"
+                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+                    else -> "#EF4444"
                 }
                 setTextColor(Color.parseColor(pingColor))
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
@@ -1773,8 +1774,8 @@ class MainActivity : AppCompatActivity() {
                 textSize = 11f
                 stateListAnimator = null
                 backgroundTintList = null
-                setBackgroundResource(R.drawable.bg_btn_tile_idle)
-                setTextColor(Color.parseColor("#F87171"))
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor("#EF4444"))
                 setOnClickListener {
                     savedV2rayUris.remove(uriStr)
                     v2rayDelayCache.remove(uriStr)
@@ -1791,6 +1792,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshDnsConfigSection() {
         resolversContainer.removeAllViews()
+        val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         resolversList.forEach { ip ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1800,7 +1802,7 @@ class MainActivity : AppCompatActivity() {
             val tv = TextView(this).apply {
                 text = "$ip:53"
                 textSize = 12f
-                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextColor(Color.parseColor(ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val del = Button(this).apply {
@@ -1808,8 +1810,8 @@ class MainActivity : AppCompatActivity() {
                 textSize = 11f
                 stateListAnimator = null
                 backgroundTintList = null
-                setBackgroundResource(R.drawable.bg_btn_tile_idle)
-                setTextColor(Color.parseColor("#F87171"))
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor("#EF4444"))
                 isEnabled = resolversList.size > 1
                 setOnClickListener {
                     if (resolversList.size > 1) {
@@ -2435,7 +2437,7 @@ class MainActivity : AppCompatActivity() {
     private fun playDisconnectRecoilThenIdle() {
         cancelOrbAnimations()
         resetOrbTransforms()
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || !::rootContainer.isInitialized || !rootContainer.isAttachedToWindow) return
         try {
             orbPulseRingInner.alpha = 0.55f
             val ringCollapse = ObjectAnimator.ofPropertyValuesHolder(
@@ -2475,7 +2477,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     override fun onAnimationEnd(animation: Animator) {
-                        if (!cancelled && !isFinishing && !isDestroyed && connectionState == "disconnected") {
+                        if (!cancelled && !isFinishing && !isDestroyed && rootContainer.isAttachedToWindow && connectionState == "disconnected") {
                             startIdleOrbAnimation()
                         }
                     }
@@ -2554,59 +2556,72 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHeroState() {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || !::connectButton.isInitialized) return
         val protoTitle = RamerConfigEngine.protocolTitle(selectedProtocol)
         val prevState = lastAnimatedState
         val stateChanged = prevState != connectionState
         lastAnimatedState = connectionState
+        val canAnimate = ::rootContainer.isInitialized && rootContainer.isAttachedToWindow
+        val cardAccent = if (isDayTheme) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent
+        val cardIndigo = if (isDayTheme) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo
+        val idlePowerBg = if (isDayTheme) R.drawable.bg_power_idle_day else R.drawable.bg_power_idle
 
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
-                heroCard.setBackgroundResource(R.drawable.bg_card_accent)
+                heroCard.setBackgroundResource(cardAccent)
                 connectIconImage.setColorFilter(Color.parseColor("#6EE7B7"))
+                connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
                 connectButtonLabel.text = "قطع اتصال"
+                statusText.setTextColor(Color.parseColor(if (isDayTheme) "#065F46" else "#F8FAFC"))
                 statusText.text = "متصل و ایمن ($protoTitle)"
                 connectionTimerText.visibility = View.VISIBLE
                 transportChipText.text = "متصل"
-                transportChipText.setTextColor(Color.parseColor("#34D399"))
-                if (stateChanged) {
+                transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                if (stateChanged && canAnimate) {
                     startConnectedOrbAnimation(withCelebrationPop = prevState == "connecting")
                 }
             }
             "connecting" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connecting)
-                heroCard.setBackgroundResource(R.drawable.bg_card_indigo)
+                heroCard.setBackgroundResource(cardIndigo)
                 connectIconImage.setColorFilter(Color.parseColor("#FDE68A"))
+                connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
                 connectButtonLabel.text = "لغو"
+                statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
                 statusText.text = "در حال اتصال به $protoTitle..."
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 transportChipText.text = "در حال اتصال"
-                transportChipText.setTextColor(Color.parseColor("#FBBF24"))
-                if (stateChanged) {
+                transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
+                if (stateChanged && canAnimate) {
                     startConnectingOrbAnimation()
                 }
             }
             else -> {
-                connectButton.setBackgroundResource(R.drawable.bg_power_idle)
-                heroCard.setBackgroundResource(R.drawable.bg_card_indigo)
-                connectIconImage.setColorFilter(Color.parseColor("#7DD3FC"))
+                connectButton.setBackgroundResource(idlePowerBg)
+                heroCard.setBackgroundResource(cardIndigo)
+                connectIconImage.setColorFilter(Color.parseColor(if (isDayTheme) "#0284C7" else "#7DD3FC"))
+                connectButtonLabel.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
                 connectButtonLabel.text = "اتصال"
+                statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
                 statusText.text = "آماده اتصال ($protoTitle)"
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
                 transportChipText.text = "آماده"
-                transportChipText.setTextColor(Color.parseColor("#38BDF8"))
+                transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
                 downTrafficText.text = "0 B"
                 upTrafficText.text = "0 B"
-                if (stateChanged) {
+                if (stateChanged && canAnimate) {
                     if (prevState == "connected" || prevState == "connecting") {
                         playDisconnectRecoilThenIdle()
                     } else {
                         startIdleOrbAnimation()
                     }
+                } else if (!canAnimate) {
+                    cancelOrbAnimations()
+                    resetOrbTransforms()
                 }
             }
         }
@@ -2628,38 +2643,42 @@ class MainActivity : AppCompatActivity() {
                 else -> R.drawable.bg_btn_tile_active_teal
             }
             val idleIconTint = when (key) {
-                "warp" -> "#FBBF24"
-                "psiphon" -> "#818CF8"
-                "v2ray" -> "#34D399"
-                "relay" -> "#FCD34D"
-                else -> "#38BDF8"
+                "warp" -> if (isDayTheme) "#D97706" else "#FBBF24"
+                "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
+                "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
+                "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
+                else -> if (isDayTheme) "#0284C7" else "#38BDF8"
             }
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) activeBg else R.drawable.bg_btn_tile_idle,
-                textColorHex = if (active) "#FFFFFF" else "#CBD5E1",
+                bgRes = if (active) activeBg else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex(),
                 iconColorHex = if (active) "#FFFFFF" else idleIconTint
             )
         }
 
         headerSubtitleText.text = "Matin Zero · ${RamerConfigEngine.protocolTitle(selectedProtocol)}"
 
+        val okColor = if (isDayTheme) "#059669" else "#34D399"
+        val warnColor = if (isDayTheme) "#D97706" else "#FBBF24"
+        val indigoAccentColor = if (isDayTheme) "#4338CA" else "#A5B4FC"
+        val mintAccentColor = if (isDayTheme) "#047857" else "#6EE7B7"
         when (selectedProtocol) {
             "v2ray" -> {
                 val uri = proxyUriInput.text.toString().trim()
                 val (parsed, _) = if (uri.isNotEmpty()) RamerConfigEngine.parseProxyUri(uri) else Pair(null, null)
                 if (parsed != null) {
                     homeProtocolSummaryText.text = "سرور آماده: ${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     btnHomeQuickAction.text = "تغییر"
                 } else {
                     homeProtocolSummaryText.text = "هنوز کانفیگی انتخاب نشده — دکمه «چسباندن» را لمس کنید"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor("#FBBF24"))
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                     btnHomeQuickAction.text = "چسباندن"
                 }
             }
             "psiphon" -> {
-                val regionLabel = if (psiphonRegion == "auto") "Auto · اروپا" else psiphonRegion.uppercase(Locale.US)
+                val regionLabel = if (psiphonRegion == "auto") "Auto · همه کشورها" else RamerConfigEngine.countryDisplayLabel(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
                 val detail = when (psiphonMode) {
@@ -2676,7 +2695,7 @@ class MainActivity : AppCompatActivity() {
                     else -> psiphonMode
                 }
                 homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
-                homeProtocolSummaryText.setTextColor(Color.parseColor("#A5B4FC"))
+                homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
             }
             "relay" -> {
@@ -2686,25 +2705,25 @@ class MainActivity : AppCompatActivity() {
                 if (host.isNotEmpty() && user.isNotEmpty()) {
                     val idSuffix = if (idStr.isNotEmpty()) " · ID: $idStr" else ""
                     homeProtocolSummaryText.text = "IKEv2 EAP آماده: $host ($user)$idSuffix"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
                     homeProtocolSummaryText.text = "مشخصات سرور و نام کاربری IKEv2 EAP هنوز تنظیم نشده است"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor("#FBBF24"))
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                 }
                 btnHomeQuickAction.text = "پیکربندی"
             }
             "dns" -> {
                 homeProtocolSummaryText.text = "تونل DNS مخصوص تلگرام (${resolversList.size} ریزالور فعال · فقط ترافیک تلگرام)"
-                homeProtocolSummaryText.setTextColor(Color.parseColor("#6EE7B7"))
+                homeProtocolSummaryText.setTextColor(Color.parseColor(mintAccentColor))
                 btnHomeQuickAction.text = "ریزالورها"
             }
             else -> {
                 if (savedWarpEndpoint.isNotEmpty()) {
                     homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده آماده: $savedWarpEndpoint (تست صبورانه ۱۵ ثانیه‌ای اول)"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor("#34D399"))
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
                     homeProtocolSummaryText.text = "کلودفلر WARP (تست هوشمند ۱۲ پورت تمیز)"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor("#CBD5E1"))
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
                 btnHomeQuickAction.text = "مدیریت IP"
             }
@@ -2727,14 +2746,15 @@ class MainActivity : AppCompatActivity() {
             val active = psiphonMode == key
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_idle,
-                textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
+                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
         psiphonTurboSection.visibility = if (psiphonMode == "turbo-steady") View.VISIBLE else View.GONE
         psiphonDirectSection.visibility = if (psiphonMode == "direct") View.VISIBLE else View.GONE
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
-        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (اولویت اروپا DE/NL/GB/FI)" else "کشور انتخابی: ${psiphonRegion.uppercase(Locale.US)}"
+        updatePickerValueLabels()
+        val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: ${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (${psiphonRegion.uppercase(Locale.US)})"
         val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
         val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
@@ -2742,7 +2762,7 @@ class MainActivity : AppCompatActivity() {
             "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · اتصال سریع مستقیم + ضدافت ۱۵ ثانیه‌ای"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · توربو ضدافت + CDN Fronting + تعویض خودکار زیر ۵۰KB/s"
         }
     }
 
@@ -2769,8 +2789,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 applyLayeredTileStyle(
                     btn = btn,
-                    bgRes = if (active) activeBg else R.drawable.bg_btn_tile_idle,
-                    textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
+                    bgRes = if (active) activeBg else idleTileBgRes(),
+                    textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
                 )
             } else {
                 btn.visibility = View.GONE
@@ -2814,10 +2834,409 @@ class MainActivity : AppCompatActivity() {
             val active = connectTimeoutSec == sec
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else R.drawable.bg_btn_tile_idle,
-                textColorHex = if (active) "#FFFFFF" else "#CBD5E1"
+                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
+    }
+
+    private fun idleTileBgRes(): Int = if (isDayTheme) R.drawable.bg_btn_tile_idle_day else R.drawable.bg_btn_tile_idle
+
+    private fun idleTileTextHex(): String = if (isDayTheme) "#334155" else "#CBD5E1"
+
+    private fun navIdleBgRes(): Int = if (isDayTheme) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle
+
+    private fun navIdleTextHex(): String = if (isDayTheme) "#475569" else "#94A3B8"
+
+    private fun updatePickerValueLabels() {
+        val currentEp = "${warpIpInput.text.toString().trim()}:${warpPortInput.text.toString().trim()}"
+        val matchedEp = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.firstOrNull { "${it.ip}:${it.port}" == currentEp }
+            ?: RamerConfigEngine.CLEAN_WARP_ENDPOINTS.getOrNull(selectedWarpEndpointIdx)
+            ?: RamerConfigEngine.CLEAN_WARP_ENDPOINTS.first()
+        warpEndpointValueText.text = "${matchedEp.ip}:${matchedEp.port} · ${matchedEp.label}"
+
+        psiphonTurboProtoValueText.text = RamerConfigEngine.PSIPHON_TURBO_PROFILES.firstOrNull { it.first == psiphonTurboProto }?.second
+            ?: RamerConfigEngine.PSIPHON_TURBO_PROFILES.first().second
+        psiphonDirectProtoValueText.text = RamerConfigEngine.PSIPHON_DIRECT_PROTOS.firstOrNull { it.first == psiphonDirectProto }?.second
+            ?: RamerConfigEngine.PSIPHON_DIRECT_PROTOS.first().second
+        val regionLabel = RamerConfigEngine.PSIPHON_REGIONS.firstOrNull { it.first == psiphonRegion }?.second
+            ?: RamerConfigEngine.PSIPHON_REGIONS.first().second
+        val regionFlag = if (psiphonRegion == "auto") "🌐" else RamerConfigEngine.countryFlagEmoji(psiphonRegion)
+        psiphonRegionValueText.text = "$regionFlag $regionLabel".trim()
+        psiphonCdnProviderValueText.text = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.firstOrNull { it.first == psiphonCdnProvider }?.second
+            ?: RamerConfigEngine.PSIPHON_CDN_PROVIDERS.first().second
+    }
+
+    private fun updateThemeButtonsUI() {
+        applyLayeredTileStyle(
+            btn = themeNightBtn,
+            bgRes = if (!isDayTheme) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+            textColorHex = if (!isDayTheme) "#FFFFFF" else idleTileTextHex()
+        )
+        applyLayeredTileStyle(
+            btn = themeDayBtn,
+            bgRes = if (isDayTheme) R.drawable.bg_btn_tile_active_sky else idleTileBgRes(),
+            textColorHex = if (isDayTheme) "#FFFFFF" else idleTileTextHex()
+        )
+    }
+
+    private fun showOptionPickerDialog(
+        title: String,
+        options: List<Pair<String, String>>,
+        selectedKey: String,
+        searchable: Boolean = false,
+        withCountryFlags: Boolean = false,
+        onPicked: (index: Int, key: String) -> Unit
+    ) {
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val titleTv = TextView(this).apply {
+            text = title
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 13f
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            setPadding(0, 0, 0, 0)
+        }
+        headerRow.addView(titleTv)
+        headerRow.addView(closeBtn)
+        rootCard.addView(headerRow)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val builder = AlertDialog.Builder(this).setView(rootCard)
+        val dialog = builder.create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        fun renderItems(query: String) {
+            listContainer.removeAllViews()
+            val q = query.trim().lowercase(Locale.US)
+            val filtered = options.mapIndexedNotNull { index, pair ->
+                if (q.isEmpty() || pair.first.lowercase(Locale.US).contains(q) || pair.second.lowercase(Locale.US).contains(q)) {
+                    Triple(index, pair.first, pair.second)
+                } else {
+                    null
+                }
+            }
+            if (filtered.isEmpty()) {
+                val emptyTv = TextView(this).apply {
+                    text = "موردی یافت نشد."
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#64748B"))
+                    setPadding(dp(12), dp(22), dp(12), dp(22))
+                }
+                listContainer.addView(emptyTv)
+                return
+            }
+            filtered.forEach { (origIdx, key, label) ->
+                val isSelected = key.equals(selectedKey, ignoreCase = true)
+                val itemBg = when {
+                    isSelected && isDayTheme -> R.drawable.bg_picker_item_active_day
+                    isSelected -> R.drawable.bg_picker_item_active
+                    isDayTheme -> R.drawable.bg_picker_item_day
+                    else -> R.drawable.bg_picker_item
+                }
+                val itemRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setBackgroundResource(itemBg)
+                    setPadding(dp(14), dp(12), dp(14), dp(12))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        onPicked(origIdx, key)
+                    }
+                }
+                if (withCountryFlags) {
+                    val flag = if (key == "auto") "🌐" else RamerConfigEngine.countryFlagEmoji(key)
+                    if (flag.isNotEmpty()) {
+                        val flagTv = TextView(this).apply {
+                            text = flag
+                            textSize = 18f
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginEnd = dp(10) }
+                        }
+                        itemRow.addView(flagTv)
+                    }
+                }
+                val labelTv = TextView(this).apply {
+                    text = label
+                    textSize = 13f
+                    if (isSelected) {
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    }
+                    setTextColor(
+                        Color.parseColor(
+                            when {
+                                isSelected && isDayTheme -> "#0F172A"
+                                isSelected -> "#F8FAFC"
+                                isDayTheme -> "#334155"
+                                else -> "#CBD5E1"
+                            }
+                        )
+                    )
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                itemRow.addView(labelTv)
+                if (isSelected) {
+                    val activeBadge = TextView(this).apply {
+                        text = "✓ فعال"
+                        textSize = 11f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginStart = dp(8) }
+                    }
+                    itemRow.addView(activeBadge)
+                }
+                listContainer.addView(itemRow)
+            }
+        }
+
+        if (searchable) {
+            val searchEt = EditText(this).apply {
+                hint = if (withCountryFlags) "جستجو (نام کشور یا کد، مثلاً آلمان یا DE)..." else "جستجو..."
+                textSize = 12.5f
+                isSingleLine = true
+                setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+                setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+                setHintTextColor(Color.parseColor("#64748B"))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(44)
+                ).apply { bottomMargin = dp(12) }
+                addTextChangedListener(simpleWatcher {
+                    renderItems(text.toString())
+                })
+            }
+            rootCard.addView(searchEt)
+        }
+
+        val maxListPx = minOf(dp(390), (resources.displayMetrics.heightPixels * 0.56f).toInt())
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxListPx
+            )
+            addView(listContainer)
+        }
+        rootCard.addView(scroll)
+        renderItems("")
+
+        dialog.show()
+        dialog.window?.let { w ->
+            val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
+            w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun initThemeBaseline() {
+        val stateToKey = HashMap<android.graphics.drawable.Drawable.ConstantState, String>()
+        val mapped = listOf(
+            R.drawable.bg_card to "bg_card",
+            R.drawable.bg_card_indigo to "bg_card_indigo",
+            R.drawable.bg_card_accent to "bg_card_accent",
+            R.drawable.bg_section_glass to "bg_section_glass",
+            R.drawable.bg_switch_card to "bg_switch_card",
+            R.drawable.bg_input to "bg_input",
+            R.drawable.bg_btn_tile_idle to "bg_btn_tile_idle",
+            R.drawable.bg_telemetry_down to "bg_telemetry_down",
+            R.drawable.bg_telemetry_up to "bg_telemetry_up",
+            R.drawable.bg_pill_badge to "bg_pill_badge",
+            R.drawable.bg_code_box to "bg_code_box",
+            R.drawable.bg_nav_idle to "bg_nav_idle",
+            R.drawable.bg_header_glass to "bg_header_glass",
+            R.drawable.bg_bottom_dock to "bg_bottom_dock"
+        )
+        mapped.forEach { (resId, key) ->
+            ContextCompat.getDrawable(this, resId)?.constantState?.let { st ->
+                stateToKey[st] = key
+            }
+        }
+        fun walk(v: View) {
+            v.background?.constantState?.let { st ->
+                stateToKey[st]?.let { key -> themeBgMap[v] = key }
+            }
+            if (v is TextView && v !is Button) {
+                themeTextBaseColors[v] = v.currentTextColor
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    walk(v.getChildAt(i))
+                }
+            }
+        }
+        walk(rootContainer)
+    }
+
+    private fun applyAppTheme(isDay: Boolean, persist: Boolean) {
+        isDayTheme = isDay
+        if (persist) {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_APP_THEME, if (isDay) "light" else "dark")
+                .apply()
+        }
+
+        window.statusBarColor = Color.parseColor(if (isDay) "#F8FAFC" else "#050B18")
+        window.navigationBarColor = Color.parseColor(if (isDay) "#E2E8F0" else "#040812")
+        try {
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = isDay
+                isAppearanceLightNavigationBars = isDay
+            }
+        } catch (_: Throwable) {
+        }
+
+        rootContainer.setBackgroundResource(if (isDay) R.drawable.bg_app_gradient_day else R.drawable.bg_app_gradient)
+        headerGlassBar.setBackgroundResource(if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass)
+        bottomNavDock.setBackgroundResource(if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
+        headerTitleText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))
+        headerSubtitleText.setTextColor(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+
+        val bgResLookup = mapOf(
+            "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
+            "bg_card_indigo" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo),
+            "bg_card_accent" to (if (isDay) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent),
+            "bg_section_glass" to (if (isDay) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass),
+            "bg_switch_card" to (if (isDay) R.drawable.bg_switch_card_day else R.drawable.bg_switch_card),
+            "bg_input" to (if (isDay) R.drawable.bg_input_day else R.drawable.bg_input),
+            "bg_btn_tile_idle" to (if (isDay) R.drawable.bg_btn_tile_idle_day else R.drawable.bg_btn_tile_idle),
+            "bg_telemetry_down" to (if (isDay) R.drawable.bg_telemetry_down_day else R.drawable.bg_telemetry_down),
+            "bg_telemetry_up" to (if (isDay) R.drawable.bg_telemetry_up_day else R.drawable.bg_telemetry_up),
+            "bg_pill_badge" to (if (isDay) R.drawable.bg_pill_badge_day else R.drawable.bg_pill_badge),
+            "bg_code_box" to (if (isDay) R.drawable.bg_code_box_day else R.drawable.bg_code_box),
+            "bg_nav_idle" to (if (isDay) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle),
+            "bg_header_glass" to (if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass),
+            "bg_bottom_dock" to (if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
+        )
+
+        val nightToDayColor = mapOf(
+            Color.parseColor("#F8FAFC") to Color.parseColor("#0F172A"),
+            Color.parseColor("#E2E8F0") to Color.parseColor("#1E293B"),
+            Color.parseColor("#CBD5E1") to Color.parseColor("#334155"),
+            Color.parseColor("#94A3B8") to Color.parseColor("#475569"),
+            Color.parseColor("#A5B4FC") to Color.parseColor("#4338CA"),
+            Color.parseColor("#6EE7B7") to Color.parseColor("#047857"),
+            Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
+            Color.parseColor("#34D399") to Color.parseColor("#059669"),
+            Color.parseColor("#38BDF8") to Color.parseColor("#0284C7")
+        )
+
+        val protectedDarkContainerTexts = setOf<View>(
+            connectButtonLabel,
+            connectedFlagText,
+            connectedCountryNameText,
+            homeErrorText,
+            btnDismissError
+        )
+
+        fun applyWalk(v: View) {
+            if (v !== heroCard && v !== connectButton) {
+                themeBgMap[v]?.let { key ->
+                    bgResLookup[key]?.let { resId -> v.setBackgroundResource(resId) }
+                }
+            }
+            if (v is TextView && v !is Button && v !in protectedDarkContainerTexts) {
+                val baseColor = themeTextBaseColors[v]
+                if (baseColor != null) {
+                    val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
+                    v.setTextColor(targetColor)
+                }
+            }
+            if (v is Button) {
+                val actionTileButtons = setOf<View>(
+                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
+                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnHomeQuickAction,
+                    btnToggleRawProfile, btnCopyRawProfile
+                )
+                if (v in actionTileButtons) {
+                    v.backgroundTintList = null
+                    v.setBackgroundResource(idleTileBgRes())
+                    if (v === btnPasteV2rayUri || v === btnLoadSampleUri || v === btnSaveV2rayConfig || v === btnScanIps || v === btnLoadSampleLegacy || v === btnCopyRawProfile) {
+                        v.setTextColor(Color.parseColor(idleTileTextHex()))
+                    } else if (v === btnToggleRawProfile) {
+                        v.setTextColor(Color.parseColor(if (isDay) "#475569" else "#94A3B8"))
+                    } else if (v === btnTestAllV2rayDelay || v === btnScanPsiphonCdn || v === btnHomeQuickAction) {
+                        v.setTextColor(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+                    }
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    applyWalk(v.getChildAt(i))
+                }
+            }
+        }
+        applyWalk(rootContainer)
+
+        val currentTab = if (lastMainTabIdx >= 0) lastMainTabIdx else 0
+        val navButtons = listOf(navConnect, navConfigs, navSettings)
+        navButtons.forEachIndexed { i, btn ->
+            val active = i == currentTab
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_nav_active else navIdleBgRes(),
+                textColorHex = if (active) "#FFFFFF" else navIdleTextHex(),
+                iconColorHex = if (active) "#FFFFFF" else navIdleTextHex()
+            )
+        }
+
+        updateThemeButtonsUI()
+        switchConfigSubTab(selectedProtocol)
+        updateProtocolUI()
+        updateRegimeUI()
+        updateTimeoutUI()
+        updatePsiphonUI()
+        updateV2rayParsedBanner(proxyUriInput.text.toString())
+        renderSavedV2rayList()
+        refreshDnsConfigSection()
+        renderHeroState()
     }
 
     private fun updateSavedWarpBanner() {

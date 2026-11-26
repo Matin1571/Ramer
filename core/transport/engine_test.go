@@ -613,10 +613,10 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 			t.Fatalf("expected strict [%s] passes with no auto fallback, got %v", want, got)
 		}
 	}
-	// 1b. Auto region prioritizes fast European hubs (DE -> NL -> GB -> FI) before global fallback
+	// 1b. Auto region tests ALL major countries including US and global ("") so strongest PoP wins
 	autoPasses := resolvePsiphonRegionPasses("auto")
-	if len(autoPasses) != 5 || autoPasses[0] != "DE" || autoPasses[1] != "NL" || autoPasses[2] != "GB" || autoPasses[3] != "FI" || autoPasses[4] != "" {
-		t.Fatalf("expected Auto region priority [DE NL GB FI \"\"], got %v", autoPasses)
+	if len(autoPasses) != 12 || autoPasses[0] != "" || autoPasses[1] != "DE" || !containsStringFold(autoPasses, "US") {
+		t.Fatalf("expected Auto region passes to test all 12 PoPs incl. US, got %v", autoPasses)
 	}
 	cycle := buildPsiphonCountryCycle("auto")
 	if len(cycle) < 4 || cycle[0] != "" || cycle[1] != "DE" || cycle[2] != "NL" {
@@ -635,24 +635,24 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected DE ahead of US in Psiphon country cycle, got %v", cycle)
 	}
 
-	// 1c. Auto protocol plan prioritizes fast direct/unfronted transports ahead of lighter CDN fronting
+	// 1c. Auto protocol plan races high-speed OSSH/TLS/QUIC + CDN Fronting across 16 candidates
 	limAuto, initAuto, cntAuto := buildPsiphonProtocolPlan("auto", "")
-	if len(limAuto) != 0 || cntAuto < 8 || len(initAuto) < 6 {
+	if len(limAuto) != 0 || cntAuto < 16 || len(initAuto) < 6 {
 		t.Fatalf("unexpected Auto protocol plan: lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
 	}
 	if initAuto[0] != "TLS-OSSH" || initAuto[1] != "QUIC-OSSH" {
-		t.Fatalf("expected TLS-OSSH and QUIC-OSSH to lead Auto protocol plan ahead of CDN fronting, got %v", initAuto)
+		t.Fatalf("expected TLS-OSSH and QUIC-OSSH to lead Auto protocol plan, got %v", initAuto)
 	}
 	if !containsStringFold(initAuto, "FRONTED-MEEK-HTTP-OSSH") || !containsStringFold(initAuto, "FRONTED-MEEK-OSSH") {
-		t.Fatalf("expected Auto plan to retain lighter CDN Fronting fallback, got %v", initAuto)
+		t.Fatalf("expected Auto plan to include CDN Fronting protocols, got %v", initAuto)
 	}
 
-	// 2. Turbo-Steady activates 4 parallel tunnels to defeat post-connect ISP speed shaping
+	// 2. Both Turbo-Steady and Auto activate 4 parallel tunnels to maximize speed
 	if got := psiphonTunnelPoolSize("turbo-steady"); got != 4 {
 		t.Fatalf("expected TunnelPoolSize=4 for turbo-steady, got %d", got)
 	}
-	if got := psiphonTunnelPoolSize("auto"); got != 2 {
-		t.Fatalf("expected TunnelPoolSize=2 for auto, got %d", got)
+	if got := psiphonTunnelPoolSize("auto"); got != 4 {
+		t.Fatalf("expected TunnelPoolSize=4 for auto, got %d", got)
 	}
 	limTurboAuto, initTurboAuto, cntTurboAuto := buildPsiphonProtocolPlan("turbo-steady", "auto")
 	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 3 {
@@ -692,6 +692,20 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected distinct leading edge IPs across turbo-steady seq rotation, seq0=%v seq1=%v", tSeq0, tSeq1)
 	}
 
+	// 4b. Concurrent bridge.setOptions & buildCandidateTargetsWithSeq must remain race-free
+	var bridgeWg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		bridgeWg.Add(1)
+		go func(id int) {
+			defer bridgeWg.Done()
+			for step := 0; step < 30; step++ {
+				bridge.setOptions("auto", "auto", "fastly-pypi", "pypi.org", []string{"151.101.2.132:443", "151.101.66.132:443"})
+				_ = bridge.buildCandidateTargetsWithSeq("prod.global.ssl.fastly.net", 443, uint64(id+step))
+			}
+		}(g)
+	}
+	bridgeWg.Wait()
+
 	// 5. Post-connect DPI throttle detector catches blackholes & trickles without dropping idle tunnels
 	if !evaluatePsiphonCarrierThrottle(24*1024, 5*time.Second, 500*time.Millisecond, 6*time.Second, 24*1024, 0) {
 		t.Fatalf("expected active-TX zero-RX blackhole to trigger carrier failover")
@@ -706,18 +720,35 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 
-	// 6. 15-second post-connect speed-drop & disconnect health evaluator
+	// 6. <50 KB/s speed-drop & disconnect health evaluator (first 15s + ongoing connected, idle-safe)
 	if bad, why := evaluatePsiphonEarlyHealth(4*time.Second, true, 0, 0, 0, 0, 0); !bad || why != "disconnect" {
 		t.Fatalf("expected early disconnect detection, got bad=%v why=%q", bad, why)
 	}
-	if bad, why := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 4*1024); !bad || why != "speed_drop" {
-		t.Fatalf("expected 15s post-connect speed collapse to trigger server switch, got bad=%v why=%q", bad, why)
+	if bad, why := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 30*1024); !bad || why != "speed_drop" {
+		t.Fatalf("expected <50 KB/s collapse inside 15s window to trigger speed_drop, got bad=%v why=%q", bad, why)
+	}
+	if bad, why := evaluatePsiphonEarlyHealth(45*time.Second, false, 16*1024, 25*1024, 3500*time.Millisecond, 120*1024, 35*1024); !bad || why != "speed_drop" {
+		t.Fatalf("expected sustained <50 KB/s speed drop after 15s to trigger speed_drop, got bad=%v why=%q", bad, why)
+	}
+	if bad, _ := evaluatePsiphonEarlyHealth(45*time.Second, false, 0, 0, 20*time.Second, 0, 0); bad {
+		t.Fatalf("idle tunnel after 15s must NOT trigger false speed_drop switch")
 	}
 	if bad, _ := evaluatePsiphonEarlyHealth(9*time.Second, false, 0, 0, 9*time.Second, 0, 0); bad {
 		t.Fatalf("idle tunnel during first 15s must NOT trigger false switch")
 	}
 	if bad, _ := evaluatePsiphonEarlyHealth(10*time.Second, false, 32*1024, 240*1024, 200*time.Millisecond, 200*1024, 160*1024); bad {
 		t.Fatalf("fast healthy tunnel must NOT trigger switch")
+	}
+
+	// 7. Concurrent StopTunnel / GetStatsJSON & mciMultiBind Close must never panic
+	mb := newMciMultiBind([3]byte{}, false)
+	_ = mb.Close()
+	if _, _, pErr := mb.Open(0); pErr == nil {
+		t.Fatalf("expected error opening closed mciMultiBind")
+	}
+	StopTunnel()
+	if stats := GetStatsJSON(); !strings.Contains(stats, `"connect_state":"idle"`) {
+		t.Fatalf("expected idle stats JSON after StopTunnel, got %s", stats)
 	}
 }
 

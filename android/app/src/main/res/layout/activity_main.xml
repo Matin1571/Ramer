@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_app_gradient"
@@ -8,6 +9,7 @@
 
     <!-- Floating Glass Branded Top Bar with RAM VPN Logo -->
     <LinearLayout
+        android:id="@+id/headerGlassBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginStart="14dp"
@@ -39,6 +41,7 @@
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/headerTitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.04"
@@ -1168,11 +1171,39 @@
                         android:orientation="vertical"
                         android:padding="12dp">
 
-                        <Spinner
-                            android:id="@+id/warpEndpointSpinner"
+                        <LinearLayout
+                            android:id="@+id/warpEndpointPickerBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:background="@drawable/bg_input" />
+                            android:layout_height="46dp"
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/warpEndpointValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="162.159.192.1:2408 · Cloudflare WARP Primary"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -1262,7 +1293,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="اولین تست با آخرین اتصال موفق، اولویت سرورهای پرسرعت اروپا (DE/NL/GB/FI)، حالت Auto با تمرکز بر اتصال سریع مستقیم + ضدافت ۱۵ ثانیه‌ای"
+                        android:text="اولین تست با آخرین اتصال موفق، تست تمام کشورها (آلمان، هلند، انگلیس، آمریکا، ژاپن و...) برای بالاترین سرعت، ترکیب توربو ضدافت و CDN Fronting + تعویض خودکار زیر ۵۰ کیلوبایت بر ثانیه"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
@@ -1490,12 +1521,40 @@
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
-                        <Spinner
-                            android:id="@+id/psiphonTurboProtoSpinner"
+                        <LinearLayout
+                            android:id="@+id/psiphonTurboProtoBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="42dp"
+                            android:layout_height="46dp"
                             android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input" />
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/psiphonTurboProtoValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="توربو خودکار (۴ تونل + چرخش لبه + ضدافت هوشمند)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#818CF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- Direct Tunnel Sub-Protocol Section (ONLY visible in direct mode, zero CDN scanner) -->
@@ -1517,12 +1576,40 @@
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
-                        <Spinner
-                            android:id="@+id/psiphonDirectProtoSpinner"
+                        <LinearLayout
+                            android:id="@+id/psiphonDirectProtoBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="42dp"
+                            android:layout_height="46dp"
                             android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input" />
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/psiphonDirectProtoValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="خودکار مستقیم (TLS-OSSH + OSSH + Meek + QUIC)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#818CF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <LinearLayout
@@ -1541,12 +1628,40 @@
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
-                        <Spinner
-                            android:id="@+id/psiphonRegionSpinner"
+                        <LinearLayout
+                            android:id="@+id/psiphonRegionPickerBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="42dp"
+                            android:layout_height="46dp"
                             android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input" />
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/psiphonRegionValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="🌐 سریع‌ترین کشور (Auto · تست همه کشورها)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- CDN Fronting Section (ONLY visible when tunnelMode == "cdn-fronting") -->
@@ -1568,12 +1683,40 @@
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
-                        <Spinner
-                            android:id="@+id/psiphonCdnProviderSpinner"
+                        <LinearLayout
+                            android:id="@+id/psiphonCdnProviderBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="42dp"
+                            android:layout_height="46dp"
                             android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input" />
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/psiphonCdnProviderValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="خودکار شیر و خورشید (Fastly pypi.org + No SNI + Akamai)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#818CF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <EditText
                             android:id="@+id/psiphonCdnHostInput"
@@ -1646,7 +1789,7 @@
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
                         android:padding="10dp"
-                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و اولویت اروپا"
+                        android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
@@ -2002,6 +2145,70 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:visibility="gone">
+
+                <!-- Theme Mode Toggle Card (Night Default / Day Mode) -->
+                <LinearLayout
+                    android:id="@+id/settingsThemeCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="ظاهر و تم اپلیکیشن (شب / روز)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="حالت شب (تیره) به‌صورت پیش‌فرض فعال است؛ می‌توانید هر زمان به حالت روز (روشن) تغییر دهید."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="horizontal"
+                        android:padding="8dp">
+
+                        <Button
+                            android:id="@+id/themeNightBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_active_indigo"
+                            android:stateListAnimator="@null"
+                            android:text="🌙 حالت شب (پیش‌فرض)"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/themeDayBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="44dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="☀️ حالت روز"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
 
                 <!-- Timeout Settings Card (30 / 60 / 90 / 120 / 300s default for Iran's High Latency) -->
                 <LinearLayout

@@ -25,9 +25,9 @@ var (
 // psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "turbo-steady":
+	case "turbo-steady", "auto":
 		return 4
-	case "auto", "cdn-fronting", "direct":
+	case "cdn-fronting", "direct":
 		return 2
 	case "conduit":
 		return 1
@@ -116,16 +116,16 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Auto mode: prioritize high-speed direct/unfronted OSSH protocols first while keeping lighter
-		// CDN-Fronting coverage as fallback across active workers, then seamlessly expand to all protocols.
+		// Auto mode: speed-first race across fast direct OSSH/QUIC/TLS and CDN-Fronting transports
+		// across 16 initial candidates feeding 4 parallel multiplexed tunnels.
 		return nil, []string{
 			"TLS-OSSH",
 			"QUIC-OSSH",
 			"OSSH",
-			"UNFRONTED-MEEK-HTTPS-OSSH",
 			"FRONTED-MEEK-HTTP-OSSH",
 			"FRONTED-MEEK-OSSH",
-		}, 10
+			"UNFRONTED-MEEK-HTTPS-OSSH",
+		}, 16
 	}
 }
 
@@ -293,9 +293,8 @@ func resolveFrontingDialStrategy(
 func resolvePsiphonRegionPasses(preferredRegion string) []string {
 	norm := strings.ToUpper(strings.TrimSpace(preferredRegion))
 	if norm == "" || norm == "AUTO" {
-		// Prioritize low-latency, high-bandwidth European PoPs first (avoiding slow US defaults),
-		// keeping Auto ("") at the end as global fallback.
-		return []string{"DE", "NL", "GB", "FI", ""}
+		// Test ALL major global PoPs including US and Auto ("") so Auto connects to whichever country is fastest & strongest.
+		return []string{"", "DE", "NL", "GB", "US", "FR", "FI", "CH", "SE", "CA", "JP", "SG"}
 	}
 	return []string{norm}
 }
@@ -404,8 +403,8 @@ func runDirectPsiphonControllerWithOptions(
 	if estTimeout < 6 {
 		estTimeout = 6
 	}
-	if estTimeout > 240 {
-		estTimeout = 240
+	if estTimeout > 360 {
+		estTimeout = 360
 	}
 	fragProb := 1.0
 	egressRegion := strings.ToUpper(strings.TrimSpace(country))

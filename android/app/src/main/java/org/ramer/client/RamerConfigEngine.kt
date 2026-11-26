@@ -164,7 +164,7 @@ object RamerConfigEngine {
     )
 
     val PSIPHON_REGIONS = listOf(
-        "auto" to "سریع‌ترین کشور (Auto)",
+        "auto" to "سریع‌ترین کشور (Auto · تست همه کشورها)",
         "de" to "آلمان (DE · Germany)",
         "nl" to "هلند (NL · Netherlands)",
         "gb" to "انگلیس (GB · United Kingdom)",

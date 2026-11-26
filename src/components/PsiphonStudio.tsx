@@ -25,7 +25,7 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
   {
     id: 'auto',
     title: 'خودکار (Auto)',
-    desc: 'اولویت با آخرین اتصال موفق تاییدشده و پروتکل‌های مستقیم پرسرعت (TLS-OSSH، QUIC، OSSH)، همراه با CDN Fronting سبک فقط در صورت نیاز و تعویض خودکار در صورت افت سرعت ۱۵ ثانیه اول',
+    desc: 'اولویت با آخرین اتصال موفق تاییدشده، سپس رقابت توربو ضدافت ۴ تونله، پروتکل‌های مستقیم و CDN Fronting با تست تمام کشورها و تعویض فوری در صورت افت سرعت زیر ۵۰KB/s',
   },
   {
     id: 'turbo-steady',
@@ -65,7 +65,7 @@ const DIRECT_PROTOS: Array<{ id: PsiphonDirectProto; label: string }> = [
 ];
 
 const PSIPHON_REGION_OPTIONS: Array<{ code: string; label: string }> = [
-  { code: 'auto', label: 'خودکار (اولویت اروپا DE/NL/GB/FI)' },
+  { code: 'auto', label: 'سریع‌ترین کشور (Auto · تست همه کشورها)' },
   { code: 'de', label: 'آلمان (DE)' },
   { code: 'nl', label: 'هلند (NL)' },
   { code: 'gb', label: 'انگلیس (GB)' },
@@ -158,15 +158,15 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="psiphon-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل رایگان سایفون (Auto پرسرعت · اولویت اروپا + ضدافت ۱۵ ثانیه)
+            پروتکل رایگان سایفون (Auto پرسرعت · تست همه کشورها + ضدافت ۵۰KB/s)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            بازطراحی هوشمند سایفون با تست قطعی آخرین سرور موفق (Last-Good)، اولویت سرورهای سریع اروپا (DE/NL/GB/FI) به‌جای آمریکا، حالت Beast Mode (۵۰ Worker)، پایش سرعت ۱۵ ثانیه نخست برای تعویض فوری مسیر کند یا قطع‌شده، و کاهش سهم CDN Fronting در حالت Auto برای سرعت بیشتر.
+            بازطراحی سرعت‌محور سایفون با تست اولین‌بار روی آخرین اتصال موفق (Last-Good)، پایش تمام کشورها (آلمان، هلند، انگلیس، آمریکا، فرانسه، ژاپن و سنگاپور) برای بیشترین سرعت، رقابت توربو ضدافت ۴ تونله و CDN Fronting در حالت Auto، حالت Beast Mode (۵۰ Worker)، و تعویض خودکار مسیر در صورت افت سرعت زیر ۵۰ کیلوبایت بر ثانیه.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>Auto EU PoP + 15s Anti-Throttle + Last-Good</span>
+          <span>Auto All-Country + 4T Turbo + &lt;50KB/s Failover</span>
         </div>
       </div>
 
@@ -368,7 +368,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             <div data-testid="psiphon-auto-summary" className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-900">
               {config.tunnelMode === 'conduit'
                 ? 'در حالت Conduit تمام تمرکز روی رله‌های همتا (InProxy WebRTC) و fallback به مسیرهای Fronted-Meek است؛ نیازی به وارد کردن IP یا SSH نیست.'
-                : `در حالت خودکار (Auto)، ابتدا آخرین اتصال موفق ذخیره‌شده به‌صورت دقیق تست می‌شود، سپس ${config.beastMode ? '۵۰ Worker همزمان با Beast Mode' : '۱۶ ریس سبک'} مسیرهای سریع اروپا (آلمان، هلند، انگلیس، فنلاند) را با اولویت پروتکل‌های مستقیم و CDN Fronting سبک تست کرده و در ۱۵ ثانیه اول هرگونه افت سرعت یا قطعی را با سرور سریع‌تر جایگزین می‌کنند.`}
+                : `در حالت خودکار (Auto)، ابتدا آخرین اتصال موفق ذخیره‌شده به‌صورت دقیق تست می‌شود، سپس ${config.beastMode ? '۵۰ Worker همزمان با Beast Mode' : '۱۶ ریس سبک'} تمام کشورها (آلمان، هلند، انگلیس، آمریکا، فرانسه، ژاپن و...) را با ترکیب توربو ضدافت ۴ تونله، پروتکل‌های مستقیم و CDN Fronting تست کرده و هرگونه قطعی یا افت سرعت زیر ۵۰ کیلوبایت بر ثانیه را با مسیر سریع‌تر جایگزین می‌کنند.`}
             </div>
           )}
 

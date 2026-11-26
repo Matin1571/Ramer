@@ -513,7 +513,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestPsiphonLastGoodPersistenceAndPriority/);
   assert.match(transportTestGo.content, /TestBeastModeDeepScanAndCountryDetection/);
 
-  assert.equal(files.length, 70);
+  assert.equal(files.length, 92);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 8/);
@@ -558,6 +558,28 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     'android/app/src/main/res/drawable/bg_btn_cta_indigo.xml',
     'android/app/src/main/res/drawable/bg_nav_active.xml',
     'android/app/src/main/res/drawable/bg_nav_idle.xml',
+    'android/app/src/main/res/drawable/bg_app_gradient_day.xml',
+    'android/app/src/main/res/drawable/bg_header_glass_day.xml',
+    'android/app/src/main/res/drawable/bg_bottom_dock_day.xml',
+    'android/app/src/main/res/drawable/bg_card_day.xml',
+    'android/app/src/main/res/drawable/bg_card_indigo_day.xml',
+    'android/app/src/main/res/drawable/bg_card_accent_day.xml',
+    'android/app/src/main/res/drawable/bg_section_glass_day.xml',
+    'android/app/src/main/res/drawable/bg_switch_card_day.xml',
+    'android/app/src/main/res/drawable/bg_input_day.xml',
+    'android/app/src/main/res/drawable/bg_btn_tile_idle_day.xml',
+    'android/app/src/main/res/drawable/bg_telemetry_down_day.xml',
+    'android/app/src/main/res/drawable/bg_telemetry_up_day.xml',
+    'android/app/src/main/res/drawable/bg_pill_badge_day.xml',
+    'android/app/src/main/res/drawable/bg_power_idle_day.xml',
+    'android/app/src/main/res/drawable/bg_code_box_day.xml',
+    'android/app/src/main/res/drawable/bg_nav_idle_day.xml',
+    'android/app/src/main/res/drawable/bg_picker_dialog.xml',
+    'android/app/src/main/res/drawable/bg_picker_dialog_day.xml',
+    'android/app/src/main/res/drawable/bg_picker_item.xml',
+    'android/app/src/main/res/drawable/bg_picker_item_active.xml',
+    'android/app/src/main/res/drawable/bg_picker_item_day.xml',
+    'android/app/src/main/res/drawable/bg_picker_item_active_day.xml',
     'android/app/src/main/res/drawable/ic_proto_warp.xml',
     'android/app/src/main/res/drawable/ic_proto_psiphon.xml',
     'android/app/src/main/res/drawable/ic_proto_v2ray.xml',
@@ -596,6 +618,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(vpnServiceKt.content, /ic_notif_lock_open/);
   assert.match(vpnServiceKt.content, /ic_notif_lock_closed/);
   assert.match(vpnServiceKt.content, /countryDisplayLabel/);
+  assert.match(vpnServiceKt.content, /وصل شد/);
+  assert.match(vpnServiceKt.content, /BigTextStyle/);
   assert.match(vpnServiceKt.content, /stopSelfResult/);
   assert.match(vpnServiceKt.content, /CountDownLatch/);
   assert.match(vpnServiceKt.content, /"connect_timeout_sec":300/);
@@ -611,6 +635,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
   assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V108/);
+  assert.match(mainActivityKt.content, /KEY_APP_THEME/);
   assert.match(mainActivityKt.content, /timeout120Btn/);
   assert.match(mainActivityKt.content, /timeout300Btn/);
   assert.match(mainActivityKt.content, /POST_NOTIFICATIONS/);
@@ -621,6 +646,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /startConnectingOrbAnimation/);
   assert.match(mainActivityKt.content, /startConnectedOrbAnimation/);
   assert.match(mainActivityKt.content, /applyLayeredTileStyle/);
+  assert.match(mainActivityKt.content, /showOptionPickerDialog/);
+  assert.match(mainActivityKt.content, /applyAppTheme/);
   assert.match(mainActivityKt.content, /bg_nav_active/);
   assert.match(mainActivityKt.content, /playDisconnectRecoilThenIdle/);
   assert.doesNotMatch(mainActivityKt.content, /اتصال VPN قطع شد/);
@@ -647,14 +674,16 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/regimeHyperBtn/);
   assert.match(layoutXml.content, /id\/regimeExtremeBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
+  assert.match(layoutXml.content, /id\/warpEndpointPickerBtn/);
   assert.match(layoutXml.content, /id\/psiphonModeTurboBtn/);
   assert.match(layoutXml.content, /id\/psiphonTurboSection/);
-  assert.match(layoutXml.content, /id\/psiphonTurboProtoSpinner/);
+  assert.match(layoutXml.content, /id\/psiphonTurboProtoBtn/);
   assert.match(layoutXml.content, /id\/psiphonModeDirectBtn/);
   assert.match(layoutXml.content, /id\/psiphonDirectSection/);
-  assert.match(layoutXml.content, /id\/psiphonDirectProtoSpinner/);
+  assert.match(layoutXml.content, /id\/psiphonDirectProtoBtn/);
+  assert.match(layoutXml.content, /id\/psiphonRegionPickerBtn/);
   assert.match(layoutXml.content, /id\/psiphonCdnSection/);
-  assert.match(layoutXml.content, /id\/psiphonCdnProviderSpinner/);
+  assert.match(layoutXml.content, /id\/psiphonCdnProviderBtn/);
   assert.match(layoutXml.content, /id\/psiphonCdnEdgeIpInput/);
   assert.match(layoutXml.content, /id\/btnScanPsiphonCdn/);
   assert.match(layoutXml.content, /id\/switchWarpDeepScan/);
@@ -664,12 +693,15 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
   assert.match(layoutXml.content, /id\/timeout120Btn/);
   assert.match(layoutXml.content, /id\/timeout300Btn/);
+  assert.match(layoutXml.content, /id\/themeNightBtn/);
+  assert.match(layoutXml.content, /id\/themeDayBtn/);
   assert.match(layoutXml.content, /خودکار \(Auto\)/);
   assert.match(layoutXml.content, /id\/heroCard/);
   assert.match(layoutXml.content, /bg_header_glass/);
   assert.match(layoutXml.content, /bg_telemetry_down/);
   assert.match(layoutXml.content, /bg_btn_cta_emerald/);
   assert.match(layoutXml.content, /ic_proto_warp/);
+  assert.doesNotMatch(layoutXml.content, /<Spinner/);
   assert.doesNotMatch(layoutXml.content, /android:text="[⚡🌐🛡️🔐✈️]\s*(?:WARP|Psiphon|کانفیگ|IKEv2|تونل)/u);
   assert.doesNotMatch(layoutXml.content, /com\.google\.android\.material/);
   assert.doesNotMatch(layoutXml.content, /هیولا/);

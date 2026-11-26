@@ -298,6 +298,7 @@ var (
 	activeMu          sync.Mutex
 	activeEngine      *Engine
 	tunMu             sync.Mutex
+	tunStatsMu        sync.RWMutex
 	tunEngineOn       bool
 	activePsiphonMu   sync.Mutex
 	activePsiphonDone chan struct{}
@@ -615,6 +616,7 @@ func newFragmentedHTTPClient(fragSize int) *http.Client {
 // warpChaosBind wraps wireguard-go conn.Bind to inject optional UDP junk packets
 // asynchronously before handshakes and populate Cloudflare WARP's 3-byte client_id reserved field.
 type warpChaosBind struct {
+	mu         sync.RWMutex
 	inner      conn.Bind
 	reserved   [3]byte
 	junkCount  int
@@ -623,7 +625,14 @@ type warpChaosBind struct {
 }
 
 func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
-	fns, actualPort, err := b.inner.Open(port)
+	b.mu.RLock()
+	inner := b.inner
+	closed := b.closed.Load()
+	b.mu.RUnlock()
+	if closed || inner == nil {
+		return nil, 0, errors.New("warp bind closed")
+	}
+	fns, actualPort, err := inner.Open(port)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -647,21 +656,58 @@ func (b *warpChaosBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 
 func (b *warpChaosBind) Close() error {
 	b.closed.Store(true)
-	return b.inner.Close()
+	b.mu.Lock()
+	inner := b.inner
+	b.inner = nil
+	b.mu.Unlock()
+	if inner == nil {
+		return nil
+	}
+	return inner.Close()
 }
-func (b *warpChaosBind) SetMark(mark uint32) error                   { return b.inner.SetMark(mark) }
-func (b *warpChaosBind) ParseEndpoint(s string) (conn.Endpoint, error) { return b.inner.ParseEndpoint(s) }
-func (b *warpChaosBind) BatchSize() int                              { return b.inner.BatchSize() }
+func (b *warpChaosBind) SetMark(mark uint32) error {
+	b.mu.RLock()
+	inner := b.inner
+	closed := b.closed.Load()
+	b.mu.RUnlock()
+	if closed || inner == nil {
+		return nil
+	}
+	return inner.SetMark(mark)
+}
+func (b *warpChaosBind) ParseEndpoint(s string) (conn.Endpoint, error) {
+	b.mu.RLock()
+	inner := b.inner
+	closed := b.closed.Load()
+	b.mu.RUnlock()
+	if closed || inner == nil {
+		return nil, errors.New("warp bind closed")
+	}
+	return inner.ParseEndpoint(s)
+}
+func (b *warpChaosBind) BatchSize() int {
+	b.mu.RLock()
+	inner := b.inner
+	closed := b.closed.Load()
+	b.mu.RUnlock()
+	if closed || inner == nil {
+		return 1
+	}
+	return inner.BatchSize()
+}
 
 func (b *warpChaosBind) emitJunkAsync(ep conn.Endpoint) {
-	if b.closed.Load() || ep == nil || b.junkCount <= 0 {
+	b.mu.RLock()
+	inner := b.inner
+	closed := b.closed.Load()
+	b.mu.RUnlock()
+	if closed || inner == nil || ep == nil || b.junkCount <= 0 {
 		return
 	}
 	if !b.junkActive.CompareAndSwap(false, true) {
 		return
 	}
 	count := b.junkCount
-	inner := b.inner
 	go func() {
 		defer func() { _ = recover() }()
 		defer b.junkActive.Store(false)
@@ -682,7 +728,11 @@ func (b *warpChaosBind) emitJunkAsync(ep conn.Endpoint) {
 }
 
 func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
-	if b.closed.Load() || ep == nil || len(bufs) == 0 {
+	b.mu.RLock()
+	inner := b.inner
+	closed := b.closed.Load()
+	b.mu.RUnlock()
+	if closed || inner == nil || ep == nil || len(bufs) == 0 {
 		return nil
 	}
 
@@ -700,7 +750,7 @@ func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 
 	hasReserved := (b.reserved[0] | b.reserved[1] | b.reserved[2]) != 0
 	if !hasReserved {
-		return b.inner.Send(bufs, ep)
+		return inner.Send(bufs, ep)
 	}
 
 	outBufs := make([][]byte, len(bufs))
@@ -715,7 +765,7 @@ func (b *warpChaosBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 			outBufs[i] = p
 		}
 	}
-	return b.inner.Send(outBufs, ep)
+	return inner.Send(outBufs, ep)
 }
 
 func StartTunnel(tunFd int64, profileJSON string) error {
@@ -780,7 +830,14 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		return err
 	}
 
-	snap := statistic.DefaultManager.Snapshot()
+	var baseUp, baseDown int64
+	tunStatsMu.RLock()
+	if tunEngineOn {
+		snap := statistic.DefaultManager.Snapshot()
+		baseUp = int64(snap.UploadTotal)
+		baseDown = int64(snap.DownloadTotal)
+	}
+	tunStatsMu.RUnlock()
 	eng := &Engine{
 		profile:            prof,
 		timeoutSec:         prof.ConnectTimeoutSec,
@@ -790,8 +847,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		mciDialTracker:     newMciDialGuard(),
 		psiphonDialTracker: newMciDialGuard(),
 		mciStallSig:        make(chan struct{}, 8),
-		baseUp:             int64(snap.UploadTotal),
-		baseDown:           int64(snap.DownloadTotal),
+		baseUp:             baseUp,
+		baseDown:           baseDown,
 	}
 	eng.tunFd.Store(tunFd)
 	eng.activeWarpEP.Store("")
@@ -906,13 +963,17 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		}
 		tunMu.Lock()
 		if tunEngineOn {
-			engine.Stop()
+			tunStatsMu.Lock()
 			tunEngineOn = false
+			tunStatsMu.Unlock()
+			engine.Stop()
 			time.Sleep(50 * time.Millisecond)
 		}
 		engine.Insert(key)
 		engine.Start()
+		tunStatsMu.Lock()
 		tunEngineOn = true
+		tunStatsMu.Unlock()
 		tunMu.Unlock()
 		eng.tunActive.Store(true)
 	}
@@ -921,6 +982,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 }
 
 func (e *Engine) markFailed(errMsg, transportMsg string) {
+	if e.stopping.Load() || !e.running.Load() {
+		return
+	}
 	e.warpReady.Store(false)
 	e.psiphonReady.Store(false)
 	e.proxyReady.Store(false)
@@ -2731,9 +2795,11 @@ type psiphonActiveHandle struct {
 	edgeEndpoint    string
 }
 
-// evaluatePsiphonEarlyHealth detects stalls, speed collapse, or tunnel disconnects within the
-// critical 15-second post-connect window and sustained post-connect stalls afterward.
-// Never flags purely idle tunnels with zero active TX.
+const psiphonMinSpeedBps int64 = 50 * 1024 // 50 KB/s speed floor before server switch
+
+// evaluatePsiphonEarlyHealth detects stalls, speed collapse (< 50 KB/s under active traffic),
+// or tunnel disconnects within the 15-second post-connect window and ongoing connected operation.
+// Never flags purely idle tunnels with zero/minimal TX.
 func evaluatePsiphonEarlyHealth(
 	elapsed time.Duration,
 	exited bool,
@@ -2750,16 +2816,20 @@ func evaluatePsiphonEarlyHealth(
 		if activeTxDelta >= 16*1024 && rxDelta < 2*1024 && sinceLastRx >= 4500*time.Millisecond {
 			return true, "blackhole"
 		}
+		if activeTxDelta >= 12*1024 && currentRxBps < psiphonMinSpeedBps &&
+			(sinceLastRx >= 2500*time.Millisecond || peakRxBps >= 80*1024 || elapsed >= 6*time.Second) {
+			return true, "speed_drop"
+		}
 		if activeTxDelta >= 24*1024 && currentRxBps < 8*1024 && sinceLastRx >= 3500*time.Millisecond {
 			return true, "slow_trickle"
-		}
-		if peakRxBps >= 80*1024 && currentRxBps < 12*1024 && activeTxDelta >= 12*1024 && sinceLastRx >= 3*time.Second {
-			return true, "speed_drop"
 		}
 		return false, ""
 	}
 	if activeTxDelta >= 32*1024 && rxDelta < 2*1024 && sinceLastRx >= 8*time.Second {
 		return true, "stalled"
+	}
+	if activeTxDelta >= 12*1024 && currentRxBps < psiphonMinSpeedBps && sinceLastRx >= 3*time.Second {
+		return true, "speed_drop"
 	}
 	return false, ""
 }
@@ -3261,63 +3331,85 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 		}
 
-		// Search country passes with crisp per-pass budgets (DE -> NL -> GB -> FI -> Auto fallback)
+		// Search all country passes (including US) in multi-round loops across full activeDeadline;
+		// in Auto mode, rotate between Auto -> Turbo-Steady (4 tunnels) -> CDN Fronting -> Auto until connected.
 		if activeHandle == nil {
-			for attempt, country := range regionPasses {
-				if !e.running.Load() || time.Now().After(activeDeadline) {
-					break
-				}
-				remTotal := time.Until(activeDeadline)
-				if remTotal < 3*time.Second {
-					break
-				}
-
-				countryLabel := country
-				if countryLabel == "" {
-					countryLabel = "Auto"
-				}
-				stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
-				if mode == "cdn-fronting" {
-					stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
-				} else if mode == "turbo-steady" {
-					stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
-				} else if mode == "direct" {
-					stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
-				} else if mode == "auto" {
-					stageDesc = fmt.Sprintf("Auto پرسرعت · %s (%s)", workerTag, countryLabel)
-				}
-
-				stageBudget := remTotal
-				if len(regionPasses) > 1 && attempt < len(regionPasses)-1 {
-					budgetsSec := []int{18, 15, 12, 10}
-					capDur := 12 * time.Second
-					if attempt < len(budgetsSec) {
-						capDur = time.Duration(budgetsSec[attempt]) * time.Second
-					}
-					if remTotal > capDur {
-						stageBudget = capDur
+			autoRoundModes := []string{"auto", "turbo-steady", "cdn-fronting", "auto"}
+			totalPassIdx := 0
+			for searchRound := 0; e.running.Load() && activeHandle == nil && time.Until(activeDeadline) > 3*time.Second; searchRound++ {
+				if searchRound > 0 {
+					select {
+					case <-e.stopCh:
+						return
+					case <-time.After(350 * time.Millisecond):
 					}
 				}
-
-				h, ok, errStr := runControllerPass(
-					attempt+1,
-					activeDeadline,
-					mode,
-					directProto,
-					cdnProvider,
-					cdnHost,
-					country,
-					"",
-					false,
-					stageBudget,
-					fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
-				)
-				if ok && h != nil {
-					activeHandle = h
-					break
+				roundMode := mode
+				if mode == "auto" {
+					roundMode = autoRoundModes[searchRound%len(autoRoundModes)]
 				}
-				if errStr != "" {
-					lastErrMsg = errStr
+				bridge.setOptions(roundMode, directProto, cdnProvider, cdnHost, userEdges)
+
+				for attempt, country := range regionPasses {
+					if !e.running.Load() || time.Now().After(activeDeadline) {
+						break
+					}
+					remTotal := time.Until(activeDeadline)
+					if remTotal < 3*time.Second {
+						break
+					}
+					totalPassIdx++
+
+					countryLabel := country
+					if countryLabel == "" {
+						countryLabel = "Auto"
+					}
+					stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
+					switch roundMode {
+					case "cdn-fronting":
+						stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
+					case "turbo-steady":
+						stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
+					case "direct":
+						stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
+					case "auto":
+						stageDesc = fmt.Sprintf("Auto پرسرعت 4T · %s (%s)", workerTag, countryLabel)
+					}
+
+					stageBudget := remTotal
+					if len(regionPasses) > 1 {
+						budgetsSec := []int{15, 13, 12, 11, 10, 10}
+						capDur := 10 * time.Second
+						if attempt < len(budgetsSec) {
+							capDur = time.Duration(budgetsSec[attempt]) * time.Second
+						}
+						if remTotal > capDur {
+							stageBudget = capDur
+						}
+					} else if mode == "auto" && remTotal > 25*time.Second {
+						stageBudget = 25 * time.Second
+					}
+
+					h, ok, errStr := runControllerPass(
+						totalPassIdx,
+						activeDeadline,
+						roundMode,
+						directProto,
+						cdnProvider,
+						cdnHost,
+						country,
+						"",
+						false,
+						stageBudget,
+						fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
+					)
+					if ok && h != nil {
+						activeHandle = h
+						break
+					}
+					if errStr != "" {
+						lastErrMsg = errStr
+					}
 				}
 			}
 		}
@@ -3326,7 +3418,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			break
 		}
 
-		// Active post-connect monitor: 15-second speed-drop / disconnect guard + ongoing disconnect failover
+		// Active post-connect monitor: 15-second speed-drop / disconnect guard + ongoing <50 KB/s speed failover
 		stabilized := false
 		shouldSwitch := false
 		switchReason := ""
@@ -3334,6 +3426,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		prevRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
 		lastSampleAt := time.Now()
 		var peakRxBps int64
+		lowSpeedTicks := 0
 
 		e.triggerCountryProbeAsync()
 
@@ -3410,8 +3503,18 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					peakRxBps,
 					curRxBps,
 				); unhealthy {
-					shouldSwitch = true
-					switchReason = why
+					if why == "speed_drop" || why == "slow_trickle" {
+						lowSpeedTicks++
+						if lowSpeedTicks >= 2 || (elapsed <= 18*time.Second && peakRxBps >= 80*1024 && curRxBps < 12*1024) {
+							shouldSwitch = true
+							switchReason = why
+						}
+					} else {
+						shouldSwitch = true
+						switchReason = why
+					}
+				} else {
+					lowSpeedTicks = 0
 				}
 
 				prevTx = curTx
@@ -3435,7 +3538,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			return
 		}
 
-		// Fast server failover (within 15s speed drop or tunnel disconnect):
+		// Fast server failover (speed < 50 KB/s or tunnel disconnect):
 		// Roll back last_good if this server failed before 15s stabilization so a flaky server never becomes Phase 0 priority!
 		if !stabilized && hasPrevLastGood {
 			_ = savePsiphonLastGood(baseDir, prevLastGood)
@@ -3452,7 +3555,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		e.psiphonReady.Store(false)
 		e.connectState.Store("connecting")
 		if switchReason == "speed_drop" || switchReason == "slow_trickle" || switchReason == "blackhole" {
-			e.activeTransport.Store("Psiphon: افت سرعت در ۱۵ ثانیه اول شناسایی شد؛ سوئیچ سریع به سرور پرسرعت...")
+			e.activeTransport.Store("Psiphon: افت سرعت زیر ۵۰ کیلوبایت/ثانیه شناسایی شد؛ سوئیچ سریع به سرور پرسرعت...")
 		} else {
 			e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
 		}
@@ -3468,7 +3571,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		bridge.setPreferredEdge("", false)
 		bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
-		activeDeadline = time.Now().Add(65 * time.Second)
+		failoverSec := e.timeoutSec
+		if failoverSec < 90 {
+			failoverSec = 90
+		}
+		activeDeadline = time.Now().Add(time.Duration(failoverSec) * time.Second)
 	}
 
 	if e.running.Load() {
@@ -3503,6 +3610,7 @@ type psiphonBridgeWinDetails struct {
 
 type psiphonSocksBridge struct {
 	regime           string
+	optsMu           sync.RWMutex
 	mode             string
 	directProto      string
 	cdnProvider      string
@@ -3531,12 +3639,27 @@ type psiphonSocksBridge struct {
 }
 
 func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost string, userEdges []string) {
+	b.optsMu.Lock()
 	b.mode = strings.ToLower(strings.TrimSpace(mode))
 	b.directProto = strings.ToLower(strings.TrimSpace(directProto))
 	b.cdnProvider = strings.ToLower(strings.TrimSpace(cdnProvider))
 	b.cdnHost = strings.TrimSpace(cdnHost)
 	b.userEdges = append([]string(nil), userEdges...)
+	b.optsMu.Unlock()
 	b.lastRoute.Store("")
+}
+
+func (b *psiphonSocksBridge) snapshotOptions() (mode, directProto, cdnProvider, cdnHost string, userEdges []string) {
+	b.optsMu.RLock()
+	mode = b.mode
+	directProto = b.directProto
+	cdnProvider = b.cdnProvider
+	cdnHost = b.cdnHost
+	if len(b.userEdges) > 0 {
+		userEdges = append([]string(nil), b.userEdges...)
+	}
+	b.optsMu.RUnlock()
+	return mode, directProto, cdnProvider, cdnHost, userEdges
 }
 
 func (b *psiphonSocksBridge) setPreferredEdge(edge string, exactFirst bool) {
@@ -3682,10 +3805,11 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 		*dst = append(*dst, addr)
 	}
 
+	snapMode, snapDirectProto, snapCdnProv, _, snapUserEdges := b.snapshotOptions()
 	isWebPort := port == 443 || port == 80 || port == 8443 || port == 2053 || port == 2083
 	parsedIP := net.ParseIP(host)
-	isStrictDirect := b.mode == "direct" && b.directProto != "meek" && !isCdnFrontingDomain(host)
-	provFallback := b.cdnProvider
+	isStrictDirect := snapMode == "direct" && snapDirectProto != "meek" && !isCdnFrontingDomain(host)
+	provFallback := snapCdnProv
 	if isStrictDirect {
 		provFallback = "direct"
 	}
@@ -3704,8 +3828,8 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 	}
 
 	// 1. User-supplied clean CDN Edge IPs (Shir-o-Khorshid style) take top priority for CDN fronting dials
-	if !isStrictDirect && isWebPort && len(b.userEdges) > 0 && (b.mode == "cdn-fronting" || b.mode == "auto" || b.mode == "turbo-steady" || isCdnFrontingDomain(host)) {
-		for _, ue := range b.userEdges {
+	if !isStrictDirect && isWebPort && len(snapUserEdges) > 0 && (snapMode == "cdn-fronting" || snapMode == "auto" || snapMode == "turbo-steady" || isCdnFrontingDomain(host)) {
+		for _, ue := range snapUserEdges {
 			ue = strings.TrimSpace(ue)
 			if uh, _, err := net.SplitHostPort(ue); err == nil && uh != "" {
 				addTargetTo(&cdnCandidates, net.JoinHostPort(uh, portStr))
@@ -3743,7 +3867,7 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 	}
 
 	// Distribute parallel tunnels across distinct CDN edge IPs in Turbo-Steady & Auto modes (skipping rotation during exact-first probe)
-	if !exactFirst && len(cdnCandidates) > 1 && seq > 0 && (b.mode == "turbo-steady" || b.mode == "auto") {
+	if !exactFirst && len(cdnCandidates) > 1 && seq > 0 && (snapMode == "turbo-steady" || snapMode == "auto") {
 		cdnCandidates = rotateSliceByOffset(cdnCandidates, seq)
 	}
 	out = append(out, cdnCandidates...)
@@ -3973,8 +4097,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	}
 
 	seq := b.connSeq.Add(1)
+	snapMode, _, snapCdnProv, snapCdnHost, _ := b.snapshotOptions()
 	allowed, detectedProv, upgradeToTLS, effPort, frontSni, routeLabel := resolveFrontingDialStrategy(
-		host, port, b.mode, b.cdnProvider, b.cdnHost, seq,
+		host, port, snapMode, snapCdnProv, snapCdnHost, seq,
 	)
 	if !allowed {
 		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -4091,7 +4216,7 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 
 	watchStop := make(chan struct{})
 	defer close(watchStop)
-	if b.mode == "turbo-steady" || b.regime == "hyper" {
+	if snapMode == "auto" || snapMode == "turbo-steady" || snapMode == "cdn-fronting" || b.regime == "hyper" {
 		go func() {
 			defer func() { _ = recover() }()
 			tk := time.NewTicker(2 * time.Second)
@@ -4690,72 +4815,88 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
-	// Step 2: Parallel batches of 3 across remaining clean Cloudflare ports with junk diversity
+	// Step 2: Parallel batches of 3 across remaining clean Cloudflare ports;
+	// retry rounds across the full deadline unless Auto escalates immediately to Ghost-MASQUE.
 	rest := candidates
 	if len(candidates) > 1 {
 		rest = candidates[1:]
 	}
-	for i := 0; i < len(rest); i += 3 {
-		if !e.running.Load() || !time.Now().Before(deadline) {
-			break
+	for warpRound := 0; e.running.Load() && time.Now().Before(deadline); warpRound++ {
+		if warpRound > 0 {
+			if wasAuto {
+				break
+			}
+			select {
+			case <-e.stopCh:
+				return
+			case <-time.After(450 * time.Millisecond):
+			}
 		}
-		end := i + 3
-		if end > len(rest) {
-			end = len(rest)
-		}
-		batch := rest[i:end]
-		e.activeTransport.Store(fmt.Sprintf("جست‌وجوی موازی درگاه‌های WARP (%s...)", batch[0]))
+		for i := 0; i < len(rest); i += 3 {
+			if !e.running.Load() || !time.Now().Before(deadline) {
+				break
+			}
+			end := i + 3
+			if end > len(rest) {
+				end = len(rest)
+			}
+			batch := rest[i:end]
+			e.activeTransport.Store(fmt.Sprintf("جست‌وجوی موازی درگاه‌های WARP (%s...)", batch[0]))
 
-		stepBudget := 5000 * time.Millisecond
-		if rem := time.Until(deadline); rem < stepBudget {
-			stepBudget = rem
-		}
-		batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
-		winCh := make(chan *warpProbeWin, len(batch))
-		var wg sync.WaitGroup
-		for idx, ep := range batch {
-			wg.Add(1)
-			go func(candidate string, slot int) {
-				defer func() { _ = recover() }()
-				defer wg.Done()
-				jk := baseJunk
-				if e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
-					switch slot % 3 {
-					case 1:
-						jk = 3
-					case 2:
-						jk = 0
+			stepBudget := 5000 * time.Millisecond
+			if rem := time.Until(deadline); rem < stepBudget {
+				stepBudget = rem
+			}
+			batchCtx, batchCancel := context.WithTimeout(context.Background(), stepBudget)
+			winCh := make(chan *warpProbeWin, len(batch))
+			var wg sync.WaitGroup
+			for idx, ep := range batch {
+				wg.Add(1)
+				go func(candidate string, slot int) {
+					defer func() { _ = recover() }()
+					defer wg.Done()
+					jk := baseJunk
+					if e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout" {
+						switch slot % 3 {
+						case 1:
+							jk = 3
+						case 2:
+							jk = 0
+						}
 					}
-				}
-				w, err := e.probeWarpEndpoint(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, jk)
-				if err == nil && w != nil {
-					select {
-					case winCh <- w:
-					default:
-						w.dev.Close()
+					w, err := e.probeWarpEndpoint(batchCtx, candidate, privHex, peerHex, localAddr, reservedBytes, jk)
+					if err == nil && w != nil {
+						select {
+						case winCh <- w:
+						default:
+							w.dev.Close()
+						}
 					}
-				}
-			}(ep, idx)
-		}
-		go func() {
-			defer func() { _ = recover() }()
-			wg.Wait()
-			close(winCh)
-		}()
-
-		winner := <-winCh
-		batchCancel()
-		if winner != nil {
+				}(ep, idx)
+			}
 			go func() {
 				defer func() { _ = recover() }()
-				for extra := range winCh {
-					if extra != nil && extra.dev != nil {
-						extra.dev.Close()
-					}
-				}
+				wg.Wait()
+				close(winCh)
 			}()
-			e.activateWarpWinner(winner, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
-			return
+
+			winner := <-winCh
+			batchCancel()
+			if winner != nil {
+				go func() {
+					defer func() { _ = recover() }()
+					for extra := range winCh {
+						if extra != nil && extra.dev != nil {
+							extra.dev.Close()
+						}
+					}
+				}()
+				e.activateWarpWinner(winner, privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
+				return
+			}
+		}
+		if wasAuto {
+			break
 		}
 	}
 
@@ -4974,6 +5115,7 @@ const (
 // sliding-window anti-trickle failover, emits non-blocking QUIC/STUN/DNS mimicry bursts
 // ahead of WireGuard handshakes and hops, and disguises 32-byte WG keepalives.
 type mciMultiBind struct {
+	slotsMu                  sync.RWMutex
 	slots                    []conn.Bind
 	reserved                 [3]byte
 	sendDecoys               bool
@@ -5025,11 +5167,21 @@ func (b *mciMultiBind) recordRxBytes(rxLen int) {
 }
 
 func (b *mciMultiBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	if b.closed.Load() {
+		return nil, 0, errors.New("mci bind closed")
+	}
+	b.slotsMu.RLock()
+	origSlots := append([]conn.Bind(nil), b.slots...)
+	b.slotsMu.RUnlock()
+
 	var allFns []conn.ReceiveFunc
 	var primaryPort uint16
-	opened := 0
+	compacted := make([]conn.Bind, 0, len(origSlots))
 
-	for i, s := range b.slots {
+	for i, s := range origSlots {
+		if s == nil {
+			continue
+		}
 		reqPort := uint16(0)
 		if i == 0 {
 			reqPort = port
@@ -5037,18 +5189,17 @@ func (b *mciMultiBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		fns, actualPort, err := s.Open(reqPort)
 		if err != nil {
 			if i == 0 {
-				for j := 0; j < opened; j++ {
-					_ = b.slots[j].Close()
+				for _, openedSlot := range compacted {
+					_ = openedSlot.Close()
 				}
 				return nil, 0, err
 			}
-			b.slots[i] = nil
 			continue
 		}
 		if i == 0 {
 			primaryPort = actualPort
 		}
-		opened++
+		compacted = append(compacted, s)
 		for _, fn := range fns {
 			origFn := fn
 			allFns = append(allFns, func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
@@ -5071,20 +5222,21 @@ func (b *mciMultiBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 			})
 		}
 	}
-	compacted := make([]conn.Bind, 0, len(b.slots))
-	for _, s := range b.slots {
-		if s != nil {
-			compacted = append(compacted, s)
-		}
-	}
+	b.slotsMu.Lock()
 	b.slots = compacted
+	b.slotsMu.Unlock()
 	return allFns, primaryPort, nil
 }
 
 func (b *mciMultiBind) Close() error {
 	b.closed.Store(true)
+	b.slotsMu.Lock()
+	slots := b.slots
+	b.slots = nil
+	b.slotsMu.Unlock()
+
 	var firstErr error
-	for _, s := range b.slots {
+	for _, s := range slots {
 		if s != nil {
 			if err := s.Close(); err != nil && firstErr == nil {
 				firstErr = err
@@ -5095,8 +5247,15 @@ func (b *mciMultiBind) Close() error {
 }
 
 func (b *mciMultiBind) SetMark(mark uint32) error {
+	if b.closed.Load() {
+		return nil
+	}
+	b.slotsMu.RLock()
+	slots := append([]conn.Bind(nil), b.slots...)
+	b.slotsMu.RUnlock()
+
 	var firstErr error
-	for _, s := range b.slots {
+	for _, s := range slots {
 		if s != nil {
 			if err := s.SetMark(mark); err != nil && firstErr == nil {
 				firstErr = err
@@ -5107,17 +5266,29 @@ func (b *mciMultiBind) SetMark(mark uint32) error {
 }
 
 func (b *mciMultiBind) ParseEndpoint(s string) (conn.Endpoint, error) {
-	if len(b.slots) == 0 {
+	b.slotsMu.RLock()
+	var s0 conn.Bind
+	if !b.closed.Load() && len(b.slots) > 0 {
+		s0 = b.slots[0]
+	}
+	b.slotsMu.RUnlock()
+	if s0 == nil {
 		return nil, errors.New("no open udp slots")
 	}
-	return b.slots[0].ParseEndpoint(s)
+	return s0.ParseEndpoint(s)
 }
 
 func (b *mciMultiBind) BatchSize() int {
-	if len(b.slots) == 0 {
+	b.slotsMu.RLock()
+	var s0 conn.Bind
+	if !b.closed.Load() && len(b.slots) > 0 {
+		s0 = b.slots[0]
+	}
+	b.slotsMu.RUnlock()
+	if s0 == nil {
 		return 1
 	}
-	return b.slots[0].BatchSize()
+	return s0.BatchSize()
 }
 
 func buildMciQuicInitialDecoy(size int) []byte {
@@ -5191,7 +5362,7 @@ func mciRandByte() byte {
 }
 
 func (b *mciMultiBind) sendDecoyBurst(slot conn.Bind, ep conn.Endpoint, full bool) {
-	if slot == nil || ep == nil || !b.sendDecoys {
+	if b.closed.Load() || slot == nil || ep == nil || !b.sendDecoys {
 		return
 	}
 	if !full {
@@ -5201,6 +5372,9 @@ func (b *mciMultiBind) sendDecoyBurst(slot conn.Bind, ep conn.Endpoint, full boo
 			buildMciQuicShortDecoy(64 + int(mciRandByte()%48)),
 		}
 		for _, p := range warm {
+			if b.closed.Load() {
+				return
+			}
 			_ = slot.Send([][]byte{p}, ep)
 			time.Sleep(250 * time.Microsecond)
 		}
@@ -5258,7 +5432,13 @@ func (b *mciMultiBind) emitDecoyBurstAsync(slot conn.Bind, ep conn.Endpoint, ful
 }
 
 func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
-	if b.closed.Load() || ep == nil || len(bufs) == 0 || len(b.slots) == 0 {
+	if b.closed.Load() || ep == nil || len(bufs) == 0 {
+		return nil
+	}
+
+	b.slotsMu.RLock()
+	if b.closed.Load() || len(b.slots) == 0 {
+		b.slotsMu.RUnlock()
 		return nil
 	}
 
@@ -5337,6 +5517,17 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	}
 
 	activeSlot := b.slots[idx]
+	var fallbackSlot conn.Bind
+	var fallbackIdx int32
+	if nSlots > 1 {
+		fallbackIdx = (idx + 1) % nSlots
+		fallbackSlot = b.slots[fallbackIdx]
+	}
+	b.slotsMu.RUnlock()
+
+	if activeSlot == nil || b.closed.Load() {
+		return nil
+	}
 	if isHandshakeInit {
 		b.emitDecoyBurstAsync(activeSlot, ep, true)
 	}
@@ -5359,10 +5550,9 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	}
 
 	err := activeSlot.Send(outBufs, ep)
-	if err != nil && nSlots > 1 {
-		nextIdx := (idx + 1) % nSlots
-		b.activeIdx.Store(nextIdx)
-		return b.slots[nextIdx].Send(outBufs, ep)
+	if err != nil && fallbackSlot != nil && !b.closed.Load() {
+		b.activeIdx.Store(fallbackIdx)
+		return fallbackSlot.Send(outBufs, ep)
 	}
 	return err
 }
@@ -6204,7 +6394,7 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 16*1024)
+		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(remote, client, buf)
 		e.bytesUp.Add(n)
 		if wc, ok := remote.(interface{ CloseWrite() error }); ok {
@@ -6216,7 +6406,7 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 16*1024)
+		buf := make([]byte, 64*1024)
 		n, _ := io.CopyBuffer(client, remote, buf)
 		e.bytesDown.Add(n)
 		if wc, ok := client.(interface{ CloseWrite() error }); ok {
@@ -6883,56 +7073,67 @@ func (e *Engine) startMciWarpSession(
 		if err != nil || id == nil || len(id.endpoints) == 0 {
 			return
 		}
-		for i := 0; i < len(id.endpoints); i += 3 {
-			if !e.running.Load() || masqueCtx.Err() != nil || !time.Now().Before(deadline) {
-				break
+		for masqueRound := 0; e.running.Load() && masqueCtx.Err() == nil && time.Now().Before(deadline); masqueRound++ {
+			if masqueRound > 0 {
+				select {
+				case <-masqueCtx.Done():
+					return
+				case <-e.stopCh:
+					return
+				case <-time.After(650 * time.Millisecond):
+				}
 			}
-			end := i + 3
-			if end > len(id.endpoints) {
-				end = len(id.endpoints)
-			}
-			batch := id.endpoints[i:end]
-			bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
-			gotCh := make(chan *mciSwarmLeg, len(batch))
-			var bwg sync.WaitGroup
-			for j, ep := range batch {
-				bwg.Add(1)
-				go func(epAddr string, slot int) {
-					defer func() { _ = recover() }()
-					defer bwg.Done()
-					leg, dErr := e.dialMciMasqueLeg(bCtx, id, epAddr, fmt.Sprintf("masque-p%d-%d", i+slot, time.Now().UnixNano()))
-					if dErr == nil && leg != nil {
-						select {
-						case gotCh <- leg:
-						default:
-							leg.closeNow()
+			for i := 0; i < len(id.endpoints); i += 3 {
+				if !e.running.Load() || masqueCtx.Err() != nil || !time.Now().Before(deadline) {
+					break
+				}
+				end := i + 3
+				if end > len(id.endpoints) {
+					end = len(id.endpoints)
+				}
+				batch := id.endpoints[i:end]
+				bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
+				gotCh := make(chan *mciSwarmLeg, len(batch))
+				var bwg sync.WaitGroup
+				for j, ep := range batch {
+					bwg.Add(1)
+					go func(epAddr string, slot int) {
+						defer func() { _ = recover() }()
+						defer bwg.Done()
+						leg, dErr := e.dialMciMasqueLeg(bCtx, id, epAddr, fmt.Sprintf("masque-r%d-p%d-%d", masqueRound, i+slot, time.Now().UnixNano()))
+						if dErr == nil && leg != nil {
+							select {
+							case gotCh <- leg:
+							default:
+								leg.closeNow()
+							}
 						}
-					}
-				}(ep, j)
-			}
-			go func() {
-				defer func() { _ = recover() }()
-				bwg.Wait()
-				close(gotCh)
-			}()
-			winner := <-gotCh
-			bCancel()
-			if winner != nil {
+					}(ep, j)
+				}
 				go func() {
 					defer func() { _ = recover() }()
-					for extra := range gotCh {
-						if extra != nil {
-							extra.closeNow()
-						}
-					}
+					bwg.Wait()
+					close(gotCh)
 				}()
-				select {
-				case masqueWinCh <- winner:
-					sent = true
-				default:
-					winner.closeNow()
+				winner := <-gotCh
+				bCancel()
+				if winner != nil {
+					go func() {
+						defer func() { _ = recover() }()
+						for extra := range gotCh {
+							if extra != nil {
+								extra.closeNow()
+							}
+						}
+					}()
+					select {
+					case masqueWinCh <- winner:
+						sent = true
+					default:
+						winner.closeNow()
+					}
+					return
 				}
-				return
 			}
 		}
 	}()
@@ -6963,56 +7164,67 @@ func (e *Engine) startMciWarpSession(
 				return
 			}
 		}
-		for i := 0; i < len(mciCandidates); i += 4 {
-			if !e.running.Load() || wgCtx.Err() != nil || !time.Now().Before(deadline) {
-				break
+		for wgRound := 0; e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline); wgRound++ {
+			if wgRound > 0 {
+				select {
+				case <-wgCtx.Done():
+					return
+				case <-e.stopCh:
+					return
+				case <-time.After(650 * time.Millisecond):
+				}
 			}
-			end := i + 4
-			if end > len(mciCandidates) {
-				end = len(mciCandidates)
-			}
-			batch := mciCandidates[i:end]
-			bCtx, bCancel := context.WithTimeout(wgCtx, 5800*time.Millisecond)
-			gotCh := make(chan *warpProbeWin, len(batch))
-			var bwg sync.WaitGroup
-			for _, ep := range batch {
-				bwg.Add(1)
-				go func(epAddr string) {
-					defer func() { _ = recover() }()
-					defer bwg.Done()
-					w, _, err := e.probeMciWarpEndpointWithSpeed(bCtx, epAddr, privHex, peerHex, localAddr, reservedBytes, true, true)
-					if err == nil && w != nil {
-						select {
-						case gotCh <- w:
-						default:
-							w.dev.Close()
+			for i := 0; i < len(mciCandidates); i += 4 {
+				if !e.running.Load() || wgCtx.Err() != nil || !time.Now().Before(deadline) {
+					break
+				}
+				end := i + 4
+				if end > len(mciCandidates) {
+					end = len(mciCandidates)
+				}
+				batch := mciCandidates[i:end]
+				bCtx, bCancel := context.WithTimeout(wgCtx, 5800*time.Millisecond)
+				gotCh := make(chan *warpProbeWin, len(batch))
+				var bwg sync.WaitGroup
+				for _, ep := range batch {
+					bwg.Add(1)
+					go func(epAddr string) {
+						defer func() { _ = recover() }()
+						defer bwg.Done()
+						w, _, err := e.probeMciWarpEndpointWithSpeed(bCtx, epAddr, privHex, peerHex, localAddr, reservedBytes, true, true)
+						if err == nil && w != nil {
+							select {
+							case gotCh <- w:
+							default:
+								w.dev.Close()
+							}
 						}
-					}
-				}(ep)
-			}
-			go func() {
-				defer func() { _ = recover() }()
-				bwg.Wait()
-				close(gotCh)
-			}()
-			wWin := <-gotCh
-			bCancel()
-			if wWin != nil {
+					}(ep)
+				}
 				go func() {
 					defer func() { _ = recover() }()
-					for extra := range gotCh {
-						if extra != nil && extra.dev != nil {
-							extra.dev.Close()
-						}
-					}
+					bwg.Wait()
+					close(gotCh)
 				}()
-				select {
-				case wgWinCh <- wWin:
-					sent = true
-				default:
-					wWin.dev.Close()
+				wWin := <-gotCh
+				bCancel()
+				if wWin != nil {
+					go func() {
+						defer func() { _ = recover() }()
+						for extra := range gotCh {
+							if extra != nil && extra.dev != nil {
+								extra.dev.Close()
+							}
+						}
+					}()
+					select {
+					case wgWinCh <- wWin:
+						sent = true
+					default:
+						wWin.dev.Close()
+					}
+					return
 				}
-				return
 			}
 		}
 	}()
@@ -8033,14 +8245,14 @@ func serveMciSocks5ConnWithGuard(c net.Conn, guard *mciDialGuard) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		cpBuf := make([]byte, 16*1024)
+		cpBuf := make([]byte, 64*1024)
 		_, _ = io.CopyBuffer(dst, c, cpBuf)
 		closeMciWriteHalf(dst)
 	}()
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		cpBuf := make([]byte, 16*1024)
+		cpBuf := make([]byte, 64*1024)
 		_, _ = io.CopyBuffer(c, dst, cpBuf)
 		closeMciWriteHalf(c)
 	}()
@@ -8482,12 +8694,17 @@ func GetStatsJSON() string {
 		cstate = "connecting"
 	}
 
-	snap := statistic.DefaultManager.Snapshot()
-	up := int64(snap.UploadTotal) - eng.baseUp
+	var up, down int64
+	tunStatsMu.RLock()
+	if tunEngineOn && !eng.stopping.Load() && eng.running.Load() {
+		snap := statistic.DefaultManager.Snapshot()
+		up = int64(snap.UploadTotal) - eng.baseUp
+		down = int64(snap.DownloadTotal) - eng.baseDown
+	}
+	tunStatsMu.RUnlock()
 	if up < 0 {
 		up = 0
 	}
-	down := int64(snap.DownloadTotal) - eng.baseDown
 	if down < 0 {
 		down = 0
 	}
@@ -8641,35 +8858,47 @@ func (e *Engine) Stop() {
 		e.wgNet = nil
 		e.warpMu.Unlock()
 
-		// 2. Stop tun2socks cleanly; tun2socks owns and closes the TUN FD once engine.Start() runs,
-		// so never call syscall.Close on an active FD (avoids Android Bionic fdsan SIGABRT double-close!).
+		// 2 & 3. Stop tun2socks cleanly (gated by tunStatsMu so GetStatsJSON never races engine.Stop)
+		// AND drain Psiphon controller in parallel so StopTunnel always completes well under 3.5s.
+		var stopWg sync.WaitGroup
 		if e.tunActive.Load() {
 			e.tunFd.Store(-1)
-			tunDone := make(chan struct{})
+			stopWg.Add(1)
 			go func() {
-				defer close(tunDone)
+				defer stopWg.Done()
 				defer func() { _ = recover() }()
-				tunMu.Lock()
-				if tunEngineOn {
-					engine.Stop()
-					tunEngineOn = false
+				tunStatsMu.Lock()
+				wasOn := tunEngineOn
+				tunEngineOn = false
+				tunStatsMu.Unlock()
+				if !wasOn {
+					return
 				}
+				tunMu.Lock()
+				engine.Stop()
 				tunMu.Unlock()
 			}()
-			select {
-			case <-tunDone:
-			case <-time.After(4500 * time.Millisecond):
-			}
 		} else if fd := e.tunFd.Swap(-1); fd > 0 {
 			_ = syscall.Close(int(fd))
 		}
 
-		// 3. Wait cleanly for Psiphon controller + CloseDataStore() so BoltDB mmap never crashes next session
 		if pDone != nil {
-			select {
-			case <-pDone:
-			case <-time.After(4500 * time.Millisecond):
-			}
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				<-pDone
+			}()
+		}
+
+		allDone := make(chan struct{})
+		go func() {
+			stopWg.Wait()
+			close(allDone)
+		}()
+		select {
+		case <-allDone:
+		case <-time.After(3200 * time.Millisecond):
 		}
 		_ = pTmpDir
 	})
