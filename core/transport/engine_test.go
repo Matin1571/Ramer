@@ -326,9 +326,12 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 		t.Fatalf("expected penalized masque leg to be demoted last, got %+v", orderedPenalized)
 	}
 
-	// 6. Extreme & MCI regime classification + MTU parity + carrier trickle shaping detection
-	if !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
+	// 6. Extreme, MASQUE & MCI regime classification + Aether mode helpers + MTU parity
+	if !isMciWarpRegime("masque") || !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
 		t.Fatalf("unexpected isMciWarpRegime routing classification")
+	}
+	if !isAetherMode("aether") || !isAetherMode("warp") || isAetherMode("psiphon") {
+		t.Fatalf("unexpected isAetherMode classification")
 	}
 	engMci := &Engine{profile: ClientProfile{Regime: "mci"}}
 	engExt := &Engine{profile: ClientProfile{Regime: "extreme"}}
@@ -715,12 +718,12 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 	}
 	bridgeWg.Wait()
 
-	// 5. Post-connect DPI throttle detector catches blackholes & trickles without dropping idle tunnels
-	if !evaluatePsiphonCarrierThrottle(24*1024, 5*time.Second, 500*time.Millisecond, 6*time.Second, 24*1024, 0) {
+	// 5. Post-connect DPI blackhole detector catches complete zero-RX dead sockets without dropping valid slow traffic
+	if !evaluatePsiphonCarrierThrottle(64*1024, 12*time.Second, 500*time.Millisecond, 12*time.Second, 64*1024, 0) {
 		t.Fatalf("expected active-TX zero-RX blackhole to trigger carrier failover")
 	}
-	if !evaluatePsiphonCarrierThrottle(2*1024, 3500*time.Millisecond, 1*time.Second, 8*time.Second, 40*1024, 4*1024) {
-		t.Fatalf("expected sustained low-rate DPI trickle under active TX to trigger carrier failover")
+	if evaluatePsiphonCarrierThrottle(2*1024, 3500*time.Millisecond, 1*time.Second, 8*time.Second, 40*1024, 4*1024) {
+		t.Fatalf("legitimate slow/interactive traffic must NOT be severed by carrier throttle watchdog")
 	}
 	if evaluatePsiphonCarrierThrottle(0, 30*time.Second, 30*time.Second, 10*time.Second, 0, 0) {
 		t.Fatalf("idle tunnel must NEVER be dropped by carrier throttle watchdog")
@@ -729,27 +732,18 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 
-	// 6. <50 KB/s speed-drop & disconnect health evaluator (first 15s + ongoing connected, idle-safe)
+	// 6. Disconnect-only health evaluator (never kills stable live tunnels on transient low throughput)
 	if bad, why := evaluatePsiphonEarlyHealth(4*time.Second, true, 0, 0, 0, 0, 0); !bad || why != "disconnect" {
 		t.Fatalf("expected early disconnect detection, got bad=%v why=%q", bad, why)
 	}
-	if bad, why := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 30*1024); !bad || why != "speed_drop" {
-		t.Fatalf("expected <50 KB/s collapse inside 15s window to trigger speed_drop, got bad=%v why=%q", bad, why)
+	if bad, _ := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 30*1024); bad {
+		t.Fatalf("transient speed fluctuations must NOT kill connected Psiphon tunnel")
 	}
-	if bad, why := evaluatePsiphonEarlyHealth(45*time.Second, false, 16*1024, 25*1024, 3500*time.Millisecond, 120*1024, 35*1024); !bad || why != "speed_drop" {
-		t.Fatalf("expected sustained <50 KB/s speed drop after 15s to trigger speed_drop, got bad=%v why=%q", bad, why)
+	if bad, _ := evaluatePsiphonEarlyHealth(45*time.Second, false, 16*1024, 25*1024, 3500*time.Millisecond, 120*1024, 35*1024); bad {
+		t.Fatalf("live tunnel below 50 KB/s must stay connected without speed_drop churn")
 	}
 	if bad, _ := evaluatePsiphonEarlyHealth(45*time.Second, false, 0, 0, 20*time.Second, 0, 0); bad {
-		t.Fatalf("idle tunnel after 15s must NOT trigger false speed_drop switch")
-	}
-	if bad, _ := evaluatePsiphonEarlyHealth(9*time.Second, false, 0, 0, 9*time.Second, 0, 0); bad {
-		t.Fatalf("idle tunnel during first 15s must NOT trigger false switch")
-	}
-	if bad, _ := evaluatePsiphonEarlyHealth(10*time.Second, false, 32*1024, 240*1024, 200*time.Millisecond, 200*1024, 160*1024); bad {
-		t.Fatalf("fast healthy tunnel must NOT trigger switch")
-	}
-	if bad, _ := evaluatePsiphonEarlyHealth(8*time.Second, false, 14*1024, 32*1024, 150*time.Millisecond, 28*1024, 22*1024); bad {
-		t.Fatalf("light interactive browsing with continuous RX must NOT trigger false speed_drop")
+		t.Fatalf("idle tunnel after 15s must NOT trigger false switch")
 	}
 
 	// 7. Concurrent StopTunnel / GetStatsJSON & mciMultiBind Close must never panic

@@ -73,6 +73,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
+        private const val KEY_AETHER_PROTO = "aether_proto"
+        private const val KEY_AETHER_TRANSPORT = "aether_transport"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_LEGACY_HOST = "legacy_host"
@@ -97,14 +99,16 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
-    private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
-    private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
+    private var selectedProtocol = "aether" // "aether" | "psiphon" | "v2ray" | "relay" | "dns"
+    private var currentRegime = "masque" // "auto" | "masque" | "mci" | "extreme" | "standard" | "hyper" | "normal" | "severe" | "blackout"
     private var connectTimeoutSec = 300
     private var connectedSinceMs = 0L
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
     private var selectedWarpEndpointIdx = 0
+    private var aetherProto = "auto"
+    private var aetherTransport = "auto"
 
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
@@ -189,6 +193,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeAutoBtn: Button
+    private lateinit var regimeMasqueBtn: Button
     private lateinit var regimeMciBtn: Button
     private lateinit var regimeHyperBtn: Button
     private lateinit var regimeExtremeBtn: Button
@@ -221,7 +226,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTestAllV2rayDelay: Button
     private lateinit var savedConfigsContainer: LinearLayout
 
-    // Tab 1B: WARP
+    // Tab 1B: Aether (MASQUE + WireGuard)
     private lateinit var savedWarpBox: LinearLayout
     private lateinit var savedWarpIpText: TextView
     private lateinit var btnClearSavedWarpIp: Button
@@ -229,6 +234,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnScanIps: Button
     private lateinit var switchWarpDeepScan: SwitchCompat
     private lateinit var scanResultsText: TextView
+    private lateinit var aetherProtoPickerBtn: LinearLayout
+    private lateinit var aetherProtoValueText: TextView
+    private lateinit var aetherTransportPickerBtn: LinearLayout
+    private lateinit var aetherTransportValueText: TextView
     private lateinit var warpEndpointPickerBtn: LinearLayout
     private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
@@ -666,6 +675,7 @@ class MainActivity : AppCompatActivity() {
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
+        regimeMasqueBtn = findViewById(R.id.regimeMasqueBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
         regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
         regimeExtremeBtn = findViewById(R.id.regimeExtremeBtn)
@@ -703,6 +713,10 @@ class MainActivity : AppCompatActivity() {
         btnScanIps = findViewById(R.id.btnScanIps)
         switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
         scanResultsText = findViewById(R.id.scanResultsText)
+        aetherProtoPickerBtn = findViewById(R.id.aetherProtoPickerBtn)
+        aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
+        aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
+        aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
         warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
         warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
@@ -776,9 +790,14 @@ class MainActivity : AppCompatActivity() {
     private fun restoreState() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
-        selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
-        val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
+        val rawProto = prefs.getString(KEY_PROTOCOL, "aether") ?: "aether"
+        selectedProtocol = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
+        val rawRegime = prefs.getString(KEY_REGIME, "masque") ?: "masque"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
+        aetherProto = prefs.getString(KEY_AETHER_PROTO, "auto") ?: "auto"
+        if (RamerConfigEngine.AETHER_PROTOCOLS.none { it.first == aetherProto }) aetherProto = "auto"
+        aetherTransport = prefs.getString(KEY_AETHER_TRANSPORT, "auto") ?: "auto"
+        if (RamerConfigEngine.AETHER_TRANSPORTS.none { it.first == aetherTransport }) aetherTransport = "auto"
         if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V108, false)) {
             connectTimeoutSec = 300
             prefs.edit()
@@ -886,6 +905,8 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PROTOCOL, selectedProtocol)
             .putString(KEY_REGIME, currentRegime)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
+            .putString(KEY_AETHER_PROTO, aetherProto)
+            .putString(KEY_AETHER_TRANSPORT, aetherTransport)
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
@@ -1035,19 +1056,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchConfigSubTab(proto: String) {
         val norm = when (proto) {
-            "v2ray", "warp", "psiphon", "relay", "dns" -> proto
+            "v2ray", "aether", "psiphon", "relay", "dns" -> proto
+            "warp" -> "aether"
             else -> "v2ray"
         }
         val activePanel = when (norm) {
             "v2ray" -> panelConfigV2ray
-            "warp" -> panelConfigWarp
+            "aether" -> panelConfigWarp
             "psiphon" -> panelConfigPsiphon
             "relay" -> panelConfigLegacy
             else -> panelConfigDns
         }
         val wasVisible = activePanel.visibility == View.VISIBLE
         panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
-        panelConfigWarp.visibility = if (norm == "warp") View.VISIBLE else View.GONE
+        panelConfigWarp.visibility = if (norm == "aether") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
@@ -1057,7 +1079,7 @@ class MainActivity : AppCompatActivity() {
 
         val map = listOf(
             "v2ray" to subTabV2ray,
-            "warp" to subTabWarp,
+            "aether" to subTabWarp,
             "psiphon" to subTabPsiphon,
             "relay" to subTabLegacy,
             "dns" to subTabDns
@@ -1143,7 +1165,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        protoWarpBtn.setOnClickListener { pickProto("warp") }
+        protoWarpBtn.setOnClickListener { pickProto("aether") }
         protoPsiphonBtn.setOnClickListener { pickProto("psiphon") }
         protoV2rayBtn.setOnClickListener { pickProto("v2ray") }
         protoLegacyBtn.setOnClickListener { pickProto("relay") }
@@ -1172,6 +1194,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         regimeAutoBtn.setOnClickListener { pickRegime("auto") }
+        regimeMasqueBtn.setOnClickListener { pickRegime("masque") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
         regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
         regimeExtremeBtn.setOnClickListener { pickRegime("extreme") }
@@ -1183,7 +1206,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupConfigsTab() {
         subTabV2ray.setOnClickListener { switchConfigSubTab("v2ray") }
-        subTabWarp.setOnClickListener { switchConfigSubTab("warp") }
+        subTabWarp.setOnClickListener { switchConfigSubTab("aether") }
         subTabPsiphon.setOnClickListener { switchConfigSubTab("psiphon") }
         subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
         subTabDns.setOnClickListener { switchConfigSubTab("dns") }
@@ -1244,14 +1267,42 @@ class MainActivity : AppCompatActivity() {
             savedV2rayUris.forEach { uri -> testSingleV2rayDelay(uri) }
         }
 
-        // WARP Config Manager (Custom Modal Picker replacing native Spinner)
+        // Aether Config Manager (Custom Modal Picker replacing native Spinner)
+        aetherProtoPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب پروتکل Aether (MASQUE / WireGuard)",
+                options = RamerConfigEngine.AETHER_PROTOCOLS,
+                selectedKey = aetherProto,
+                searchable = false
+            ) { _, key ->
+                aetherProto = key
+                saveSelectionPrefs()
+                updatePickerValueLabels()
+                updateProtocolUI()
+            }
+        }
+
+        aetherTransportPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب بستر انتقال (Transport)",
+                options = RamerConfigEngine.AETHER_TRANSPORTS,
+                selectedKey = aetherTransport,
+                searchable = false
+            ) { _, key ->
+                aetherTransport = key
+                saveSelectionPrefs()
+                updatePickerValueLabels()
+                updateProtocolUI()
+            }
+        }
+
         warpEndpointPickerBtn.setOnClickListener {
             val items = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
                 "${it.ip}:${it.port}" to "${it.ip}:${it.port} · ${it.label}"
             }
             val currentEp = "${warpIpInput.text.toString().trim()}:${warpPortInput.text.toString().trim()}"
             showOptionPickerDialog(
-                title = "انتخاب آی‌پی تمیز کلودفلر (WARP)",
+                title = "انتخاب آی‌پی تمیز کلودفلر (Aether / MASQUE)",
                 options = items,
                 selectedKey = currentEp,
                 searchable = true
@@ -1287,7 +1338,7 @@ class MainActivity : AppCompatActivity() {
                         warpCreds = creds
                         saveVerifiedWarpCreds(creds)
                         warpCredsInfoText.text = "ثبت کلید موفق · IP: ${creds.ipv4}"
-                        Toast.makeText(this, "کلید جدید WARP ثبت شد.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "کلید جدید Aether ثبت شد.", Toast.LENGTH_SHORT).show()
                     } else {
                         warpCredsInfoText.text = creds.statusNote
                         Toast.makeText(this, "دریافت آنلاین کلید ناموفق بود.", Toast.LENGTH_SHORT).show()
@@ -1304,7 +1355,7 @@ class MainActivity : AppCompatActivity() {
             scanResultsText.text = if (isDeep) {
                 "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
             } else {
-                "در حال تست پینگ ۱۲ پورت کلودفلر..."
+                "در حال تست پینگ آی‌پی‌های تمیز کلودفلر (MASQUE / UDP)..."
             }
             val privKey = warpCreds?.privateKey ?: ""
             val peerPub = warpCreds?.peerPublicKey ?: ""
@@ -1329,8 +1380,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyWarp.setOnClickListener {
-            selectedProtocol = "warp"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("warp", currentRegime)
+            selectedProtocol = "aether"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("aether", currentRegime)
             saveSelectionPrefs()
             updateProtocolUI()
             updateRegimeUI()
@@ -1874,8 +1925,8 @@ class MainActivity : AppCompatActivity() {
             connectionState = "connecting"
             connectedSinceMs = 0L
             renderHeroState()
-            statusText.text = "در حال ثبت حساب WARP..."
-            statsSubText.text = "ارتباط با کلودفلر برای دریافت کلید WireGuard"
+            statusText.text = "در حال ثبت حساب Aether..."
+            statsSubText.text = "ارتباط با کلودفلر برای دریافت کلید MASQUE / WireGuard"
 
             Thread({
                 val fresh = RamerConfigEngine.registerWarpCredentials()
@@ -1888,7 +1939,7 @@ class MainActivity : AppCompatActivity() {
                         launchIsolatedWarpTunnel(fresh)
                     } else {
                         connectionState = "disconnected"
-                        val err = "ثبت‌نام آنلاین WARP برقرار نشد؛ لطفاً اتصال اینترنت را بررسی کنید یا از Psiphon / V2Ray استفاده نمایید."
+                        val err = "ثبت‌نام آنلاین Aether برقرار نشد؛ لطفاً اتصال اینترنت را بررسی کنید یا از Psiphon / V2Ray استفاده نمایید."
                         showHomeError(err)
                         renderHeroState()
                     }
@@ -1900,23 +1951,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
-        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
-        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 2408
+        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "104.28.214.161" }
+        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 443
         val primaryEp = if (savedWarpEndpoint.isNotEmpty()) savedWarpEndpoint else "$manualIp:$manualPort"
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme" -> 6
+            currentRegime in listOf("auto", "masque", "mci", "extreme") -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme") {
+        val mciDataDir = if (currentRegime in listOf("auto", "masque", "mci", "extreme")) {
             File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
         } else {
             ""
         }
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-            mode = "warp",
+            mode = "aether",
             regime = currentRegime,
             endpoint = primaryEp,
             sni = "cloudflare-dns.com",
@@ -1932,6 +1983,8 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = savedWarpEndpoint,
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
             psiphonDataDir = mciDataDir
         )
         startVpnWithProfile(nativeJson)
@@ -2646,22 +2699,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateProtocolUI() {
+        val normalizedProto = if (selectedProtocol == "warp") "aether" else selectedProtocol
         val list = listOf(
-            "warp" to protoWarpBtn,
+            "aether" to protoWarpBtn,
             "psiphon" to protoPsiphonBtn,
             "v2ray" to protoV2rayBtn,
             "relay" to protoLegacyBtn,
             "dns" to protoDnsBtn
         )
         list.forEach { (key, btn) ->
-            val active = selectedProtocol == key
+            val active = normalizedProto == key
             val activeBg = when (key) {
                 "psiphon" -> R.drawable.bg_btn_tile_active_indigo
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
             }
             val idleIconTint = when (key) {
-                "warp" -> if (isDayTheme) "#D97706" else "#FBBF24"
+                "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
@@ -2737,13 +2791,13 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 if (savedWarpEndpoint.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده آماده: $savedWarpEndpoint (تست صبورانه ۱۵ ثانیه‌ای اول)"
+                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست صبورانه اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر WARP (تست هوشمند ۱۲ پورت تمیز)"
+                    homeProtocolSummaryText.text = "کلودفلر Aether · MASQUE / ghost-MASQUE (پورت‌های تمیز H2/H3/UDP)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
-                btnHomeQuickAction.text = "مدیریت IP"
+                btnHomeQuickAction.text = "مدیریت Aether"
             }
         }
 
@@ -2780,7 +2834,7 @@ class MainActivity : AppCompatActivity() {
             "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · توربو ضدافت + CDN Fronting + تعویض خودکار زیر ۵۰KB/s"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · رقابت پایدار مستقیم، توربو ضدافت و CDN Fronting"
         }
     }
 
@@ -2788,6 +2842,7 @@ class MainActivity : AppCompatActivity() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
         val btns = listOf(
             "auto" to regimeAutoBtn,
+            "masque" to regimeMasqueBtn,
             "mci" to regimeMciBtn,
             "hyper" to regimeHyperBtn,
             "extreme" to regimeExtremeBtn,
@@ -2802,7 +2857,7 @@ class MainActivity : AppCompatActivity() {
                 val active = currentRegime == key
                 val activeBg = when (key) {
                     "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
                     else -> R.drawable.bg_btn_tile_active_sky
                 }
                 applyLayeredTileStyle(
@@ -2815,10 +2870,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         homeRegimeHintText.text = when (selectedProtocol) {
-            "warp" -> if (currentRegime == "auto") {
-                "حالت خودکار هوشمند (Auto): هنگام اتصال پینگ UDP/MASQUE لحظه‌ای سنجیده و سریع‌ترین حالت ضدتراتل انتخاب می‌شود."
-            } else {
-                "WARP با ۶ حالت ضد فیلتر (خودکار Auto، همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            "aether", "warp" -> when (currentRegime) {
+                "auto" -> "حالت خودکار هوشمند Aether (Auto): هنگام اتصال پینگ MASQUE (HTTP/2 و HTTP/3) و UDP لحظه‌ای سنجیده و سریع‌ترین مسیر انتخاب می‌شود."
+                "masque" -> "شبکه MASQUE: اتصال مستقیم روی آی‌پی‌های تمیز کلودفلر با استتار HTTP/2 و HTTP/3 بدون افت سرعت WireGuard."
+                "mci" -> "شبکه ghost-MASQUE: بهینه‌شده با چرخش چندگانه پورت‌های ۵۰۰/۸۵۴/۸۶۴/۸۸۰/۸۹۴/۴۵۰۰، استتار MASQUE H2 و مسیر نجات ضدتراتل."
+                else -> "Aether با ۷ حالت ضد فیلتر (Auto، MASQUE، ghost-MASQUE، فیلترینگ شدید، عادی، اختلال شدید و قطعی) تنظیم شده است."
             }
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             "psiphon" -> when (currentRegime) {
@@ -2867,6 +2923,11 @@ class MainActivity : AppCompatActivity() {
     private fun navIdleTextHex(): String = if (isDayTheme) "#475569" else "#94A3B8"
 
     private fun updatePickerValueLabels() {
+        aetherProtoValueText.text = RamerConfigEngine.AETHER_PROTOCOLS.firstOrNull { it.first == aetherProto }?.second
+            ?: RamerConfigEngine.AETHER_PROTOCOLS.first().second
+        aetherTransportValueText.text = RamerConfigEngine.AETHER_TRANSPORTS.firstOrNull { it.first == aetherTransport }?.second
+            ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
+
         val currentEp = "${warpIpInput.text.toString().trim()}:${warpPortInput.text.toString().trim()}"
         val matchedEp = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.firstOrNull { "${it.ip}:${it.port}" == currentEp }
             ?: RamerConfigEngine.CLEAN_WARP_ENDPOINTS.getOrNull(selectedWarpEndpointIdx)

@@ -54,7 +54,7 @@
                 android:id="@+id/headerSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Matin Zero · WARP رایگان"
+                android:text="Matin Zero · Aether رایگان"
                 android:textColor="#38BDF8"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -419,7 +419,7 @@
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
-                            android:text="WARP رایگان"
+                            android:text="Aether رایگان"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -518,7 +518,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="آماده اتصال به کلودفلر WARP"
+                            android:text="آماده اتصال به شبکه Aether (MASQUE / ghost-MASQUE)"
                             android:textColor="#CBD5E1"
                             android:textSize="11.5sp" />
 
@@ -589,6 +589,23 @@
                             android:visibility="gone" />
 
                         <Button
+                            android:id="@+id/regimeMasqueBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="MASQUE"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <Button
                             android:id="@+id/regimeMciBtn"
                             android:layout_width="0dp"
                             android:layout_height="42dp"
@@ -599,7 +616,7 @@
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="همراه اول (MCI)"
+                            android:text="ghost-MASQUE"
                             android:textAllCaps="false"
                             android:textSize="11sp"
                             android:textStyle="bold"
@@ -755,7 +772,7 @@
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
-                        android:text="WARP"
+                        android:text="Aether"
                         android:textAllCaps="false"
                         android:textSize="10.5sp"
                         android:textStyle="bold" />
@@ -1026,7 +1043,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="مدیریت WARP کلودفلر و آی‌پی سریع"
+                        android:text="مدیریت Aether کلودفلر و آی‌پی سریع"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -1130,7 +1147,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Deep Scan (اسکن عمیق WARP)"
+                                    android:text="Deep Scan (اسکن عمیق Aether)"
                                     android:textColor="#F8FAFC"
                                     android:textSize="12.5sp"
                                     android:textStyle="bold" />
@@ -1172,6 +1189,76 @@
                         android:padding="12dp">
 
                         <LinearLayout
+                            android:id="@+id/aetherProtoPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherProtoValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="پروتکل: خودکار هوشمند (MASQUE + WireGuard)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/aetherTransportPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherTransportValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="ترنسپورت: خودکار (HTTP/2 + HTTP/3)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
                             android:id="@+id/warpEndpointPickerBtn"
                             android:layout_width="match_parent"
                             android:layout_height="46dp"
@@ -1190,7 +1277,7 @@
                                 android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="162.159.192.1:2408 · Cloudflare WARP Primary"
+                                android:text="104.28.214.161:443 · Cloudflare Clean MASQUE 443"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12.5sp"
                                 android:textStyle="bold" />
@@ -1218,11 +1305,11 @@
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="2"
                                 android:background="@drawable/bg_input"
-                                android:hint="IP تمیز WARP"
+                                android:hint="IP تمیز Aether"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:singleLine="true"
-                                android:text="162.159.192.1"
+                                android:text="104.28.214.161"
                                 android:textColor="#F8FAFC"
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
@@ -1239,7 +1326,7 @@
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:singleLine="true"
-                                android:text="2408"
+                                android:text="443"
                                 android:textColor="#F8FAFC"
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
@@ -1251,7 +1338,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:text="حساب WARP هنگام اتصال خودکار ثبت و ذخیره می‌شود."
+                            android:text="حساب Aether هنگام اتصال خودکار ثبت و ذخیره می‌شود."
                             android:textColor="#34D399"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -1263,7 +1350,7 @@
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال WARP"
+                        android:text="انتخاب و اتصال Aether"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
@@ -1293,7 +1380,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="اولین تست با آخرین اتصال موفق، تست تمام کشورها (آلمان، هلند، انگلیس، آمریکا، ژاپن و...) برای بالاترین سرعت، ترکیب توربو ضدافت و CDN Fronting + تعویض خودکار زیر ۵۰ کیلوبایت بر ثانیه"
+                        android:text="اولین تست با آخرین اتصال موفق، تست تمام کشورها (آلمان، هلند، انگلیس، آمریکا، ژاپن و...) برای بالاترین سرعت، ترکیب توربو ضدافت و CDN Fronting با پایداری کامل"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
@@ -2375,7 +2462,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:checked="true"
-                            android:text="پکت گمراه‌کننده هوشمند UDP برای WARP در حالت اختلال"
+                            android:text="پکت گمراه‌کننده هوشمند UDP برای Aether در حالت اختلال"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
                     </LinearLayout>

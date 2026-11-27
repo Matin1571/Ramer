@@ -395,6 +395,12 @@ type ClientProfile struct {
 	PsiphonBeastMode   *bool    \`json:"psiphon_beast_mode"\`
 	PsiphonDeepScan    bool     \`json:"psiphon_deep_scan"\`
 	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
+	AetherProto        string   \`json:"aether_proto"\`
+	AetherTransport    string   \`json:"aether_transport"\`
+}
+
+func isAetherMode(mode string) bool {
+	return mode == "aether" || mode == "warp"
 }
 
 func (p ClientProfile) isPsiphonBeastMode() bool {
@@ -434,6 +440,17 @@ var defaultWarpFallbackEndpoints = []string{
 }
 
 var mciWarpExtraEndpoints = []string{
+	"162.159.198.198:854",
+	"162.159.199.13:500",
+	"162.159.198.193:500",
+	"162.159.199.161:894",
+	"162.159.198.193:4500",
+	"162.159.199.46:500",
+	"162.159.198.198:1701",
+	"162.159.199.192:880",
+	"162.159.199.13:4500",
+	"162.159.199.46:4500",
+	"162.159.199.13:864",
 	"162.159.192.2:942",
 	"188.114.96.3:3854",
 	"162.159.193.10:7559",
@@ -605,15 +622,193 @@ var (
 	tunMu             sync.Mutex
 	tunStatsMu        sync.RWMutex
 	tunEngineOn       bool
+	tunInitOnce       sync.Once
+	tunInitErr        error
+	tunRouterLn       net.Listener
+	tunRouterAddr     string
+	tunBridgeClient   *os.File
+	activeTunFile     atomic.Pointer[os.File]
+	activeSocksTarget atomic.Value // stores current session SOCKS5 addr or ""
+	tunRouterConnsMu  sync.Mutex
+	tunRouterConns    = make(map[net.Conn]struct{})
 	activePsiphonMu   sync.Mutex
 	activePsiphonDone chan struct{}
 )
 
+func trackTunRouterConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	tunRouterConnsMu.Lock()
+	tunRouterConns[c] = struct{}{}
+	tunRouterConnsMu.Unlock()
+}
+
+func untrackTunRouterConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	tunRouterConnsMu.Lock()
+	delete(tunRouterConns, c)
+	tunRouterConnsMu.Unlock()
+}
+
+func closeAllTunRouterConns() {
+	tunRouterConnsMu.Lock()
+	conns := make([]net.Conn, 0, len(tunRouterConns))
+	for c := range tunRouterConns {
+		conns = append(conns, c)
+	}
+	tunRouterConns = make(map[net.Conn]struct{})
+	tunRouterConnsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func pipeTunRouterPair(a, b net.Conn) {
+	defer func() { _ = recover() }()
+	trackTunRouterConn(a)
+	trackTunRouterConn(b)
+	defer func() {
+		untrackTunRouterConn(a)
+		untrackTunRouterConn(b)
+		_ = a.Close()
+		_ = b.Close()
+	}()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(b, a, buf)
+		if wc, ok := b.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = b.Close()
+		}
+	}()
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(a, b, buf)
+		if wc, ok := a.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = a.Close()
+		}
+	}()
+	wg.Wait()
+}
+
+// ensurePersistentTunRouter starts tun2socks AT MOST ONCE per process over an AF_UNIX SOCK_DGRAM
+// socketpair and routes all TCP/UDP SOCKS5 streams dynamically via activeSocksTarget.
+// Never calling engine.Stop()/Start() a second time prevents gVisor/tun2socks v2.6.0 teardown
+// double-close crashes (fdsan SIGABRT in libramercore.so) on 2nd+ VPN disconnects.
+func ensurePersistentTunRouter() error {
+	tunInitOnce.Do(func() {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			tunInitErr = fmt.Errorf("tun router listen failed: %w", err)
+			return
+		}
+		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			_ = ln.Close()
+			tunInitErr = fmt.Errorf("tun socketpair failed: %w", err)
+			return
+		}
+		for _, fd := range fds {
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 2*1024*1024)
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2*1024*1024)
+		}
+		_ = syscall.SetNonblock(fds[0], true)
+		clientFile := os.NewFile(uintptr(fds[0]), "ramer-tun-bridge")
+		if clientFile == nil {
+			_ = syscall.Close(fds[0])
+			_ = syscall.Close(fds[1])
+			_ = ln.Close()
+			tunInitErr = errors.New("tun bridge file init failed")
+			return
+		}
+
+		tunRouterLn = ln
+		tunRouterAddr = ln.Addr().String()
+		tunBridgeClient = clientFile
+
+		// Permanent SOCKS5 TCP/UDP forwarder to whichever session activeSocksTarget points to
+		go func() {
+			defer func() { _ = recover() }()
+			for {
+				c, accErr := ln.Accept()
+				if accErr != nil {
+					time.Sleep(25 * time.Millisecond)
+					continue
+				}
+				target, _ := activeSocksTarget.Load().(string)
+				if target == "" {
+					_ = c.Close()
+					continue
+				}
+				go func(cli net.Conn, dst string) {
+					defer func() { _ = recover() }()
+					up, dErr := net.DialTimeout("tcp", dst, 6*time.Second)
+					if dErr != nil {
+						_ = cli.Close()
+						return
+					}
+					pipeTunRouterPair(cli, up)
+				}(c, target)
+			}
+		}()
+
+		// Permanent single-instance downlink reader: tun2socks -> activeTunFile
+		go func() {
+			defer func() { _ = recover() }()
+			buf := make([]byte, 4096)
+			for {
+				n, rErr := clientFile.Read(buf)
+				if n > 0 {
+					if tf := activeTunFile.Load(); tf != nil {
+						_, _ = tf.Write(buf[:n])
+					}
+				}
+				if rErr != nil {
+					if errors.Is(rErr, os.ErrDeadlineExceeded) {
+						continue
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}()
+
+		key := &engine.Key{
+			Device:   fmt.Sprintf("fd://%d", fds[1]),
+			Proxy:    "socks5://" + tunRouterAddr,
+			MTU:      1280,
+			LogLevel: "error",
+		}
+		tunMu.Lock()
+		engine.Insert(key)
+		engine.Start()
+		tunStatsMu.Lock()
+		tunEngineOn = true
+		tunStatsMu.Unlock()
+		tunMu.Unlock()
+	})
+	return tunInitErr
+}
+
 // Engine orchestrates strict protocol-isolated tunneling:
-// Xray-core (V2Ray/REALITY/WG), WARP WireGuard netstack, standalone Psiphon Core, or Telegram-only DNS.
+// Xray-core (V2Ray/REALITY/WG), Aether (MASQUE + WireGuard netstack), standalone Psiphon Core, or Telegram-only DNS.
 type Engine struct {
 	running            atomic.Bool
 	tunFd              atomic.Int64
+	tunFile            *os.File
+	tunFileCloseOnce   sync.Once
+	tunPumpDone        chan struct{}
 	profile            ClientProfile
 	timeoutSec         int
 	aead               cipher.AEAD
@@ -666,6 +861,22 @@ type Engine struct {
 	bytesDown          atomic.Int64
 	lastFlowNano       atomic.Int64
 	tunActive          atomic.Bool
+}
+
+func (e *Engine) closeSessionTunFile() {
+	if e == nil {
+		return
+	}
+	e.tunFileCloseOnce.Do(func() {
+		if e.tunFile != nil {
+			activeTunFile.CompareAndSwap(e.tunFile, nil)
+			_ = e.tunFile.Close()
+			e.tunFile = nil
+		}
+		if fd := e.tunFd.Swap(-1); fd > 0 {
+			_ = syscall.Close(int(fd))
+		}
+	})
 }
 
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
@@ -1127,7 +1338,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		}
 	}
 	if prof.Mode == "" {
-		prof.Mode = "warp"
+		prof.Mode = "aether"
 	}
 
 	aead, err := DeriveAEAD(prof.SharedSecret)
@@ -1167,9 +1378,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.closeSessionTunFile()
 			return errors.New("empty xray config json")
 		}
 		overridePort := 0
@@ -1183,26 +1392,20 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
-			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی Xray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی V2Ray")
+			eng.closeSessionTunFile()
 			return fmt.Errorf("xray config error: %w", loadErr)
 		}
 		xsrv, newErr := xraycore.New(xcfg)
 		if newErr != nil {
 			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.closeSessionTunFile()
 			return fmt.Errorf("xray init error: %w", newErr)
 		}
 		if startErr := xsrv.Start(); startErr != nil {
 			_ = xsrv.Close()
 			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.closeSessionTunFile()
 			return fmt.Errorf("xray start error: %w", startErr)
 		}
 		eng.xrayServer = xsrv
@@ -1214,9 +1417,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
 			if lErr != nil {
 				eng.running.Store(false)
-				if fd := eng.tunFd.Swap(-1); fd > 0 {
-					_ = syscall.Close(int(fd))
-				}
+				eng.closeSessionTunFile()
 				return fmt.Errorf("socks listener failed: %w", lErr)
 			}
 			prof.LocalSocksAddr = ln.Addr().String()
@@ -1225,12 +1426,12 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.listener = ln
 		go eng.serveSocksLoop()
 
-		switch prof.Mode {
-		case "warp":
+		switch {
+		case isAetherMode(prof.Mode):
 			go eng.startWarpSession()
-		case "psiphon":
+		case prof.Mode == "psiphon":
 			go eng.startPsiphonSession()
-		case "blackout-dns":
+		case prof.Mode == "blackout-dns":
 			go eng.verifyDnsSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
@@ -1256,31 +1457,47 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		if _, _, hpErr := net.SplitHostPort(prof.LocalSocksAddr); hpErr != nil {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
-		tunMtu := 1280
-		if prof.Mode == "warp" && (prof.Regime == "auto" || prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
-			tunMtu = 1200
+		if err := ensurePersistentTunRouter(); err != nil {
+			activeMu.Lock()
+			if activeEngine == eng {
+				activeEngine = nil
+			}
+			activeMu.Unlock()
+			eng.Stop()
+			return err
 		}
-		key := &engine.Key{
-			Device:   fmt.Sprintf("fd://%d", tunFd),
-			Proxy:    "socks5://" + prof.LocalSocksAddr,
-			MTU:      tunMtu,
-			LogLevel: "error",
+		_ = syscall.SetNonblock(int(tunFd), true)
+		tunFile := os.NewFile(uintptr(tunFd), "ramer-tun")
+		if tunFile == nil {
+			activeMu.Lock()
+			if activeEngine == eng {
+				activeEngine = nil
+			}
+			activeMu.Unlock()
+			eng.Stop()
+			return errors.New("tun file wrap failed")
 		}
-		tunMu.Lock()
-		if tunEngineOn {
-			tunStatsMu.Lock()
-			tunEngineOn = false
-			tunStatsMu.Unlock()
-			engine.Stop()
-			time.Sleep(50 * time.Millisecond)
-		}
-		engine.Insert(key)
-		engine.Start()
-		tunStatsMu.Lock()
-		tunEngineOn = true
-		tunStatsMu.Unlock()
-		tunMu.Unlock()
+		eng.tunFd.Store(-1)
+		eng.tunFile = tunFile
+		eng.tunPumpDone = make(chan struct{})
+		activeSocksTarget.Store(prof.LocalSocksAddr)
+		activeTunFile.Store(tunFile)
 		eng.tunActive.Store(true)
+
+		go func(tf *os.File, done chan struct{}) {
+			defer func() { _ = recover() }()
+			defer close(done)
+			buf := make([]byte, 4096)
+			for {
+				n, rErr := tf.Read(buf)
+				if n > 0 && tunBridgeClient != nil {
+					_, _ = tunBridgeClient.Write(buf[:n])
+				}
+				if rErr != nil {
+					return
+				}
+			}
+		}(tunFile, eng.tunPumpDone)
 	}
 
 	return nil
@@ -1367,7 +1584,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 					if c, err := dialViaSocks5(e.profile.LocalSocksAddr, "1.1.1.1:443", 4*time.Second); err == nil {
 						code = fetchCloudflareTraceCountry(c)
 					}
-				case "warp":
+				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
 						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
@@ -3021,6 +3238,10 @@ func isPsiphonLastGoodCompatible(mode, directProto string, cfg psiphonLastGoodCo
 	if cm == "" {
 		return false
 	}
+	// Never lock future Auto connections into slow throttled CDN fronting; Auto should always retry fast direct routes first.
+	if m == "auto" && (cm == "cdn-fronting" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cfg.TunnelProtocol)), "FRONTED-")) {
+		return false
+	}
 	if m != "" && m != "auto" && m != cm {
 		return false
 	}
@@ -3100,11 +3321,8 @@ type psiphonActiveHandle struct {
 	edgeEndpoint    string
 }
 
-const psiphonMinSpeedBps int64 = 50 * 1024 // 50 KB/s speed floor before server switch
-
-// evaluatePsiphonEarlyHealth detects stalls, speed collapse (< 50 KB/s under active traffic),
-// or tunnel disconnects within the 15-second post-connect window and ongoing connected operation.
-// Never flags purely idle tunnels with zero/minimal TX.
+// evaluatePsiphonEarlyHealth switches ONLY on true controller exit/disconnect
+// so slow/bursty mobile browsing or light streams are never torn down mid-session.
 func evaluatePsiphonEarlyHealth(
 	elapsed time.Duration,
 	exited bool,
@@ -3114,34 +3332,21 @@ func evaluatePsiphonEarlyHealth(
 	peakRxBps int64,
 	currentRxBps int64,
 ) (bool, string) {
+	_ = elapsed
+	_ = activeTxDelta
+	_ = rxDelta
+	_ = sinceLastRx
+	_ = peakRxBps
+	_ = currentRxBps
 	if exited {
 		return true, "disconnect"
-	}
-	if elapsed <= 18*time.Second {
-		if activeTxDelta >= 16*1024 && rxDelta < 2*1024 && sinceLastRx >= 4500*time.Millisecond {
-			return true, "blackhole"
-		}
-		if activeTxDelta >= 12*1024 && currentRxBps < psiphonMinSpeedBps &&
-			(sinceLastRx >= 2500*time.Millisecond || peakRxBps >= 80*1024 || elapsed >= 6*time.Second) {
-			return true, "speed_drop"
-		}
-		if activeTxDelta >= 24*1024 && currentRxBps < 8*1024 && sinceLastRx >= 3500*time.Millisecond {
-			return true, "slow_trickle"
-		}
-		return false, ""
-	}
-	if activeTxDelta >= 32*1024 && rxDelta < 2*1024 && sinceLastRx >= 8*time.Second {
-		return true, "stalled"
-	}
-	if activeTxDelta >= 12*1024 && currentRxBps < psiphonMinSpeedBps && sinceLastRx >= 3*time.Second {
-		return true, "speed_drop"
 	}
 	return false, ""
 }
 
 // establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with embedded live servers,
 // strict last-working connection Phase 0 test, 50 Beast-Mode workers, strong European PoP priority,
-// and an active 15-second post-connect speed-drop & disconnect switcher (preserving Android TUN).
+// and automatic reconnect only when the tunnel genuinely exits/disconnects.
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -3422,6 +3627,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			select {
 			case <-e.stopCh:
 				pCancel()
+				bridge.closeAllConns()
+				select {
+				case <-attemptDone:
+				case <-time.After(1200 * time.Millisecond):
+				}
 				return nil, false, ""
 			case protoName := <-tunnelUpCh:
 				connectedViaNotice = true
@@ -3453,6 +3663,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if !e.running.Load() {
 								e.mu.Unlock()
 								pCancel()
+								bridge.closeAllConns()
+								select {
+								case <-attemptDone:
+								case <-time.After(1200 * time.Millisecond):
+								}
 								return nil, false, ""
 							}
 							e.psiphonSocksAddr = psiphonAddrStr
@@ -3475,6 +3690,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						if !e.running.Load() {
 							e.mu.Unlock()
 							pCancel()
+							bridge.closeAllConns()
+							select {
+							case <-attemptDone:
+							case <-time.After(1200 * time.Millisecond):
+							}
 							return nil, false, ""
 						}
 						e.psiphonSocksAddr = psiphonAddrStr
@@ -3568,7 +3788,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						}})
 					}
 
-					fastBudget := 13 * time.Second
+					fastBudget := 9 * time.Second
 					if rem := time.Until(activeDeadline); rem < fastBudget*2 {
 						fastBudget = rem / 2
 					}
@@ -3616,44 +3836,61 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 		}
 
-		// Pre-scan CDN edges when needed (lighter 1400ms budget in "auto" unless Deep Scan is ON so direct OSSH/TLS/QUIC starts fast)
-		if activeHandle == nil && !preScanned && (mode == "cdn-fronting" || mode == "auto" || mode == "turbo-steady") {
+		// Lazy CDN edge scanner helper: runs upfront for cdn-fronting/turbo-steady, OR only when Auto escalates past direct routes.
+		ensureCdnScanned := func() {
+			if preScanned || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
+				return
+			}
 			preScanned = true
-			if e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
-				scanBudget := 2400 * time.Millisecond
-				if mode == "auto" {
-					scanBudget = 1400 * time.Millisecond
-				}
-				if e.profile.PsiphonDeepScan {
-					scanBudget = 4500 * time.Millisecond
-					e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
-				}
-				edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
-				if len(edges) > 0 {
-					bridge.updateVerifiedEdges(edges)
-					e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
-				}
+			scanBudget := 2200 * time.Millisecond
+			if e.profile.PsiphonDeepScan {
+				scanBudget = 4500 * time.Millisecond
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): اسکن عمیق (Deep Scan) لبه‌های CDN...", modeLabel))
+			}
+			edges := scanPsiphonCdnEdgesWithMode(cdnProvider, cdnHost, e.profile.Regime, userEdges, scanBudget, e.profile.PsiphonDeepScan)
+			if len(edges) > 0 {
+				bridge.updateVerifiedEdges(edges)
+				e.activeTransport.Store(fmt.Sprintf("Psiphon (%s): %d لبه تمیز CDN آماده شد (%dms)", modeLabel, len(edges), edges[0].LatencyMs))
 			}
 		}
 
+		if activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
+			ensureCdnScanned()
+		}
+
 		// Search all country passes (including US) in multi-round loops across full activeDeadline;
-		// in Auto mode, rotate between Auto -> Turbo-Steady (4 tunnels) -> CDN Fronting -> Auto until connected.
+		// in Auto mode: Direct Fast (OSSH/TLS/Unfronted) -> Direct Native UDP QUIC -> Turbo-Steady (4T) -> CDN Fronting last-resort.
 		if activeHandle == nil {
-			autoRoundModes := []string{"auto", "turbo-steady", "cdn-fronting", "auto"}
+			type autoRoundSpec struct {
+				roundMode   string
+				roundDirect string
+			}
+			autoRounds := []autoRoundSpec{
+				{roundMode: "auto", roundDirect: directProto},
+				{roundMode: "direct", roundDirect: "quic-obfs"},
+				{roundMode: "turbo-steady", roundDirect: directProto},
+				{roundMode: "cdn-fronting", roundDirect: directProto},
+			}
 			totalPassIdx := 0
 			for searchRound := 0; e.running.Load() && activeHandle == nil && time.Until(activeDeadline) > 3*time.Second; searchRound++ {
 				if searchRound > 0 {
 					select {
 					case <-e.stopCh:
 						return
-					case <-time.After(350 * time.Millisecond):
+					case <-time.After(300 * time.Millisecond):
 					}
 				}
 				roundMode := mode
+				roundDirect := directProto
 				if mode == "auto" {
-					roundMode = autoRoundModes[searchRound%len(autoRoundModes)]
+					spec := autoRounds[searchRound%len(autoRounds)]
+					roundMode = spec.roundMode
+					roundDirect = spec.roundDirect
 				}
-				bridge.setOptions(roundMode, directProto, cdnProvider, cdnHost, userEdges)
+				if roundMode == "turbo-steady" || roundMode == "cdn-fronting" {
+					ensureCdnScanned()
+				}
+				bridge.setOptions(roundMode, roundDirect, cdnProvider, cdnHost, userEdges)
 
 				for attempt, country := range regionPasses {
 					if !e.running.Load() || time.Now().After(activeDeadline) {
@@ -3670,36 +3907,41 @@ func (e *Engine) establishPsiphonFreeBackbone(
 						countryLabel = "Auto"
 					}
 					stageDesc := fmt.Sprintf("%s · %s", workerTag, countryLabel)
-					switch roundMode {
-					case "cdn-fronting":
+					switch {
+					case roundMode == "cdn-fronting":
 						stageDesc = fmt.Sprintf("CDN Fronting (%s · %s · %s)", cdnProvider, workerTag, countryLabel)
-					case "turbo-steady":
+					case roundMode == "turbo-steady":
 						stageDesc = fmt.Sprintf("توربو ضدافت 4T (%s · %s)", workerTag, countryLabel)
-					case "direct":
-						stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(directProto), workerTag, countryLabel)
-					case "auto":
-						stageDesc = fmt.Sprintf("Auto پرسرعت 4T · %s (%s)", workerTag, countryLabel)
+					case roundMode == "direct" && roundDirect == "quic-obfs":
+						stageDesc = fmt.Sprintf("QUIC-OSSH مستقیم (%s · %s)", workerTag, countryLabel)
+					case roundMode == "direct":
+						stageDesc = fmt.Sprintf("Direct %s (%s · %s)", strings.ToUpper(roundDirect), workerTag, countryLabel)
+					case roundMode == "auto":
+						stageDesc = fmt.Sprintf("Auto مستقیم پرسرعت · %s (%s)", workerTag, countryLabel)
 					}
 
 					stageBudget := remTotal
 					if len(regionPasses) > 1 {
 						budgetsSec := []int{15, 13, 12, 11, 10, 10}
-						capDur := 10 * time.Second
+						if mode == "auto" && (roundMode == "auto" || roundMode == "direct") {
+							budgetsSec = []int{11, 10, 9, 8, 8, 8}
+						}
+						maxCap := time.Duration(budgetsSec[len(budgetsSec)-1]) * time.Second
 						if attempt < len(budgetsSec) {
-							capDur = time.Duration(budgetsSec[attempt]) * time.Second
+							maxCap = time.Duration(budgetsSec[attempt]) * time.Second
 						}
-						if remTotal > capDur {
-							stageBudget = capDur
+						if remTotal > maxCap {
+							stageBudget = maxCap
 						}
-					} else if mode == "auto" && remTotal > 25*time.Second {
-						stageBudget = 25 * time.Second
+					} else if mode == "auto" && remTotal > 22*time.Second {
+						stageBudget = 22 * time.Second
 					}
 
 					h, ok, errStr := runControllerPass(
 						totalPassIdx,
 						activeDeadline,
 						roundMode,
-						directProto,
+						roundDirect,
 						cdnProvider,
 						cdnHost,
 						country,
@@ -3723,15 +3965,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			break
 		}
 
-		// Active post-connect monitor: 15-second speed-drop / disconnect guard + ongoing <50 KB/s speed failover
+		// Post-connect monitor: saves last_good after 15s and only switches when the Psiphon tunnel genuinely exits
 		stabilized := false
 		shouldSwitch := false
-		switchReason := ""
-		prevTx := e.bytesUp.Load() + bridge.totalTxBytes.Load()
-		prevRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
-		lastSampleAt := time.Now()
-		var peakRxBps int64
-		lowSpeedTicks := 0
 
 		e.triggerCountryProbeAsync()
 
@@ -3749,40 +3985,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				return
 			case <-activeHandle.done:
 				shouldSwitch = true
-				switchReason = "disconnect"
 			case rErr := <-activeHandle.runErrCh:
 				if rErr != nil {
 					lastErrMsg = rErr.Error()
 				}
 				shouldSwitch = true
-				switchReason = "disconnect"
 			case now := <-ticker.C:
-				curTx := e.bytesUp.Load() + bridge.totalTxBytes.Load()
-				curRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
-				dt := now.Sub(lastSampleAt)
-				if dt <= 0 {
-					dt = 1500 * time.Millisecond
-				}
-				txDelta := curTx - prevTx
-				rxDelta := curRx - prevRx
-				curRxBps := int64(float64(rxDelta) / dt.Seconds())
-				if curRxBps > peakRxBps {
-					peakRxBps = curRxBps
-				}
-
-				lastRxNs := bridge.lastRxNano.Load()
-				if flowNs := e.lastFlowNano.Load(); flowNs > lastRxNs {
-					lastRxNs = flowNs
-				}
-				sinceLastRx := time.Duration(0)
-				if lastRxNs > 0 {
-					sinceLastRx = time.Duration(now.UnixNano() - lastRxNs)
-				}
-
 				elapsed := now.Sub(activeHandle.connectedAt)
 				if !stabilized && elapsed >= 15*time.Second {
 					stabilized = true
-					// Lock the verified latest working server details once it survives the 15s window
 					latest := activeHandle.savedConfig
 					if curReg, _ := e.activeCountry.Load().(string); len(curReg) == 2 {
 						latest.ServerRegion = curReg
@@ -3798,33 +4009,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					prevLastGood = latest
 					hasPrevLastGood = true
 				}
-
-				if unhealthy, why := evaluatePsiphonEarlyHealth(
-					elapsed,
-					false,
-					txDelta,
-					rxDelta,
-					sinceLastRx,
-					peakRxBps,
-					curRxBps,
-				); unhealthy {
-					if why == "speed_drop" || why == "slow_trickle" {
-						lowSpeedTicks++
-						if lowSpeedTicks >= 2 || (elapsed <= 18*time.Second && peakRxBps >= 80*1024 && curRxBps < 12*1024) {
-							shouldSwitch = true
-							switchReason = why
-						}
-					} else {
-						shouldSwitch = true
-						switchReason = why
-					}
-				} else {
-					lowSpeedTicks = 0
-				}
-
-				prevTx = curTx
-				prevRx = curRx
-				lastSampleAt = now
 			}
 
 			if shouldSwitch {
@@ -3843,8 +4027,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			return
 		}
 
-		// Fast server failover (speed < 50 KB/s or tunnel disconnect):
-		// Roll back last_good if this server failed before 15s stabilization so a flaky server never becomes Phase 0 priority!
 		if !stabilized && hasPrevLastGood {
 			_ = savePsiphonLastGood(baseDir, prevLastGood)
 		}
@@ -3859,11 +4041,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		e.psiphonReady.Store(false)
 		e.connectState.Store("connecting")
-		if switchReason == "speed_drop" || switchReason == "slow_trickle" || switchReason == "blackhole" {
-			e.activeTransport.Store("Psiphon: افت سرعت زیر ۵۰ کیلوبایت/ثانیه شناسایی شد؛ سوئیچ سریع به سرور پرسرعت...")
-		} else {
-			e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
-		}
+		e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
 
 		activeHandle.cancel()
 		bridge.closeAllConns()
@@ -4064,8 +4242,8 @@ func rotateSliceByOffset(items []string, offset uint64) []string {
 	return out
 }
 
-// evaluatePsiphonCarrierThrottle detects post-connect ISP DPI blackholing or severe bandwidth shaping
-// on an active Psiphon carrier socket (never triggers on idle sockets).
+// evaluatePsiphonCarrierThrottle detects complete zero-RX DPI blackholing
+// without severing legitimate slow or bursty traffic.
 func evaluatePsiphonCarrierThrottle(
 	txSinceRx int64,
 	sinceLastRx time.Duration,
@@ -4074,14 +4252,11 @@ func evaluatePsiphonCarrierThrottle(
 	windowTx int64,
 	windowRx int64,
 ) bool {
-	if txSinceRx >= 12*1024 && sinceLastRx >= 4500*time.Millisecond && sinceLastTx <= 6*time.Second {
+	_ = windowElapsed
+	_ = windowTx
+	_ = windowRx
+	if txSinceRx >= 64*1024 && sinceLastRx >= 12*time.Second && sinceLastTx <= 5*time.Second {
 		return true
-	}
-	if windowElapsed >= 6*time.Second && sinceLastTx <= 5*time.Second && sinceLastRx >= 3*time.Second {
-		if (windowTx >= 24*1024 && windowRx < int64(windowElapsed.Seconds())*3*1024) ||
-			(windowTx >= 8*1024 && windowRx > 0 && windowRx < 16*1024 && windowElapsed >= 8*time.Second) {
-			return true
-		}
 	}
 	return false
 }
@@ -4984,10 +5159,10 @@ func (e *Engine) startWarpSession() {
 
 	needReg := privB64 == "" || (!e.profile.WarpRegOk && (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0)
 	if needReg {
-		e.activeTransport.Store("در حال دریافت کلید WARP از کلودفلر...")
+		e.activeTransport.Store("در حال دریافت کلید Aether از کلودفلر...")
 		acct := registerWarpAccount()
 		if !acct.RegistrationOk && privB64 == "" {
-			e.markFailed("ثبت‌نام WARP با کلودفلر برقرار نشد؛ اتصال اینترنت را بررسی کنید.", "خطای ثبت‌نام WARP")
+			e.markFailed("ثبت‌نام Aether با کلودفلر برقرار نشد؛ اتصال اینترنت را بررسی کنید.", "خطای ثبت‌نام Aether")
 			return
 		}
 		if acct.PrivateKey != "" {
@@ -5012,7 +5187,7 @@ func (e *Engine) startWarpSession() {
 	peerRaw, err2 := base64.StdEncoding.DecodeString(peerPubB64)
 	localAddr, err3 := netip.ParseAddr(localIPStr)
 	if err1 != nil || len(privRaw) != 32 || err2 != nil || len(peerRaw) != 32 || err3 != nil {
-		e.markFailed("کلید WARP نامعتبر است؛ یک‌بار کلید جدید بسازید.", "کلید WARP نامعتبر")
+		e.markFailed("کلید Aether نامعتبر است؛ یک‌بار کلید جدید بسازید.", "کلید Aether نامعتبر")
 		return
 	}
 
@@ -5047,26 +5222,31 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
+	aetherProto := strings.ToLower(strings.TrimSpace(e.profile.AetherProto))
 	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
-	if wasAuto {
+	if wasAuto && aetherProto != "wireguard" {
 		probeEp := "162.159.192.1:2408"
 		if len(candidates) > 0 {
 			probeEp = candidates[0]
 		}
-		e.activeTransport.Store("WARP (Auto): تست واقعی WireGuard UDP و Ghost-MASQUE برای انتخاب سریع‌ترین شبکه...")
+		e.activeTransport.Store("Aether (Auto): تست واقعی WireGuard UDP و MASQUE برای انتخاب سریع‌ترین شبکه...")
 		resolved := e.resolveAutoWarpRegimeWithCreds(privHex, peerHex, localAddr, reservedBytes, probeEp)
 		e.profile.Regime = resolved
-		e.activeTransport.Store(fmt.Sprintf("WARP (Auto ← %s): برقراری اتصال پایدار...", resolved))
+		e.activeTransport.Store(fmt.Sprintf("Aether (Auto ← %s): برقراری اتصال پایدار...", resolved))
 	}
 
 	baseJunk := e.profile.WarpJunkCount
-	if baseJunk == 0 && (e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+	if baseJunk == 0 && (e.profile.Regime == "masque" || e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
 		baseJunk = 5
 	} else if baseJunk == 0 && e.profile.Regime == "normal" {
 		baseJunk = 2
 	}
 
-	if isMciWarpRegime(e.profile.Regime) {
+	useMasqueMesh := isMciWarpRegime(e.profile.Regime) ||
+		aetherProto == "masque" ||
+		aetherProto == "warp-in-masque" ||
+		aetherProto == "masque-in-masque"
+	if useMasqueMesh && aetherProto != "wireguard" {
 		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, baseJunk, savedEp, candidates)
 		return
 	}
@@ -5146,7 +5326,7 @@ func (e *Engine) startWarpSession() {
 				end = len(rest)
 			}
 			batch := rest[i:end]
-			e.activeTransport.Store(fmt.Sprintf("جست‌وجوی موازی درگاه‌های WARP (%s...)", batch[0]))
+			e.activeTransport.Store(fmt.Sprintf("جست‌وجوی موازی درگاه‌های Aether (%s...)", batch[0]))
 
 			stepBudget := 5000 * time.Millisecond
 			if rem := time.Until(deadline); rem < stepBudget {
@@ -5205,18 +5385,18 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
-	// Auto fallback escalation: if UDP-only pass finished and time remains, escalate seamlessly to Ghost-MASQUE + 12P + TLS-Frag!
-	if wasAuto && e.running.Load() && time.Until(deadline) > 6*time.Second {
-		e.profile.Regime = "extreme"
-		e.activeTransport.Store("WARP (Auto): ارتقای خودکار به Ghost-MASQUE + TLS-Frag برای عبور از اختلال...")
+	// Auto fallback escalation: if UDP-only pass finished and time remains, escalate seamlessly to MASQUE mesh!
+	if wasAuto && aetherProto != "wireguard" && e.running.Load() && time.Until(deadline) > 6*time.Second {
+		e.profile.Regime = "masque"
+		e.activeTransport.Store("Aether (Auto): ارتقای خودکار به MASQUE + TLS-Frag برای عبور از اختلال...")
 		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, 6, savedEp, candidates)
 		return
 	}
 
 	if e.running.Load() {
 		e.markFailed(
-			fmt.Sprintf("اتصال WARP برقرار نشد (تایم‌اوت %d ثانیه). احتمالاً پورت‌های UDP وارپ روی این اپراتور بسته است؛ از Psiphon یا V2Ray استفاده کنید.", e.timeoutSec),
-			"اتصال WARP ناموفق",
+			fmt.Sprintf("اتصال Aether برقرار نشد (تایم‌اوت %d ثانیه). احتمالاً پورت‌های UDP روی این اپراتور بسته است؛ حالت MASQUE یا Psiphon را امتحان کنید.", e.timeoutSec),
+			"اتصال Aether ناموفق",
 		)
 	}
 }
@@ -5247,7 +5427,7 @@ func (e *Engine) activateWarpWinner(
 	e.warpMu.Unlock()
 
 	e.activeWarpEP.Store(win.ep)
-	e.markConnected("WARP متصل ("+win.ep+")", true)
+	e.markConnected("Aether متصل ("+win.ep+")", true)
 	go e.monitorWarpHealth(privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 }
 
@@ -5375,7 +5555,7 @@ func normalizeWarpEndpoint(raw string) string {
 // --- Dedicated MCI (Hamrah-e-Aval) & Extreme (فیلترینگ شدید) Ghost-MASQUE HTTP/2 & Adaptive Mesh Engine ---
 
 func isMciWarpRegime(regime string) bool {
-	return regime == "mci" || regime == "extreme"
+	return regime == "masque" || regime == "mci" || regime == "extreme"
 }
 
 func (e *Engine) mciNetMTU() int {
@@ -5395,6 +5575,11 @@ const (
 )
 
 var mciMasqueEndpoints = []string{
+	"104.28.214.161:443",
+	"162.159.198.111:443",
+	"162.159.198.249:443",
+	"162.159.199.161:443",
+	"162.159.199.46:443",
 	"162.159.198.2:443",
 	"162.159.198.3:8443",
 	"162.159.198.4:4443",
@@ -6604,34 +6789,37 @@ func (e *Engine) refreshMciConnectedBanner() {
 	} else {
 		e.activeWarpEP.Store("")
 	}
-	modeTitle := "همراه اول"
-	if e.profile.Regime == "extreme" {
+	modeTitle := "ghost-MASQUE"
+	switch e.profile.Regime {
+	case "masque":
+		modeTitle = "MASQUE"
+	case "extreme":
 		modeTitle = "فیلترینگ شدید"
 	}
 	if masqueCnt >= 2 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · مش ترکیبی (%d MASQUE + TLS-Frag)", modeTitle, masqueCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · مش ترکیبی (%d MASQUE + TLS-Frag)", modeTitle, masqueCnt), true)
 	} else if masqueCnt >= 2 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 چندمسیره (%d جریان TLS)", modeTitle, masqueCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 چندمسیره (%d جریان TLS)", modeTitle, masqueCnt), true)
 	} else if masqueCnt >= 1 && wgCnt > 0 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · ۳لایه (MASQUE + WG + TLS-Frag)", modeTitle), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · ۳لایه (MASQUE + WG + TLS-Frag)", modeTitle), true)
 	} else if masqueCnt == 1 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE + TLS-Frag (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE + TLS-Frag (%s)", modeTitle, firstEp), true)
 	} else if masqueCnt == 1 && wgCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 + WireGuard (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 + WireGuard (%s)", modeTitle, firstEp), true)
 	} else if masqueCnt == 1 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 (%s)", modeTitle, firstEp), true)
 	} else if wgCnt > 0 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · شبکه ترکیبی (%d مسیر)", modeTitle, wgCnt+socksCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · شبکه ترکیبی (%d مسیر)", modeTitle, wgCnt+socksCnt), true)
 	} else if socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · استتار TLS-Fragment", modeTitle), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · استتار TLS-Fragment", modeTitle), true)
 	} else if firstEp != "" {
 		if bestBps > 0 {
-			e.markConnected(fmt.Sprintf("WARP %s متصل (%s · %d KB/s)", modeTitle, firstEp, bestBps/1024), true)
+			e.markConnected(fmt.Sprintf("Aether %s متصل (%s · %d KB/s)", modeTitle, firstEp, bestBps/1024), true)
 		} else {
-			e.markConnected(fmt.Sprintf("WARP %s متصل (%s)", modeTitle, firstEp), true)
+			e.markConnected(fmt.Sprintf("Aether %s متصل (%s)", modeTitle, firstEp), true)
 		}
 	} else {
-		e.markConnected(fmt.Sprintf("WARP %s متصل", modeTitle), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل", modeTitle), true)
 	}
 }
 
@@ -6856,6 +7044,11 @@ func buildMciMasqueCandidateList(enrolledHost string) []string {
 		}
 	}
 	addHost(enrolledHost)
+	addHost("104.28.214.161")
+	addHost("162.159.198.111")
+	addHost("162.159.198.249")
+	addHost("162.159.199.161")
+	addHost("162.159.199.46")
 	addHost("162.159.198.2")
 	addHost("162.159.198.3")
 	addHost("162.159.198.4")
@@ -7355,9 +7548,11 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	if isExtreme {
-		e.activeTransport.Store("فیلترینگ شدید: اجرای همزمان ۳لایه (Ghost-MASQUE + 12P WG + TLS-Frag)...")
+		e.activeTransport.Store("فیلترینگ شدید: اجرای همزمان ۳لایه (MASQUE + 12P WG + TLS-Frag)...")
+	} else if e.profile.Regime == "masque" {
+		e.activeTransport.Store("Aether MASQUE: تست سرعت H2/H3 با IPهای تمیز کلودفلر...")
 	} else {
-		e.activeTransport.Store("همراه اول: تست سرعت Ghost-MASQUE H2 ضدThrottle...")
+		e.activeTransport.Store("ghost-MASQUE: تست سرعت HTTP/2 ضدThrottle...")
 	}
 
 	// Plane 1 (Primary): Ghost-MASQUE HTTP/2 over TLS-Fragmented TCP (with post-warmup speed gate)
@@ -7794,10 +7989,13 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال WARP همراه اول تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
-		failTitle := "اتصال WARP همراه اول ناموفق"
-		if isExtreme {
-			failMsg = fmt.Sprintf("اتصال WARP فیلترینگ شدید تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Aether ghost-MASQUE تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		failTitle := "اتصال Aether ghost-MASQUE ناموفق"
+		if e.profile.Regime == "masque" {
+			failMsg = fmt.Sprintf("اتصال Aether MASQUE تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+			failTitle = "اتصال Aether MASQUE ناموفق"
+		} else if isExtreme {
+			failMsg = fmt.Sprintf("اتصال Aether فیلترینگ شدید تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
 			failTitle = "اتصال فیلترینگ شدید ناموفق"
 		}
 		e.markFailed(failMsg, failTitle)
@@ -9163,28 +9361,21 @@ func (e *Engine) Stop() {
 		e.wgNet = nil
 		e.warpMu.Unlock()
 
-		// 2 & 3. Stop tun2socks cleanly (gated by tunStatsMu so GetStatsJSON never races engine.Stop)
-		// AND drain Psiphon controller in parallel so StopTunnel always completes well under 3.5s.
+		// 2 & 3. Tear down persistent TUN router targets cleanly & close ONLY this session's detached TUN fd.
+		// Never call tun2socks engine.Stop() repeatedly (prevents v2.6.0 gVisor teardown double-close crashes).
+		activeSocksTarget.Store("")
+		closeAllTunRouterConns()
+		e.closeSessionTunFile()
+
 		var stopWg sync.WaitGroup
-		if e.tunActive.Load() {
-			e.tunFd.Store(-1)
+		if e.tunPumpDone != nil {
+			pumpDone := e.tunPumpDone
 			stopWg.Add(1)
 			go func() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
-				tunStatsMu.Lock()
-				wasOn := tunEngineOn
-				tunEngineOn = false
-				tunStatsMu.Unlock()
-				if !wasOn {
-					return
-				}
-				tunMu.Lock()
-				engine.Stop()
-				tunMu.Unlock()
+				<-pumpDone
 			}()
-		} else if fd := e.tunFd.Swap(-1); fd > 0 {
-			_ = syscall.Close(int(fd))
 		}
 
 		if pDone != nil {
@@ -9198,12 +9389,13 @@ func (e *Engine) Stop() {
 
 		allDone := make(chan struct{})
 		go func() {
+			defer func() { _ = recover() }()
 			stopWg.Wait()
 			close(allDone)
 		}()
 		select {
 		case <-allDone:
-		case <-time.After(3200 * time.Millisecond):
+		case <-time.After(4500 * time.Millisecond):
 		}
 		_ = pTmpDir
 	})
@@ -9308,7 +9500,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 	}
 
 	switch e.profile.Mode {
-	case "warp":
+	case "aether", "warp":
 		if isMciWarpRegime(e.profile.Regime) {
 			e.handleMciWarpStream(conn, targetAddr)
 			return
@@ -9500,7 +9692,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
-	if port == 53 && e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) {
+	if port == 53 && isAetherMode(e.profile.Mode) && isMciWarpRegime(e.profile.Regime) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
 			out := append(append([]byte(nil), hdr...), resp...)
@@ -9509,16 +9701,16 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	// Prevent QUIC UDP:443 leaks & UDP goroutine stalling on MCI / Extreme (browsers cleanly use TCP TLS/HTTP2)
-	if e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) && (port == 443 || e.getMciRescueSocks() != "") {
+	// Prevent QUIC UDP:443 leaks & UDP goroutine stalling on MCI / MASQUE / Extreme (browsers cleanly use TCP TLS/HTTP2)
+	if isAetherMode(e.profile.Mode) && isMciWarpRegime(e.profile.Regime) && (port == 443 || e.getMciRescueSocks() != "") {
 		return
 	}
 
 	curNet := e.getWgNet()
-	if e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) {
+	if isAetherMode(e.profile.Mode) && isMciWarpRegime(e.profile.Regime) {
 		curNet = e.getActiveMciWgNet()
 	}
-	if e.profile.Mode == "warp" && e.warpReady.Load() && curNet != nil {
+	if isAetherMode(e.profile.Mode) && e.warpReady.Load() && curNet != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
@@ -9896,12 +10088,12 @@ var (
 	psiphonCoreControllerMu sync.Mutex
 )
 
-// psiphonTunnelPoolSize configures parallel tunnel multiplexing to defeat post-connect ISP DPI speed throttling.
+// psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
 func psiphonTunnelPoolSize(mode string) int {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case "turbo-steady", "auto":
+	case "turbo-steady":
 		return 4
-	case "cdn-fronting", "direct":
+	case "auto", "cdn-fronting", "direct":
 		return 2
 	case "conduit":
 		return 1
@@ -9949,13 +10141,14 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
 		default:
-			// Turbo Steady Auto: prioritize diversified multi-transport protocols across 16 candidates
-			// feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4) to sustain throughput.
+			// Turbo Steady Auto: prioritize fast direct TLS-OSSH/OSSH/Unfronted ahead of CDN fronting
+			// across 16 candidates feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4).
 			return nil, []string{
+				"TLS-OSSH",
+				"OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
 				"FRONTED-MEEK-HTTP-OSSH",
 				"FRONTED-MEEK-OSSH",
-				"TLS-OSSH",
-				"UNFRONTED-MEEK-HTTPS-OSSH",
 			}, 16
 		}
 	case "direct":
@@ -9990,15 +10183,13 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Auto mode: speed-first race across fast direct OSSH/QUIC/TLS and CDN-Fronting transports
-		// across 16 initial candidates feeding 4 parallel multiplexed tunnels.
+		// Auto mode: speed-first direct race (OSSH / TLS-OSSH / Unfronted Meek) with zero throttled CDN fronting
+		// in initial candidates; native UDP QUIC & CDN-Fronting run as dedicated fallback rounds.
 		return nil, []string{
-			"TLS-OSSH",
-			"QUIC-OSSH",
 			"OSSH",
-			"FRONTED-MEEK-HTTP-OSSH",
-			"FRONTED-MEEK-OSSH",
+			"TLS-OSSH",
 			"UNFRONTED-MEEK-HTTPS-OSSH",
+			"UNFRONTED-MEEK-OSSH",
 		}, 16
 	}
 }
@@ -10177,7 +10368,7 @@ func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.Addr
 	m := strings.ToLower(strings.TrimSpace(mode))
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	// QUIC-OSSH uses UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
-	if m == "direct" && dp == "quic-obfs" {
+	if dp == "quic-obfs" || m == "auto-quic" {
 		return ""
 	}
 	if !bridgeAddrPort.IsValid() {
@@ -11476,9 +11667,12 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 		t.Fatalf("expected penalized masque leg to be demoted last, got %+v", orderedPenalized)
 	}
 
-	// 6. Extreme & MCI regime classification + MTU parity + carrier trickle shaping detection
-	if !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
+	// 6. Extreme, MASQUE & MCI regime classification + Aether mode helpers + MTU parity
+	if !isMciWarpRegime("masque") || !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
 		t.Fatalf("unexpected isMciWarpRegime routing classification")
+	}
+	if !isAetherMode("aether") || !isAetherMode("warp") || isAetherMode("psiphon") {
+		t.Fatalf("unexpected isAetherMode classification")
 	}
 	engMci := &Engine{profile: ClientProfile{Regime: "mci"}}
 	engExt := &Engine{profile: ClientProfile{Regime: "extreme"}}
@@ -11786,28 +11980,33 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected DE ahead of US in Psiphon country cycle, got %v", cycle)
 	}
 
-	// 1c. Auto protocol plan races high-speed OSSH/TLS/QUIC + CDN Fronting across 16 candidates
+	// 1c. Auto protocol plan prioritizes fast direct OSSH/TLS/Unfronted protocols (zero FRONTED-MEEK-* clog in initial race)
 	limAuto, initAuto, cntAuto := buildPsiphonProtocolPlan("auto", "")
-	if len(limAuto) != 0 || cntAuto < 16 || len(initAuto) < 6 {
+	if len(limAuto) != 0 || cntAuto < 16 || len(initAuto) < 4 {
 		t.Fatalf("unexpected Auto protocol plan: lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
 	}
-	if initAuto[0] != "TLS-OSSH" || initAuto[1] != "QUIC-OSSH" {
-		t.Fatalf("expected TLS-OSSH and QUIC-OSSH to lead Auto protocol plan, got %v", initAuto)
+	if initAuto[0] != "OSSH" || initAuto[1] != "TLS-OSSH" {
+		t.Fatalf("expected OSSH and TLS-OSSH to lead Auto protocol plan, got %v", initAuto)
 	}
-	if !containsStringFold(initAuto, "FRONTED-MEEK-HTTP-OSSH") || !containsStringFold(initAuto, "FRONTED-MEEK-OSSH") {
-		t.Fatalf("expected Auto plan to include CDN Fronting protocols, got %v", initAuto)
+	for _, p := range initAuto {
+		if strings.HasPrefix(strings.ToUpper(p), "FRONTED-") {
+			t.Fatalf("expected Auto initial pool to exclude slow FRONTED CDN protocols, got %v", initAuto)
+		}
 	}
 
-	// 2. Both Turbo-Steady and Auto activate 4 parallel tunnels to maximize speed
+	// 2. Auto uses 2 clean direct tunnels to avoid cellular congestion; Turbo-Steady activates 4 parallel tunnels
 	if got := psiphonTunnelPoolSize("turbo-steady"); got != 4 {
 		t.Fatalf("expected TunnelPoolSize=4 for turbo-steady, got %d", got)
 	}
-	if got := psiphonTunnelPoolSize("auto"); got != 4 {
-		t.Fatalf("expected TunnelPoolSize=4 for auto, got %d", got)
+	if got := psiphonTunnelPoolSize("auto"); got != 2 {
+		t.Fatalf("expected TunnelPoolSize=2 for auto, got %d", got)
 	}
 	limTurboAuto, initTurboAuto, cntTurboAuto := buildPsiphonProtocolPlan("turbo-steady", "auto")
-	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 3 {
+	if len(limTurboAuto) != 0 || cntTurboAuto < 12 || len(initTurboAuto) < 4 {
 		t.Fatalf("unexpected turbo-steady auto plan: lim=%v init=%v cnt=%d", limTurboAuto, initTurboAuto, cntTurboAuto)
+	}
+	if initTurboAuto[0] != "TLS-OSSH" || initTurboAuto[1] != "OSSH" {
+		t.Fatalf("expected fast direct TLS-OSSH & OSSH ahead of CDN fronting in turbo-steady auto, got %v", initTurboAuto)
 	}
 	limMultiCdn, _, _ := buildPsiphonProtocolPlan("turbo-steady", "multi-cdn")
 	if len(limMultiCdn) < 3 || limMultiCdn[0] != "FRONTED-MEEK-HTTP-OSSH" {
@@ -11818,13 +12017,16 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("unexpected turbo-steady quic-tls plan: %v", limQuicTls)
 	}
 
-	// 3. UpstreamProxyURL routes turbo-steady through our edge-rotating & throttle-guarded SOCKS5 bridge
+	// 3. UpstreamProxyURL routes turbo-steady through our SOCKS5 bridge, while leaving direct/auto QUIC-OSSH proxy-free for UDP
 	ap := netip.MustParseAddrPort("127.0.0.1:10855")
 	if got := psiphonUpstreamProxyURL("turbo-steady", "auto", ap); got != "socks5://127.0.0.1:10855" {
 		t.Fatalf("expected bridge socks5 URL for turbo-steady auto, got %q", got)
 	}
 	if got := psiphonUpstreamProxyURL("turbo-steady", "quic-tls", ap); got != "socks5://127.0.0.1:10855" {
 		t.Fatalf("expected bridge socks5 URL for turbo-steady quic-tls, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURL("auto", "quic-obfs", ap); got != "" {
+		t.Fatalf("expected empty upstream proxy URL whenever directProto is quic-obfs, got %q", got)
 	}
 
 	// 4. Turbo-Steady rotates CDN edge IPs across parallel tunnel connections (seq=0 vs seq=1)
@@ -11857,12 +12059,12 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 	}
 	bridgeWg.Wait()
 
-	// 5. Post-connect DPI throttle detector catches blackholes & trickles without dropping idle tunnels
-	if !evaluatePsiphonCarrierThrottle(24*1024, 5*time.Second, 500*time.Millisecond, 6*time.Second, 24*1024, 0) {
+	// 5. Post-connect DPI blackhole detector catches complete zero-RX dead sockets without dropping valid slow traffic
+	if !evaluatePsiphonCarrierThrottle(64*1024, 12*time.Second, 500*time.Millisecond, 12*time.Second, 64*1024, 0) {
 		t.Fatalf("expected active-TX zero-RX blackhole to trigger carrier failover")
 	}
-	if !evaluatePsiphonCarrierThrottle(2*1024, 3500*time.Millisecond, 1*time.Second, 8*time.Second, 40*1024, 4*1024) {
-		t.Fatalf("expected sustained low-rate DPI trickle under active TX to trigger carrier failover")
+	if evaluatePsiphonCarrierThrottle(2*1024, 3500*time.Millisecond, 1*time.Second, 8*time.Second, 40*1024, 4*1024) {
+		t.Fatalf("legitimate slow/interactive traffic must NOT be severed by carrier throttle watchdog")
 	}
 	if evaluatePsiphonCarrierThrottle(0, 30*time.Second, 30*time.Second, 10*time.Second, 0, 0) {
 		t.Fatalf("idle tunnel must NEVER be dropped by carrier throttle watchdog")
@@ -11871,24 +12073,18 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("healthy high-throughput stream must NEVER be dropped by carrier throttle watchdog")
 	}
 
-	// 6. <50 KB/s speed-drop & disconnect health evaluator (first 15s + ongoing connected, idle-safe)
+	// 6. Disconnect-only health evaluator (never kills stable live tunnels on transient low throughput)
 	if bad, why := evaluatePsiphonEarlyHealth(4*time.Second, true, 0, 0, 0, 0, 0); !bad || why != "disconnect" {
 		t.Fatalf("expected early disconnect detection, got bad=%v why=%q", bad, why)
 	}
-	if bad, why := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 30*1024); !bad || why != "speed_drop" {
-		t.Fatalf("expected <50 KB/s collapse inside 15s window to trigger speed_drop, got bad=%v why=%q", bad, why)
+	if bad, _ := evaluatePsiphonEarlyHealth(9*time.Second, false, 20*1024, 0, 4*time.Second, 180*1024, 30*1024); bad {
+		t.Fatalf("transient speed fluctuations must NOT kill connected Psiphon tunnel")
 	}
-	if bad, why := evaluatePsiphonEarlyHealth(45*time.Second, false, 16*1024, 25*1024, 3500*time.Millisecond, 120*1024, 35*1024); !bad || why != "speed_drop" {
-		t.Fatalf("expected sustained <50 KB/s speed drop after 15s to trigger speed_drop, got bad=%v why=%q", bad, why)
+	if bad, _ := evaluatePsiphonEarlyHealth(45*time.Second, false, 16*1024, 25*1024, 3500*time.Millisecond, 120*1024, 35*1024); bad {
+		t.Fatalf("live tunnel below 50 KB/s must stay connected without speed_drop churn")
 	}
 	if bad, _ := evaluatePsiphonEarlyHealth(45*time.Second, false, 0, 0, 20*time.Second, 0, 0); bad {
-		t.Fatalf("idle tunnel after 15s must NOT trigger false speed_drop switch")
-	}
-	if bad, _ := evaluatePsiphonEarlyHealth(9*time.Second, false, 0, 0, 9*time.Second, 0, 0); bad {
-		t.Fatalf("idle tunnel during first 15s must NOT trigger false switch")
-	}
-	if bad, _ := evaluatePsiphonEarlyHealth(10*time.Second, false, 32*1024, 240*1024, 200*time.Millisecond, 200*1024, 160*1024); bad {
-		t.Fatalf("fast healthy tunnel must NOT trigger switch")
+		t.Fatalf("idle tunnel after 15s must NOT trigger false switch")
 	}
 
 	// 7. Concurrent StopTunnel / GetStatsJSON & mciMultiBind Close must never panic
@@ -12033,9 +12229,12 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 		t.Fatalf("expected updated ServerRegion=NL with preserved TunnelProtocol, got %+v", updated)
 	}
 
-	// Verify compatibility rules across Auto, matching mode, mismatched mode, and strict directProto
+	// Verify compatibility rules across Auto (never locks into slow cdn-fronting), matching mode, mismatched mode, and strict directProto
 	if !isPsiphonLastGoodCompatible("auto", "auto", updated) {
 		t.Fatalf("auto mode must accept saved auto last-good config")
+	}
+	if isPsiphonLastGoodCompatible("auto", "auto", saved) {
+		t.Fatalf("auto mode must NOT lock Phase 0 into slow cdn-fronting last-good config")
 	}
 	if isPsiphonLastGoodCompatible("direct", "tls-ossh", saved) {
 		t.Fatalf("strict direct mode must reject saved cdn-fronting last-good config")
@@ -13803,7 +14002,7 @@ dependencies {
                 android:id="@+id/headerSubtitleText"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Matin Zero · WARP رایگان"
+                android:text="Matin Zero · Aether رایگان"
                 android:textColor="#38BDF8"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -14168,7 +14367,7 @@ dependencies {
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
-                            android:text="WARP رایگان"
+                            android:text="Aether رایگان"
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -14267,7 +14466,7 @@ dependencies {
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="آماده اتصال به کلودفلر WARP"
+                            android:text="آماده اتصال به شبکه Aether (MASQUE / ghost-MASQUE)"
                             android:textColor="#CBD5E1"
                             android:textSize="11.5sp" />
 
@@ -14338,6 +14537,23 @@ dependencies {
                             android:visibility="gone" />
 
                         <Button
+                            android:id="@+id/regimeMasqueBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="MASQUE"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <Button
                             android:id="@+id/regimeMciBtn"
                             android:layout_width="0dp"
                             android:layout_height="42dp"
@@ -14348,7 +14564,7 @@ dependencies {
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="همراه اول (MCI)"
+                            android:text="ghost-MASQUE"
                             android:textAllCaps="false"
                             android:textSize="11sp"
                             android:textStyle="bold"
@@ -14504,7 +14720,7 @@ dependencies {
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
-                        android:text="WARP"
+                        android:text="Aether"
                         android:textAllCaps="false"
                         android:textSize="10.5sp"
                         android:textStyle="bold" />
@@ -14775,7 +14991,7 @@ dependencies {
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="مدیریت WARP کلودفلر و آی‌پی سریع"
+                        android:text="مدیریت Aether کلودفلر و آی‌پی سریع"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -14879,7 +15095,7 @@ dependencies {
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Deep Scan (اسکن عمیق WARP)"
+                                    android:text="Deep Scan (اسکن عمیق Aether)"
                                     android:textColor="#F8FAFC"
                                     android:textSize="12.5sp"
                                     android:textStyle="bold" />
@@ -14921,6 +15137,76 @@ dependencies {
                         android:padding="12dp">
 
                         <LinearLayout
+                            android:id="@+id/aetherProtoPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherProtoValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="پروتکل: خودکار هوشمند (MASQUE + WireGuard)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/aetherTransportPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherTransportValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="ترنسپورت: خودکار (HTTP/2 + HTTP/3)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
                             android:id="@+id/warpEndpointPickerBtn"
                             android:layout_width="match_parent"
                             android:layout_height="46dp"
@@ -14939,7 +15225,7 @@ dependencies {
                                 android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="162.159.192.1:2408 · Cloudflare WARP Primary"
+                                android:text="104.28.214.161:443 · Cloudflare Clean MASQUE 443"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12.5sp"
                                 android:textStyle="bold" />
@@ -14967,11 +15253,11 @@ dependencies {
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="2"
                                 android:background="@drawable/bg_input"
-                                android:hint="IP تمیز WARP"
+                                android:hint="IP تمیز Aether"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:singleLine="true"
-                                android:text="162.159.192.1"
+                                android:text="104.28.214.161"
                                 android:textColor="#F8FAFC"
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
@@ -14988,7 +15274,7 @@ dependencies {
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:singleLine="true"
-                                android:text="2408"
+                                android:text="443"
                                 android:textColor="#F8FAFC"
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
@@ -15000,7 +15286,7 @@ dependencies {
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:text="حساب WARP هنگام اتصال خودکار ثبت و ذخیره می‌شود."
+                            android:text="حساب Aether هنگام اتصال خودکار ثبت و ذخیره می‌شود."
                             android:textColor="#34D399"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -15012,7 +15298,7 @@ dependencies {
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال WARP"
+                        android:text="انتخاب و اتصال Aether"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
@@ -15042,7 +15328,7 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="اولین تست با آخرین اتصال موفق، تست تمام کشورها (آلمان، هلند، انگلیس، آمریکا، ژاپن و...) برای بالاترین سرعت، ترکیب توربو ضدافت و CDN Fronting + تعویض خودکار زیر ۵۰ کیلوبایت بر ثانیه"
+                        android:text="اولین تست با آخرین اتصال موفق، تست تمام کشورها (آلمان، هلند، انگلیس، آمریکا، ژاپن و...) برای بالاترین سرعت، ترکیب توربو ضدافت و CDN Fronting با پایداری کامل"
                         android:textColor="#A5B4FC"
                         android:textSize="11.5sp" />
 
@@ -16124,7 +16410,7 @@ dependencies {
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:checked="true"
-                            android:text="پکت گمراه‌کننده هوشمند UDP برای WARP در حالت اختلال"
+                            android:text="پکت گمراه‌کننده هوشمند UDP برای Aether در حالت اختلال"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -16477,33 +16763,63 @@ data class SafetyAuditSummary(
 
 object RamerConfigEngine {
     val CLEAN_WARP_ENDPOINTS = listOf(
-        CleanEndpoint("162.159.192.1", 2408, "WARP-UDP", "Cloudflare WARP Primary 2408"),
-        CleanEndpoint("188.114.97.3", 894, "WARP-UDP", "Anycast Clean Pool Port 894"),
-        CleanEndpoint("162.159.193.1", 500, "WARP-UDP", "Cloudflare Edge Port 500"),
-        CleanEndpoint("162.159.195.1", 4500, "WARP-UDP", "Cloudflare NAT-T Port 4500"),
-        CleanEndpoint("188.114.96.12", 1701, "WARP-UDP", "Anycast Bypass Port 1701"),
-        CleanEndpoint("162.159.192.8", 859, "WARP-UDP", "Cloudflare Clean Port 859"),
-        CleanEndpoint("188.114.98.224", 908, "WARP-UDP", "Anycast EU Clean Port 908"),
-        CleanEndpoint("162.159.195.15", 2408, "WARP-UDP", "Cloudflare Pool 2408"),
-        CleanEndpoint("188.114.96.191", 880, "WARP-UDP", "Anycast Clean Port 880"),
-        CleanEndpoint("188.114.99.5", 1018, "WARP-UDP", "Anycast Clean Port 1018"),
-        CleanEndpoint("162.159.193.5", 878, "WARP-UDP", "Cloudflare Clean Port 878"),
-        CleanEndpoint("188.114.97.14", 4177, "WARP-UDP", "Anycast Clean Port 4177")
+        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Clean MASQUE 443"),
+        CleanEndpoint("162.159.198.111", 443, "MASQUE", "Clean Edge 198.111 (73ms)"),
+        CleanEndpoint("162.159.198.249", 443, "MASQUE", "Clean Edge 198.249 (74ms)"),
+        CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (80ms)"),
+        CleanEndpoint("162.159.199.46", 443, "MASQUE", "Clean Edge 199.46 (83ms)"),
+        CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854 (76ms)"),
+        CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500 (79ms)"),
+        CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500 (80ms)"),
+        CleanEndpoint("162.159.199.161", 894, "Aether-UDP", "Clean Edge 199.161 Port 894 (81ms)"),
+        CleanEndpoint("162.159.198.193", 4500, "Aether-UDP", "Clean Edge 198.193 Port 4500 (81ms)"),
+        CleanEndpoint("162.159.199.46", 500, "Aether-UDP", "Clean Edge 199.46 Port 500 (81ms)"),
+        CleanEndpoint("162.159.198.198", 1701, "Aether-UDP", "Clean Edge 198.198 Port 1701 (81ms)"),
+        CleanEndpoint("162.159.199.192", 880, "Aether-UDP", "Clean Edge 199.192 Port 880 (82ms)"),
+        CleanEndpoint("162.159.199.13", 4500, "Aether-UDP", "Clean Edge 199.13 Port 4500 (83ms)"),
+        CleanEndpoint("162.159.199.46", 4500, "Aether-UDP", "Clean Edge 199.46 Port 4500 (84ms)"),
+        CleanEndpoint("162.159.192.1", 2408, "Aether-UDP", "Cloudflare Aether Primary 2408"),
+        CleanEndpoint("188.114.97.3", 894, "Aether-UDP", "Anycast Clean Pool Port 894"),
+        CleanEndpoint("162.159.193.1", 500, "Aether-UDP", "Cloudflare Edge Port 500"),
+        CleanEndpoint("162.159.195.1", 4500, "Aether-UDP", "Cloudflare NAT-T Port 4500"),
+        CleanEndpoint("188.114.96.12", 1701, "Aether-UDP", "Anycast Bypass Port 1701"),
+        CleanEndpoint("162.159.192.8", 859, "Aether-UDP", "Cloudflare Clean Port 859"),
+        CleanEndpoint("188.114.98.224", 908, "Aether-UDP", "Anycast EU Clean Port 908"),
+        CleanEndpoint("162.159.195.15", 2408, "Aether-UDP", "Cloudflare Pool 2408"),
+        CleanEndpoint("188.114.96.191", 880, "Aether-UDP", "Anycast Clean Port 880"),
+        CleanEndpoint("188.114.99.5", 1018, "Aether-UDP", "Anycast Clean Port 1018"),
+        CleanEndpoint("162.159.193.5", 878, "Aether-UDP", "Cloudflare Clean Port 878"),
+        CleanEndpoint("188.114.97.14", 4177, "Aether-UDP", "Anycast Clean Port 4177")
     )
 
     val DEEP_WARP_ENDPOINTS = listOf(
-        CleanEndpoint("162.159.192.2", 500, "WARP-UDP", "Cloudflare Deep Pool 500"),
-        CleanEndpoint("162.159.192.10", 4500, "WARP-UDP", "Cloudflare Deep Pool 4500"),
-        CleanEndpoint("162.159.193.10", 854, "WARP-UDP", "Cloudflare Deep Pool 854"),
-        CleanEndpoint("162.159.195.2", 859, "WARP-UDP", "Cloudflare Deep Pool 859"),
-        CleanEndpoint("162.159.198.1", 2408, "WARP-UDP", "Cloudflare Deep Edge 2408"),
-        CleanEndpoint("162.159.198.2", 894, "WARP-UDP", "Cloudflare Deep Edge 894"),
-        CleanEndpoint("188.114.96.3", 864, "WARP-UDP", "Anycast Deep EU 864"),
-        CleanEndpoint("188.114.96.66", 939, "WARP-UDP", "Anycast Deep EU 939"),
-        CleanEndpoint("188.114.97.7", 942, "WARP-UDP", "Anycast Deep EU 942"),
-        CleanEndpoint("188.114.97.99", 987, "WARP-UDP", "Anycast Deep EU 987"),
-        CleanEndpoint("188.114.98.5", 1074, "WARP-UDP", "Anycast Deep Pool 1074"),
-        CleanEndpoint("188.114.99.22", 2408, "WARP-UDP", "Anycast Deep Pool 2408")
+        CleanEndpoint("162.159.199.13", 864, "Aether-UDP", "Clean Edge 199.13 Port 864"),
+        CleanEndpoint("162.159.192.2", 500, "Aether-UDP", "Cloudflare Deep Pool 500"),
+        CleanEndpoint("162.159.192.10", 4500, "Aether-UDP", "Cloudflare Deep Pool 4500"),
+        CleanEndpoint("162.159.193.10", 854, "Aether-UDP", "Cloudflare Deep Pool 854"),
+        CleanEndpoint("162.159.195.2", 859, "Aether-UDP", "Cloudflare Deep Pool 859"),
+        CleanEndpoint("162.159.198.1", 2408, "Aether-UDP", "Cloudflare Deep Edge 2408"),
+        CleanEndpoint("162.159.198.2", 894, "Aether-UDP", "Cloudflare Deep Edge 894"),
+        CleanEndpoint("188.114.96.3", 864, "Aether-UDP", "Anycast Deep EU 864"),
+        CleanEndpoint("188.114.96.66", 939, "Aether-UDP", "Anycast Deep EU 939"),
+        CleanEndpoint("188.114.97.7", 942, "Aether-UDP", "Anycast Deep EU 942"),
+        CleanEndpoint("188.114.97.99", 987, "Aether-UDP", "Anycast Deep EU 987"),
+        CleanEndpoint("188.114.98.5", 1074, "Aether-UDP", "Anycast Deep Pool 1074"),
+        CleanEndpoint("188.114.99.22", 2408, "Aether-UDP", "Anycast Deep Pool 2408")
+    )
+
+    val AETHER_PROTOCOLS = listOf(
+        "auto" to "خودکار هوشمند (MASQUE + WireGuard)",
+        "masque" to "MASQUE",
+        "wireguard" to "WireGuard",
+        "warp-in-masque" to "WARP-in-MASQUE (Gool)",
+        "masque-in-masque" to "MASQUE-in-MASQUE"
+    )
+
+    val AETHER_TRANSPORTS = listOf(
+        "auto" to "خودکار (HTTP/2 + HTTP/3)",
+        "h2" to "HTTP/2 (TCP Anti-DPI)",
+        "h3" to "HTTP/3 (QUIC)"
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -16594,7 +16910,7 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "warp" -> listOf("auto", "mci", "extreme", "normal", "severe", "blackout")
+        "aether", "warp" -> listOf("auto", "masque", "mci", "extreme", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
@@ -16604,7 +16920,7 @@ object RamerConfigEngine {
         val allowed = allowedRegimesForProtocol(proto)
         if (currentRegime in allowed) return currentRegime
         return when (proto) {
-            "warp" -> "mci"
+            "aether", "warp" -> "masque"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
             "dns" -> "severe"
             else -> "standard"
@@ -16613,8 +16929,9 @@ object RamerConfigEngine {
 
     fun regimeTitle(regime: String): String = when (regime) {
         "auto" -> "خودکار هوشمند (Auto)"
-        "mci" -> "بهینه همراه اول (MCI Anti-DPI)"
-        "extreme" -> "فیلترینگ شدید (همراه اول + اختلال شدید)"
+        "masque" -> "MASQUE (H2/H3 ضدتراتل)"
+        "mci" -> "ghost-MASQUE (بهینه همراه اول)"
+        "extreme" -> "فیلترینگ شدید (ترکیبی ضدقطع)"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
@@ -16627,7 +16944,7 @@ object RamerConfigEngine {
         "psiphon" -> "Psiphon رایگان"
         "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل DNS (فقط تلگرام)"
-        else -> "WARP رایگان"
+        else -> "Aether رایگان"
     }
 
     fun countryFlagEmoji(rawCode: String): String {
@@ -16697,7 +17014,7 @@ object RamerConfigEngine {
             val v4 = obj.optString("ipv4", "172.16.0.2/32")
             val v6 = obj.optString("ipv6", "2606:4700:110::2/128")
             val regOk = obj.optBoolean("registration_ok", false)
-            val note = obj.optString("status_note", "حساب WARP آماده است.")
+            val note = obj.optString("status_note", "حساب Aether آماده است.")
             val resArr = obj.optJSONArray("reserved")
             val reserved = mutableListOf<Int>()
             if (resArr != null && resArr.length() >= 3) {
@@ -17588,6 +17905,8 @@ object RamerConfigEngine {
         savedWarpEndpoint: String = "",
         warpJunkCount: Int = 4,
         warpDeepScan: Boolean = false,
+        aetherProto: String = "auto",
+        aetherTransport: String = "auto",
         xrayConfigJson: String = "",
         proxyUuid: String = "",
         proxyPassword: String = "",
@@ -17630,7 +17949,7 @@ object RamerConfigEngine {
             put("local_socks_addr", "127.0.0.1:10808")
 
             when (mode) {
-                "warp" -> {
+                "aether", "warp" -> {
                     val fallbacksArr = JSONArray()
                     val seenEps = HashSet<String>()
                     if (savedWarpEndpoint.isNotEmpty()) {
@@ -17650,6 +17969,8 @@ object RamerConfigEngine {
                     if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
                     put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                     put("warp_deep_scan", warpDeepScan)
+                    put("aether_proto", aetherProto.ifEmpty { "auto" })
+                    put("aether_transport", aetherTransport.ifEmpty { "auto" })
                     put("warp_fallbacks", fallbacksArr)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
                     if (warpCreds != null) {
@@ -17765,6 +18086,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
+        private const val KEY_AETHER_PROTO = "aether_proto"
+        private const val KEY_AETHER_TRANSPORT = "aether_transport"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_LEGACY_HOST = "legacy_host"
@@ -17789,14 +18112,16 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
-    private var selectedProtocol = "warp" // "warp" | "psiphon" | "v2ray" | "relay" | "dns"
-    private var currentRegime = "mci" // "mci" | "standard" | "normal" | "severe" | "blackout"
+    private var selectedProtocol = "aether" // "aether" | "psiphon" | "v2ray" | "relay" | "dns"
+    private var currentRegime = "masque" // "auto" | "masque" | "mci" | "extreme" | "standard" | "hyper" | "normal" | "severe" | "blackout"
     private var connectTimeoutSec = 300
     private var connectedSinceMs = 0L
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
     private var selectedWarpEndpointIdx = 0
+    private var aetherProto = "auto"
+    private var aetherTransport = "auto"
 
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
@@ -17881,6 +18206,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeAutoBtn: Button
+    private lateinit var regimeMasqueBtn: Button
     private lateinit var regimeMciBtn: Button
     private lateinit var regimeHyperBtn: Button
     private lateinit var regimeExtremeBtn: Button
@@ -17913,7 +18239,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTestAllV2rayDelay: Button
     private lateinit var savedConfigsContainer: LinearLayout
 
-    // Tab 1B: WARP
+    // Tab 1B: Aether (MASQUE + WireGuard)
     private lateinit var savedWarpBox: LinearLayout
     private lateinit var savedWarpIpText: TextView
     private lateinit var btnClearSavedWarpIp: Button
@@ -17921,6 +18247,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnScanIps: Button
     private lateinit var switchWarpDeepScan: SwitchCompat
     private lateinit var scanResultsText: TextView
+    private lateinit var aetherProtoPickerBtn: LinearLayout
+    private lateinit var aetherProtoValueText: TextView
+    private lateinit var aetherTransportPickerBtn: LinearLayout
+    private lateinit var aetherTransportValueText: TextView
     private lateinit var warpEndpointPickerBtn: LinearLayout
     private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
@@ -18358,6 +18688,7 @@ class MainActivity : AppCompatActivity() {
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
+        regimeMasqueBtn = findViewById(R.id.regimeMasqueBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
         regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
         regimeExtremeBtn = findViewById(R.id.regimeExtremeBtn)
@@ -18395,6 +18726,10 @@ class MainActivity : AppCompatActivity() {
         btnScanIps = findViewById(R.id.btnScanIps)
         switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
         scanResultsText = findViewById(R.id.scanResultsText)
+        aetherProtoPickerBtn = findViewById(R.id.aetherProtoPickerBtn)
+        aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
+        aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
+        aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
         warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
         warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
@@ -18468,9 +18803,14 @@ class MainActivity : AppCompatActivity() {
     private fun restoreState() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
-        selectedProtocol = prefs.getString(KEY_PROTOCOL, "warp") ?: "warp"
-        val rawRegime = prefs.getString(KEY_REGIME, "mci") ?: "mci"
+        val rawProto = prefs.getString(KEY_PROTOCOL, "aether") ?: "aether"
+        selectedProtocol = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
+        val rawRegime = prefs.getString(KEY_REGIME, "masque") ?: "masque"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
+        aetherProto = prefs.getString(KEY_AETHER_PROTO, "auto") ?: "auto"
+        if (RamerConfigEngine.AETHER_PROTOCOLS.none { it.first == aetherProto }) aetherProto = "auto"
+        aetherTransport = prefs.getString(KEY_AETHER_TRANSPORT, "auto") ?: "auto"
+        if (RamerConfigEngine.AETHER_TRANSPORTS.none { it.first == aetherTransport }) aetherTransport = "auto"
         if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V108, false)) {
             connectTimeoutSec = 300
             prefs.edit()
@@ -18578,6 +18918,8 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PROTOCOL, selectedProtocol)
             .putString(KEY_REGIME, currentRegime)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
+            .putString(KEY_AETHER_PROTO, aetherProto)
+            .putString(KEY_AETHER_TRANSPORT, aetherTransport)
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
@@ -18727,19 +19069,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchConfigSubTab(proto: String) {
         val norm = when (proto) {
-            "v2ray", "warp", "psiphon", "relay", "dns" -> proto
+            "v2ray", "aether", "psiphon", "relay", "dns" -> proto
+            "warp" -> "aether"
             else -> "v2ray"
         }
         val activePanel = when (norm) {
             "v2ray" -> panelConfigV2ray
-            "warp" -> panelConfigWarp
+            "aether" -> panelConfigWarp
             "psiphon" -> panelConfigPsiphon
             "relay" -> panelConfigLegacy
             else -> panelConfigDns
         }
         val wasVisible = activePanel.visibility == View.VISIBLE
         panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
-        panelConfigWarp.visibility = if (norm == "warp") View.VISIBLE else View.GONE
+        panelConfigWarp.visibility = if (norm == "aether") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
@@ -18749,7 +19092,7 @@ class MainActivity : AppCompatActivity() {
 
         val map = listOf(
             "v2ray" to subTabV2ray,
-            "warp" to subTabWarp,
+            "aether" to subTabWarp,
             "psiphon" to subTabPsiphon,
             "relay" to subTabLegacy,
             "dns" to subTabDns
@@ -18768,8 +19111,10 @@ class MainActivity : AppCompatActivity() {
     @Suppress("ClickableViewAccessibility")
     private fun setupConnectButtonTouchSpring() {
         connectButton.setOnTouchListener { v, event ->
+            if (isFinishing || isDestroyed) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
                     v.animate()
                         .scaleX(0.92f)
                         .scaleY(0.92f)
@@ -18777,12 +19122,24 @@ class MainActivity : AppCompatActivity() {
                         .setInterpolator(AccelerateDecelerateInterpolator())
                         .start()
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
+                    // Only spring back for idle->connecting; active disconnect runs playDisconnectRecoilThenIdle()
+                    if (connectionState == "disconnected") {
+                        v.animate().cancel()
+                        v.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(240L)
+                            .setInterpolator(OvershootInterpolator(1.6f))
+                            .start()
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
                     v.animate()
                         .scaleX(1f)
                         .scaleY(1f)
-                        .setDuration(240L)
-                        .setInterpolator(OvershootInterpolator(1.6f))
+                        .setDuration(180L)
                         .start()
                 }
             }
@@ -18821,7 +19178,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        protoWarpBtn.setOnClickListener { pickProto("warp") }
+        protoWarpBtn.setOnClickListener { pickProto("aether") }
         protoPsiphonBtn.setOnClickListener { pickProto("psiphon") }
         protoV2rayBtn.setOnClickListener { pickProto("v2ray") }
         protoLegacyBtn.setOnClickListener { pickProto("relay") }
@@ -18850,6 +19207,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         regimeAutoBtn.setOnClickListener { pickRegime("auto") }
+        regimeMasqueBtn.setOnClickListener { pickRegime("masque") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
         regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
         regimeExtremeBtn.setOnClickListener { pickRegime("extreme") }
@@ -18861,7 +19219,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupConfigsTab() {
         subTabV2ray.setOnClickListener { switchConfigSubTab("v2ray") }
-        subTabWarp.setOnClickListener { switchConfigSubTab("warp") }
+        subTabWarp.setOnClickListener { switchConfigSubTab("aether") }
         subTabPsiphon.setOnClickListener { switchConfigSubTab("psiphon") }
         subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
         subTabDns.setOnClickListener { switchConfigSubTab("dns") }
@@ -18922,14 +19280,42 @@ class MainActivity : AppCompatActivity() {
             savedV2rayUris.forEach { uri -> testSingleV2rayDelay(uri) }
         }
 
-        // WARP Config Manager (Custom Modal Picker replacing native Spinner)
+        // Aether Config Manager (Custom Modal Picker replacing native Spinner)
+        aetherProtoPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب پروتکل Aether (MASQUE / WireGuard)",
+                options = RamerConfigEngine.AETHER_PROTOCOLS,
+                selectedKey = aetherProto,
+                searchable = false
+            ) { _, key ->
+                aetherProto = key
+                saveSelectionPrefs()
+                updatePickerValueLabels()
+                updateProtocolUI()
+            }
+        }
+
+        aetherTransportPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب بستر انتقال (Transport)",
+                options = RamerConfigEngine.AETHER_TRANSPORTS,
+                selectedKey = aetherTransport,
+                searchable = false
+            ) { _, key ->
+                aetherTransport = key
+                saveSelectionPrefs()
+                updatePickerValueLabels()
+                updateProtocolUI()
+            }
+        }
+
         warpEndpointPickerBtn.setOnClickListener {
             val items = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
                 "\${it.ip}:\${it.port}" to "\${it.ip}:\${it.port} · \${it.label}"
             }
             val currentEp = "\${warpIpInput.text.toString().trim()}:\${warpPortInput.text.toString().trim()}"
             showOptionPickerDialog(
-                title = "انتخاب آی‌پی تمیز کلودفلر (WARP)",
+                title = "انتخاب آی‌پی تمیز کلودفلر (Aether / MASQUE)",
                 options = items,
                 selectedKey = currentEp,
                 searchable = true
@@ -18965,7 +19351,7 @@ class MainActivity : AppCompatActivity() {
                         warpCreds = creds
                         saveVerifiedWarpCreds(creds)
                         warpCredsInfoText.text = "ثبت کلید موفق · IP: \${creds.ipv4}"
-                        Toast.makeText(this, "کلید جدید WARP ثبت شد.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "کلید جدید Aether ثبت شد.", Toast.LENGTH_SHORT).show()
                     } else {
                         warpCredsInfoText.text = creds.statusNote
                         Toast.makeText(this, "دریافت آنلاین کلید ناموفق بود.", Toast.LENGTH_SHORT).show()
@@ -18982,7 +19368,7 @@ class MainActivity : AppCompatActivity() {
             scanResultsText.text = if (isDeep) {
                 "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
             } else {
-                "در حال تست پینگ ۱۲ پورت کلودفلر..."
+                "در حال تست پینگ آی‌پی‌های تمیز کلودفلر (MASQUE / UDP)..."
             }
             val privKey = warpCreds?.privateKey ?: ""
             val peerPub = warpCreds?.peerPublicKey ?: ""
@@ -19007,8 +19393,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyWarp.setOnClickListener {
-            selectedProtocol = "warp"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("warp", currentRegime)
+            selectedProtocol = "aether"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("aether", currentRegime)
             saveSelectionPrefs()
             updateProtocolUI()
             updateRegimeUI()
@@ -19552,8 +19938,8 @@ class MainActivity : AppCompatActivity() {
             connectionState = "connecting"
             connectedSinceMs = 0L
             renderHeroState()
-            statusText.text = "در حال ثبت حساب WARP..."
-            statsSubText.text = "ارتباط با کلودفلر برای دریافت کلید WireGuard"
+            statusText.text = "در حال ثبت حساب Aether..."
+            statsSubText.text = "ارتباط با کلودفلر برای دریافت کلید MASQUE / WireGuard"
 
             Thread({
                 val fresh = RamerConfigEngine.registerWarpCredentials()
@@ -19566,7 +19952,7 @@ class MainActivity : AppCompatActivity() {
                         launchIsolatedWarpTunnel(fresh)
                     } else {
                         connectionState = "disconnected"
-                        val err = "ثبت‌نام آنلاین WARP برقرار نشد؛ لطفاً اتصال اینترنت را بررسی کنید یا از Psiphon / V2Ray استفاده نمایید."
+                        val err = "ثبت‌نام آنلاین Aether برقرار نشد؛ لطفاً اتصال اینترنت را بررسی کنید یا از Psiphon / V2Ray استفاده نمایید."
                         showHomeError(err)
                         renderHeroState()
                     }
@@ -19578,23 +19964,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
-        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "162.159.192.1" }
-        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 2408
+        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "104.28.214.161" }
+        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 443
         val primaryEp = if (savedWarpEndpoint.isNotEmpty()) savedWarpEndpoint else "$manualIp:$manualPort"
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme" -> 6
+            currentRegime in listOf("auto", "masque", "mci", "extreme") -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime == "auto" || currentRegime == "mci" || currentRegime == "extreme") {
+        val mciDataDir = if (currentRegime in listOf("auto", "masque", "mci", "extreme")) {
             File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
         } else {
             ""
         }
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-            mode = "warp",
+            mode = "aether",
             regime = currentRegime,
             endpoint = primaryEp,
             sni = "cloudflare-dns.com",
@@ -19610,6 +19996,8 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = savedWarpEndpoint,
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
             psiphonDataDir = mciDataDir
         )
         startVpnWithProfile(nativeJson)
@@ -20183,15 +20571,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateHeroCountryBadge(rawCode: String) {
+        if (isFinishing || isDestroyed || !::connectedCountryBadge.isInitialized) return
         val code = rawCode.trim().uppercase(Locale.US)
         if (connectionState != "connected" || code.length != 2) {
             lastCountryCode = ""
+            connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.GONE
             return
         }
         val flag = RamerConfigEngine.countryFlagEmoji(code)
         val name = RamerConfigEngine.countryPersianName(code)
         if (flag.isEmpty() || name.isEmpty()) {
+            connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.GONE
             return
         }
@@ -20200,6 +20591,7 @@ class MainActivity : AppCompatActivity() {
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
             lastCountryCode = code
+            connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.VISIBLE
             connectedCountryBadge.alpha = 0f
             connectedCountryBadge.scaleX = 0.90f
@@ -20320,22 +20712,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateProtocolUI() {
+        val normalizedProto = if (selectedProtocol == "warp") "aether" else selectedProtocol
         val list = listOf(
-            "warp" to protoWarpBtn,
+            "aether" to protoWarpBtn,
             "psiphon" to protoPsiphonBtn,
             "v2ray" to protoV2rayBtn,
             "relay" to protoLegacyBtn,
             "dns" to protoDnsBtn
         )
         list.forEach { (key, btn) ->
-            val active = selectedProtocol == key
+            val active = normalizedProto == key
             val activeBg = when (key) {
                 "psiphon" -> R.drawable.bg_btn_tile_active_indigo
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
             }
             val idleIconTint = when (key) {
-                "warp" -> if (isDayTheme) "#D97706" else "#FBBF24"
+                "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
@@ -20411,13 +20804,13 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 if (savedWarpEndpoint.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده آماده: $savedWarpEndpoint (تست صبورانه ۱۵ ثانیه‌ای اول)"
+                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست صبورانه اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر WARP (تست هوشمند ۱۲ پورت تمیز)"
+                    homeProtocolSummaryText.text = "کلودفلر Aether · MASQUE / ghost-MASQUE (پورت‌های تمیز H2/H3/UDP)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
-                btnHomeQuickAction.text = "مدیریت IP"
+                btnHomeQuickAction.text = "مدیریت Aether"
             }
         }
 
@@ -20454,7 +20847,7 @@ class MainActivity : AppCompatActivity() {
             "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
             "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · توربو ضدافت + CDN Fronting + تعویض خودکار زیر ۵۰KB/s"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · رقابت پایدار مستقیم، توربو ضدافت و CDN Fronting"
         }
     }
 
@@ -20462,6 +20855,7 @@ class MainActivity : AppCompatActivity() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
         val btns = listOf(
             "auto" to regimeAutoBtn,
+            "masque" to regimeMasqueBtn,
             "mci" to regimeMciBtn,
             "hyper" to regimeHyperBtn,
             "extreme" to regimeExtremeBtn,
@@ -20476,7 +20870,7 @@ class MainActivity : AppCompatActivity() {
                 val active = currentRegime == key
                 val activeBg = when (key) {
                     "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
                     else -> R.drawable.bg_btn_tile_active_sky
                 }
                 applyLayeredTileStyle(
@@ -20489,10 +20883,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         homeRegimeHintText.text = when (selectedProtocol) {
-            "warp" -> if (currentRegime == "auto") {
-                "حالت خودکار هوشمند (Auto): هنگام اتصال پینگ UDP/MASQUE لحظه‌ای سنجیده و سریع‌ترین حالت ضدتراتل انتخاب می‌شود."
-            } else {
-                "WARP با ۶ حالت ضد فیلتر (خودکار Auto، همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی) تنظیم شده است."
+            "aether", "warp" -> when (currentRegime) {
+                "auto" -> "حالت خودکار هوشمند Aether (Auto): هنگام اتصال پینگ MASQUE (HTTP/2 و HTTP/3) و UDP لحظه‌ای سنجیده و سریع‌ترین مسیر انتخاب می‌شود."
+                "masque" -> "شبکه MASQUE: اتصال مستقیم روی آی‌پی‌های تمیز کلودفلر با استتار HTTP/2 و HTTP/3 بدون افت سرعت WireGuard."
+                "mci" -> "شبکه ghost-MASQUE: بهینه‌شده با چرخش چندگانه پورت‌های ۵۰۰/۸۵۴/۸۶۴/۸۸۰/۸۹۴/۴۵۰۰، استتار MASQUE H2 و مسیر نجات ضدتراتل."
+                else -> "Aether با ۷ حالت ضد فیلتر (Auto، MASQUE، ghost-MASQUE، فیلترینگ شدید، عادی، اختلال شدید و قطعی) تنظیم شده است."
             }
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             "psiphon" -> when (currentRegime) {
@@ -20541,6 +20936,11 @@ class MainActivity : AppCompatActivity() {
     private fun navIdleTextHex(): String = if (isDayTheme) "#475569" else "#94A3B8"
 
     private fun updatePickerValueLabels() {
+        aetherProtoValueText.text = RamerConfigEngine.AETHER_PROTOCOLS.firstOrNull { it.first == aetherProto }?.second
+            ?: RamerConfigEngine.AETHER_PROTOCOLS.first().second
+        aetherTransportValueText.text = RamerConfigEngine.AETHER_TRANSPORTS.firstOrNull { it.first == aetherTransport }?.second
+            ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
+
         val currentEp = "\${warpIpInput.text.toString().trim()}:\${warpPortInput.text.toString().trim()}"
         val matchedEp = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.firstOrNull { "\${it.ip}:\${it.port}" == currentEp }
             ?: RamerConfigEngine.CLEAN_WARP_ENDPOINTS.getOrNull(selectedWarpEndpointIdx)
@@ -20975,8 +21375,10 @@ class MainActivity : AppCompatActivity() {
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
@@ -20986,6 +21388,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -21002,6 +21405,7 @@ class RamerVpnService : VpnService() {
     companion object {
         const val ACTION_CONNECT = "org.ramer.action.CONNECT"
         const val ACTION_DISCONNECT = "org.ramer.action.DISCONNECT"
+        const val ACTION_NOTIF_DISCONNECT = "org.ramer.action.NOTIF_DISCONNECT"
         const val ACTION_STATE_CHANGED = "org.ramer.action.STATE_CHANGED"
         const val EXTRA_PROFILE_JSON = "profile_json"
         const val EXTRA_CONNECTED = "connected"
@@ -21084,6 +21488,35 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var lastCompletedSessionToken: Long = -1L
 
+    @Volatile
+    private var watchdogThread: Thread? = null
+
+    @Volatile
+    private var lastNotifConnected: Boolean = false
+
+    @Volatile
+    private var lastNotifCountry: String = ""
+
+    @Volatile
+    private var lastNotifBytesDown: Long = -1L
+
+    @Volatile
+    private var lastNotifBytesUp: Long = -1L
+
+    @Volatile
+    private var lastNotifPushMs: Long = 0L
+
+    private var notifReceiverRegistered: Boolean = false
+
+    private val notifDisconnectReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_NOTIF_DISCONNECT && !serviceDestroyed) {
+                cancelledBeforeStart = false
+                shutdownTunnelAndService(null, "disconnected")
+            }
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun triggerUiDisconnect() {
@@ -21095,6 +21528,16 @@ class RamerVpnService : VpnService() {
         super.onCreate()
         serviceDestroyed = false
         activeInstance = this
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                notifDisconnectReceiver,
+                IntentFilter(ACTION_NOTIF_DISCONNECT),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            notifReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -21112,22 +21555,26 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"aether","regime":"masque","endpoint":"104.28.214.161:443","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
-        var tunnelMode = "warp"
-        var tunnelRegime = "mci"
-        var modeLabel = "WARP رایگان"
+        var tunnelMode = "aether"
+        var tunnelRegime = "masque"
+        var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
             val obj = JSONObject(profileJson)
             timeoutSec = obj.optInt("connect_timeout_sec", 300).coerceIn(15, 360)
-            tunnelMode = obj.optString("mode", "warp")
-            tunnelRegime = obj.optString("regime", "mci")
+            tunnelMode = obj.optString("mode", "aether")
+            tunnelRegime = obj.optString("regime", "masque")
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> "Psiphon رایگان"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
-                else -> "WARP رایگان"
+                else -> when (tunnelRegime) {
+                    "masque" -> "Aether · MASQUE"
+                    "mci" -> "Aether · ghost-MASQUE"
+                    else -> "Aether رایگان"
+                }
             }
         } catch (_: Throwable) {
         }
@@ -21135,6 +21582,13 @@ class RamerVpnService : VpnService() {
         val myToken = System.nanoTime()
         sessionToken = myToken
         lastCompletedSessionToken = -1L
+        lastNotifConnected = false
+        lastNotifCountry = ""
+        lastNotifBytesDown = -1L
+        lastNotifBytesUp = -1L
+        lastNotifPushMs = 0L
+        watchdogThread?.interrupt()
+        watchdogThread = null
 
         // Guarantee foreground promotion IMMEDIATELY before any return path (open padlock = connecting)
         promoteToForegroundSafely(
@@ -21150,8 +21604,8 @@ class RamerVpnService : VpnService() {
         }
 
         val tunMtu = when {
-            tunnelMode == "warp" && tunnelRegime == "mci" -> 1120
-            tunnelMode == "warp" && tunnelRegime in listOf("auto", "extreme", "severe", "blackout") -> 1200
+            (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
+            (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && tunnelRegime in listOf("severe", "blackout") -> 1200
             else -> 1280
         }
@@ -21247,12 +21701,12 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        // Watchdog thread: patient handshake timeout + minimal open/closed padlock notification + live BigTextStyle stats
-        Thread({
+        // Watchdog thread: patient handshake timeout + main-thread notification transition (open -> closed padlock) + live BigTextStyle stats
+        val wt = Thread({
             val deadlineMs = System.currentTimeMillis() + (timeoutSec + 4) * 1000L
             var hasConnected = false
 
-            while (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+            while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
                     if (sessionToken != myToken || !isServiceRunning || serviceDestroyed) break
                     val raw = RamerNative.getStatsJson()
@@ -21279,13 +21733,15 @@ class RamerVpnService : VpnService() {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
                             currentConnectionState = "connected"
-                            promoteToForegroundSafely(
+                            updateLiveNotification(
+                                expectedToken = myToken,
                                 title = "وصل شد ✅ · $modeLabel",
                                 subtitle = "متصل شد",
                                 isConnected = true,
                                 countryText = countryLabel,
                                 bytesDown = bytesDown,
-                                bytesUp = bytesUp
+                                bytesUp = bytesUp,
+                                force = true
                             )
                             notifyStateChanged(connected = true, state = "connected", errorMsg = null)
                         } else if (nowMs >= deadlineMs && sessionToken == myToken) {
@@ -21297,12 +21753,14 @@ class RamerVpnService : VpnService() {
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                         updateLiveNotification(
+                            expectedToken = myToken,
                             title = "وصل شد ✅ · $modeLabel",
                             subtitle = "متصل شد",
                             isConnected = true,
                             countryText = countryLabel,
                             bytesDown = bytesDown,
-                            bytesUp = bytesUp
+                            bytesUp = bytesUp,
+                            force = false
                         )
                     }
                 } catch (_: Throwable) {
@@ -21315,12 +21773,14 @@ class RamerVpnService : VpnService() {
                     }
                 }
                 try {
-                    Thread.sleep(if (hasConnected) 2200L else 450L)
+                    Thread.sleep(if (hasConnected) 2200L else 400L)
                 } catch (_: InterruptedException) {
                     break
                 }
             }
-        }, "ramvpn-watchdog").start()
+        }, "ramvpn-watchdog")
+        watchdogThread = wt
+        wt.start()
 
         return START_NOT_STICKY
     }
@@ -21350,7 +21810,16 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        watchdogThread?.interrupt()
+        watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
+        if (notifReceiverRegistered) {
+            notifReceiverRegistered = false
+            try {
+                unregisterReceiver(notifDisconnectReceiver)
+            } catch (_: Throwable) {
+            }
+        }
         if (activeInstance === this) {
             activeInstance = null
         }
@@ -21358,6 +21827,10 @@ class RamerVpnService : VpnService() {
         isServiceRunning = false
         foregroundPromoted = false
         currentConnectionState = "disconnected"
+        try {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+        } catch (_: Throwable) {
+        }
         try {
             nativeExecutor.execute {
                 synchronized(nativeLifecycleLock) {
@@ -21380,6 +21853,8 @@ class RamerVpnService : VpnService() {
             lastCompletedSessionToken = prevToken
             isServiceRunning = false
             currentConnectionState = finalState
+            watchdogThread?.interrupt()
+            watchdogThread = null
             notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
         }
 
@@ -21392,6 +21867,10 @@ class RamerVpnService : VpnService() {
                 if (!serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
                     try {
                         ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    } catch (_: Throwable) {
+                    }
+                    try {
+                        getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
                     } catch (_: Throwable) {
                     }
                     foregroundPromoted = false
@@ -21407,10 +21886,10 @@ class RamerVpnService : VpnService() {
             }
         }
 
-        // Wait cleanly for native StopTunnel() completion (bounded by 6500ms) so service teardown never races JNI unwind
+        // Wait cleanly for native StopTunnel() completion (bounded by 7500ms) so service teardown never races JNI unwind
         Thread({
             try {
-                stopDoneLatch.await(6500L, TimeUnit.MILLISECONDS)
+                stopDoneLatch.await(7500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
             }
             finishForegroundAndStopSelf()
@@ -21508,20 +21987,28 @@ class RamerVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val disconnectIntent = PendingIntent.getService(
+        val disconnectIntent = PendingIntent.getBroadcast(
             this,
             1,
-            Intent(this, RamerVpnService::class.java).setAction(ACTION_DISCONNECT),
+            Intent(ACTION_NOTIF_DISCONNECT).setPackage(packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val lockSmallIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
         val accentColor = if (isConnected) 0xFF10B981.toInt() else 0xFFF59E0B.toInt()
         val actionLabel = if (isConnected) "قطع اتصال" else "لغو"
+        val serverName = countryText.ifEmpty { "بهینه" }
+        val downStr = formatNotifBytes(bytesDown)
+        val upStr = formatNotifBytes(bytesUp)
+        val collapsedSubtitle = if (isConnected) {
+            "متصل ($serverName) · ↓ $downStr · ↑ $upStr"
+        } else {
+            subtitle
+        }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentText(collapsedSubtitle)
             .setSmallIcon(lockSmallIcon)
             .setColor(accentColor)
             .setContentIntent(openIntent)
@@ -21531,13 +22018,13 @@ class RamerVpnService : VpnService() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
         if (isConnected) {
-            val serverName = countryText.ifEmpty { "بهینه" }
-            val downStr = formatNotifBytes(bytesDown)
-            val upStr = formatNotifBytes(bytesUp)
+            builder.setSubText("متصل")
             builder.setStyle(
                 NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
                     .bigText("وضعیت: وصل شد ✅\\nسرور: $serverName · رمزنگاری فعال\\n↓ $downStr · ↑ $upStr")
             )
         }
@@ -21545,19 +22032,72 @@ class RamerVpnService : VpnService() {
         return builder.build()
     }
 
+    private fun pushForegroundNotificationNow(notification: android.app.Notification) {
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, serviceType)
+        } catch (_: Throwable) {
+        }
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notification)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun updateLiveNotification(
+        expectedToken: Long,
         title: String,
         subtitle: String,
         isConnected: Boolean,
         countryText: String = "",
         bytesDown: Long = 0L,
-        bytesUp: Long = 0L
+        bytesUp: Long = 0L,
+        force: Boolean = false
     ) {
-        if (!foregroundPromoted || serviceDestroyed) return
-        try {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(NOTIF_ID, buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp))
-        } catch (_: Throwable) {
+        if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return
+        val nowMs = System.currentTimeMillis()
+        val countryChanged = countryText != lastNotifCountry
+        val stateChanged = isConnected != lastNotifConnected
+        val bytesChanged = bytesDown != lastNotifBytesDown || bytesUp != lastNotifBytesUp
+        if (!force && !stateChanged && !countryChanged && (!bytesChanged || nowMs - lastNotifPushMs < 3500L)) {
+            return
+        }
+        lastNotifConnected = isConnected
+        lastNotifCountry = countryText
+        lastNotifBytesDown = bytesDown
+        lastNotifBytesUp = bytesUp
+        lastNotifPushMs = nowMs
+
+        val shouldConfirmPastCooldown = stateChanged && isConnected
+
+        mainHandler.post {
+            if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return@post
+            try {
+                val notif = buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp)
+                if (force || stateChanged) {
+                    pushForegroundNotificationNow(notif)
+                } else {
+                    getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notif)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        // HyperOS / Android 14+ silently drops rapid updates within ~500ms of initial startForeground;
+        // re-push the closed-lock Connected notification at +650ms so status bar & shade always flip.
+        if (shouldConfirmPastCooldown) {
+            mainHandler.postDelayed({
+                if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return@postDelayed
+                try {
+                    val confirmNotif = buildVpnNotification(title, subtitle, true, lastNotifCountry, lastNotifBytesDown.coerceAtLeast(0L), lastNotifBytesUp.coerceAtLeast(0L))
+                    pushForegroundNotificationNow(confirmNotif)
+                } catch (_: Throwable) {
+                }
+            }, 650L)
         }
     }
 
@@ -21587,13 +22127,15 @@ class RamerVpnService : VpnService() {
 
         // Guaranteed bare fallback so Android 12+ never throws ForegroundServiceDidNotStartInTimeException
         try {
+            val fallbackIcon = if (isConnected) R.drawable.ic_notif_lock_closed else R.drawable.ic_notif_lock_open
             val fallback = NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle(title)
                 .setContentText(subtitle)
-                .setSmallIcon(R.drawable.ic_notif_lock_open)
+                .setSmallIcon(fallbackIcon)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setShowWhen(false)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .build()
             startForeground(NOTIF_ID, fallback)
             foregroundPromoted = true

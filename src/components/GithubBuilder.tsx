@@ -197,11 +197,12 @@ git push -u origin main`;
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
             >
               <option value="auto">خودکار هوشمند (Auto · سریع‌ترین حالت)</option>
-              <option value="mci">بهینه همراه اول (MCI Anti-DPI)</option>
-              <option value="extreme">فیلترینگ شدید (ترکیب همراه اول + اختلال شدید)</option>
+              <option value="masque">MASQUE (HTTP/2 و HTTP/3 ضدتراتل)</option>
+              <option value="mci">ghost-MASQUE (بهینه همراه اول)</option>
+              <option value="extreme">فیلترینگ شدید (ترکیب ghost-MASQUE + اختلال شدید)</option>
               <option value="hyper">هایپر پرسرعت و پایدار (Hyper-Flow سایفون)</option>
               <option value="standard">حالت عادی / مستقیم (V2Ray / IKEv2)</option>
-              <option value="normal">فیلترینگ عادی · WARP-Chaos</option>
+              <option value="normal">فیلترینگ عادی · Aether-Chaos</option>
               <option value="severe">شدید · چرخش پورت + Fragment</option>
               <option value="blackout">قطعی · Multi-DNS QUIC</option>
             </select>

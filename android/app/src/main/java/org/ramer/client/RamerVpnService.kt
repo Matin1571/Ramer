@@ -183,22 +183,26 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"warp","regime":"mci","endpoint":"162.159.192.1:2408","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"aether","regime":"masque","endpoint":"104.28.214.161:443","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
-        var tunnelMode = "warp"
-        var tunnelRegime = "mci"
-        var modeLabel = "WARP رایگان"
+        var tunnelMode = "aether"
+        var tunnelRegime = "masque"
+        var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
             val obj = JSONObject(profileJson)
             timeoutSec = obj.optInt("connect_timeout_sec", 300).coerceIn(15, 360)
-            tunnelMode = obj.optString("mode", "warp")
-            tunnelRegime = obj.optString("regime", "mci")
+            tunnelMode = obj.optString("mode", "aether")
+            tunnelRegime = obj.optString("regime", "masque")
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> "Psiphon رایگان"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
-                else -> "WARP رایگان"
+                else -> when (tunnelRegime) {
+                    "masque" -> "Aether · MASQUE"
+                    "mci" -> "Aether · ghost-MASQUE"
+                    else -> "Aether رایگان"
+                }
             }
         } catch (_: Throwable) {
         }
@@ -228,8 +232,8 @@ class RamerVpnService : VpnService() {
         }
 
         val tunMtu = when {
-            tunnelMode == "warp" && tunnelRegime == "mci" -> 1120
-            tunnelMode == "warp" && tunnelRegime in listOf("auto", "extreme", "severe", "blackout") -> 1200
+            (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
+            (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && tunnelRegime in listOf("severe", "blackout") -> 1200
             else -> 1280
         }
@@ -642,6 +646,7 @@ class RamerVpnService : VpnService() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
         if (isConnected) {
             builder.setSubText("متصل")
@@ -653,6 +658,22 @@ class RamerVpnService : VpnService() {
         }
 
         return builder.build()
+    }
+
+    private fun pushForegroundNotificationNow(notification: android.app.Notification) {
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, serviceType)
+        } catch (_: Throwable) {
+        }
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notification)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun updateLiveNotification(
@@ -679,13 +700,32 @@ class RamerVpnService : VpnService() {
         lastNotifBytesUp = bytesUp
         lastNotifPushMs = nowMs
 
+        val shouldConfirmPastCooldown = stateChanged && isConnected
+
         mainHandler.post {
             if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return@post
             try {
-                val nm = getSystemService(NotificationManager::class.java) ?: return@post
-                nm.notify(NOTIF_ID, buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp))
+                val notif = buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp)
+                if (force || stateChanged) {
+                    pushForegroundNotificationNow(notif)
+                } else {
+                    getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notif)
+                }
             } catch (_: Throwable) {
             }
+        }
+
+        // HyperOS / Android 14+ silently drops rapid updates within ~500ms of initial startForeground;
+        // re-push the closed-lock Connected notification at +650ms so status bar & shade always flip.
+        if (shouldConfirmPastCooldown) {
+            mainHandler.postDelayed({
+                if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return@postDelayed
+                try {
+                    val confirmNotif = buildVpnNotification(title, subtitle, true, lastNotifCountry, lastNotifBytesDown.coerceAtLeast(0L), lastNotifBytesUp.coerceAtLeast(0L))
+                    pushForegroundNotificationNow(confirmNotif)
+                } catch (_: Throwable) {
+                }
+            }, 650L)
         }
     }
 
@@ -723,6 +763,7 @@ class RamerVpnService : VpnService() {
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setShowWhen(false)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .build()
             startForeground(NOTIF_ID, fallback)
             foregroundPromoted = true

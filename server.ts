@@ -220,7 +220,7 @@ async function startServer() {
       res.json(creds);
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'خطا در ساخت کلید WARP',
+        error: err instanceof Error ? err.message : 'خطا در ساخت کلید Aether',
       });
     }
   });
@@ -257,13 +257,16 @@ async function startServer() {
       version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : '1.0.0',
       includeAndroidApk: body.includeAndroidApk !== false,
       defaultRegime:
+        body.defaultRegime === 'masque' ||
+        body.defaultRegime === 'auto' ||
         body.defaultRegime === 'mci' ||
+        body.defaultRegime === 'extreme' ||
         body.defaultRegime === 'standard' ||
         body.defaultRegime === 'normal' ||
         body.defaultRegime === 'severe' ||
         body.defaultRegime === 'blackout'
           ? body.defaultRegime
-          : 'mci',
+          : 'masque',
     };
 
     const files = generateGithubRepoFiles(config);

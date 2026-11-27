@@ -12,8 +12,16 @@ import type {
 } from '../types/ramer';
 
 export const CLEAN_WARP_ENDPOINTS = [
-  { ip: '162.159.198.1', port: 443, family: 'IPv4', label: 'Cloudflare MASQUE Edge Primary' },
-  { ip: '162.159.198.2', port: 443, family: 'IPv4', label: 'Cloudflare MASQUE Edge Secondary' },
+  { ip: '104.28.214.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 443' },
+  { ip: '162.159.198.111', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.111' },
+  { ip: '162.159.198.249', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.249' },
+  { ip: '162.159.199.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.161' },
+  { ip: '162.159.199.46', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.46' },
+  { ip: '162.159.198.198', port: 854, family: 'IPv4', label: 'Clean Edge 198.198:854' },
+  { ip: '162.159.199.13', port: 500, family: 'IPv4', label: 'Clean Edge 199.13:500' },
+  { ip: '162.159.198.193', port: 500, family: 'IPv4', label: 'Clean Edge 198.193:500' },
+  { ip: '162.159.199.161', port: 894, family: 'IPv4', label: 'Clean Edge 199.161:894' },
+  { ip: '162.159.199.192', port: 880, family: 'IPv4', label: 'Clean Edge 199.192:880' },
   { ip: '188.114.97.3', port: 443, family: 'IPv4', label: 'Cloudflare Anycast EU-Central' },
   { ip: '188.114.96.12', port: 443, family: 'IPv4', label: 'Cloudflare Anycast Clean Pool' },
   { ip: '2606:4700:103::1', port: 443, family: 'IPv6', label: 'Cloudflare MASQUE IPv6 Edge' },
@@ -41,21 +49,28 @@ export const REGIME_PROFILES: Record<
   auto: {
     id: 'auto',
     title: 'خودکار هوشمند (Auto)',
-    summary: 'سنجش لحظه‌ای پینگ و سلامت مسیرها و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه هنگام اتصال.',
-    transportStrategy: 'Auto Latency + DPI Probe -> Fastest Clean Regime',
+    summary: 'سنجش لحظه‌ای پینگ MASQUE (HTTP/2 و HTTP/3) و UDP و انتخاب خودکار سریع‌ترین و پایدارترین مسیر هنگام اتصال.',
+    transportStrategy: 'Auto MASQUE/UDP Latency Probe -> Fastest Clean Regime',
     expectedThroughput: 'بهترین تعادل سرعت و پایداری بدون تنظیم دستی',
+  },
+  masque: {
+    id: 'masque',
+    title: 'MASQUE (HTTP/2 & HTTP/3 ضدتراتل)',
+    summary: 'اتصال مستقیم MASQUE روی آی‌پی‌های تمیز پورت ۴۴۳ کلودفلر با پشتیبانی HTTP/2 (TCP) و HTTP/3 (QUIC) بدون امضای WireGuard.',
+    transportStrategy: 'Cloudflare Clean 443 + MASQUE H2/H3 + Multi-Edge',
+    expectedThroughput: 'سرعت بسیار بالا و عبور مطمئن از مسدودسازی UDP',
   },
   mci: {
     id: 'mci',
-    title: 'بهینه همراه اول (MCI Anti-DPI)',
-    summary: 'ضدتراتل همراه اول: Ghost-MASQUE H2، تست سرعت واقعی پس از انفجار اولیه، چرخش ۸ پورت، و سوییچ خودکار به مسیر نجات TLS-Frag.',
-    transportStrategy: 'Ghost-MASQUE H2 + Speed Gate + 8-Port Roam + TLS-Frag Rescue',
-    expectedThroughput: 'پایدار بدون افت سرعت مصنوعی روی همراه اول',
+    title: 'ghost-MASQUE (بهینه همراه اول)',
+    summary: 'ضدتراتل اختصاصی ghost-MASQUE: چرخش پورت‌های ۵۰۰/۸۵۴/۸۶۴/۸۸۰/۸۹۴/۴۵۰۰، ترافیک استتار Ghost-MASQUE H2 و مسیر نجات TLS-Frag.',
+    transportStrategy: 'ghost-MASQUE H2 + Clean Multi-Port Roam + TLS-Frag Rescue',
+    expectedThroughput: 'پایدار بدون افت سرعت مصنوعی روی همراه اول و ایرانسل',
   },
   extreme: {
     id: 'extreme',
-    title: 'فیلترینگ شدید (ترکیب همراه اول + اختلال شدید)',
-    summary: 'ترکیب کامل روش‌های همراه اول و اختلال شدید: اجرای همزمان ۳لایه Ghost-MASQUE H2، چرخش ۱۲ پورت با MTU 1200 و مسیر نجات TLS-Frag.',
+    title: 'فیلترینگ شدید (ترکیب ghost-MASQUE + اختلال شدید)',
+    summary: 'ترکیب کامل روش‌های ghost-MASQUE و اختلال شدید: اجرای همزمان ۳لایه MASQUE H2، چرخش ۱۲ پورت با MTU 1200 و مسیر نجات TLS-Frag.',
     transportStrategy: '۳لایه همزمان: MASQUE H2 + 12P WG MTU 1200 + TLS-Frag',
     expectedThroughput: 'حداکثر پایداری در شدیدترین محدودیت و تراتل اپراتور',
   },
@@ -77,14 +92,14 @@ export const REGIME_PROFILES: Record<
     id: 'normal',
     title: 'فیلترینگ عادی DPI',
     summary: 'تشخیص هدر WireGuard و SNI ساده، اما UDP 443 و TLS عادی هنوز برقرار است.',
-    transportStrategy: 'WARP-Chaos (UDP Junk سبک) + TLS Fragment',
+    transportStrategy: 'Aether-Chaos (UDP Junk سبک) + TLS Fragment',
     expectedThroughput: 'سرعت کامل (مناسب استریم و دانلود)',
   },
   severe: {
     id: 'severe',
     title: 'اختلال شدید و بستن UDP',
     summary: 'بستن سراسری UDP 443، بازسازی جریان TCP توسط فایروال و تحلیل رفتاری ۵-تایی.',
-    transportStrategy: 'چرخش سریع ۱۲ پورت WARP + Xray REALITY / Fragment',
+    transportStrategy: 'چرخش سریع ۱۲ پورت Aether + MASQUE HTTP/2',
     expectedThroughput: 'پایدار و مقاوم در برابر تشخیص هوش مصنوعی DPI',
   },
   blackout: {
@@ -97,10 +112,10 @@ export const REGIME_PROFILES: Record<
 };
 
 export function allowedRegimesForProtocol(
-  protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
+  protocol: 'aether' | 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
 ): ThreatRegime[] {
-  if (protocol === 'warp') {
-    return ['auto', 'mci', 'extreme', 'normal', 'severe', 'blackout'];
+  if (protocol === 'aether' || protocol === 'warp') {
+    return ['auto', 'masque', 'mci', 'extreme', 'normal', 'severe', 'blackout'];
   }
   if (protocol === 'psiphon') {
     return ['auto', 'hyper', 'normal', 'severe', 'blackout'];
@@ -112,12 +127,12 @@ export function allowedRegimesForProtocol(
 }
 
 export function normalizeRegimeForProtocol(
-  protocol: 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns',
+  protocol: 'aether' | 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns',
   current: ThreatRegime
 ): ThreatRegime {
   const allowed = allowedRegimesForProtocol(protocol);
   if (allowed.includes(current)) return current;
-  if (protocol === 'warp') return 'mci';
+  if (protocol === 'aether' || protocol === 'warp') return 'masque';
   if (protocol === 'psiphon') return current === 'standard' ? 'hyper' : 'auto';
   if (protocol === 'dns') return 'severe';
   return 'standard';
@@ -137,9 +152,20 @@ export function buildWarpMasqueConfig(
   creds: WarpAccountCredentials,
   req: WarpProfileRequest
 ): Record<string, unknown> {
-  const safeRegime = normalizeRegimeForProtocol('warp', req.regime);
-  const useTcpH2 = (safeRegime === 'severe' || safeRegime === 'extreme') && req.enableH2Fallback;
-  const mtu = safeRegime === 'mci' ? 1120 : safeRegime === 'severe' || safeRegime === 'extreme' || safeRegime === 'blackout' ? 1200 : 1280;
+  const safeRegime = normalizeRegimeForProtocol('aether', req.regime);
+  const aetherProto = req.aetherProto || 'auto';
+  const aetherTransport = req.aetherTransport || 'auto';
+  const useTcpH2 =
+    aetherTransport === 'h2' ||
+    (aetherTransport !== 'h3' &&
+      (safeRegime === 'masque' || safeRegime === 'severe' || safeRegime === 'extreme') &&
+      req.enableH2Fallback);
+  const mtu =
+    safeRegime === 'mci'
+      ? 1120
+      : safeRegime === 'masque' || safeRegime === 'severe' || safeRegime === 'extreme' || safeRegime === 'blackout'
+      ? 1200
+      : 1280;
   const routeRules: Array<Record<string, unknown>> = [
     { protocol: 'dns', action: 'hijack-dns' },
     { ip_is_private: true, outbound: 'direct' },
@@ -152,6 +178,8 @@ export function buildWarpMasqueConfig(
     });
   }
 
+  const isMultiLayer = safeRegime === 'auto' || safeRegime === 'masque' || safeRegime === 'mci' || safeRegime === 'extreme';
+
   return {
     log: { level: 'error' },
     dns: {
@@ -159,7 +187,7 @@ export function buildWarpMasqueConfig(
         {
           tag: 'dns-remote',
           address: 'tcp://1.1.1.1',
-          detour: 'ramer-warp-masque',
+          detour: 'ramer-aether-masque',
         },
         {
           tag: 'dns-local',
@@ -186,7 +214,9 @@ export function buildWarpMasqueConfig(
     outbounds: [
       {
         type: 'masque',
-        tag: 'ramer-warp-masque',
+        tag: 'ramer-aether-masque',
+        aether_proto: aetherProto,
+        aether_transport: aetherTransport,
         server: req.endpointIp.trim(),
         server_port: req.endpointPort,
         local_address: [creds.ipv4, creds.ipv6],
@@ -202,21 +232,20 @@ export function buildWarpMasqueConfig(
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
-          keepalive_interval_sec:
-            safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme'
-              ? 12
-              : safeRegime === 'severe' || safeRegime === 'blackout'
-              ? 15
-              : 35,
-          junk_packet_count:
-            safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme' ? 6 : safeRegime === 'normal' ? 2 : 4,
+          keepalive_interval_sec: isMultiLayer
+            ? 12
+            : safeRegime === 'severe' || safeRegime === 'blackout'
+            ? 15
+            : 35,
+          junk_packet_count: isMultiLayer ? 6 : safeRegime === 'normal' ? 2 : 4,
           warp_deep_scan: Boolean(req.deepScan),
-          ...(safeRegime === 'auto' || safeRegime === 'mci' || safeRegime === 'extreme'
+          ...(isMultiLayer
             ? {
                 mci_multi_port_roaming: true,
                 mci_cps_mimicry: 'quic-dns',
                 mci_http_data_probe: true,
                 mci_tls_frag_rescue: req.enableH2Fallback,
+                ...(safeRegime === 'masque' ? { masque_direct_priority: true } : {}),
                 ...(safeRegime === 'extreme' ? { extreme_twelve_port_mesh: true } : {}),
               }
             : {}),
@@ -226,7 +255,7 @@ export function buildWarpMasqueConfig(
     ],
     route: {
       rules: routeRules,
-      final: 'ramer-warp-masque',
+      final: 'ramer-aether-masque',
       auto_detect_interface: true,
     },
   };

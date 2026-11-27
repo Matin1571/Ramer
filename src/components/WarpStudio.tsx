@@ -1,6 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, KeyRound, ShieldCheck } from 'lucide-react';
-import type { ThreatRegime, WarpAccountCredentials, WarpProfileRequest } from '../types/ramer';
+import type {
+  AetherProto,
+  AetherTransport,
+  ThreatRegime,
+  WarpAccountCredentials,
+  WarpProfileRequest,
+} from '../types/ramer';
 import {
   allowedRegimesForProtocol,
   buildWarpMasqueConfig,
@@ -18,6 +24,20 @@ interface WarpStudioProps {
   generationError: string | null;
 }
 
+const AETHER_PROTO_OPTIONS: Array<{ id: AetherProto; label: string }> = [
+  { id: 'auto', label: 'خودکار هوشمند (MASQUE + WireGuard)' },
+  { id: 'masque', label: 'MASQUE' },
+  { id: 'wireguard', label: 'WireGuard' },
+  { id: 'warp-in-masque', label: 'WARP-in-MASQUE (Gool)' },
+  { id: 'masque-in-masque', label: 'MASQUE-in-MASQUE' },
+];
+
+const AETHER_TRANSPORT_OPTIONS: Array<{ id: AetherTransport; label: string }> = [
+  { id: 'auto', label: 'خودکار (HTTP/2 + HTTP/3)' },
+  { id: 'h2', label: 'HTTP/2 (TCP Anti-DPI)' },
+  { id: 'h3', label: 'HTTP/3 (QUIC)' },
+];
+
 export function WarpStudio({
   regime,
   onChangeRegime,
@@ -27,7 +47,9 @@ export function WarpStudio({
   generationError,
 }: WarpStudioProps) {
   const [endpointIp, setEndpointIp] = useState<string>(CLEAN_WARP_ENDPOINTS[0].ip);
-  const [endpointPort, setEndpointPort] = useState<number>(443);
+  const [endpointPort, setEndpointPort] = useState<number>(CLEAN_WARP_ENDPOINTS[0].port);
+  const [aetherProto, setAetherProto] = useState<AetherProto>('auto');
+  const [aetherTransport, setAetherTransport] = useState<AetherTransport>('auto');
   const [preferIpv6, setPreferIpv6] = useState<boolean>(false);
   const [enableCryptoSplit, setEnableCryptoSplit] = useState<boolean>(true);
   const [enableH2Fallback, setEnableH2Fallback] = useState<boolean>(true);
@@ -37,13 +59,15 @@ export function WarpStudio({
   const [paddingMax, setPaddingMax] = useState<number>(256);
   const [copied, setCopied] = useState<boolean>(false);
 
-  const warpRegimes = allowedRegimesForProtocol('warp');
-  const effectiveRegime = normalizeRegimeForProtocol('warp', regime);
+  const warpRegimes = allowedRegimesForProtocol('aether');
+  const effectiveRegime = normalizeRegimeForProtocol('aether', regime);
 
   const warpConfigJson = useMemo(() => {
     if (!credentials) return '';
     const req: WarpProfileRequest = {
       regime: effectiveRegime,
+      aetherProto,
+      aetherTransport,
       endpointIp,
       endpointPort,
       preferIpv6,
@@ -57,6 +81,8 @@ export function WarpStudio({
   }, [
     credentials,
     effectiveRegime,
+    aetherProto,
+    aetherTransport,
     endpointIp,
     endpointPort,
     preferIpv6,
@@ -93,10 +119,10 @@ export function WarpStudio({
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="warp-studio-heading" className="text-2xl font-bold text-slate-900">
-            حالت شبکه و اتصال رایگان WARP MASQUE-Chaos
+            پروتکل یکپارچه Aether (MASQUE + ghost-MASQUE + WireGuard)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای WARP شش حالت ضد فیلتر (خودکار هوشمند Auto، همراه اول MCI ضدتراتل، فیلترینگ شدید ترکیبی MCI+شدید، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی) فعال است و پروفایل با تست سرعت واقعی ساخته می‌شود.
+            برای Aether هفت حالت شبکه شامل خودکار (Auto)، شبکه اختصاصی MASQUE (HTTP/2 و HTTP/3)، شبکه ضدتراتل ghost-MASQUE (بهینه همراه اول)، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی ۱۸-۱۹ دی در دسترس است.
           </p>
         </div>
         <button
@@ -106,18 +132,18 @@ export function WarpStudio({
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-teal-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
         >
           <KeyRound className="h-4 w-4" aria-hidden="true" />
-          <span>{isGenerating ? 'در حال تولید کلید...' : 'ساخت کلید و پروفایل رایگان WARP'}</span>
+          <span>{isGenerating ? 'در حال تولید کلید...' : 'ساخت کلید و پروفایل رایگان Aether'}</span>
         </button>
       </div>
 
-      {/* WARP Threat Regime Selector: 6 Anti-DPI Modes (Auto, MCI, Extreme, Normal, Severe, Blackout) */}
+      {/* Aether Network Regime Selector (7 Modes including MASQUE & ghost-MASQUE) */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت فیلترینگ WARP (۶ حالت)</h2>
+          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب شبکه Aether (۷ حالت شامل MASQUE و ghost-MASQUE)</h2>
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه WARP">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه Aether">
           {warpRegimes.map((key) => {
             const item = REGIME_PROFILES[key];
             const selected = effectiveRegime === key;
@@ -158,15 +184,52 @@ export function WarpStudio({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-5">
           <div className="space-y-1 border-b border-slate-100 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات ضدفیلتر WARP MASQUE</h2>
+            <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات ضدفیلتر Aether &amp; MASQUE</h2>
             <p className="text-xs text-slate-500">
-              جایگزین پروتکل WireGuard (پکت ۱۴۸ بایتی مسدودشده) با ترافیک استتارشده HTTP/3 و HTTP/2.
+              انتخاب پروتکل زیرلایه (MASQUE، WireGuard، WARP-in-MASQUE) و بستر HTTP/2 یا HTTP/3 روی آی‌پی‌های تمیز.
             </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="aether-proto" className="block text-xs font-medium text-slate-700 mb-1">
+                پروتکل Aether
+              </label>
+              <select
+                id="aether-proto"
+                value={aetherProto}
+                onChange={(e) => setAetherProto(e.target.value as AetherProto)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+              >
+                {AETHER_PROTO_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="aether-transport" className="block text-xs font-medium text-slate-700 mb-1">
+                بستر انتقال (Transport)
+              </label>
+              <select
+                id="aether-transport"
+                value={aetherTransport}
+                onChange={(e) => setAetherTransport(e.target.value as AetherTransport)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+              >
+                {AETHER_TRANSPORT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div className="space-y-3">
             <label htmlFor="warp-endpoint" className="block text-xs font-medium text-slate-700">
-              نقطه پایانی تمیز (Clean Cloudflare Anycast)
+              نقطه پایانی تمیز (Clean Cloudflare / MASQUE Anycast)
             </label>
             <select
               id="warp-endpoint"
@@ -183,7 +246,7 @@ export function WarpStudio({
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 font-mono tabular-nums focus:border-teal-600 focus:outline-none"
             >
               {CLEAN_WARP_ENDPOINTS.map((ep) => (
-                <option key={ep.ip} value={ep.ip}>
+                <option key={`${ep.ip}:${ep.port}`} value={ep.ip}>
                   {ep.ip}:{ep.port} — {ep.family} ({ep.label})
                 </option>
               ))}
@@ -300,7 +363,7 @@ export function WarpStudio({
                 className="mt-1 h-4 w-4 accent-teal-700 rounded"
               />
               <span className="text-xs leading-relaxed text-slate-700">
-                <strong className="font-semibold text-slate-900">Deep Scan (اسکن عمیق رنج IP و پورت‌های WARP):</strong> بررسی رنج‌های گسترده 162.159 و 188.114 همراه پورت‌های جایگزین (پیش‌فرض خاموش).
+                <strong className="font-semibold text-slate-900">Deep Scan (اسکن عمیق رنج IP و پورت‌های Aether):</strong> بررسی رنج‌های گسترده 162.159 و 188.114 همراه پورت‌های جایگزین (پیش‌فرض خاموش).
               </span>
             </label>
           </div>
@@ -310,7 +373,7 @@ export function WarpStudio({
         <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">پروفایل خروجی Ramer-MASQUE</h2>
+              <h2 className="text-base font-semibold text-slate-900">پروفایل خروجی Ramer-Aether</h2>
               {credentials ? (
                 <p className="text-xs text-slate-500 mt-0.5">
                   وضعیت کلید: {credentials.registrationMode === 'cloudflare-live' ? 'ثبت زنده کلودفلر' : 'جفت‌کلید واقعی X25519 محلی'} · شناسه{' '}
@@ -347,9 +410,9 @@ export function WarpStudio({
             <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-12 text-center space-y-3">
               <ShieldCheck className="h-8 w-8 text-teal-700" aria-hidden="true" />
               <div className="space-y-1">
-                <p className="text-sm font-semibold text-slate-900">هنوز پروفایل WARP ساخته نشده است</p>
+                <p className="text-sm font-semibold text-slate-900">هنوز پروفایل Aether ساخته نشده است</p>
                 <p className="max-w-md text-xs leading-relaxed text-slate-600">
-                  با کلیک روی دکمه ساخت کلید، یک جفت‌کلید امن X25519 ساخته و به همراه تنظیمات ضد DPI در قالب استاندارد JSON آماده می‌شود.
+                  با کلیک روی دکمه ساخت کلید، یک جفت‌کلید امن X25519 ساخته و به همراه تنظیمات MASQUE و ضد DPI در قالب استاندارد JSON آماده می‌شود.
                 </p>
               </div>
               <button

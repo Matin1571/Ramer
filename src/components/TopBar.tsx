@@ -9,7 +9,7 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
-  { id: 'warp', label: 'WARP رایگان و شبکه' },
+  { id: 'warp', label: 'Aether رایگان و شبکه' },
   { id: 'psiphon', label: 'Psiphon رایگان' },
   { id: 'hardener', label: 'مبدل V2Ray و IKEv2' },
   { id: 'blackout', label: 'DNS تلگرام و ایمنی' },

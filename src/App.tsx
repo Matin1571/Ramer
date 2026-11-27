@@ -39,12 +39,12 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   packageId: 'org.ramer.client',
   version: '1.0.7',
   includeAndroidApk: true,
-  defaultRegime: 'mci',
+  defaultRegime: 'masque',
 };
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('warp');
-  const [regime, setRegime] = useState<ThreatRegime>('mci');
+  const [regime, setRegime] = useState<ThreatRegime>('masque');
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
   const [buildConfig, setBuildConfig] = useState<GithubBuildConfig>(DEFAULT_BUILD_CONFIG);
@@ -101,7 +101,7 @@ export default function App() {
     try {
       const res = await fetch('/api/warp/register', { method: 'POST' });
       if (!res.ok) {
-        throw new Error('خطا در ارتباط با سرور برای تولید کلید WARP');
+        throw new Error('خطا در ارتباط با سرور برای تولید کلید Aether');
       }
       const data = (await res.json()) as WarpAccountCredentials;
       setCredentials(data);

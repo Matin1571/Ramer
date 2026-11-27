@@ -90,6 +90,12 @@ type ClientProfile struct {
 	PsiphonBeastMode   *bool    `json:"psiphon_beast_mode"`
 	PsiphonDeepScan    bool     `json:"psiphon_deep_scan"`
 	WarpDeepScan       bool     `json:"warp_deep_scan"`
+	AetherProto        string   `json:"aether_proto"`
+	AetherTransport    string   `json:"aether_transport"`
+}
+
+func isAetherMode(mode string) bool {
+	return mode == "aether" || mode == "warp"
 }
 
 func (p ClientProfile) isPsiphonBeastMode() bool {
@@ -129,6 +135,17 @@ var defaultWarpFallbackEndpoints = []string{
 }
 
 var mciWarpExtraEndpoints = []string{
+	"162.159.198.198:854",
+	"162.159.199.13:500",
+	"162.159.198.193:500",
+	"162.159.199.161:894",
+	"162.159.198.193:4500",
+	"162.159.199.46:500",
+	"162.159.198.198:1701",
+	"162.159.199.192:880",
+	"162.159.199.13:4500",
+	"162.159.199.46:4500",
+	"162.159.199.13:864",
 	"162.159.192.2:942",
 	"188.114.96.3:3854",
 	"162.159.193.10:7559",
@@ -300,15 +317,193 @@ var (
 	tunMu             sync.Mutex
 	tunStatsMu        sync.RWMutex
 	tunEngineOn       bool
+	tunInitOnce       sync.Once
+	tunInitErr        error
+	tunRouterLn       net.Listener
+	tunRouterAddr     string
+	tunBridgeClient   *os.File
+	activeTunFile     atomic.Pointer[os.File]
+	activeSocksTarget atomic.Value // stores current session SOCKS5 addr or ""
+	tunRouterConnsMu  sync.Mutex
+	tunRouterConns    = make(map[net.Conn]struct{})
 	activePsiphonMu   sync.Mutex
 	activePsiphonDone chan struct{}
 )
 
+func trackTunRouterConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	tunRouterConnsMu.Lock()
+	tunRouterConns[c] = struct{}{}
+	tunRouterConnsMu.Unlock()
+}
+
+func untrackTunRouterConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	tunRouterConnsMu.Lock()
+	delete(tunRouterConns, c)
+	tunRouterConnsMu.Unlock()
+}
+
+func closeAllTunRouterConns() {
+	tunRouterConnsMu.Lock()
+	conns := make([]net.Conn, 0, len(tunRouterConns))
+	for c := range tunRouterConns {
+		conns = append(conns, c)
+	}
+	tunRouterConns = make(map[net.Conn]struct{})
+	tunRouterConnsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func pipeTunRouterPair(a, b net.Conn) {
+	defer func() { _ = recover() }()
+	trackTunRouterConn(a)
+	trackTunRouterConn(b)
+	defer func() {
+		untrackTunRouterConn(a)
+		untrackTunRouterConn(b)
+		_ = a.Close()
+		_ = b.Close()
+	}()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(b, a, buf)
+		if wc, ok := b.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = b.Close()
+		}
+	}()
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(a, b, buf)
+		if wc, ok := a.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = a.Close()
+		}
+	}()
+	wg.Wait()
+}
+
+// ensurePersistentTunRouter starts tun2socks AT MOST ONCE per process over an AF_UNIX SOCK_DGRAM
+// socketpair and routes all TCP/UDP SOCKS5 streams dynamically via activeSocksTarget.
+// Never calling engine.Stop()/Start() a second time prevents gVisor/tun2socks v2.6.0 teardown
+// double-close crashes (fdsan SIGABRT in libramercore.so) on 2nd+ VPN disconnects.
+func ensurePersistentTunRouter() error {
+	tunInitOnce.Do(func() {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			tunInitErr = fmt.Errorf("tun router listen failed: %w", err)
+			return
+		}
+		fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			_ = ln.Close()
+			tunInitErr = fmt.Errorf("tun socketpair failed: %w", err)
+			return
+		}
+		for _, fd := range fds {
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 2*1024*1024)
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2*1024*1024)
+		}
+		_ = syscall.SetNonblock(fds[0], true)
+		clientFile := os.NewFile(uintptr(fds[0]), "ramer-tun-bridge")
+		if clientFile == nil {
+			_ = syscall.Close(fds[0])
+			_ = syscall.Close(fds[1])
+			_ = ln.Close()
+			tunInitErr = errors.New("tun bridge file init failed")
+			return
+		}
+
+		tunRouterLn = ln
+		tunRouterAddr = ln.Addr().String()
+		tunBridgeClient = clientFile
+
+		// Permanent SOCKS5 TCP/UDP forwarder to whichever session activeSocksTarget points to
+		go func() {
+			defer func() { _ = recover() }()
+			for {
+				c, accErr := ln.Accept()
+				if accErr != nil {
+					time.Sleep(25 * time.Millisecond)
+					continue
+				}
+				target, _ := activeSocksTarget.Load().(string)
+				if target == "" {
+					_ = c.Close()
+					continue
+				}
+				go func(cli net.Conn, dst string) {
+					defer func() { _ = recover() }()
+					up, dErr := net.DialTimeout("tcp", dst, 6*time.Second)
+					if dErr != nil {
+						_ = cli.Close()
+						return
+					}
+					pipeTunRouterPair(cli, up)
+				}(c, target)
+			}
+		}()
+
+		// Permanent single-instance downlink reader: tun2socks -> activeTunFile
+		go func() {
+			defer func() { _ = recover() }()
+			buf := make([]byte, 4096)
+			for {
+				n, rErr := clientFile.Read(buf)
+				if n > 0 {
+					if tf := activeTunFile.Load(); tf != nil {
+						_, _ = tf.Write(buf[:n])
+					}
+				}
+				if rErr != nil {
+					if errors.Is(rErr, os.ErrDeadlineExceeded) {
+						continue
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+		}()
+
+		key := &engine.Key{
+			Device:   fmt.Sprintf("fd://%d", fds[1]),
+			Proxy:    "socks5://" + tunRouterAddr,
+			MTU:      1280,
+			LogLevel: "error",
+		}
+		tunMu.Lock()
+		engine.Insert(key)
+		engine.Start()
+		tunStatsMu.Lock()
+		tunEngineOn = true
+		tunStatsMu.Unlock()
+		tunMu.Unlock()
+	})
+	return tunInitErr
+}
+
 // Engine orchestrates strict protocol-isolated tunneling:
-// Xray-core (V2Ray/REALITY/WG), WARP WireGuard netstack, standalone Psiphon Core, or Telegram-only DNS.
+// Xray-core (V2Ray/REALITY/WG), Aether (MASQUE + WireGuard netstack), standalone Psiphon Core, or Telegram-only DNS.
 type Engine struct {
 	running            atomic.Bool
 	tunFd              atomic.Int64
+	tunFile            *os.File
+	tunFileCloseOnce   sync.Once
+	tunPumpDone        chan struct{}
 	profile            ClientProfile
 	timeoutSec         int
 	aead               cipher.AEAD
@@ -361,6 +556,22 @@ type Engine struct {
 	bytesDown          atomic.Int64
 	lastFlowNano       atomic.Int64
 	tunActive          atomic.Bool
+}
+
+func (e *Engine) closeSessionTunFile() {
+	if e == nil {
+		return
+	}
+	e.tunFileCloseOnce.Do(func() {
+		if e.tunFile != nil {
+			activeTunFile.CompareAndSwap(e.tunFile, nil)
+			_ = e.tunFile.Close()
+			e.tunFile = nil
+		}
+		if fd := e.tunFd.Swap(-1); fd > 0 {
+			_ = syscall.Close(int(fd))
+		}
+	})
 }
 
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
@@ -822,7 +1033,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		}
 	}
 	if prof.Mode == "" {
-		prof.Mode = "warp"
+		prof.Mode = "aether"
 	}
 
 	aead, err := DeriveAEAD(prof.SharedSecret)
@@ -862,9 +1073,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.closeSessionTunFile()
 			return errors.New("empty xray config json")
 		}
 		overridePort := 0
@@ -878,26 +1087,20 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
-			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی Xray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی V2Ray")
+			eng.closeSessionTunFile()
 			return fmt.Errorf("xray config error: %w", loadErr)
 		}
 		xsrv, newErr := xraycore.New(xcfg)
 		if newErr != nil {
 			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.closeSessionTunFile()
 			return fmt.Errorf("xray init error: %w", newErr)
 		}
 		if startErr := xsrv.Start(); startErr != nil {
 			_ = xsrv.Close()
 			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
-			if fd := eng.tunFd.Swap(-1); fd > 0 {
-				_ = syscall.Close(int(fd))
-			}
+			eng.closeSessionTunFile()
 			return fmt.Errorf("xray start error: %w", startErr)
 		}
 		eng.xrayServer = xsrv
@@ -909,9 +1112,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
 			if lErr != nil {
 				eng.running.Store(false)
-				if fd := eng.tunFd.Swap(-1); fd > 0 {
-					_ = syscall.Close(int(fd))
-				}
+				eng.closeSessionTunFile()
 				return fmt.Errorf("socks listener failed: %w", lErr)
 			}
 			prof.LocalSocksAddr = ln.Addr().String()
@@ -920,12 +1121,12 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.listener = ln
 		go eng.serveSocksLoop()
 
-		switch prof.Mode {
-		case "warp":
+		switch {
+		case isAetherMode(prof.Mode):
 			go eng.startWarpSession()
-		case "psiphon":
+		case prof.Mode == "psiphon":
 			go eng.startPsiphonSession()
-		case "blackout-dns":
+		case prof.Mode == "blackout-dns":
 			go eng.verifyDnsSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
@@ -951,31 +1152,47 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		if _, _, hpErr := net.SplitHostPort(prof.LocalSocksAddr); hpErr != nil {
 			prof.LocalSocksAddr = "127.0.0.1:10808"
 		}
-		tunMtu := 1280
-		if prof.Mode == "warp" && (prof.Regime == "auto" || prof.Regime == "severe" || prof.Regime == "blackout" || prof.Regime == "extreme") {
-			tunMtu = 1200
+		if err := ensurePersistentTunRouter(); err != nil {
+			activeMu.Lock()
+			if activeEngine == eng {
+				activeEngine = nil
+			}
+			activeMu.Unlock()
+			eng.Stop()
+			return err
 		}
-		key := &engine.Key{
-			Device:   fmt.Sprintf("fd://%d", tunFd),
-			Proxy:    "socks5://" + prof.LocalSocksAddr,
-			MTU:      tunMtu,
-			LogLevel: "error",
+		_ = syscall.SetNonblock(int(tunFd), true)
+		tunFile := os.NewFile(uintptr(tunFd), "ramer-tun")
+		if tunFile == nil {
+			activeMu.Lock()
+			if activeEngine == eng {
+				activeEngine = nil
+			}
+			activeMu.Unlock()
+			eng.Stop()
+			return errors.New("tun file wrap failed")
 		}
-		tunMu.Lock()
-		if tunEngineOn {
-			tunStatsMu.Lock()
-			tunEngineOn = false
-			tunStatsMu.Unlock()
-			engine.Stop()
-			time.Sleep(50 * time.Millisecond)
-		}
-		engine.Insert(key)
-		engine.Start()
-		tunStatsMu.Lock()
-		tunEngineOn = true
-		tunStatsMu.Unlock()
-		tunMu.Unlock()
+		eng.tunFd.Store(-1)
+		eng.tunFile = tunFile
+		eng.tunPumpDone = make(chan struct{})
+		activeSocksTarget.Store(prof.LocalSocksAddr)
+		activeTunFile.Store(tunFile)
 		eng.tunActive.Store(true)
+
+		go func(tf *os.File, done chan struct{}) {
+			defer func() { _ = recover() }()
+			defer close(done)
+			buf := make([]byte, 4096)
+			for {
+				n, rErr := tf.Read(buf)
+				if n > 0 && tunBridgeClient != nil {
+					_, _ = tunBridgeClient.Write(buf[:n])
+				}
+				if rErr != nil {
+					return
+				}
+			}
+		}(tunFile, eng.tunPumpDone)
 	}
 
 	return nil
@@ -1062,7 +1279,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 					if c, err := dialViaSocks5(e.profile.LocalSocksAddr, "1.1.1.1:443", 4*time.Second); err == nil {
 						code = fetchCloudflareTraceCountry(c)
 					}
-				case "warp":
+				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
 						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
@@ -2799,11 +3016,8 @@ type psiphonActiveHandle struct {
 	edgeEndpoint    string
 }
 
-const psiphonMinSpeedBps int64 = 50 * 1024 // 50 KB/s speed floor before server switch
-
-// evaluatePsiphonEarlyHealth detects stalls, speed collapse (< 50 KB/s under active traffic),
-// or tunnel disconnects within the 15-second post-connect window and ongoing connected operation.
-// Never flags purely idle tunnels or light interactive web/chat traffic with continuous RX.
+// evaluatePsiphonEarlyHealth switches ONLY on true controller exit/disconnect
+// so slow/bursty mobile browsing or light streams are never torn down mid-session.
 func evaluatePsiphonEarlyHealth(
 	elapsed time.Duration,
 	exited bool,
@@ -2813,35 +3027,21 @@ func evaluatePsiphonEarlyHealth(
 	peakRxBps int64,
 	currentRxBps int64,
 ) (bool, string) {
+	_ = elapsed
+	_ = activeTxDelta
+	_ = rxDelta
+	_ = sinceLastRx
+	_ = peakRxBps
+	_ = currentRxBps
 	if exited {
 		return true, "disconnect"
-	}
-	if elapsed <= 18*time.Second {
-		if activeTxDelta >= 16*1024 && rxDelta < 2*1024 && sinceLastRx >= 4500*time.Millisecond {
-			return true, "blackhole"
-		}
-		if currentRxBps < psiphonMinSpeedBps &&
-			((activeTxDelta >= 12*1024 && (sinceLastRx >= 2500*time.Millisecond || peakRxBps >= 80*1024)) ||
-				(activeTxDelta >= 32*1024 && elapsed >= 9*time.Second)) {
-			return true, "speed_drop"
-		}
-		if activeTxDelta >= 24*1024 && currentRxBps < 8*1024 && sinceLastRx >= 3500*time.Millisecond {
-			return true, "slow_trickle"
-		}
-		return false, ""
-	}
-	if activeTxDelta >= 32*1024 && rxDelta < 2*1024 && sinceLastRx >= 8*time.Second {
-		return true, "stalled"
-	}
-	if activeTxDelta >= 16*1024 && currentRxBps < psiphonMinSpeedBps && sinceLastRx >= 3*time.Second {
-		return true, "speed_drop"
 	}
 	return false, ""
 }
 
 // establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with embedded live servers,
 // strict last-working connection Phase 0 test, 50 Beast-Mode workers, strong European PoP priority,
-// and an active 15-second post-connect speed-drop & disconnect switcher (preserving Android TUN).
+// and automatic reconnect only when the tunnel genuinely exits/disconnects.
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -3460,15 +3660,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			break
 		}
 
-		// Active post-connect monitor: 15-second speed-drop / disconnect guard + ongoing <50 KB/s speed failover
+		// Post-connect monitor: saves last_good after 15s and only switches when the Psiphon tunnel genuinely exits
 		stabilized := false
 		shouldSwitch := false
-		switchReason := ""
-		prevTx := e.bytesUp.Load() + bridge.totalTxBytes.Load()
-		prevRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
-		lastSampleAt := time.Now()
-		var peakRxBps int64
-		lowSpeedTicks := 0
 
 		e.triggerCountryProbeAsync()
 
@@ -3486,40 +3680,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				return
 			case <-activeHandle.done:
 				shouldSwitch = true
-				switchReason = "disconnect"
 			case rErr := <-activeHandle.runErrCh:
 				if rErr != nil {
 					lastErrMsg = rErr.Error()
 				}
 				shouldSwitch = true
-				switchReason = "disconnect"
 			case now := <-ticker.C:
-				curTx := e.bytesUp.Load() + bridge.totalTxBytes.Load()
-				curRx := e.bytesDown.Load() + bridge.totalRxBytes.Load()
-				dt := now.Sub(lastSampleAt)
-				if dt <= 0 {
-					dt = 1500 * time.Millisecond
-				}
-				txDelta := curTx - prevTx
-				rxDelta := curRx - prevRx
-				curRxBps := int64(float64(rxDelta) / dt.Seconds())
-				if curRxBps > peakRxBps {
-					peakRxBps = curRxBps
-				}
-
-				lastRxNs := bridge.lastRxNano.Load()
-				if flowNs := e.lastFlowNano.Load(); flowNs > lastRxNs {
-					lastRxNs = flowNs
-				}
-				sinceLastRx := time.Duration(0)
-				if lastRxNs > 0 {
-					sinceLastRx = time.Duration(now.UnixNano() - lastRxNs)
-				}
-
 				elapsed := now.Sub(activeHandle.connectedAt)
 				if !stabilized && elapsed >= 15*time.Second {
 					stabilized = true
-					// Lock the verified latest working server details once it survives the 15s window
 					latest := activeHandle.savedConfig
 					if curReg, _ := e.activeCountry.Load().(string); len(curReg) == 2 {
 						latest.ServerRegion = curReg
@@ -3535,33 +3704,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					prevLastGood = latest
 					hasPrevLastGood = true
 				}
-
-				if unhealthy, why := evaluatePsiphonEarlyHealth(
-					elapsed,
-					false,
-					txDelta,
-					rxDelta,
-					sinceLastRx,
-					peakRxBps,
-					curRxBps,
-				); unhealthy {
-					if why == "speed_drop" || why == "slow_trickle" {
-						lowSpeedTicks++
-						if lowSpeedTicks >= 2 || (elapsed <= 18*time.Second && peakRxBps >= 80*1024 && curRxBps < 12*1024) {
-							shouldSwitch = true
-							switchReason = why
-						}
-					} else {
-						shouldSwitch = true
-						switchReason = why
-					}
-				} else {
-					lowSpeedTicks = 0
-				}
-
-				prevTx = curTx
-				prevRx = curRx
-				lastSampleAt = now
 			}
 
 			if shouldSwitch {
@@ -3580,8 +3722,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			return
 		}
 
-		// Fast server failover (speed < 50 KB/s or tunnel disconnect):
-		// Roll back last_good if this server failed before 15s stabilization so a flaky server never becomes Phase 0 priority!
 		if !stabilized && hasPrevLastGood {
 			_ = savePsiphonLastGood(baseDir, prevLastGood)
 		}
@@ -3596,11 +3736,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		e.psiphonReady.Store(false)
 		e.connectState.Store("connecting")
-		if switchReason == "speed_drop" || switchReason == "slow_trickle" || switchReason == "blackhole" {
-			e.activeTransport.Store("Psiphon: افت سرعت زیر ۵۰ کیلوبایت/ثانیه شناسایی شد؛ سوئیچ سریع به سرور پرسرعت...")
-		} else {
-			e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
-		}
+		e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
 
 		activeHandle.cancel()
 		bridge.closeAllConns()
@@ -3801,8 +3937,8 @@ func rotateSliceByOffset(items []string, offset uint64) []string {
 	return out
 }
 
-// evaluatePsiphonCarrierThrottle detects post-connect ISP DPI blackholing or severe bandwidth shaping
-// on an active Psiphon carrier socket (never triggers on idle sockets).
+// evaluatePsiphonCarrierThrottle detects complete zero-RX DPI blackholing
+// without severing legitimate slow or bursty traffic.
 func evaluatePsiphonCarrierThrottle(
 	txSinceRx int64,
 	sinceLastRx time.Duration,
@@ -3811,14 +3947,11 @@ func evaluatePsiphonCarrierThrottle(
 	windowTx int64,
 	windowRx int64,
 ) bool {
-	if txSinceRx >= 16*1024 && sinceLastRx >= 5*time.Second && sinceLastTx <= 6*time.Second {
+	_ = windowElapsed
+	_ = windowTx
+	_ = windowRx
+	if txSinceRx >= 64*1024 && sinceLastRx >= 12*time.Second && sinceLastTx <= 5*time.Second {
 		return true
-	}
-	if windowElapsed >= 6*time.Second && sinceLastTx <= 5*time.Second && sinceLastRx >= 3*time.Second {
-		if (windowTx >= 24*1024 && windowRx < int64(windowElapsed.Seconds())*3*1024) ||
-			(windowTx >= 16*1024 && windowRx > 0 && windowRx < 16*1024 && windowElapsed >= 8*time.Second) {
-			return true
-		}
 	}
 	return false
 }
@@ -4721,10 +4854,10 @@ func (e *Engine) startWarpSession() {
 
 	needReg := privB64 == "" || (!e.profile.WarpRegOk && (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0)
 	if needReg {
-		e.activeTransport.Store("در حال دریافت کلید WARP از کلودفلر...")
+		e.activeTransport.Store("در حال دریافت کلید Aether از کلودفلر...")
 		acct := registerWarpAccount()
 		if !acct.RegistrationOk && privB64 == "" {
-			e.markFailed("ثبت‌نام WARP با کلودفلر برقرار نشد؛ اتصال اینترنت را بررسی کنید.", "خطای ثبت‌نام WARP")
+			e.markFailed("ثبت‌نام Aether با کلودفلر برقرار نشد؛ اتصال اینترنت را بررسی کنید.", "خطای ثبت‌نام Aether")
 			return
 		}
 		if acct.PrivateKey != "" {
@@ -4749,7 +4882,7 @@ func (e *Engine) startWarpSession() {
 	peerRaw, err2 := base64.StdEncoding.DecodeString(peerPubB64)
 	localAddr, err3 := netip.ParseAddr(localIPStr)
 	if err1 != nil || len(privRaw) != 32 || err2 != nil || len(peerRaw) != 32 || err3 != nil {
-		e.markFailed("کلید WARP نامعتبر است؛ یک‌بار کلید جدید بسازید.", "کلید WARP نامعتبر")
+		e.markFailed("کلید Aether نامعتبر است؛ یک‌بار کلید جدید بسازید.", "کلید Aether نامعتبر")
 		return
 	}
 
@@ -4784,26 +4917,31 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
+	aetherProto := strings.ToLower(strings.TrimSpace(e.profile.AetherProto))
 	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
-	if wasAuto {
+	if wasAuto && aetherProto != "wireguard" {
 		probeEp := "162.159.192.1:2408"
 		if len(candidates) > 0 {
 			probeEp = candidates[0]
 		}
-		e.activeTransport.Store("WARP (Auto): تست واقعی WireGuard UDP و Ghost-MASQUE برای انتخاب سریع‌ترین شبکه...")
+		e.activeTransport.Store("Aether (Auto): تست واقعی WireGuard UDP و MASQUE برای انتخاب سریع‌ترین شبکه...")
 		resolved := e.resolveAutoWarpRegimeWithCreds(privHex, peerHex, localAddr, reservedBytes, probeEp)
 		e.profile.Regime = resolved
-		e.activeTransport.Store(fmt.Sprintf("WARP (Auto ← %s): برقراری اتصال پایدار...", resolved))
+		e.activeTransport.Store(fmt.Sprintf("Aether (Auto ← %s): برقراری اتصال پایدار...", resolved))
 	}
 
 	baseJunk := e.profile.WarpJunkCount
-	if baseJunk == 0 && (e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+	if baseJunk == 0 && (e.profile.Regime == "masque" || e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
 		baseJunk = 5
 	} else if baseJunk == 0 && e.profile.Regime == "normal" {
 		baseJunk = 2
 	}
 
-	if isMciWarpRegime(e.profile.Regime) {
+	useMasqueMesh := isMciWarpRegime(e.profile.Regime) ||
+		aetherProto == "masque" ||
+		aetherProto == "warp-in-masque" ||
+		aetherProto == "masque-in-masque"
+	if useMasqueMesh && aetherProto != "wireguard" {
 		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, baseJunk, savedEp, candidates)
 		return
 	}
@@ -4883,7 +5021,7 @@ func (e *Engine) startWarpSession() {
 				end = len(rest)
 			}
 			batch := rest[i:end]
-			e.activeTransport.Store(fmt.Sprintf("جست‌وجوی موازی درگاه‌های WARP (%s...)", batch[0]))
+			e.activeTransport.Store(fmt.Sprintf("جست‌وجوی موازی درگاه‌های Aether (%s...)", batch[0]))
 
 			stepBudget := 5000 * time.Millisecond
 			if rem := time.Until(deadline); rem < stepBudget {
@@ -4942,18 +5080,18 @@ func (e *Engine) startWarpSession() {
 		}
 	}
 
-	// Auto fallback escalation: if UDP-only pass finished and time remains, escalate seamlessly to Ghost-MASQUE + 12P + TLS-Frag!
-	if wasAuto && e.running.Load() && time.Until(deadline) > 6*time.Second {
-		e.profile.Regime = "extreme"
-		e.activeTransport.Store("WARP (Auto): ارتقای خودکار به Ghost-MASQUE + TLS-Frag برای عبور از اختلال...")
+	// Auto fallback escalation: if UDP-only pass finished and time remains, escalate seamlessly to MASQUE mesh!
+	if wasAuto && aetherProto != "wireguard" && e.running.Load() && time.Until(deadline) > 6*time.Second {
+		e.profile.Regime = "masque"
+		e.activeTransport.Store("Aether (Auto): ارتقای خودکار به MASQUE + TLS-Frag برای عبور از اختلال...")
 		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, 6, savedEp, candidates)
 		return
 	}
 
 	if e.running.Load() {
 		e.markFailed(
-			fmt.Sprintf("اتصال WARP برقرار نشد (تایم‌اوت %d ثانیه). احتمالاً پورت‌های UDP وارپ روی این اپراتور بسته است؛ از Psiphon یا V2Ray استفاده کنید.", e.timeoutSec),
-			"اتصال WARP ناموفق",
+			fmt.Sprintf("اتصال Aether برقرار نشد (تایم‌اوت %d ثانیه). احتمالاً پورت‌های UDP روی این اپراتور بسته است؛ حالت MASQUE یا Psiphon را امتحان کنید.", e.timeoutSec),
+			"اتصال Aether ناموفق",
 		)
 	}
 }
@@ -4984,7 +5122,7 @@ func (e *Engine) activateWarpWinner(
 	e.warpMu.Unlock()
 
 	e.activeWarpEP.Store(win.ep)
-	e.markConnected("WARP متصل ("+win.ep+")", true)
+	e.markConnected("Aether متصل ("+win.ep+")", true)
 	go e.monitorWarpHealth(privHex, peerHex, localAddr, reservedBytes, baseJunk, candidates)
 }
 
@@ -5112,7 +5250,7 @@ func normalizeWarpEndpoint(raw string) string {
 // --- Dedicated MCI (Hamrah-e-Aval) & Extreme (فیلترینگ شدید) Ghost-MASQUE HTTP/2 & Adaptive Mesh Engine ---
 
 func isMciWarpRegime(regime string) bool {
-	return regime == "mci" || regime == "extreme"
+	return regime == "masque" || regime == "mci" || regime == "extreme"
 }
 
 func (e *Engine) mciNetMTU() int {
@@ -5132,6 +5270,11 @@ const (
 )
 
 var mciMasqueEndpoints = []string{
+	"104.28.214.161:443",
+	"162.159.198.111:443",
+	"162.159.198.249:443",
+	"162.159.199.161:443",
+	"162.159.199.46:443",
 	"162.159.198.2:443",
 	"162.159.198.3:8443",
 	"162.159.198.4:4443",
@@ -6341,34 +6484,37 @@ func (e *Engine) refreshMciConnectedBanner() {
 	} else {
 		e.activeWarpEP.Store("")
 	}
-	modeTitle := "همراه اول"
-	if e.profile.Regime == "extreme" {
+	modeTitle := "ghost-MASQUE"
+	switch e.profile.Regime {
+	case "masque":
+		modeTitle = "MASQUE"
+	case "extreme":
 		modeTitle = "فیلترینگ شدید"
 	}
 	if masqueCnt >= 2 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · مش ترکیبی (%d MASQUE + TLS-Frag)", modeTitle, masqueCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · مش ترکیبی (%d MASQUE + TLS-Frag)", modeTitle, masqueCnt), true)
 	} else if masqueCnt >= 2 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 چندمسیره (%d جریان TLS)", modeTitle, masqueCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 چندمسیره (%d جریان TLS)", modeTitle, masqueCnt), true)
 	} else if masqueCnt >= 1 && wgCnt > 0 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · ۳لایه (MASQUE + WG + TLS-Frag)", modeTitle), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · ۳لایه (MASQUE + WG + TLS-Frag)", modeTitle), true)
 	} else if masqueCnt == 1 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE + TLS-Frag (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE + TLS-Frag (%s)", modeTitle, firstEp), true)
 	} else if masqueCnt == 1 && wgCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 + WireGuard (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 + WireGuard (%s)", modeTitle, firstEp), true)
 	} else if masqueCnt == 1 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · Ghost-MASQUE H2 (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 (%s)", modeTitle, firstEp), true)
 	} else if wgCnt > 0 && socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · شبکه ترکیبی (%d مسیر)", modeTitle, wgCnt+socksCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · شبکه ترکیبی (%d مسیر)", modeTitle, wgCnt+socksCnt), true)
 	} else if socksCnt > 0 {
-		e.markConnected(fmt.Sprintf("WARP %s متصل · استتار TLS-Fragment", modeTitle), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · استتار TLS-Fragment", modeTitle), true)
 	} else if firstEp != "" {
 		if bestBps > 0 {
-			e.markConnected(fmt.Sprintf("WARP %s متصل (%s · %d KB/s)", modeTitle, firstEp, bestBps/1024), true)
+			e.markConnected(fmt.Sprintf("Aether %s متصل (%s · %d KB/s)", modeTitle, firstEp, bestBps/1024), true)
 		} else {
-			e.markConnected(fmt.Sprintf("WARP %s متصل (%s)", modeTitle, firstEp), true)
+			e.markConnected(fmt.Sprintf("Aether %s متصل (%s)", modeTitle, firstEp), true)
 		}
 	} else {
-		e.markConnected(fmt.Sprintf("WARP %s متصل", modeTitle), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل", modeTitle), true)
 	}
 }
 
@@ -6593,6 +6739,11 @@ func buildMciMasqueCandidateList(enrolledHost string) []string {
 		}
 	}
 	addHost(enrolledHost)
+	addHost("104.28.214.161")
+	addHost("162.159.198.111")
+	addHost("162.159.198.249")
+	addHost("162.159.199.161")
+	addHost("162.159.199.46")
 	addHost("162.159.198.2")
 	addHost("162.159.198.3")
 	addHost("162.159.198.4")
@@ -7092,9 +7243,11 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	if isExtreme {
-		e.activeTransport.Store("فیلترینگ شدید: اجرای همزمان ۳لایه (Ghost-MASQUE + 12P WG + TLS-Frag)...")
+		e.activeTransport.Store("فیلترینگ شدید: اجرای همزمان ۳لایه (MASQUE + 12P WG + TLS-Frag)...")
+	} else if e.profile.Regime == "masque" {
+		e.activeTransport.Store("Aether MASQUE: تست سرعت H2/H3 با IPهای تمیز کلودفلر...")
 	} else {
-		e.activeTransport.Store("همراه اول: تست سرعت Ghost-MASQUE H2 ضدThrottle...")
+		e.activeTransport.Store("ghost-MASQUE: تست سرعت HTTP/2 ضدThrottle...")
 	}
 
 	// Plane 1 (Primary): Ghost-MASQUE HTTP/2 over TLS-Fragmented TCP (with post-warmup speed gate)
@@ -7531,10 +7684,13 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال WARP همراه اول تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
-		failTitle := "اتصال WARP همراه اول ناموفق"
-		if isExtreme {
-			failMsg = fmt.Sprintf("اتصال WARP فیلترینگ شدید تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		failMsg := fmt.Sprintf("اتصال Aether ghost-MASQUE تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		failTitle := "اتصال Aether ghost-MASQUE ناموفق"
+		if e.profile.Regime == "masque" {
+			failMsg = fmt.Sprintf("اتصال Aether MASQUE تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+			failTitle = "اتصال Aether MASQUE ناموفق"
+		} else if isExtreme {
+			failMsg = fmt.Sprintf("اتصال Aether فیلترینگ شدید تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
 			failTitle = "اتصال فیلترینگ شدید ناموفق"
 		}
 		e.markFailed(failMsg, failTitle)
@@ -8900,28 +9056,21 @@ func (e *Engine) Stop() {
 		e.wgNet = nil
 		e.warpMu.Unlock()
 
-		// 2 & 3. Stop tun2socks cleanly (gated by tunStatsMu so GetStatsJSON never races engine.Stop)
-		// AND drain Psiphon controller in parallel so StopTunnel always completes well under 3.5s.
+		// 2 & 3. Tear down persistent TUN router targets cleanly & close ONLY this session's detached TUN fd.
+		// Never call tun2socks engine.Stop() repeatedly (prevents v2.6.0 gVisor teardown double-close crashes).
+		activeSocksTarget.Store("")
+		closeAllTunRouterConns()
+		e.closeSessionTunFile()
+
 		var stopWg sync.WaitGroup
-		if e.tunActive.Load() {
-			e.tunFd.Store(-1)
+		if e.tunPumpDone != nil {
+			pumpDone := e.tunPumpDone
 			stopWg.Add(1)
 			go func() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
-				tunStatsMu.Lock()
-				wasOn := tunEngineOn
-				tunEngineOn = false
-				tunStatsMu.Unlock()
-				if !wasOn {
-					return
-				}
-				tunMu.Lock()
-				engine.Stop()
-				tunMu.Unlock()
+				<-pumpDone
 			}()
-		} else if fd := e.tunFd.Swap(-1); fd > 0 {
-			_ = syscall.Close(int(fd))
 		}
 
 		if pDone != nil {
@@ -9046,7 +9195,7 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 	}
 
 	switch e.profile.Mode {
-	case "warp":
+	case "aether", "warp":
 		if isMciWarpRegime(e.profile.Regime) {
 			e.handleMciWarpStream(conn, targetAddr)
 			return
@@ -9238,7 +9387,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
-	if port == 53 && e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) {
+	if port == 53 && isAetherMode(e.profile.Mode) && isMciWarpRegime(e.profile.Regime) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
 			out := append(append([]byte(nil), hdr...), resp...)
@@ -9247,16 +9396,16 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	// Prevent QUIC UDP:443 leaks & UDP goroutine stalling on MCI / Extreme (browsers cleanly use TCP TLS/HTTP2)
-	if e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) && (port == 443 || e.getMciRescueSocks() != "") {
+	// Prevent QUIC UDP:443 leaks & UDP goroutine stalling on MCI / MASQUE / Extreme (browsers cleanly use TCP TLS/HTTP2)
+	if isAetherMode(e.profile.Mode) && isMciWarpRegime(e.profile.Regime) && (port == 443 || e.getMciRescueSocks() != "") {
 		return
 	}
 
 	curNet := e.getWgNet()
-	if e.profile.Mode == "warp" && isMciWarpRegime(e.profile.Regime) {
+	if isAetherMode(e.profile.Mode) && isMciWarpRegime(e.profile.Regime) {
 		curNet = e.getActiveMciWgNet()
 	}
-	if e.profile.Mode == "warp" && e.warpReady.Load() && curNet != nil {
+	if isAetherMode(e.profile.Mode) && e.warpReady.Load() && curNet != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()

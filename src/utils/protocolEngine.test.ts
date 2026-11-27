@@ -157,7 +157,26 @@ test('buildWarpMasqueConfig supports mci MTU 1120 with Anti-DPI flags and h2-fal
   const extObf = extOutbounds[0].ramer_obfuscation as Record<string, unknown>;
   assert.equal(extObf.extreme_twelve_port_mesh, true);
   assert.equal(extObf.mci_multi_port_roaming, true);
-  assert.equal(extObf.junk_packet_count, 6);
+  const masqueCfg = buildWarpMasqueConfig(creds, {
+    regime: 'masque',
+    aetherProto: 'masque',
+    aetherTransport: 'h2',
+    endpointIp: '104.28.214.161',
+    endpointPort: 443,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: true,
+    domesticSplitTunnel: true,
+  });
+  const masqueInbounds = masqueCfg.inbounds as Array<Record<string, unknown>>;
+  assert.equal(masqueInbounds[0].mtu, 1200);
+  const masqueOut = masqueCfg.outbounds as Array<Record<string, unknown>>;
+  assert.equal(masqueOut[0].aether_proto, 'masque');
+  assert.equal(masqueOut[0].aether_transport, 'h2');
+  assert.equal(masqueOut[0].transport_mode, 'h2-fallback');
+  const masqueObf = masqueOut[0].ramer_obfuscation as Record<string, unknown>;
+  assert.equal(masqueObf.masque_direct_priority, true);
 });
 
 test('buildHardenedProxyConfig builds asymmetric split-plane transport with TLS fragment', () => {
@@ -212,13 +231,15 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce bridge-fr
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
-  assert.deepEqual(allowedRegimesForProtocol('warp'), ['auto', 'mci', 'extreme', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('aether'), ['auto', 'masque', 'mci', 'extreme', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('warp'), ['auto', 'masque', 'mci', 'extreme', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['auto', 'hyper', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['standard', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['standard', 'normal', 'severe', 'blackout']);
 
-  assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'mci');
+  assert.equal(normalizeRegimeForProtocol('aether', 'standard'), 'masque');
+  assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'masque');
   assert.equal(normalizeRegimeForProtocol('warp', 'auto'), 'auto');
   assert.equal(normalizeRegimeForProtocol('dns', 'normal'), 'severe');
   assert.equal(normalizeRegimeForProtocol('psiphon', 'standard'), 'hyper');
@@ -486,6 +507,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportGo.content, /evaluatePsiphonEarlyHealth/);
   assert.match(transportGo.content, /psiphonSocksBridge/);
   assert.match(transportGo.content, /stopping/);
+  assert.match(transportGo.content, /ensurePersistentTunRouter/);
+  assert.match(transportGo.content, /isAetherMode/);
+  assert.doesNotMatch(transportGo.content, /"speed_drop"|"slow_trickle"/);
+  assert.doesNotMatch(transportGo.content, /tunEngine\.Stop\(\)/);
 
   const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
   assert.ok(psiphonEngineGo);
@@ -625,6 +650,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(vpnServiceKt.content, /BigTextStyle/);
   assert.match(vpnServiceKt.content, /stopSelfResult/);
   assert.match(vpnServiceKt.content, /CountDownLatch/);
+  assert.match(vpnServiceKt.content, /FOREGROUND_SERVICE_IMMEDIATE/);
+  assert.match(vpnServiceKt.content, /pushForegroundNotificationNow/);
   assert.match(vpnServiceKt.content, /"connect_timeout_sec":300/);
   assert.doesNotMatch(vpnServiceKt.content, /setUsesChronometer/);
   assert.doesNotMatch(vpnServiceKt.content, /setLargeIcon/);
@@ -634,6 +661,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /requestDisconnectFromUi/);
   assert.match(mainActivityKt.content, /scanPsiphonCdn/);
   assert.match(mainActivityKt.content, /KEY_SAVED_WARP_EP/);
+  assert.match(mainActivityKt.content, /KEY_AETHER_PROTO/);
+  assert.match(mainActivityKt.content, /KEY_AETHER_TRANSPORT/);
+  assert.match(mainActivityKt.content, /regimeMasqueBtn/);
   assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
   assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
@@ -673,7 +703,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/protoLegacyBtn/);
   assert.match(layoutXml.content, /id\/protoDnsBtn/);
   assert.match(layoutXml.content, /id\/regimeAutoBtn/);
+  assert.match(layoutXml.content, /id\/regimeMasqueBtn/);
   assert.match(layoutXml.content, /id\/regimeMciBtn/);
+  assert.match(layoutXml.content, /ghost-MASQUE/);
+  assert.match(layoutXml.content, /id\/aetherProtoPickerBtn/);
+  assert.match(layoutXml.content, /id\/aetherTransportPickerBtn/);
   assert.match(layoutXml.content, /id\/regimeHyperBtn/);
   assert.match(layoutXml.content, /id\/regimeExtremeBtn/);
   assert.match(layoutXml.content, /id\/regimeStandardBtn/);
@@ -708,6 +742,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.doesNotMatch(layoutXml.content, /android:text="[⚡🌐🛡️🔐✈️]\s*(?:WARP|Psiphon|کانفیگ|IKEv2|تونل)/u);
   assert.doesNotMatch(layoutXml.content, /com\.google\.android\.material/);
   assert.doesNotMatch(layoutXml.content, /هیولا/);
+  assert.doesNotMatch(layoutXml.content, /50 ?KB/i);
   assert.doesNotMatch(layoutXml.content, /id\/psiphonSshSection/);
   assert.doesNotMatch(layoutXml.content, /id\/warpProtocolSingleBtn/);
   assert.doesNotMatch(layoutXml.content, /id\/warpProtocolInWarpBtn/);
@@ -719,8 +754,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.ok(ramerConfigKt);
   assert.match(ramerConfigKt.content, /PSIPHON_TURBO_PROFILES/);
   assert.match(ramerConfigKt.content, /PSIPHON_DIRECT_PROTOS/);
+  assert.match(ramerConfigKt.content, /AETHER_PROTOCOLS/);
+  assert.match(ramerConfigKt.content, /AETHER_TRANSPORTS/);
   assert.match(ramerConfigKt.content, /"psiphon" -> listOf\("auto", "hyper", "normal", "severe", "blackout"\)/);
-  assert.match(ramerConfigKt.content, /"warp" -> listOf\("auto", "mci", "extreme", "normal", "severe", "blackout"\)/);
+  assert.match(ramerConfigKt.content, /"aether", "warp" -> listOf\("auto", "masque", "mci", "extreme", "normal", "severe", "blackout"\)/);
   for (const countryCode of ['"fr"', '"ca"', '"ch"', '"at"', '"se"', '"no"', '"fi"', '"dk"', '"be"', '"es"', '"it"', '"ie"', '"pl"', '"cz"', '"ro"', '"rs"', '"lt"', '"id"', '"au"']) {
     assert.ok(ramerConfigKt.content.includes(countryCode), `Missing expanded country ${countryCode} in RamerConfigEngine.kt`);
   }

@@ -1,12 +1,25 @@
-export type ThreatRegime = 'auto' | 'mci' | 'extreme' | 'standard' | 'hyper' | 'normal' | 'severe' | 'blackout';
+export type ThreatRegime =
+  | 'auto'
+  | 'masque'
+  | 'mci'
+  | 'extreme'
+  | 'standard'
+  | 'hyper'
+  | 'normal'
+  | 'severe'
+  | 'blackout';
 
-export type WarpTransportProtocol = 'warp' | 'warp-in-warp';
+export type AetherProto = 'auto' | 'masque' | 'wireguard' | 'warp-in-masque' | 'masque-in-masque';
+export type AetherTransport = 'auto' | 'h2' | 'h3';
+export type WarpTransportProtocol = 'warp' | 'warp-in-warp' | AetherProto;
 
 export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
 
 export interface WarpProfileRequest {
   regime: ThreatRegime;
   warpProtocol?: WarpTransportProtocol;
+  aetherProto?: AetherProto;
+  aetherTransport?: AetherTransport;
   endpointIp: string;
   endpointPort: number;
   preferIpv6: boolean;
