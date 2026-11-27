@@ -792,7 +792,7 @@ class MainActivity : AppCompatActivity() {
         isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         val rawProto = prefs.getString(KEY_PROTOCOL, "aether") ?: "aether"
         selectedProtocol = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
-        val rawRegime = prefs.getString(KEY_REGIME, "masque") ?: "masque"
+        val rawRegime = prefs.getString(KEY_REGIME, "auto") ?: "auto"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
         aetherProto = prefs.getString(KEY_AETHER_PROTO, "auto") ?: "auto"
         if (RamerConfigEngine.AETHER_PROTOCOLS.none { it.first == aetherProto }) aetherProto = "auto"
@@ -1957,15 +1957,12 @@ class MainActivity : AppCompatActivity() {
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
-            currentRegime in listOf("auto", "masque", "mci", "extreme") -> 6
+            currentRegime == "auto" -> 6
             currentRegime == "normal" -> 2
             else -> 4
         }
-        val mciDataDir = if (currentRegime in listOf("auto", "masque", "mci", "extreme")) {
-            File(filesDir, "psiphon-mci").apply { mkdirs() }.absolutePath
-        } else {
-            ""
-        }
+        // Direct Aether tunnel connects straight through Aether MASQUE/WireGuard without Psiphon chaining.
+        val mciDataDir = ""
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "aether",
             regime = currentRegime,
@@ -2794,7 +2791,7 @@ class MainActivity : AppCompatActivity() {
                     homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست صبورانه اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر Aether · MASQUE / ghost-MASQUE (پورت‌های تمیز H2/H3/UDP)"
+                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · MASQUE HTTP/2 روی 104.28.214.161"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
                 btnHomeQuickAction.text = "مدیریت Aether"
@@ -2871,10 +2868,10 @@ class MainActivity : AppCompatActivity() {
         }
         homeRegimeHintText.text = when (selectedProtocol) {
             "aether", "warp" -> when (currentRegime) {
-                "auto" -> "حالت خودکار هوشمند Aether (Auto): هنگام اتصال پینگ MASQUE (HTTP/2 و HTTP/3) و UDP لحظه‌ای سنجیده و سریع‌ترین مسیر انتخاب می‌شود."
-                "masque" -> "شبکه MASQUE: اتصال مستقیم روی آی‌پی‌های تمیز کلودفلر با استتار HTTP/2 و HTTP/3 بدون افت سرعت WireGuard."
-                "mci" -> "شبکه ghost-MASQUE: بهینه‌شده با چرخش چندگانه پورت‌های ۵۰۰/۸۵۴/۸۶۴/۸۸۰/۸۹۴/۴۵۰۰، استتار MASQUE H2 و مسیر نجات ضدتراتل."
-                else -> "Aether با ۷ حالت ضد فیلتر (Auto، MASQUE، ghost-MASQUE، فیلترینگ شدید، عادی، اختلال شدید و قطعی) تنظیم شده است."
+                "auto" -> "حالت خودکار مستقیم Aether (Auto): اتصال مستقیم از طریق Aether MASQUE با HTTP/2 (TCP) و IP تمیز 104.28.214.161 روی تمام اپراتورها."
+                "normal" -> "Aether DPI عادی: اتصال سریع با پکت گمراه‌کننده سبک و تطبیق پورت‌ها."
+                "severe" -> "Aether اختلال شدید: ترکیب MASQUE HTTP/2 چندمسیره و چرخش ۱۲ پورت ضدتراتل."
+                else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
             }
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             "psiphon" -> when (currentRegime) {

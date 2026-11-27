@@ -146,7 +146,7 @@ object RamerConfigEngine {
     )
 
     val AETHER_PROTOCOLS = listOf(
-        "auto" to "خودکار هوشمند (MASQUE + WireGuard)",
+        "auto" to "خودکار مستقیم (MASQUE H2 + پشتیبان)",
         "masque" to "MASQUE",
         "wireguard" to "WireGuard",
         "warp-in-masque" to "WARP-in-MASQUE (Gool)",
@@ -154,7 +154,7 @@ object RamerConfigEngine {
     )
 
     val AETHER_TRANSPORTS = listOf(
-        "auto" to "خودکار (HTTP/2 + HTTP/3)",
+        "auto" to "خودکار سریع (HTTP/2 TCP اولویت مستقیم)",
         "h2" to "HTTP/2 (TCP Anti-DPI)",
         "h3" to "HTTP/3 (QUIC)"
     )
@@ -247,7 +247,7 @@ object RamerConfigEngine {
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
-        "aether", "warp" -> listOf("auto", "masque", "mci", "extreme", "normal", "severe", "blackout")
+        "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
         else -> listOf("standard", "normal", "severe", "blackout")
@@ -257,7 +257,7 @@ object RamerConfigEngine {
         val allowed = allowedRegimesForProtocol(proto)
         if (currentRegime in allowed) return currentRegime
         return when (proto) {
-            "aether", "warp" -> "masque"
+            "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
             "dns" -> "severe"
             else -> "standard"
@@ -265,10 +265,7 @@ object RamerConfigEngine {
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "auto" -> "خودکار هوشمند (Auto)"
-        "masque" -> "MASQUE (H2/H3 ضدتراتل)"
-        "mci" -> "ghost-MASQUE (بهینه همراه اول)"
-        "extreme" -> "فیلترینگ شدید (ترکیبی ضدقطع)"
+        "auto" -> "خودکار مستقیم (Aether MASQUE H2)"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"

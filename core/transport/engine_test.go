@@ -1004,6 +1004,36 @@ func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
 	}
 }
 
+func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
+	// 1. Default direct Aether candidate list puts 104.28.214.161:443 strictly first ahead of enrolledHost
+	cands := buildMciMasqueCandidateList("162.159.198.2", "104.28.214.161:443")
+	if len(cands) < 4 || cands[0] != "104.28.214.161:443" {
+		t.Fatalf("expected 104.28.214.161:443 at index 0, got %v", cands)
+	}
 
+	// 2. Empty preferred list still starts with 104.28.214.161:443
+	defaultCands := buildMciMasqueCandidateList("162.159.198.2")
+	if len(defaultCands) == 0 || defaultCands[0] != "104.28.214.161:443" {
+		t.Fatalf("expected default candidate index 0 = 104.28.214.161:443, got %v", defaultCands)
+	}
 
-
+	// 3. mciCapsulePipe buffers consecutive writes cleanly without blocking writer and returns EOF on Close
+	p := newMciCapsulePipe()
+	n1, err1 := p.Write([]byte("abc"))
+	n2, err2 := p.Write([]byte("defg"))
+	if err1 != nil || err2 != nil || n1 != 3 || n2 != 4 {
+		t.Fatalf("unexpected write results: (%d,%v) (%d,%v)", n1, err1, n2, err2)
+	}
+	var out [16]byte
+	rn, rErr := p.Read(out[:])
+	if rErr != nil || string(out[:rn]) != "abcdefg" {
+		t.Fatalf("expected coalesced 'abcdefg', got %q err=%v", string(out[:rn]), rErr)
+	}
+	_ = p.Close()
+	if _, errClosed := p.Write([]byte("x")); errClosed == nil {
+		t.Fatalf("expected Write on closed pipe to return error")
+	}
+	if _, errEOF := p.Read(out[:]); errEOF == nil {
+		t.Fatalf("expected Read on closed empty pipe to return EOF")
+	}
+}

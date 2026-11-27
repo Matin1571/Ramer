@@ -39,12 +39,14 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   packageId: 'org.ramer.client',
   version: '1.0.9',
   includeAndroidApk: true,
-  defaultRegime: 'masque',
+  defaultRegime: 'auto',
 };
+
+const REMOVED_AETHER_REGIMES: ThreatRegime[] = ['masque', 'mci', 'extreme'];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('warp');
-  const [regime, setRegime] = useState<ThreatRegime>('masque');
+  const [regime, setRegime] = useState<ThreatRegime>('auto');
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
   const [buildConfig, setBuildConfig] = useState<GithubBuildConfig>(DEFAULT_BUILD_CONFIG);
@@ -59,7 +61,9 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (!saved) return;
       const parsed = JSON.parse(saved) as Partial<PersistedState>;
-      if (parsed.regime) setRegime(parsed.regime);
+      if (parsed.regime) {
+        setRegime(REMOVED_AETHER_REGIMES.includes(parsed.regime) ? 'auto' : parsed.regime);
+      }
       if (parsed.credentials) setCredentials(parsed.credentials);
       if (parsed.guardrails) setGuardrails(parsed.guardrails);
       if (parsed.buildConfig) {
@@ -76,7 +80,17 @@ export default function App() {
           parsed.buildConfig.version === '1.0.8'
             ? '1.0.9'
             : parsed.buildConfig.version;
-        setBuildConfig({ ...DEFAULT_BUILD_CONFIG, ...parsed.buildConfig, version: nextVersion });
+        const nextDefaultRegime =
+          parsed.buildConfig.defaultRegime &&
+          !REMOVED_AETHER_REGIMES.includes(parsed.buildConfig.defaultRegime)
+            ? parsed.buildConfig.defaultRegime
+            : 'auto';
+        setBuildConfig({
+          ...DEFAULT_BUILD_CONFIG,
+          ...parsed.buildConfig,
+          version: nextVersion,
+          defaultRegime: nextDefaultRegime,
+        });
       }
     } catch {
       // Ignore corrupted local storage

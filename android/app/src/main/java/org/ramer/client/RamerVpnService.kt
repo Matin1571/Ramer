@@ -183,26 +183,22 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"aether","regime":"masque","endpoint":"104.28.214.161:443","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"aether","regime":"auto","endpoint":"104.28.214.161:443","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "aether"
-        var tunnelRegime = "masque"
+        var tunnelRegime = "auto"
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
             val obj = JSONObject(profileJson)
             timeoutSec = obj.optInt("connect_timeout_sec", 300).coerceIn(15, 360)
             tunnelMode = obj.optString("mode", "aether")
-            tunnelRegime = obj.optString("regime", "masque")
+            tunnelRegime = obj.optString("regime", "auto")
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> "Psiphon رایگان"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
-                else -> when (tunnelRegime) {
-                    "masque" -> "Aether · MASQUE"
-                    "mci" -> "Aether · ghost-MASQUE"
-                    else -> "Aether رایگان"
-                }
+                else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
             }
         } catch (_: Throwable) {
         }

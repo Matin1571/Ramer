@@ -4746,7 +4746,7 @@ func selectOptimalWarpRegime(masqueH2Ok bool, masqueRttMs int64, wgUdpOk bool, w
 }
 
 func (e *Engine) probeMasqueH2Auto() (bool, int64) {
-	targets := []string{"162.159.198.2:443", "188.114.97.3:443", "162.159.198.3:8443"}
+	targets := []string{"104.28.214.161:443", "162.159.198.111:443", "162.159.198.2:443", "188.114.97.3:443"}
 	for _, tgt := range targets {
 		start := time.Now()
 		d := &net.Dialer{Timeout: 1600 * time.Millisecond}
@@ -4918,30 +4918,29 @@ func (e *Engine) startWarpSession() {
 	}
 
 	aetherProto := strings.ToLower(strings.TrimSpace(e.profile.AetherProto))
+	aetherTransport := strings.ToLower(strings.TrimSpace(e.profile.AetherTransport))
 	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
-	if wasAuto && aetherProto != "wireguard" {
-		probeEp := "162.159.192.1:2408"
-		if len(candidates) > 0 {
-			probeEp = candidates[0]
-		}
-		e.activeTransport.Store("Aether (Auto): تست واقعی WireGuard UDP و MASQUE برای انتخاب سریع‌ترین شبکه...")
-		resolved := e.resolveAutoWarpRegimeWithCreds(privHex, peerHex, localAddr, reservedBytes, probeEp)
-		e.profile.Regime = resolved
-		e.activeTransport.Store(fmt.Sprintf("Aether (Auto ← %s): برقراری اتصال پایدار...", resolved))
-	}
 
 	baseJunk := e.profile.WarpJunkCount
-	if baseJunk == 0 && (e.profile.Regime == "masque" || e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
+	if baseJunk == 0 && (wasAuto || e.profile.Regime == "masque" || e.profile.Regime == "mci" || e.profile.Regime == "extreme" || e.profile.Regime == "severe" || e.profile.Regime == "blackout") {
 		baseJunk = 5
 	} else if baseJunk == 0 && e.profile.Regime == "normal" {
 		baseJunk = 2
 	}
 
-	useMasqueMesh := isMciWarpRegime(e.profile.Regime) ||
+	// Auto mode connects DIRECTLY via Aether (MASQUE over HTTP/2 TCP prioritized on 104.28.214.161) without Psiphon chaining.
+	useMasqueMesh := wasAuto ||
+		isMciWarpRegime(e.profile.Regime) ||
+		e.profile.Regime == "severe" ||
+		e.profile.Regime == "blackout" ||
 		aetherProto == "masque" ||
 		aetherProto == "warp-in-masque" ||
 		aetherProto == "masque-in-masque"
-	if useMasqueMesh && aetherProto != "wireguard" {
+	if useMasqueMesh && aetherProto != "wireguard" && aetherTransport != "h3" {
+		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, baseJunk, savedEp, candidates)
+		return
+	}
+	if aetherTransport == "h3" && aetherProto != "wireguard" {
 		e.startMciWarpSession(deadline, privHex, peerHex, localAddr, reservedBytes, baseJunk, savedEp, candidates)
 		return
 	}
@@ -6484,12 +6483,20 @@ func (e *Engine) refreshMciConnectedBanner() {
 	} else {
 		e.activeWarpEP.Store("")
 	}
-	modeTitle := "ghost-MASQUE"
+	modeTitle := "مستقیم"
 	switch e.profile.Regime {
+	case "auto":
+		modeTitle = "مستقیم"
 	case "masque":
 		modeTitle = "MASQUE"
+	case "mci":
+		modeTitle = "ghost-MASQUE"
 	case "extreme":
 		modeTitle = "فیلترینگ شدید"
+	case "severe":
+		modeTitle = "اختلال شدید"
+	case "blackout":
+		modeTitle = "قطعی"
 	}
 	if masqueCnt >= 2 && socksCnt > 0 {
 		e.markConnected(fmt.Sprintf("Aether %s متصل · مش ترکیبی (%d MASQUE + TLS-Frag)", modeTitle, masqueCnt), true)
@@ -6727,10 +6734,72 @@ func decodeMciServerECDSAPubKey(pemStr string) *ecdsa.PublicKey {
 	return ecPub
 }
 
-func buildMciMasqueCandidateList(enrolledHost string) []string {
+// mciCapsulePipe provides a non-blocking buffered byte pipe for RFC 9484 CONNECT-IP capsules
+// so TUN outbound packets never stall synchronously per-packet on HTTP/2 frame writes.
+type mciCapsulePipe struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    []byte
+	closed bool
+}
+
+func newMciCapsulePipe() *mciCapsulePipe {
+	p := &mciCapsulePipe{buf: make([]byte, 0, 64*1024)}
+	p.cond = sync.NewCond(&p.mu)
+	return p
+}
+
+func (p *mciCapsulePipe) Write(data []byte) (int, error) {
+	if len(data) == 0 {
+		return 0, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.buf) >= 256*1024 && !p.closed {
+		p.cond.Wait()
+	}
+	if p.closed {
+		return 0, io.ErrClosedPipe
+	}
+	p.buf = append(p.buf, data...)
+	p.cond.Signal()
+	return len(data), nil
+}
+
+func (p *mciCapsulePipe) Read(out []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.buf) == 0 && !p.closed {
+		p.cond.Wait()
+	}
+	if len(p.buf) == 0 && p.closed {
+		return 0, io.EOF
+	}
+	n := copy(out, p.buf)
+	if n == len(p.buf) {
+		p.buf = p.buf[:0]
+	} else {
+		copy(p.buf, p.buf[n:])
+		p.buf = p.buf[:len(p.buf)-n]
+	}
+	p.cond.Broadcast()
+	return n, nil
+}
+
+func (p *mciCapsulePipe) Close() error {
+	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		p.cond.Broadcast()
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+func buildMciMasqueCandidateList(enrolledHost string, preferred ...string) []string {
 	ports := []string{"443", "8443", "4443", "8095"}
-	hosts := make([]string, 0, 4)
-	seenHost := make(map[string]bool, 4)
+	hosts := make([]string, 0, 10)
+	seenHost := make(map[string]bool, 10)
 	addHost := func(h string) {
 		clean := strings.Trim(strings.TrimSpace(h), "[]")
 		if clean != "" && !seenHost[clean] {
@@ -6738,7 +6807,34 @@ func buildMciMasqueCandidateList(enrolledHost string) []string {
 			hosts = append(hosts, clean)
 		}
 	}
-	addHost(enrolledHost)
+
+	seenEp := make(map[string]bool, 32)
+	out := make([]string, 0, 32)
+	addEp := func(ep string) {
+		if ep != "" && !seenEp[ep] {
+			seenEp[ep] = true
+			out = append(out, ep)
+		}
+	}
+
+	for _, rawPref := range preferred {
+		trimmed := strings.TrimSpace(rawPref)
+		if trimmed == "" {
+			continue
+		}
+		if h, p, err := net.SplitHostPort(trimmed); err == nil && h != "" {
+			addHost(h)
+			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+				addEp(net.JoinHostPort(strings.Trim(h, "[]"), p))
+			} else {
+				addEp(net.JoinHostPort(strings.Trim(h, "[]"), "443"))
+			}
+		} else if ip := net.ParseIP(strings.Trim(trimmed, "[]")); ip != nil {
+			addHost(ip.String())
+			addEp(net.JoinHostPort(ip.String(), "443"))
+		}
+	}
+
 	addHost("104.28.214.161")
 	addHost("162.159.198.111")
 	addHost("162.159.198.249")
@@ -6747,15 +6843,8 @@ func buildMciMasqueCandidateList(enrolledHost string) []string {
 	addHost("162.159.198.2")
 	addHost("162.159.198.3")
 	addHost("162.159.198.4")
+	addHost(enrolledHost)
 
-	seenEp := make(map[string]bool, len(hosts)*len(ports)+len(mciMasqueEndpoints))
-	out := make([]string, 0, len(hosts)*len(ports)+len(mciMasqueEndpoints))
-	addEp := func(ep string) {
-		if ep != "" && !seenEp[ep] {
-			seenEp[ep] = true
-			out = append(out, ep)
-		}
-	}
 	for pi, port := range ports {
 		for hi := range hosts {
 			h := hosts[(hi+pi)%len(hosts)]
@@ -6797,6 +6886,7 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 		baseURL  string
 		fragSize int
 	}{
+		{"https://104.28.214.161/v0a4471/reg", 5},
 		{"https://162.159.135.42/v0a4471/reg", 5},
 		{"https://162.159.198.1/v0a4471/reg", 5},
 		{"https://188.114.97.3/v0a4471/reg", 5},
@@ -6997,8 +7087,8 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 				_ = tc.SetNoDelay(true)
 				_ = tc.SetKeepAlive(true)
 				_ = tc.SetKeepAlivePeriod(15 * time.Second)
-				_ = tc.SetReadBuffer(256 * 1024)
-				_ = tc.SetWriteBuffer(256 * 1024)
+				_ = tc.SetReadBuffer(512 * 1024)
+				_ = tc.SetWriteBuffer(512 * 1024)
 			}
 			rawMu.Lock()
 			activeRaw = rawConn
@@ -7020,13 +7110,12 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		},
 	}
 
-	pr, pw := io.Pipe()
+	pipe := newMciCapsulePipe()
 	streamCtx, streamCancel := context.WithCancel(context.Background())
-	req, reqErr := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://cloudflareaccess.com", pr)
+	req, reqErr := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://cloudflareaccess.com", pipe)
 	if reqErr != nil {
 		streamCancel()
-		_ = pr.Close()
-		_ = pw.Close()
+		_ = pipe.Close()
 		_ = tunDev.Close()
 		return nil, reqErr
 	}
@@ -7056,8 +7145,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 
 	if doErr != nil || rsp == nil {
 		streamCancel()
-		_ = pr.Close()
-		_ = pw.Close()
+		_ = pipe.Close()
 		rawMu.Lock()
 		rc := activeRaw
 		rawMu.Unlock()
@@ -7074,8 +7162,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
 		_ = rsp.Body.Close()
 		streamCancel()
-		_ = pr.Close()
-		_ = pw.Close()
+		_ = pipe.Close()
 		rawMu.Lock()
 		rc := activeRaw
 		rawMu.Unlock()
@@ -7093,8 +7180,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		closeOnce.Do(func() {
 			close(sessClosed)
 			streamCancel()
-			_ = pw.Close()
-			_ = pr.Close()
+			_ = pipe.Close()
 			_ = rsp.Body.Close()
 			rawMu.Lock()
 			rc := activeRaw
@@ -7116,7 +7202,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		}
 	}()
 
-	// Outbound pump: gVisor netstack -> RFC 9484 DATAGRAM capsule -> HTTP/2 CONNECT stream
+	// Outbound pump: gVisor netstack -> RFC 9484 DATAGRAM capsule -> buffered HTTP/2 CONNECT stream
 	go func() {
 		defer func() {
 			_ = recover()
@@ -7132,7 +7218,7 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 			}
 			if n > 0 && sizes[0] > 0 {
 				frame := buildMciDatagramCapsule(pktBuf[:sizes[0]])
-				if _, wErr := pw.Write(frame); wErr != nil {
+				if _, wErr := pipe.Write(frame); wErr != nil {
 					return
 				}
 			}
@@ -7185,13 +7271,18 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 		return nil, pErr
 	}
 
-	// Verify real post-warmup speed so MCI carrier shaping cannot pass via 200-byte trace bursts
-	speedCtx, speedCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
-	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, mciProbeTargetBytes, mciMinSustainedBps)
-	speedCancel()
-	if sErr != nil {
-		closeSession()
-		return nil, sErr
+	// On direct Aether Auto connect (or when Psiphon rescue is disabled), return immediately after TLS+HTTP data proof;
+	// mciSwarmSupervisor validates sustained throughput in background without delaying connect or eating extra bytes.
+	var bps int64 = 128 * 1024
+	if !strings.EqualFold(e.profile.Regime, "auto") && strings.TrimSpace(e.profile.PsiphonDataDir) != "" {
+		speedCtx, speedCancel := context.WithTimeout(ctx, 4200*time.Millisecond)
+		measuredBps, sErr := probeMciNetstackSpeed(speedCtx, tnet, mciProbeTargetBytes, mciMinSustainedBps)
+		speedCancel()
+		if sErr != nil {
+			closeSession()
+			return nil, sErr
+		}
+		bps = measuredBps
 	}
 
 	leg := &mciSwarmLeg{
@@ -7242,7 +7333,14 @@ func (e *Engine) startMciWarpSession(
 		addMci(def)
 	}
 
-	if isExtreme {
+	directAetherOnly := strings.EqualFold(e.profile.Regime, "auto") || strings.TrimSpace(e.profile.PsiphonDataDir) == ""
+	aetherProto := strings.ToLower(strings.TrimSpace(e.profile.AetherProto))
+	aetherTransport := strings.ToLower(strings.TrimSpace(e.profile.AetherTransport))
+	wasAuto := strings.EqualFold(e.profile.Regime, "auto")
+
+	if directAetherOnly {
+		e.activeTransport.Store("Aether مستقیم: اتصال پرسرعت MASQUE HTTP/2 روی 104.28.214.161...")
+	} else if isExtreme {
 		e.activeTransport.Store("فیلترینگ شدید: اجرای همزمان ۳لایه (MASQUE + 12P WG + TLS-Frag)...")
 	} else if e.profile.Regime == "masque" {
 		e.activeTransport.Store("Aether MASQUE: تست سرعت H2/H3 با IPهای تمیز کلودفلر...")
@@ -7250,7 +7348,7 @@ func (e *Engine) startMciWarpSession(
 		e.activeTransport.Store("ghost-MASQUE: تست سرعت HTTP/2 ضدThrottle...")
 	}
 
-	// Plane 1 (Primary): Ghost-MASQUE HTTP/2 over TLS-Fragmented TCP (with post-warmup speed gate)
+	// Plane 1 (Primary): Direct Aether MASQUE HTTP/2 over TLS-Fragmented TCP (104.28.214.161 first)
 	masqueWinCh := make(chan *mciSwarmLeg, 1)
 	masqueCtx, masqueCancel := context.WithCancel(context.Background())
 	defer masqueCancel()
@@ -7268,6 +7366,27 @@ func (e *Engine) startMciWarpSession(
 		if err != nil || id == nil || len(id.endpoints) == 0 {
 			return
 		}
+		var orderedMasqueEps []string
+		if wasAuto {
+			orderedMasqueEps = buildMciMasqueCandidateList("", "104.28.214.161:443", savedEp, e.profile.Endpoint)
+		} else {
+			orderedMasqueEps = buildMciMasqueCandidateList("", savedEp, e.profile.Endpoint, "104.28.214.161:443")
+		}
+		seenM := make(map[string]bool, len(orderedMasqueEps)+len(id.endpoints))
+		dialList := make([]string, 0, len(orderedMasqueEps)+len(id.endpoints))
+		for _, ep := range orderedMasqueEps {
+			if ep != "" && !seenM[ep] {
+				seenM[ep] = true
+				dialList = append(dialList, ep)
+			}
+		}
+		for _, ep := range id.endpoints {
+			if ep != "" && !seenM[ep] {
+				seenM[ep] = true
+				dialList = append(dialList, ep)
+			}
+		}
+
 		for masqueRound := 0; e.running.Load() && masqueCtx.Err() == nil && time.Now().Before(deadline); masqueRound++ {
 			if masqueRound > 0 {
 				select {
@@ -7278,15 +7397,15 @@ func (e *Engine) startMciWarpSession(
 				case <-time.After(650 * time.Millisecond):
 				}
 			}
-			for i := 0; i < len(id.endpoints); i += 3 {
+			for i := 0; i < len(dialList); i += 3 {
 				if !e.running.Load() || masqueCtx.Err() != nil || !time.Now().Before(deadline) {
 					break
 				}
 				end := i + 3
-				if end > len(id.endpoints) {
-					end = len(id.endpoints)
+				if end > len(dialList) {
+					end = len(dialList)
 				}
-				batch := id.endpoints[i:end]
+				batch := dialList[i:end]
 				bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
 				gotCh := make(chan *mciSwarmLeg, len(batch))
 				var bwg sync.WaitGroup
@@ -7333,20 +7452,34 @@ func (e *Engine) startMciWarpSession(
 		}
 	}()
 
-	// Plane 2 (Parallel): WireGuard UDP with MultiBind 8-socket hopping & sustained throughput gate
+	// Plane 2 (Backup/Parallel): WireGuard UDP with MultiBind 8-socket hopping
+	// Skipped when explicit MASQUE / H2 is selected, and delayed briefly in Auto so MASQUE HTTP/2 (104.28.214.161) wins cleanly first.
 	wgWinCh := make(chan *warpProbeWin, 1)
 	wgCtx, wgCancel := context.WithCancel(context.Background())
 	defer wgCancel()
-	go func() {
-		defer func() { _ = recover() }()
-		sent := false
-		defer func() {
-			if !sent {
-				close(wgWinCh)
+	skipWgPlane := aetherProto == "masque" || aetherProto == "masque-in-masque" || aetherTransport == "h2"
+	if skipWgPlane {
+		close(wgWinCh)
+	} else {
+		go func() {
+			defer func() { _ = recover() }()
+			sent := false
+			defer func() {
+				if !sent {
+					close(wgWinCh)
+				}
+			}()
+			if wasAuto {
+				select {
+				case <-wgCtx.Done():
+					return
+				case <-e.stopCh:
+					return
+				case <-time.After(1500 * time.Millisecond):
+				}
 			}
-		}()
-		if savedEp != "" && e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline) {
-			stepCtx, stepCancel := context.WithTimeout(wgCtx, 5500*time.Millisecond)
+			if savedEp != "" && e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline) {
+				stepCtx, stepCancel := context.WithTimeout(wgCtx, 5500*time.Millisecond)
 			win, _, pErr := e.probeMciWarpEndpointWithSpeed(stepCtx, savedEp, privHex, peerHex, localAddr, reservedBytes, sendDecoys, true)
 			stepCancel()
 			if pErr == nil && win != nil {
@@ -7423,9 +7556,9 @@ func (e *Engine) startMciWarpSession(
 			}
 		}
 	}()
+	}
 
-	// In 'extreme' mode launch Plane 3 (Stealth Rescue TLS-Fragmented multi-relay) immediately at t=0;
-	// in 'mci' mode race MASQUE + WG briefly (2.6s) before bringing Plane 3 in so carrier throttling never stalls connect.
+	// Direct Aether Auto connects purely via Aether (MASQUE H2 + native Aether WG) and never chains through Psiphon.
 	rescueWinCh := make(chan bool, 1)
 	rescueCtx, rescueCancel := context.WithCancel(context.Background())
 	rescueWon := false
@@ -7436,6 +7569,9 @@ func (e *Engine) startMciWarpSession(
 		}
 	}()
 	startPlane3 := func() {
+		if directAetherOnly {
+			return
+		}
 		if rescueStarted {
 			return
 		}
@@ -7561,8 +7697,14 @@ func (e *Engine) startMciWarpSession(
 			}
 		}
 		if e.running.Load() && time.Now().Before(deadline) {
-			e.activeTransport.Store("همراه اول: تلاش همزمان Ghost-MASQUE + WG + مسیر نجات TLS-Fragment...")
-			startPlane3()
+			if directAetherOnly {
+				e.activeTransport.Store("Aether مستقیم: ادامه رقابت MASQUE HTTP/2 و پورت‌های تمیز Aether...")
+				close(rescueWinCh)
+				rescueWinCh = nil
+			} else {
+				e.activeTransport.Store("همراه اول: تلاش همزمان Ghost-MASQUE + WG + مسیر نجات TLS-Fragment...")
+				startPlane3()
+			}
 		}
 	}
 
@@ -7684,9 +7826,11 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	if e.running.Load() {
-		failMsg := fmt.Sprintf("اتصال Aether ghost-MASQUE تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
-		failTitle := "اتصال Aether ghost-MASQUE ناموفق"
-		if e.profile.Regime == "masque" {
+		failMsg := fmt.Sprintf("اتصال Aether تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		failTitle := "اتصال Aether ناموفق"
+		if directAetherOnly || wasAuto {
+			failMsg = fmt.Sprintf("اتصال مستقیم Aether تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		} else if e.profile.Regime == "masque" {
 			failMsg = fmt.Sprintf("اتصال Aether MASQUE تا %d ثانیه برقرار نشد؛ لطفاً اینترنت را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
 			failTitle = "اتصال Aether MASQUE ناموفق"
 		} else if isExtreme {
@@ -7806,6 +7950,7 @@ func (e *Engine) mciSwarmSupervisor(
 	defer func() { _ = recover() }()
 
 	isExtreme := e.profile.Regime == "extreme"
+	directAetherOnly := strings.EqualFold(e.profile.Regime, "auto") || strings.TrimSpace(e.profile.PsiphonDataDir) == ""
 	targetMasqueLegs := 3
 	if isExtreme {
 		targetMasqueLegs = 4
@@ -7986,7 +8131,7 @@ func (e *Engine) mciSwarmSupervisor(
 
 			if !recovered && e.running.Load() {
 				e.retireMciLeg(leg)
-				if leg.kind == "socks" || (!hasSocks && !e.isMciRescueBusyOrReady()) {
+				if !directAetherOnly && (leg.kind == "socks" || (!hasSocks && !e.isMciRescueBusyOrReady())) {
 					e.activeTransport.Store("مسیر کند یا محدود شد؛ تعویض به مسیر نجات چندگانه TLS-Fragment...")
 					if e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(26*time.Second)) {
 						recovered = true
@@ -7997,8 +8142,8 @@ func (e *Engine) mciSwarmSupervisor(
 			}
 		}
 
-		// In 'extreme' mode (or whenever primary path has no multi-plane backup), keep Stealth Rescue warm alongside MASQUE/WG
-		if (isExtreme || healthyCount <= 1) && !hasSocks && !e.isMciRescueBusyOrReady() && e.running.Load() {
+		// Keep backup bridge warm ONLY when Psiphon rescue is enabled (never in direct Aether Auto mode)
+		if !directAetherOnly && (isExtreme || healthyCount <= 1) && !hasSocks && !e.isMciRescueBusyOrReady() && e.running.Load() {
 			go func() {
 				defer func() { _ = recover() }()
 				if e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(18*time.Second)) {
@@ -8013,14 +8158,36 @@ func (e *Engine) mciSwarmSupervisor(
 		}
 
 		if e.running.Load() {
-			e.activeTransport.Store("تلاش برای بازیابی مسیر پرسرعت ۳لایه...")
-			if !e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(25*time.Second)) {
+			if directAetherOnly {
+				ensureMasqueCapacity()
+				hasLiveLeg := false
+				for _, cur := range e.snapshotMciLegs() {
+					if cur != nil && !cur.retired.Load() {
+						hasLiveLeg = true
+						break
+					}
+				}
+				if hasLiveLeg {
+					e.refreshMciConnectedBanner()
+					continue
+				}
 				if e.running.Load() {
 					e.markFailed(
-						"مسیر اتصال WARP به‌دلیل محدودیت شدید اپراتور قطع یا کند شد؛ لطفاً دوباره متصل شوید.",
-						"قطع مسیر WARP",
+						"مسیر مستقیم Aether MASQUE قطع شد؛ لطفاً دوباره متصل شوید.",
+						"قطع مسیر Aether",
 					)
 					return
+				}
+			} else {
+				e.activeTransport.Store("تلاش برای بازیابی مسیر پرسرعت ۳لایه...")
+				if !e.startMciRescueBridgeWithContext(context.Background(), time.Now().Add(25*time.Second)) {
+					if e.running.Load() {
+						e.markFailed(
+							"مسیر اتصال Aether به‌دلیل محدودیت شدید اپراتور قطع یا کند شد؛ لطفاً دوباره متصل شوید.",
+							"قطع مسیر Aether",
+						)
+						return
+					}
 				}
 			}
 		}

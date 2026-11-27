@@ -48,10 +48,10 @@ export const REGIME_PROFILES: Record<
 > = {
   auto: {
     id: 'auto',
-    title: 'خودکار هوشمند (Auto)',
-    summary: 'سنجش لحظه‌ای پینگ MASQUE (HTTP/2 و HTTP/3) و UDP و انتخاب خودکار سریع‌ترین و پایدارترین مسیر هنگام اتصال.',
-    transportStrategy: 'Auto MASQUE/UDP Latency Probe -> Fastest Clean Regime',
-    expectedThroughput: 'بهترین تعادل سرعت و پایداری بدون تنظیم دستی',
+    title: 'خودکار مستقیم (Aether MASQUE H2)',
+    summary: 'اتصال مستقیم بدون واسطه از طریق Aether MASQUE با HTTP/2 (TCP) و آی‌پی تمیز 104.28.214.161 برای سرعت بالا روی همه اپراتورها از جمله همراه اول.',
+    transportStrategy: 'Direct Aether MASQUE H2 (104.28.214.161) -> Fast Unthrottled',
+    expectedThroughput: 'سرعت بالا و اتصال مستقیم روی همه شبکه‌ها بدون زنجیره‌سازی',
   },
   masque: {
     id: 'masque',
@@ -115,7 +115,7 @@ export function allowedRegimesForProtocol(
   protocol: 'aether' | 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns'
 ): ThreatRegime[] {
   if (protocol === 'aether' || protocol === 'warp') {
-    return ['auto', 'masque', 'mci', 'extreme', 'normal', 'severe', 'blackout'];
+    return ['auto', 'normal', 'severe', 'blackout'];
   }
   if (protocol === 'psiphon') {
     return ['auto', 'hyper', 'normal', 'severe', 'blackout'];
@@ -132,7 +132,7 @@ export function normalizeRegimeForProtocol(
 ): ThreatRegime {
   const allowed = allowedRegimesForProtocol(protocol);
   if (allowed.includes(current)) return current;
-  if (protocol === 'aether' || protocol === 'warp') return 'masque';
+  if (protocol === 'aether' || protocol === 'warp') return 'auto';
   if (protocol === 'psiphon') return current === 'standard' ? 'hyper' : 'auto';
   if (protocol === 'dns') return 'severe';
   return 'standard';
@@ -158,12 +158,12 @@ export function buildWarpMasqueConfig(
   const useTcpH2 =
     aetherTransport === 'h2' ||
     (aetherTransport !== 'h3' &&
-      (safeRegime === 'masque' || safeRegime === 'severe' || safeRegime === 'extreme') &&
+      (safeRegime === 'auto' || safeRegime === 'masque' || safeRegime === 'severe' || safeRegime === 'extreme') &&
       req.enableH2Fallback);
   const mtu =
     safeRegime === 'mci'
       ? 1120
-      : safeRegime === 'masque' || safeRegime === 'severe' || safeRegime === 'extreme' || safeRegime === 'blackout'
+      : safeRegime === 'auto' || safeRegime === 'masque' || safeRegime === 'severe' || safeRegime === 'extreme' || safeRegime === 'blackout'
       ? 1200
       : 1280;
   const routeRules: Array<Record<string, unknown>> = [
@@ -178,7 +178,7 @@ export function buildWarpMasqueConfig(
     });
   }
 
-  const isMultiLayer = safeRegime === 'auto' || safeRegime === 'masque' || safeRegime === 'mci' || safeRegime === 'extreme';
+  const isMultiLayer = safeRegime === 'auto' || safeRegime === 'severe' || safeRegime === 'blackout';
 
   return {
     log: { level: 'error' },
@@ -244,9 +244,8 @@ export function buildWarpMasqueConfig(
                 mci_multi_port_roaming: true,
                 mci_cps_mimicry: 'quic-dns',
                 mci_http_data_probe: true,
-                mci_tls_frag_rescue: req.enableH2Fallback,
-                ...(safeRegime === 'masque' ? { masque_direct_priority: true } : {}),
-                ...(safeRegime === 'extreme' ? { extreme_twelve_port_mesh: true } : {}),
+                mci_tls_frag_rescue: safeRegime !== 'auto' && req.enableH2Fallback,
+                ...(safeRegime === 'auto' ? { masque_direct_priority: true, direct_aether_only: true } : {}),
               }
             : {}),
         },

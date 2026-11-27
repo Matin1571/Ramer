@@ -582,7 +582,7 @@
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="خودکار (Auto)"
+                            android:text="خودکار مستقیم (Auto)"
                             android:textAllCaps="false"
                             android:textSize="11sp"
                             android:textStyle="bold"
@@ -1208,7 +1208,7 @@
                                 android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="پروتکل: خودکار هوشمند (MASQUE + WireGuard)"
+                                android:text="پروتکل: خودکار مستقیم (MASQUE H2 + پشتیبان)"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -1243,7 +1243,7 @@
                                 android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="ترنسپورت: خودکار (HTTP/2 + HTTP/3)"
+                                android:text="ترنسپورت: خودکار سریع (HTTP/2 TCP اولویت مستقیم)"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />

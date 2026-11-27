@@ -25,7 +25,7 @@ interface WarpStudioProps {
 }
 
 const AETHER_PROTO_OPTIONS: Array<{ id: AetherProto; label: string }> = [
-  { id: 'auto', label: 'خودکار هوشمند (MASQUE + WireGuard)' },
+  { id: 'auto', label: 'خودکار مستقیم (MASQUE H2 + پشتیبان)' },
   { id: 'masque', label: 'MASQUE' },
   { id: 'wireguard', label: 'WireGuard' },
   { id: 'warp-in-masque', label: 'WARP-in-MASQUE (Gool)' },
@@ -33,7 +33,7 @@ const AETHER_PROTO_OPTIONS: Array<{ id: AetherProto; label: string }> = [
 ];
 
 const AETHER_TRANSPORT_OPTIONS: Array<{ id: AetherTransport; label: string }> = [
-  { id: 'auto', label: 'خودکار (HTTP/2 + HTTP/3)' },
+  { id: 'auto', label: 'خودکار سریع (HTTP/2 TCP اولویت مستقیم)' },
   { id: 'h2', label: 'HTTP/2 (TCP Anti-DPI)' },
   { id: 'h3', label: 'HTTP/3 (QUIC)' },
 ];
@@ -119,10 +119,10 @@ export function WarpStudio({
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="warp-studio-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل یکپارچه Aether (MASQUE + ghost-MASQUE + WireGuard)
+            پروتکل مستقیم Aether (MASQUE HTTP/2 + WireGuard)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای Aether هفت حالت شبکه شامل خودکار (Auto)، شبکه اختصاصی MASQUE (HTTP/2 و HTTP/3)، شبکه ضدتراتل ghost-MASQUE (بهینه همراه اول)، فیلترینگ شدید ترکیبی، عادی، اختلال شدید و قطعی ۱۸-۱۹ دی در دسترس است.
+            برای Aether چهار حالت شبکه شامل خودکار مستقیم (Auto با اولویت MASQUE HTTP/2 روی 104.28.214.161)، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی فعال است؛ انتخاب دقیق پروتکل و بستر در بخش تنظیمات کانفیگ انجام می‌شود.
           </p>
         </div>
         <button
@@ -136,10 +136,10 @@ export function WarpStudio({
         </button>
       </div>
 
-      {/* Aether Network Regime Selector (7 Modes including MASQUE & ghost-MASQUE) */}
+      {/* Aether Network Regime Selector (4 clean modes) */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب شبکه Aether (۷ حالت شامل MASQUE و ghost-MASQUE)</h2>
+          <h2 className="text-sm font-semibold text-slate-900">۱. انتخاب وضعیت شبکه Aether (۴ حالت اصلی)</h2>
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
