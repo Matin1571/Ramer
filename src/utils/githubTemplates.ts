@@ -5,7 +5,7 @@ import { ANDROID_DEBUG_KEYSTORE_BASE64 } from './androidDebugKeystore';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.0.8';
+  const safeVersion = cfg.version.trim() || '1.0.9';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -102,10 +102,12 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)`,
       `          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/zipalign" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then`,
       `            echo "Using Android build-tools: $BUILD_TOOLS"`,
-      `            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk" 2>/dev/null; then`,
+      `            cp "$APK_SRC" "${safeName}-Android-Debug-unsigned.apk"`,
+      `            zip -qd "${safeName}-Android-Debug-unsigned.apk" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 2>/dev/null || true`,
+      `            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "${safeName}-Android-Debug-unsigned.apk" "${safeName}-Android-Debug-aligned.apk" 2>/dev/null; then`,
       `              echo "16KB zipalign succeeded."`,
       `            else`,
-      `              "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk"`,
+      `              "$BUILD_TOOLS/zipalign" -p -f 4 "${safeName}-Android-Debug-unsigned.apk" "${safeName}-Android-Debug-aligned.apk"`,
       `            fi`,
       `            "$BUILD_TOOLS/apksigner" sign \\`,
       `              --ks android/app/ramer-debug.p12 \\`,
@@ -113,14 +115,18 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `              --ks-key-alias androiddebugkey \\`,
       `              --ks-pass pass:android \\`,
       `              --key-pass pass:android \\`,
+      `              --min-sdk-version 24 \\`,
       `              --v1-signing-enabled true \\`,
       `              --v2-signing-enabled true \\`,
       `              --v3-signing-enabled true \\`,
       `              --out "${safeName}-Android-Debug.apk" \\`,
       `              "${safeName}-Android-Debug-aligned.apk"`,
-      `            rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk.idsig"`,
+      `            rm -f "${safeName}-Android-Debug-unsigned.apk" "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk.idsig"`,
       `            "$BUILD_TOOLS/zipalign" -c -P 16 4 "${safeName}-Android-Debug.apk" 2>/dev/null || "$BUILD_TOOLS/zipalign" -c 4 "${safeName}-Android-Debug.apk"`,
-      `            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "${safeName}-Android-Debug.apk"`,
+      `            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"`,
+      `            if [ -x "$BUILD_TOOLS/aapt2" ]; then`,
+      `              "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" | head -n 25`,
+      `            fi`,
       `          else`,
       `            cp "$APK_SRC" "${safeName}-Android-Debug.apk"`,
       `          fi`,
@@ -12420,7 +12426,7 @@ android {
         applicationId '${safePkg}'
         minSdk 24
         targetSdk 34
-        versionCode 9
+        versionCode 10
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'

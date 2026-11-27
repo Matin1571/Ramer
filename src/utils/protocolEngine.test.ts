@@ -383,7 +383,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.8',
+    version: '1.0.9',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -399,6 +399,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
   assert.match(workflow.content, /apksigner/);
+  assert.match(workflow.content, /--min-sdk-version 24/);
+  assert.match(workflow.content, /zip -qd/);
+  assert.match(workflow.content, /aapt2.*dump badging/);
   assert.match(workflow.content, /ramer-debug\.p12/);
   assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
   assert.match(workflow.content, /archive: false/);
@@ -546,8 +549,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.equal(files.length, 93);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 9/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.8'/);
+  assert.match(appBuildGradle.content, /versionCode 10/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.9'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 

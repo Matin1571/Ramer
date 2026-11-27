@@ -81,10 +81,12 @@ jobs:
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/zipalign" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then
             echo "Using Android build-tools: $BUILD_TOOLS"
-            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$APK_SRC" "Ramer-Android-Debug-aligned.apk" 2>/dev/null; then
+            cp "$APK_SRC" "Ramer-Android-Debug-unsigned.apk"
+            zip -qd "Ramer-Android-Debug-unsigned.apk" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 2>/dev/null || true
+            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "Ramer-Android-Debug-unsigned.apk" "Ramer-Android-Debug-aligned.apk" 2>/dev/null; then
               echo "16KB zipalign succeeded."
             else
-              "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_SRC" "Ramer-Android-Debug-aligned.apk"
+              "$BUILD_TOOLS/zipalign" -p -f 4 "Ramer-Android-Debug-unsigned.apk" "Ramer-Android-Debug-aligned.apk"
             fi
             "$BUILD_TOOLS/apksigner" sign \
               --ks android/app/ramer-debug.p12 \
@@ -92,14 +94,18 @@ jobs:
               --ks-key-alias androiddebugkey \
               --ks-pass pass:android \
               --key-pass pass:android \
+              --min-sdk-version 24 \
               --v1-signing-enabled true \
               --v2-signing-enabled true \
               --v3-signing-enabled true \
               --out "Ramer-Android-Debug.apk" \
               "Ramer-Android-Debug-aligned.apk"
-            rm -f "Ramer-Android-Debug-aligned.apk" "Ramer-Android-Debug.apk.idsig"
+            rm -f "Ramer-Android-Debug-unsigned.apk" "Ramer-Android-Debug-aligned.apk" "Ramer-Android-Debug.apk.idsig"
             "$BUILD_TOOLS/zipalign" -c -P 16 4 "Ramer-Android-Debug.apk" 2>/dev/null || "$BUILD_TOOLS/zipalign" -c 4 "Ramer-Android-Debug.apk"
-            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "Ramer-Android-Debug.apk"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "Ramer-Android-Debug.apk"
+            if [ -x "$BUILD_TOOLS/aapt2" ]; then
+              "$BUILD_TOOLS/aapt2" dump badging "Ramer-Android-Debug.apk" | head -n 25
+            fi
           else
             cp "$APK_SRC" "Ramer-Android-Debug.apk"
           fi
