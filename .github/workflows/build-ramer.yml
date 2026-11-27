@@ -63,20 +63,46 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Android Debug APK
+      - name: Verify Keystore & Build Android Debug APK
         working-directory: android
         run: |
           set -o pipefail
+          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null
           gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
             echo "=== KOTLIN / GRADLE ERROR DETAILS ==="
             grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log
             exit 1
           }
 
-      - name: Prepare Flat Android APK & SHA-256 Checksum
+      - name: Prepare 16KB-Aligned & Signed Flat Android APK
         run: |
+          set -euo pipefail
           APK_SRC=$(ls -1 android/app/build/outputs/apk/debug/*.apk | head -n 1)
-          cp "$APK_SRC" "Ramer-Android-Debug.apk"
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/zipalign" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then
+            echo "Using Android build-tools: $BUILD_TOOLS"
+            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$APK_SRC" "Ramer-Android-Debug-aligned.apk" 2>/dev/null; then
+              echo "16KB zipalign succeeded."
+            else
+              "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_SRC" "Ramer-Android-Debug-aligned.apk"
+            fi
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks android/app/ramer-debug.p12 \
+              --ks-type PKCS12 \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "Ramer-Android-Debug.apk" \
+              "Ramer-Android-Debug-aligned.apk"
+            rm -f "Ramer-Android-Debug-aligned.apk" "Ramer-Android-Debug.apk.idsig"
+            "$BUILD_TOOLS/zipalign" -c -P 16 4 "Ramer-Android-Debug.apk" 2>/dev/null || "$BUILD_TOOLS/zipalign" -c 4 "Ramer-Android-Debug.apk"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "Ramer-Android-Debug.apk"
+          else
+            cp "$APK_SRC" "Ramer-Android-Debug.apk"
+          fi
           unzip -t "Ramer-Android-Debug.apk" >/dev/null
           sha256sum "Ramer-Android-Debug.apk" | tee ramer-android.sha256
 

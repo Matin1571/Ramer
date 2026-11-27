@@ -383,7 +383,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.7',
+    version: '1.0.8',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -398,6 +398,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
+  assert.match(workflow.content, /apksigner/);
+  assert.match(workflow.content, /ramer-debug\.p12/);
   assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
   assert.match(workflow.content, /archive: false/);
   assert.match(workflow.content, /unzip -t "Ramer-Android-Debug\.apk"/);
@@ -541,18 +543,24 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestPsiphonLastGoodPersistenceAndPriority/);
   assert.match(transportTestGo.content, /TestBeastModeDeepScanAndCountryDetection/);
 
-  assert.equal(files.length, 92);
+  assert.equal(files.length, 93);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 8/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.7'/);
+  assert.match(appBuildGradle.content, /versionCode 9/);
+  assert.match(appBuildGradle.content, /versionName '1\.0\.8'/);
+  assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
+
+  const keystoreEntry = files.find((f) => f.path === 'android/app/ramer-debug.p12');
+  assert.ok(keystoreEntry && keystoreEntry.isBase64);
+  assert.equal(keystoreEntry.content, fs.readFileSync('android/app/ramer-debug.p12').toString('base64'));
 
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml');
   assert.ok(manifestXml);
   assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
   assert.match(manifestXml.content, /android:label="RAM VPN"/);
   assert.match(manifestXml.content, /android:extractNativeLibs="false"/);
+  assert.match(manifestXml.content, /android:testOnly="false"/);
 
   const drawablePaths = [
     'android/app/src/main/res/drawable/bg_error_box.xml',

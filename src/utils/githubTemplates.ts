@@ -1,10 +1,11 @@
 import type { GithubBuildConfig, RepoFileEntry } from '../types/ramer';
 import { ANDROID_BRAND_PNG_BASE64 } from './androidBrandIcons';
+import { ANDROID_DEBUG_KEYSTORE_BASE64 } from './androidDebugKeystore';
 
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.0.7';
+  const safeVersion = cfg.version.trim() || '1.0.8';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -83,20 +84,46 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `        with:`,
       `          gradle-version: '8.9'`,
       ``,
-      `      - name: Build Android Debug APK`,
+      `      - name: Verify Keystore & Build Android Debug APK`,
       `        working-directory: android`,
       `        run: |`,
       `          set -o pipefail`,
+      `          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null`,
       `          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
       `            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="`,
       `            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log`,
       `            exit 1`,
       `          }`,
       ``,
-      `      - name: Prepare Flat Android APK & SHA-256 Checksum`,
+      `      - name: Prepare 16KB-Aligned & Signed Flat Android APK`,
       `        run: |`,
+      `          set -euo pipefail`,
       `          APK_SRC=$(ls -1 android/app/build/outputs/apk/debug/*.apk | head -n 1)`,
-      `          cp "$APK_SRC" "${safeName}-Android-Debug.apk"`,
+      `          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)`,
+      `          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/zipalign" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then`,
+      `            echo "Using Android build-tools: $BUILD_TOOLS"`,
+      `            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk" 2>/dev/null; then`,
+      `              echo "16KB zipalign succeeded."`,
+      `            else`,
+      `              "$BUILD_TOOLS/zipalign" -p -f 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk"`,
+      `            fi`,
+      `            "$BUILD_TOOLS/apksigner" sign \\`,
+      `              --ks android/app/ramer-debug.p12 \\`,
+      `              --ks-type PKCS12 \\`,
+      `              --ks-key-alias androiddebugkey \\`,
+      `              --ks-pass pass:android \\`,
+      `              --key-pass pass:android \\`,
+      `              --v1-signing-enabled true \\`,
+      `              --v2-signing-enabled true \\`,
+      `              --v3-signing-enabled true \\`,
+      `              --out "${safeName}-Android-Debug.apk" \\`,
+      `              "${safeName}-Android-Debug-aligned.apk"`,
+      `            rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk.idsig"`,
+      `            "$BUILD_TOOLS/zipalign" -c -P 16 4 "${safeName}-Android-Debug.apk" 2>/dev/null || "$BUILD_TOOLS/zipalign" -c 4 "${safeName}-Android-Debug.apk"`,
+      `            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "${safeName}-Android-Debug.apk"`,
+      `          else`,
+      `            cp "$APK_SRC" "${safeName}-Android-Debug.apk"`,
+      `          fi`,
       `          unzip -t "${safeName}-Android-Debug.apk" >/dev/null`,
       `          sha256sum "${safeName}-Android-Debug.apk" | tee ramer-android.sha256`,
       ``,
@@ -12393,18 +12420,33 @@ android {
         applicationId '${safePkg}'
         minSdk 24
         targetSdk 34
-        versionCode 8
+        versionCode 9
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'
         }
     }
 
+    signingConfigs {
+        debug {
+            storeFile file('ramer-debug.p12')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+            storeType 'PKCS12'
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+        }
+    }
+
     buildTypes {
         debug {
+            signingConfig signingConfigs.debug
             minifyEnabled false
         }
         release {
+            signingConfig signingConfigs.debug
             minifyEnabled false
         }
     }
@@ -12452,6 +12494,7 @@ dependencies {
         android:label="${manifestLabel}"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:testOnly="false"
         android:theme="@style/Theme.AppCompat.NoActionBar">
 
         <activity
@@ -22222,6 +22265,13 @@ class RamerVpnService : VpnService() {
             language: "groovy",
             description: "تنظیمات بیلد اپ اندروید (arm64-v8a) و بارگذاری خودکار libramercore.so",
             content: androidGradle,
+          },
+          {
+            path: "android/app/ramer-debug.p12",
+            language: "binary",
+            description: "کی‌استور ثابت امضای Debug برای جلوگیری از خطای ناهماهنگی امضا و نصب مستقیم آپدیت روی گوشی",
+            content: ANDROID_DEBUG_KEYSTORE_BASE64,
+            isBase64: true,
           },
           {
             path: "android/app/src/main/AndroidManifest.xml",

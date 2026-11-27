@@ -420,13 +420,17 @@ git push -u origin main`;
 
             {activeFile.isBase64 ? (
               <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-slate-200 bg-slate-950 p-6 text-center">
-                <img
-                  src={`data:image/png;base64,${activeFile.content}`}
-                  alt={activeFile.path}
-                  className="h-24 w-24 rounded-xl border border-slate-700 object-contain"
-                />
+                {activeFile.path.endsWith('.png') ? (
+                  <img
+                    src={`data:image/png;base64,${activeFile.content}`}
+                    alt={activeFile.path}
+                    className="h-24 w-24 rounded-xl border border-slate-700 object-contain"
+                  />
+                ) : (
+                  <FileCode2 className="h-12 w-12 text-teal-400" aria-hidden="true" />
+                )}
                 <span className="text-xs text-slate-300 font-mono" dir="ltr">
-                  PNG Binary Asset ({Math.round((activeFile.content.length * 3) / 4 / 1024)} KB)
+                  {activeFile.path.endsWith('.png') ? 'PNG Binary Asset' : 'PKCS#12 Binary Keystore'} ({Math.round((activeFile.content.length * 3) / 4 / 1024) || 1} KB)
                 </span>
               </div>
             ) : (
