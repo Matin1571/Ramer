@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, Globe } from 'lucide-react';
 import type {
+  PsiphonCdnProto,
   PsiphonCdnProvider,
   PsiphonConfig,
   PsiphonDirectProto,
@@ -13,6 +14,7 @@ import {
   buildPsiphonProfile,
   defaultSniForPsiphonCdnProvider,
   normalizeRegimeForProtocol,
+  PSIPHON_CDN_PROTOS,
   REGIME_PROFILES,
 } from '../utils/protocolEngine';
 
@@ -25,7 +27,7 @@ const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }
   {
     id: 'auto',
     title: 'خودکار (Auto)',
-    desc: 'اولویت با آخرین اتصال موفق تاییدشده، سپس رقابت پایدار مستقیم، توربو ضدافت ۴ تونله و CDN Fronting با تست تمام کشورها برای بیشترین سرعت',
+    desc: 'رقابت همزمان استاندارد سایفون (مشابه اپلیکیشن رسمی) بدون چرخش کند کشور-به-کشور؛ اتصال در حدود ۱۵ ثانیه',
   },
   {
     id: 'turbo-steady',
@@ -103,9 +105,13 @@ const CDN_PROVIDERS: Array<{ id: PsiphonCdnProvider; label: string }> = [
   { id: 'cloudflare', label: 'Cloudflare / Fastly Combined' },
 ];
 
+const PSIPHON_REGIME_TITLES: Partial<Record<ThreatRegime, string>> = {
+  auto: 'خودکار سریع (Psiphon Auto)',
+};
+
 const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
   auto: 'سنجش لحظه‌ای پینگ Fastly/Akamai و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه برای سایفون.',
-  hyper: 'هایپر پرسرعت و پایدار (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE برای حفظ سرعت مداوم.',
+  hyper: 'هایپر پرسرعت و پایدار (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + چرخش لبه برای حفظ سرعت مداوم.',
   normal: 'Multi-DNS ضد مسموم‌سازی + تقطیع ملایم رکوردهای TLS برای عبور از فیلترینگ SNI.',
   severe: 'حالت Beast + ارتقای :80 FRONTED-MEEK-HTTP به pypi.org TLS یا HTTP No-SNI و تست Edge تمیز.',
   blackout: 'حداکثر تقطیع رکورد TLS + رقابت همزمان Fastly pypi.org، پورت ۸۰ بدون SNI و Akamai در اختلال ۱۸-۱۹ دی.',
@@ -118,6 +124,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
     directProto: 'auto',
     region: 'auto',
     cdnProvider: 'auto',
+    cdnProto: 'auto',
     cdnHost: 'pypi.org',
     cdnEdgeIps: '',
     sshEndpoint: '',
@@ -158,15 +165,15 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
         <div className="space-y-1.5">
           <h1 id="psiphon-heading" className="text-2xl font-bold text-slate-900">
-            پروتکل رایگان سایفون (Auto پرسرعت · تست همه کشورها)
+            پروتکل رایگان سایفون (Auto مستقل و پرسرعت)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            سایفون سرعت‌محور با تست اولین‌بار روی آخرین اتصال موفق (Last-Good)، پایش تمام کشورها (آلمان، هلند، انگلیس، آمریکا، فرانسه، ژاپن و سنگاپور) برای بیشترین سرعت، رقابت توربو ضدافت ۴ تونله، پروتکل‌های مستقیم و CDN Fronting در حالت Auto همراه با حالت Beast Mode (۵۰ Worker) و حفظ پایدار تونل متصل.
+            هسته مستقل سایفون مشابه اپلیکیشن رسمی: رقابت همزمان و سریع روی آخرین سرور موفق (Last-Good)، مسیرهای مستقیم و CDN Fronting (بدون اتکا به هسته Aether و بدون چرخش کند کشور-به-کشور) همراه با انتخاب دقیق زیرپروتکل CDN Fronting.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 shrink-0">
           <Globe className="h-4 w-4" aria-hidden="true" />
-          <span>Auto All-Country · 4T Turbo · Beast 50W</span>
+          <span>Isolated Core · Fast Auto · FRONTED-MEEK</span>
         </div>
       </div>
 
@@ -189,7 +196,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900">{item.title}</span>
+                  <span className="text-xs font-bold text-slate-900">{PSIPHON_REGIME_TITLES[key] || item.title}</span>
                   <span className={`text-xs ${selected ? 'text-indigo-700 font-semibold' : 'text-slate-400'}`}>
                     {selected ? 'فعال' : 'انتخاب'}
                   </span>
@@ -266,6 +273,30 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
                 >
                   {CDN_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="psiphon-cdn-proto" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  پروتکل CDN Fronting (انتخاب دقیق زیرپروتکل)
+                </label>
+                <select
+                  id="psiphon-cdn-proto"
+                  dir="ltr"
+                  value={config.cdnProto || 'auto'}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      cdnProto: e.target.value as PsiphonCdnProto,
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none"
+                >
+                  {PSIPHON_CDN_PROTOS.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.label}
                     </option>
@@ -368,7 +399,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             <div data-testid="psiphon-auto-summary" className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-900">
               {config.tunnelMode === 'conduit'
                 ? 'در حالت Conduit تمام تمرکز روی رله‌های همتا (InProxy WebRTC) و fallback به مسیرهای Fronted-Meek است؛ نیازی به وارد کردن IP یا SSH نیست.'
-                : `در حالت خودکار (Auto)، ابتدا آخرین اتصال موفق ذخیره‌شده به‌صورت دقیق تست می‌شود، سپس ${config.beastMode ? '۵۰ Worker همزمان با Beast Mode' : '۱۶ ریس سبک'} تمام کشورها (آلمان، هلند، انگلیس، آمریکا، فرانسه، ژاپن و...) را با ترکیب مستقیم، توربو ضدافت ۴ تونله و CDN Fronting بررسی کرده و اتصال فعال را بدون قطع‌شدن پایدار نگه می‌دارند.`}
+                : `در حالت خودکار (Auto)، هسته سایفون به‌صورت کاملاً مستقل و همزمان (${config.beastMode ? 'Beast Mode' : 'رقابت استاندارد'}) با اولویت آخرین سرور موفق و بدون تکیه به هسته Aether به سریع‌ترین سرور متصل می‌شود.`}
             </div>
           )}
 

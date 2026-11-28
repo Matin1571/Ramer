@@ -100,11 +100,13 @@ data class SafetyAuditSummary(
 
 object RamerConfigEngine {
     val CLEAN_WARP_ENDPOINTS = listOf(
-        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Clean MASQUE 443"),
         CleanEndpoint("162.159.198.111", 443, "MASQUE", "Clean Edge 198.111 (73ms)"),
         CleanEndpoint("162.159.198.249", 443, "MASQUE", "Clean Edge 198.249 (74ms)"),
         CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (80ms)"),
+        CleanEndpoint("188.114.97.3", 443, "MASQUE", "Anycast Clean MASQUE 443"),
         CleanEndpoint("162.159.199.46", 443, "MASQUE", "Clean Edge 199.46 (83ms)"),
+        CleanEndpoint("162.159.192.1", 443, "MASQUE", "Cloudflare Core MASQUE 443"),
+        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Clean MASQUE 443"),
         CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854 (76ms)"),
         CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500 (79ms)"),
         CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500 (80ms)"),
@@ -146,17 +148,18 @@ object RamerConfigEngine {
     )
 
     val AETHER_PROTOCOLS = listOf(
-        "auto" to "خودکار مستقیم (MASQUE H2 + پشتیبان)",
+        "auto" to "خودکار هوشمند (MASQUE H2 + WireGuard)",
         "masque" to "MASQUE",
         "wireguard" to "WireGuard",
         "warp-in-masque" to "WARP-in-MASQUE (Gool)",
+        "warp-in-warp" to "WARP-in-WARP (Gool تو در تو)",
         "masque-in-masque" to "MASQUE-in-MASQUE"
     )
 
     val AETHER_TRANSPORTS = listOf(
-        "auto" to "خودکار سریع (HTTP/2 TCP اولویت مستقیم)",
+        "auto" to "خودکار سریع (HTTP/2 TCP + UDPQUIC همزمان)",
         "h2" to "HTTP/2 (TCP Anti-DPI)",
-        "h3" to "HTTP/3 (QUIC)"
+        "h3" to "HTTP/3 (QUIC Decoy UDP)"
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -232,6 +235,14 @@ object RamerConfigEngine {
         "cloudflare" to "Cloudflare / Fastly Combined"
     )
 
+    val PSIPHON_CDN_PROTOS = listOf(
+        "auto" to "خودکار CDN (انتخاب خودکار بهترین پروتکل CDN)",
+        "FRONTED-MEEK-OSSH" to "FRONTED-MEEK-OSSH (HTTPS TLS Fronting)",
+        "FRONTED-MEEK-HTTP-OSSH" to "FRONTED-MEEK-HTTP-OSSH (HTTP Port 80 / No-SNI)",
+        "FRONTED-MEEK-QUIC-OSSH" to "FRONTED-MEEK-QUIC-OSSH (QUIC UDP Fronting)",
+        "FRONTED-MEEK-CDN-OSSH" to "FRONTED-MEEK-CDN-OSSH (ترکیبی Fronted CDN)"
+    )
+
     fun defaultSniForPsiphonProvider(provider: String): String = when (provider.lowercase(Locale.US)) {
         "fastly-pypi", "fastly-http", "auto" -> "pypi.org"
         "fastly" -> "global.fastly.net"
@@ -265,7 +276,7 @@ object RamerConfigEngine {
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "auto" -> "خودکار مستقیم (Aether MASQUE H2)"
+        "auto" -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
@@ -1250,6 +1261,7 @@ object RamerConfigEngine {
         ikev2ServerIdentity: String = "",
         psiphonMode: String = "auto",
         psiphonDirectProto: String = "auto",
+        psiphonCdnProto: String = "auto",
         psiphonRegion: String = "auto",
         psiphonCdnProvider: String = "auto",
         psiphonCdnHost: String = "",
@@ -1319,6 +1331,7 @@ object RamerConfigEngine {
                     val effCdnProvider = psiphonCdnProvider.ifEmpty { "auto" }
                     put("psiphon_mode", psiphonMode)
                     put("psiphon_direct_proto", psiphonDirectProto)
+                    put("psiphon_cdn_proto", psiphonCdnProto.ifEmpty { "auto" })
                     put("psiphon_region", psiphonRegion)
                     put("psiphon_cdn_provider", effCdnProvider)
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })

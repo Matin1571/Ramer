@@ -183,7 +183,7 @@ class RamerVpnService : VpnService() {
         }
 
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
-            ?: """{"mode":"aether","regime":"auto","endpoint":"104.28.214.161:443","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+            ?: """{"mode":"aether","regime":"auto","endpoint":"","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
 
         var tunnelMode = "aether"
         var tunnelRegime = "auto"

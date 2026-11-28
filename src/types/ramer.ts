@@ -9,9 +9,9 @@ export type ThreatRegime =
   | 'severe'
   | 'blackout';
 
-export type AetherProto = 'auto' | 'masque' | 'wireguard' | 'warp-in-masque' | 'masque-in-masque';
+export type AetherProto = 'auto' | 'masque' | 'wireguard' | 'warp-in-masque' | 'warp-in-warp' | 'masque-in-masque';
 export type AetherTransport = 'auto' | 'h2' | 'h3';
-export type WarpTransportProtocol = 'warp' | 'warp-in-warp' | AetherProto;
+export type WarpTransportProtocol = 'warp' | AetherProto;
 
 export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
 
@@ -44,6 +44,12 @@ export interface WarpAccountCredentials {
 export type PsiphonTunnelMode = 'auto' | 'turbo-steady' | 'direct' | 'conduit' | 'cdn-fronting';
 export type PsiphonTurboStrategy = 'auto' | 'multi-cdn' | 'quic-tls' | 'meek-stealth';
 export type PsiphonDirectProto = 'auto' | 'ossh' | 'tls-ossh' | 'meek' | 'quic-obfs';
+export type PsiphonCdnProto =
+  | 'auto'
+  | 'FRONTED-MEEK-OSSH'
+  | 'FRONTED-MEEK-HTTP-OSSH'
+  | 'FRONTED-MEEK-QUIC-OSSH'
+  | 'FRONTED-MEEK-CDN-OSSH';
 export type PsiphonCdnProvider =
   | 'auto'
   | 'fastly-pypi'
@@ -61,6 +67,7 @@ export interface PsiphonConfig {
   directProto: PsiphonDirectProto | PsiphonTurboStrategy;
   region: string;
   cdnProvider?: PsiphonCdnProvider;
+  cdnProto?: PsiphonCdnProto;
   cdnHost: string;
   cdnEdgeIps?: string;
   sshEndpoint: string;

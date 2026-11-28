@@ -25,15 +25,16 @@ interface WarpStudioProps {
 }
 
 const AETHER_PROTO_OPTIONS: Array<{ id: AetherProto; label: string }> = [
-  { id: 'auto', label: 'خودکار مستقیم (MASQUE H2 + پشتیبان)' },
-  { id: 'masque', label: 'MASQUE' },
+  { id: 'auto', label: 'خودکار (MASQUE + WireGuard)' },
+  { id: 'masque', label: 'MASQUE (H2 & H3)' },
   { id: 'wireguard', label: 'WireGuard' },
   { id: 'warp-in-masque', label: 'WARP-in-MASQUE (Gool)' },
-  { id: 'masque-in-masque', label: 'MASQUE-in-MASQUE' },
+  { id: 'warp-in-warp', label: 'WARP-in-WARP (Gool تو در تو)' },
+  { id: 'masque-in-masque', label: 'MASQUE-in-MASQUE (H2 تو در تو)' },
 ];
 
 const AETHER_TRANSPORT_OPTIONS: Array<{ id: AetherTransport; label: string }> = [
-  { id: 'auto', label: 'خودکار سریع (HTTP/2 TCP اولویت مستقیم)' },
+  { id: 'auto', label: 'خودکار (HTTP/2 + HTTP/3)' },
   { id: 'h2', label: 'HTTP/2 (TCP Anti-DPI)' },
   { id: 'h3', label: 'HTTP/3 (QUIC)' },
 ];
@@ -46,8 +47,8 @@ export function WarpStudio({
   isGenerating,
   generationError,
 }: WarpStudioProps) {
-  const [endpointIp, setEndpointIp] = useState<string>(CLEAN_WARP_ENDPOINTS[0].ip);
-  const [endpointPort, setEndpointPort] = useState<number>(CLEAN_WARP_ENDPOINTS[0].port);
+  const [endpointIp, setEndpointIp] = useState<string>('');
+  const [endpointPort, setEndpointPort] = useState<number>(443);
   const [aetherProto, setAetherProto] = useState<AetherProto>('auto');
   const [aetherTransport, setAetherTransport] = useState<AetherTransport>('auto');
   const [preferIpv6, setPreferIpv6] = useState<boolean>(false);
@@ -122,7 +123,11 @@ export function WarpStudio({
             پروتکل مستقیم Aether (MASQUE HTTP/2 + WireGuard)
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            برای Aether چهار حالت شبکه شامل خودکار مستقیم (Auto با اولویت MASQUE HTTP/2 روی 104.28.214.161)، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی فعال است؛ انتخاب دقیق پروتکل و بستر در بخش تنظیمات کانفیگ انجام می‌شود.
+            برای Aether چهار حالت شبکه شامل خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)، DPI عادی، اختلال شدید و قطعی ۱۸-۱۹ دی فعال است؛ هر ۶ پروتکل زیرلایه از جمله{' '}
+            <span dir="ltr" className="inline-block font-mono text-xs text-slate-800">WARP-in-WARP</span>{' '}
+            و{' '}
+            <span dir="ltr" className="inline-block font-mono text-xs text-slate-800">MASQUE-in-MASQUE</span>{' '}
+            در تنظیمات کانفیگ قابل انتخاب هستند.
           </p>
         </div>
         <button
@@ -143,7 +148,7 @@ export function WarpStudio({
           <span className="text-xs text-slate-500">استراتژی فعال: {activeRegimeInfo.transportStrategy}</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3" role="radiogroup" aria-label="وضعیت شبکه Aether">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4" role="radiogroup" aria-label="وضعیت شبکه Aether">
           {warpRegimes.map((key) => {
             const item = REGIME_PROFILES[key];
             const selected = effectiveRegime === key;
@@ -186,7 +191,7 @@ export function WarpStudio({
           <div className="space-y-1 border-b border-slate-100 pb-3">
             <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات ضدفیلتر Aether &amp; MASQUE</h2>
             <p className="text-xs text-slate-500">
-              انتخاب پروتکل زیرلایه (MASQUE، WireGuard، WARP-in-MASQUE) و بستر HTTP/2 یا HTTP/3 روی آی‌پی‌های تمیز.
+              انتخاب ۶ پروتکل زیرلایه و بستر HTTP/2 یا HTTP/3 روی آی‌پی‌های تمیز کلودفلر.
             </p>
           </div>
 
@@ -233,7 +238,7 @@ export function WarpStudio({
             </label>
             <select
               id="warp-endpoint"
-              dir="ltr"
+              dir="auto"
               value={endpointIp}
               onChange={(e) => {
                 const chosen = CLEAN_WARP_ENDPOINTS.find((ep) => ep.ip === e.target.value);
@@ -250,6 +255,7 @@ export function WarpStudio({
                   {ep.ip}:{ep.port} — {ep.family} ({ep.label})
                 </option>
               ))}
+              <option value="">خودکار هوشمند (رقابت رنج‌های تمیز کلودفلر)</option>
             </select>
 
             <div className="grid grid-cols-2 gap-3">
@@ -262,6 +268,7 @@ export function WarpStudio({
                   type="text"
                   dir="ltr"
                   value={endpointIp}
+                  placeholder="خالی = رقابت خودکار رنج‌ها"
                   onChange={(e) => setEndpointIp(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
                 />

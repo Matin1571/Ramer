@@ -87,6 +87,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
         private const val KEY_PSIPHON_REGION = "psiphon_region"
         private const val KEY_PSIPHON_CDN_PROVIDER = "psiphon_cdn_provider"
+        private const val KEY_PSIPHON_CDN_PROTO = "psiphon_cdn_proto"
         private const val KEY_PSIPHON_CDN_HOST = "psiphon_cdn_host"
         private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
         private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
@@ -132,6 +133,7 @@ class MainActivity : AppCompatActivity() {
     private var psiphonDirectProto = "auto"
     private var psiphonRegion = "auto"
     private var psiphonCdnProvider = "auto"
+    private var psiphonCdnProto = "auto"
 
     @Volatile
     private var ikev2VpnActive = false
@@ -264,6 +266,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderBtn: LinearLayout
     private lateinit var psiphonCdnProviderValueText: TextView
+    private lateinit var psiphonCdnProtoBtn: LinearLayout
+    private lateinit var psiphonCdnProtoValueText: TextView
     private lateinit var psiphonCdnHostInput: EditText
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
@@ -742,6 +746,8 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderBtn = findViewById(R.id.psiphonCdnProviderBtn)
         psiphonCdnProviderValueText = findViewById(R.id.psiphonCdnProviderValueText)
+        psiphonCdnProtoBtn = findViewById(R.id.psiphonCdnProtoBtn)
+        psiphonCdnProtoValueText = findViewById(R.id.psiphonCdnProtoValueText)
         psiphonCdnHostInput = findViewById(R.id.psiphonCdnHostInput)
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
@@ -877,6 +883,8 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectProto = if (RamerConfigEngine.PSIPHON_DIRECT_PROTOS.any { it.first == rawDirectOrLegacy }) rawDirectOrLegacy else "auto"
         psiphonRegion = prefs.getString(KEY_PSIPHON_REGION, "auto") ?: "auto"
         psiphonCdnProvider = prefs.getString(KEY_PSIPHON_CDN_PROVIDER, "auto") ?: "auto"
+        val rawCdnProto = prefs.getString(KEY_PSIPHON_CDN_PROTO, "auto") ?: "auto"
+        psiphonCdnProto = if (RamerConfigEngine.PSIPHON_CDN_PROTOS.any { it.first == rawCdnProto }) rawCdnProto else "auto"
         val defCdnSni = RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider)
         var savedCdnHost = prefs.getString(KEY_PSIPHON_CDN_HOST, defCdnSni) ?: defCdnSni
         if ((psiphonCdnProvider == "auto" || psiphonCdnProvider == "fastly-pypi") && savedCdnHost == "d1.cloudfront.net") {
@@ -923,6 +931,7 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_DIRECT_PROTO, psiphonDirectProto)
             .putString(KEY_PSIPHON_REGION, psiphonRegion)
             .putString(KEY_PSIPHON_CDN_PROVIDER, psiphonCdnProvider)
+            .putString(KEY_PSIPHON_CDN_PROTO, psiphonCdnProto)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
             .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
@@ -1319,10 +1328,13 @@ class MainActivity : AppCompatActivity() {
 
         btnClearSavedWarpIp.setOnClickListener {
             savedWarpEndpoint = ""
+            warpIpInput.setText("")
+            warpPortInput.setText("")
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+            updatePickerValueLabels()
             updateSavedWarpBanner()
             updateProtocolUI()
-            Toast.makeText(this, "IP ذخیره‌شده پاک شد.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.", Toast.LENGTH_SHORT).show()
         }
 
         btnGenerateWarp.setOnClickListener {
@@ -1481,6 +1493,21 @@ class MainActivity : AppCompatActivity() {
                 if (currentSni in standardSnis) {
                     psiphonCdnHostInput.setText(RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider))
                 }
+                savePsiphonPrefs()
+                updatePickerValueLabels()
+                updatePsiphonUI()
+                updateProtocolUI()
+            }
+        }
+
+        psiphonCdnProtoBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "پروتکل CDN Fronting",
+                options = RamerConfigEngine.PSIPHON_CDN_PROTOS,
+                selectedKey = psiphonCdnProto,
+                searchable = false
+            ) { _, key ->
+                psiphonCdnProto = key
                 savePsiphonPrefs()
                 updatePickerValueLabels()
                 updatePsiphonUI()
@@ -1951,9 +1978,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
-        val manualIp = warpIpInput.text.toString().trim().ifEmpty { "104.28.214.161" }
-        val manualPort = warpPortInput.text.toString().toIntOrNull() ?: 443
-        val primaryEp = if (savedWarpEndpoint.isNotEmpty()) savedWarpEndpoint else "$manualIp:$manualPort"
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPortStr = warpPortInput.text.toString().trim()
+        val manualPort = manualPortStr.toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
+        }
+        // Strict manual override: typed/picked IP+Port ALWAYS wins over any previously saved endpoint;
+        // blank IP leaves endpoint empty so Aether core races all diversified subnets concurrently.
+        val primaryEp = manualEp
+        val effSavedEp = manualEp
 
         val junkCount = when {
             !chkWarpJunk.isChecked -> 0
@@ -1977,7 +2013,7 @@ class MainActivity : AppCompatActivity() {
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
             warpCreds = creds,
-            savedWarpEndpoint = savedWarpEndpoint,
+            savedWarpEndpoint = effSavedEp,
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
@@ -2012,6 +2048,7 @@ class MainActivity : AppCompatActivity() {
             connectTimeoutSec = connectTimeoutSec,
             psiphonMode = psiphonMode,
             psiphonDirectProto = effectiveSubProto,
+            psiphonCdnProto = psiphonCdnProto,
             psiphonRegion = psiphonRegion,
             psiphonCdnProvider = effProvider,
             psiphonCdnHost = cdnHost,
@@ -2751,7 +2788,7 @@ class MainActivity : AppCompatActivity() {
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
                 val detail = when (psiphonMode) {
-                    "cdn-fronting" -> "CDN: $psiphonCdnProvider · $regionLabel"
+                    "cdn-fronting" -> "CDN: $psiphonCdnProvider (${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel"
                     "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
                     "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
                     "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
@@ -2788,10 +2825,10 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 if (savedWarpEndpoint.isNotEmpty()) {
-                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست صبورانه اول)"
+                    homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست سریع اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · MASQUE HTTP/2 روی 104.28.214.161"
+                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · رقابت همزمان MASQUE H2 و WireGuard روی رنج‌های کلودفلر"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
                 btnHomeQuickAction.text = "مدیریت Aether"
@@ -2830,8 +2867,8 @@ class MainActivity : AppCompatActivity() {
             "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
             "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
             "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · رقابت پایدار مستقیم، توربو ضدافت و CDN Fronting"
+            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} · ${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
+            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · رقابت همزمان و سریع مثل نسخه رسمی Psiphon"
         }
     }
 
@@ -2868,18 +2905,18 @@ class MainActivity : AppCompatActivity() {
         }
         homeRegimeHintText.text = when (selectedProtocol) {
             "aether", "warp" -> when (currentRegime) {
-                "auto" -> "حالت خودکار مستقیم Aether (Auto): اتصال مستقیم از طریق Aether MASQUE با HTTP/2 (TCP) و IP تمیز 104.28.214.161 روی تمام اپراتورها."
+                "auto" -> "حالت خودکار مستقیم Aether (Auto): تست موازی و هوشمند رنج‌های تمیز کلودفلر با MASQUE و WireGuard روی تمام اپراتورها."
                 "normal" -> "Aether DPI عادی: اتصال سریع با پکت گمراه‌کننده سبک و تطبیق پورت‌ها."
                 "severe" -> "Aether اختلال شدید: ترکیب MASQUE HTTP/2 چندمسیره و چرخش ۱۲ پورت ضدتراتل."
                 else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
             }
             "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
             "psiphon" -> when (currentRegime) {
-                "auto" -> "Psiphon خودکار هوشمند (Auto): تست لحظه‌ای Fastly/Akamai و انتخاب خودکار سریع‌ترین و کم‌اختلال‌ترین حالت شبکه."
-                "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE بدون افت سرعت."
+                "auto" -> "Psiphon خودکار هوشمند (Auto): رقابت همزمان پروتکل‌ها و سرورهای Psiphon در یک پاس سریع بدون معطلی کشوربه‌کشور."
+                "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB بدون افت سرعت."
                 "normal" -> "Psiphon فیلترینگ عادی: DoH ضد مسموم‌سازی + تقطیع رکورد TLS."
-                "severe" -> "Psiphon اختلال شدید: اسکن خودکار CloudFront/Fastly/CF + TLS Record Split + پیش‌گرمایش Ghost-MASQUE."
-                else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN + پناهگاه Ghost-MASQUE."
+                "severe" -> "Psiphon اختلال شدید: اسکن خودکار Fastly/Akamai/CloudFront + تقطیع پیشرفته رکورد TLS."
+                else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN مستقل."
             }
             else -> when (currentRegime) {
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."
@@ -2925,11 +2962,19 @@ class MainActivity : AppCompatActivity() {
         aetherTransportValueText.text = RamerConfigEngine.AETHER_TRANSPORTS.firstOrNull { it.first == aetherTransport }?.second
             ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
 
-        val currentEp = "${warpIpInput.text.toString().trim()}:${warpPortInput.text.toString().trim()}"
-        val matchedEp = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.firstOrNull { "${it.ip}:${it.port}" == currentEp }
-            ?: RamerConfigEngine.CLEAN_WARP_ENDPOINTS.getOrNull(selectedWarpEndpointIdx)
-            ?: RamerConfigEngine.CLEAN_WARP_ENDPOINTS.first()
-        warpEndpointValueText.text = "${matchedEp.ip}:${matchedEp.port} · ${matchedEp.label}"
+        val curIp = warpIpInput.text.toString().trim()
+        val curPort = warpPortInput.text.toString().trim()
+        if (curIp.isEmpty() && curPort.isEmpty()) {
+            warpEndpointValueText.text = "خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
+        } else {
+            val currentEp = "$curIp:$curPort"
+            val matchedEp = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.firstOrNull { "${it.ip}:${it.port}" == currentEp }
+            warpEndpointValueText.text = if (matchedEp != null) {
+                "${matchedEp.ip}:${matchedEp.port} · ${matchedEp.label}"
+            } else {
+                "دستی: ${if (curPort.isNotEmpty()) currentEp else curIp}"
+            }
+        }
 
         psiphonTurboProtoValueText.text = RamerConfigEngine.PSIPHON_TURBO_PROFILES.firstOrNull { it.first == psiphonTurboProto }?.second
             ?: RamerConfigEngine.PSIPHON_TURBO_PROFILES.first().second
@@ -2941,6 +2986,8 @@ class MainActivity : AppCompatActivity() {
         psiphonRegionValueText.text = "$regionFlag $regionLabel".trim()
         psiphonCdnProviderValueText.text = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.firstOrNull { it.first == psiphonCdnProvider }?.second
             ?: RamerConfigEngine.PSIPHON_CDN_PROVIDERS.first().second
+        psiphonCdnProtoValueText.text = RamerConfigEngine.PSIPHON_CDN_PROTOS.firstOrNull { it.first == psiphonCdnProto }?.second
+            ?: RamerConfigEngine.PSIPHON_CDN_PROTOS.first().second
     }
 
     private fun updateThemeButtonsUI() {

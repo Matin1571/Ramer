@@ -38,17 +38,35 @@ func psiphonTunnelPoolSize(mode string) int {
 
 // buildPsiphonProtocolPlan maps user tunnel mode & sub-strategy to exact psiphon-tunnel-core protocol constraints.
 func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial []string, initialCount int) {
+	return buildPsiphonProtocolPlanWithCdn(mode, directProto, "")
+}
+
+// buildPsiphonProtocolPlanWithCdn maps user tunnel mode, sub-strategy, and explicit CDN protocol
+// selection to psiphon-tunnel-core protocol constraints.
+func buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto string) (limit []string, initial []string, initialCount int) {
 	m := strings.ToLower(strings.TrimSpace(mode))
 	dp := strings.ToLower(strings.TrimSpace(directProto))
+	cp := strings.ToUpper(strings.TrimSpace(cdnProto))
 	switch m {
 	case "cdn-fronting":
-		// FRONTED-MEEK-HTTP-OSSH first so our SOCKS5 bridge upgrades :80 fronting requests
-		// either into TLS 1.3 (pypi.org / digikala.com SNI) or pure HTTP No-SNI header-split.
-		return []string{
-			"FRONTED-MEEK-HTTP-OSSH",
-			"FRONTED-MEEK-OSSH",
-			"FRONTED-MEEK-QUIC-OSSH",
-		}, nil, 0
+		switch cp {
+		case "FRONTED-MEEK-OSSH":
+			return []string{"FRONTED-MEEK-OSSH"}, nil, 0
+		case "FRONTED-MEEK-HTTP-OSSH":
+			return []string{"FRONTED-MEEK-HTTP-OSSH"}, nil, 0
+		case "FRONTED-MEEK-QUIC-OSSH":
+			return []string{"FRONTED-MEEK-QUIC-OSSH"}, nil, 0
+		case "FRONTED-MEEK-CDN-OSSH":
+			// Upstream psiphon-tunnel-core Commit(true) rejects non-standard protocol names;
+			// map FRONTED-MEEK-CDN-OSSH cleanly onto the standard TLS/HTTP fronted meek protocols.
+			return []string{"FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH"}, nil, 0
+		default:
+			return []string{
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"FRONTED-MEEK-QUIC-OSSH",
+			}, nil, 0
+		}
 	case "turbo-steady":
 		switch dp {
 		case "multi-cdn":
@@ -75,8 +93,6 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}, nil, 0
 		default:
-			// Turbo Steady Auto: prioritize fast direct TLS-OSSH/OSSH/Unfronted ahead of CDN fronting
-			// across 16 candidates feeding 4 parallel multiplexed tunnels (TunnelPoolSize=4).
 			return nil, []string{
 				"TLS-OSSH",
 				"OSSH",
@@ -117,32 +133,31 @@ func buildPsiphonProtocolPlan(mode, directProto string) (limit []string, initial
 			"FRONTED-MEEK-OSSH",
 		}, nil, 0
 	default:
-		// Auto mode: speed-first direct race (OSSH / TLS-OSSH / Unfronted Meek) with zero throttled CDN fronting
-		// in initial candidates; native UDP QUIC & CDN-Fronting run as dedicated fallback rounds.
-		return nil, []string{
-			"OSSH",
-			"TLS-OSSH",
-			"UNFRONTED-MEEK-HTTPS-OSSH",
-			"UNFRONTED-MEEK-OSSH",
-		}, 16
+		// Native Psiphon Auto mode: unconstrained candidate race (nil, nil, 0) just like the official
+		// Psiphon client so psiphon-tunnel-core tests all protocols & regions concurrently in one fast pass.
+		return nil, nil, 0
 	}
 }
 
 // buildPsiphonProtocolPlanWithHint prioritizes a verified last-working Psiphon tunnel protocol
 // while honoring strict user mode/sub-protocol boundaries.
 func buildPsiphonProtocolPlanWithHint(mode, directProto, hintProto string) (limit []string, initial []string, initialCount int) {
-	return buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto, false)
+	return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, "", hintProto, false)
 }
 
 // buildPsiphonProtocolPlanWithStrictHint prioritizes (or strictly locks when strictHint=true)
 // the last verified working tunnel protocol while respecting mode/sub-protocol boundaries.
 func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string, strictHint bool) (limit []string, initial []string, initialCount int) {
-	limit, initial, initialCount = buildPsiphonProtocolPlan(mode, directProto)
+	return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, "", hintProto, strictHint)
+}
+
+// buildPsiphonProtocolPlanWithCdnStrictHint honors mode, directProto, cdnProto, and verified hint protocol.
+func buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto string, strictHint bool) (limit []string, initial []string, initialCount int) {
+	limit, initial, initialCount = buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto)
 	h := strings.ToUpper(strings.TrimSpace(hintProto))
 	if h == "" {
 		return limit, initial, initialCount
 	}
-	// If strict protocol limit exists (e.g. direct tls-ossh, cdn-fronting), only use hint if allowed inside limit
 	if len(limit) > 0 {
 		for idx, p := range limit {
 			if strings.EqualFold(p, h) {
@@ -161,10 +176,12 @@ func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string,
 		}
 		return limit, initial, initialCount
 	}
-	// Open candidate modes ("auto", "turbo-steady"): lock strictly in Phase 0 when strictHint=true,
-	// otherwise promote hint first across initial candidates.
 	if strictHint {
 		return []string{h}, nil, 0
+	}
+	// If native unconstrained Auto has empty initial list, keep native unconstrained race unless strictHint
+	if len(initial) == 0 {
+		return nil, []string{h}, 6
 	}
 	reordered := make([]string, 0, len(initial)+1)
 	reordered = append(reordered, h)
@@ -292,17 +309,23 @@ func resolveFrontingDialStrategy(
 func resolvePsiphonRegionPasses(preferredRegion string) []string {
 	norm := strings.ToUpper(strings.TrimSpace(preferredRegion))
 	if norm == "" || norm == "AUTO" {
-		// Test ALL major global PoPs including US and Auto ("") so Auto connects to whichever country is fastest & strongest.
-		return []string{"", "DE", "NL", "GB", "US", "FR", "FI", "CH", "SE", "CA", "JP", "SG"}
+		// Native official-app Auto behavior: single concurrent pass with empty EgressRegion
+		// so psiphon-tunnel-core automatically connects to the fastest global PoP (~15s).
+		return []string{""}
 	}
 	return []string{norm}
 }
 
 func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.AddrPort) string {
+	return psiphonUpstreamProxyURLWithCdn(mode, directProto, "", bridgeAddrPort)
+}
+
+func psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto string, bridgeAddrPort netip.AddrPort) string {
 	m := strings.ToLower(strings.TrimSpace(mode))
 	dp := strings.ToLower(strings.TrimSpace(directProto))
-	// QUIC-OSSH uses UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
-	if dp == "quic-obfs" || m == "auto-quic" {
+	cp := strings.ToUpper(strings.TrimSpace(cdnProto))
+	// QUIC protocols use UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
+	if dp == "quic-obfs" || m == "auto-quic" || (m == "cdn-fronting" && cp == "FRONTED-MEEK-QUIC-OSSH") {
 		return ""
 	}
 	if !bridgeAddrPort.IsValid() {
@@ -390,6 +413,38 @@ func runDirectPsiphonControllerWithOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithCdnOptions(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		"",
+		hintProto,
+		strictHint,
+		timeoutSec,
+		beastMode,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithCdnOptions(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	psiphonCoreControllerMu.Lock()
 	defer psiphonCoreControllerMu.Unlock()
 
@@ -397,7 +452,7 @@ func runDirectPsiphonControllerWithOptions(
 		return ctx.Err()
 	}
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto, strictHint)
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto, strictHint)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -410,7 +465,7 @@ func runDirectPsiphonControllerWithOptions(
 	if egressRegion == "AUTO" {
 		egressRegion = ""
 	}
-	upstreamProxy := psiphonUpstreamProxyURL(mode, directProto, bridgeAddrPort)
+	upstreamProxy := psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto, bridgeAddrPort)
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers

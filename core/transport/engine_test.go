@@ -2,21 +2,16 @@ package transport
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	wpPsiphon "github.com/bepass-org/warp-plus/psiphon"
 )
 
 func TestTransportInitAndLifecycle(t *testing.T) {
@@ -44,17 +39,14 @@ func TestTransportInitAndLifecycle(t *testing.T) {
 		t.Fatalf("TestProxyDelayJSON returned invalid json: %s (%v)", delayOut, err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
-	defer cancel()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_ = wpPsiphon.RunPsiphon(
-		ctx,
-		logger,
-		netip.MustParseAddrPort("127.0.0.1:1"),
-		t.TempDir(),
-		netip.MustParseAddrPort("127.0.0.1:0"),
-		"",
-	)
+	autoRegions := resolvePsiphonRegionPasses("auto")
+	if len(autoRegions) != 1 || autoRegions[0] != "" {
+		t.Fatalf("expected native Auto single concurrent pass [\"\"], got %v", autoRegions)
+	}
+	lim, init, initCnt := buildPsiphonProtocolPlanWithCdn("auto", "", "")
+	if lim != nil || init != nil || initCnt != 0 {
+		t.Fatalf("expected unconstrained native Auto protocol plan, got lim=%v init=%v cnt=%d", lim, init, initCnt)
+	}
 
 	StopTunnel()
 }
@@ -147,6 +139,12 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		}
 	}
 
+	if got := normalizeAetherMaskEndpoint("162.159.198.1:443"); got != "162.159.198.1:443" {
+		t.Fatalf("MASQUE normalization must keep :443, got %s", got)
+	}
+	if got := normalizeAetherUdpEndpoint("162.159.198.1:443"); got != "162.159.192.1:2408" {
+		t.Fatalf("unexpected normalized UDP endpoint: %s", got)
+	}
 	if got := normalizeWarpEndpoint("162.159.198.1:443"); got != "162.159.192.1:2408" {
 		t.Fatalf("unexpected normalized endpoint: %s", got)
 	}
@@ -213,11 +211,11 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("expected core Cloudflare speed probe IP to never be quarantined")
 	}
 
-	// Test MCI swarm leg round-robin & penalty demotion
+	// Test Aether pure swarm leg round-robin & penalty demotion (zero cross-core SOCKS rescue)
 	eng := &Engine{stopCh: make(chan struct{})}
 	eng.running.Store(true)
 	legA := &mciSwarmLeg{id: "leg-a", kind: "wg", ep: "162.159.192.2:942"}
-	legB := &mciSwarmLeg{id: "leg-b", kind: "socks", socksAddr: "127.0.0.1:19999"}
+	legB := &mciSwarmLeg{id: "leg-b", kind: "wg", ep: "188.114.97.3:894"}
 	eng.mciLegs = []*mciSwarmLeg{legA, legB}
 	legA.penalize(10 * time.Second)
 	ordered := eng.getOrderedMciLegs()
@@ -309,13 +307,13 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 		}
 	}
 
-	// 5. Swarm ordering prioritizes healthy Ghost-MASQUE H2 legs above WG/SOCKS and demotes penalized ones
+	// 5. Swarm ordering prioritizes healthy MASQUE legs above WG and demotes penalized ones
 	eng := &Engine{stopCh: make(chan struct{})}
 	eng.running.Store(true)
 	legWg := &mciSwarmLeg{id: "wg1", kind: "wg", ep: "162.159.192.1:2408"}
-	legSocks := &mciSwarmLeg{id: "sock1", kind: "socks", socksAddr: "127.0.0.1:19998"}
+	legWg2 := &mciSwarmLeg{id: "wg2", kind: "wg", ep: "188.114.97.3:894"}
 	legMasque := &mciSwarmLeg{id: "masq1", kind: "masque", ep: "162.159.198.2:443"}
-	eng.mciLegs = []*mciSwarmLeg{legWg, legSocks, legMasque}
+	eng.mciLegs = []*mciSwarmLeg{legWg, legWg2, legMasque}
 	ordered := eng.getOrderedMciLegs()
 	if len(ordered) != 3 || ordered[0].id != "masq1" {
 		t.Fatalf("expected healthy masque leg to be prioritized first, got %+v", ordered)
@@ -326,23 +324,65 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 		t.Fatalf("expected penalized masque leg to be demoted last, got %+v", orderedPenalized)
 	}
 
-	// 6. Extreme, MASQUE & MCI regime classification + Aether mode helpers + MTU parity
-	if !isMciWarpRegime("masque") || !isMciWarpRegime("mci") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") || isMciWarpRegime("severe") {
+	// 6. All 6 Aether protocols x 3 transports resolution + netstackUDPConnBind verification
+	pAuto := resolveAetherPlan("auto", "auto", "auto")
+	if !pAuto.AllowMasque || !pAuto.AllowWireGuard || !pAuto.PreferMasque {
+		t.Fatalf("unexpected auto/auto plan: %+v", pAuto)
+	}
+	pAutoH2 := resolveAetherPlan("auto", "auto", "h2")
+	if !pAutoH2.AllowMasque || pAutoH2.AllowWireGuard {
+		t.Fatalf("expected auto/h2 plan to focus on MASQUE H2, got %+v", pAutoH2)
+	}
+	pAutoH3 := resolveAetherPlan("auto", "auto", "h3")
+	if !pAutoH3.AllowWireGuard || !pAutoH3.SendQuicDecoys {
+		t.Fatalf("expected auto/h3 plan to enable QUIC-decoy WireGuard, got %+v", pAutoH3)
+	}
+	pMasque := resolveAetherPlan("auto", "masque", "auto")
+	if !pMasque.AllowMasque || pMasque.AllowWireGuard || pMasque.UseGoolWGOverM || pMasque.UseMasqueInM {
+		t.Fatalf("unexpected masque plan: %+v", pMasque)
+	}
+	pWg := resolveAetherPlan("normal", "wireguard", "auto")
+	if pWg.AllowMasque || !pWg.AllowWireGuard || pWg.SendQuicDecoys {
+		t.Fatalf("unexpected normal wireguard plan: %+v", pWg)
+	}
+	pWim := resolveAetherPlan("auto", "warp-in-masque", "auto")
+	if !pWim.AllowMasque || !pWim.UseGoolWGOverM {
+		t.Fatalf("expected warp-in-masque Gool flag, got %+v", pWim)
+	}
+	pWiw := resolveAetherPlan("auto", "warp-in-warp", "auto")
+	if !pWiw.AllowWireGuard || !pWiw.UseGoolWGOverW {
+		t.Fatalf("expected warp-in-warp nested WG flag, got %+v", pWiw)
+	}
+	pMim := resolveAetherPlan("auto", "masque-in-masque", "auto")
+	if !pMim.AllowMasque || !pMim.UseMasqueInM {
+		t.Fatalf("expected masque-in-masque nested flag, got %+v", pMim)
+	}
+	nsBind := newNetstackUDPConnBind(nil, [3]byte{1, 2, 3})
+	if ep, epErr := nsBind.ParseEndpoint("162.159.192.1:2408"); epErr != nil || ep.DstToString() != "162.159.192.1:2408" {
+		t.Fatalf("netstackUDPConnBind ParseEndpoint failed: ep=%v err=%v", ep, epErr)
+	}
+	if nsBind.BatchSize() != 1 {
+		t.Fatalf("expected netstackUDPConnBind BatchSize=1, got %d", nsBind.BatchSize())
+	}
+	_ = nsBind.Close()
+
+	// 7. Regime classification + Aether mode helpers + MTU parity
+	if !isMciWarpRegime("auto") || !isMciWarpRegime("masque") || !isMciWarpRegime("severe") || !isMciWarpRegime("blackout") || !isMciWarpRegime("extreme") || isMciWarpRegime("normal") {
 		t.Fatalf("unexpected isMciWarpRegime routing classification")
 	}
 	if !isAetherMode("aether") || !isAetherMode("warp") || isAetherMode("psiphon") {
 		t.Fatalf("unexpected isAetherMode classification")
 	}
-	engMci := &Engine{profile: ClientProfile{Regime: "mci"}}
+	engMci := &Engine{profile: ClientProfile{Regime: "masque"}}
 	engExt := &Engine{profile: ClientProfile{Regime: "extreme"}}
 	if engMci.mciNetMTU() != 1280 || engExt.mciNetMTU() != 1200 {
-		t.Fatalf("unexpected mciNetMTU: mci=%d extreme=%d", engMci.mciNetMTU(), engExt.mciNetMTU())
+		t.Fatalf("unexpected mciNetMTU: masque=%d extreme=%d", engMci.mciNetMTU(), engExt.mciNetMTU())
 	}
 	if !evaluateMciStreamTrickle(16384, 128, 4*time.Second, 0, 0) {
 		t.Fatalf("expected TX-without-RX stall to trigger trickle demotion")
 	}
 	if !evaluateMciStreamTrickle(2048, 8192, time.Second, 8192, 4*time.Second) {
-		t.Fatalf("expected MCI 2 KB/s active trickle (8KB over 4s) to trigger demotion")
+		t.Fatalf("expected active trickle (8KB over 4s) to trigger demotion")
 	}
 	if evaluateMciStreamTrickle(2048, 65536, time.Second, 65536, 1*time.Second) {
 		t.Fatalf("healthy 64 KB/s stream must not be flagged as trickle")
@@ -464,14 +504,14 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected akamai strategy: ok=%v prov=%s upg=%v port=%d sni=%s", okAkamai, provAk, upgAk, portAk, sniAk)
 	}
 
-	// Verify Beast Mode initial protocols and embedded live server list decode
+	// Verify CDN fronting & native unconstrained Auto protocol plans + embedded server list decode
 	limCdn, _, _ := buildPsiphonProtocolPlan("cdn-fronting", "auto")
 	if len(limCdn) == 0 || limCdn[0] != "FRONTED-MEEK-HTTP-OSSH" {
 		t.Fatalf("expected FRONTED-MEEK-HTTP-OSSH prioritized in cdn-fronting plan, got %v", limCdn)
 	}
 	limBeast, initBeast, initCnt := buildPsiphonProtocolPlan("auto", "auto")
-	if len(limBeast) != 0 || initCnt < 8 || len(initBeast) == 0 {
-		t.Fatalf("unexpected Beast Mode protocol plan: lim=%v init=%v cnt=%d", limBeast, initBeast, initCnt)
+	if len(limBeast) != 0 || len(initBeast) != 0 || initCnt != 0 {
+		t.Fatalf("expected native unconstrained Auto protocol plan (nil, nil, 0), got lim=%v init=%v cnt=%d", limBeast, initBeast, initCnt)
 	}
 	if emb := getEmbeddedPsiphonServerList(); len(emb) < 50000 {
 		t.Fatalf("expected embedded Psiphon server list to decode cleanly, got len=%d", len(emb))
@@ -617,10 +657,10 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 			t.Fatalf("expected strict [%s] passes with no auto fallback, got %v", want, got)
 		}
 	}
-	// 1b. Auto region tests ALL major countries including US and global ("") so strongest PoP wins
+	// 1b. Auto region uses a single unconstrained concurrent pass [""] so Psiphon picks fastest country automatically (no sequential slow loops)
 	autoPasses := resolvePsiphonRegionPasses("auto")
-	if len(autoPasses) != 12 || autoPasses[0] != "" || autoPasses[1] != "DE" || !containsStringFold(autoPasses, "US") {
-		t.Fatalf("expected Auto region passes to test all 12 PoPs incl. US, got %v", autoPasses)
+	if len(autoPasses) != 1 || autoPasses[0] != "" {
+		t.Fatalf("expected Auto region passes to be single unconstrained [\"\"], got %v", autoPasses)
 	}
 	cycle := buildPsiphonCountryCycle("auto")
 	if len(cycle) < 4 || cycle[0] != "" || cycle[1] != "DE" || cycle[2] != "NL" {
@@ -639,18 +679,22 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("expected DE ahead of US in Psiphon country cycle, got %v", cycle)
 	}
 
-	// 1c. Auto protocol plan prioritizes fast direct OSSH/TLS/Unfronted protocols (zero FRONTED-MEEK-* clog in initial race)
+	// 1c. Official-app Auto protocol plan is unconstrained (nil, nil, 0) + explicit CDN fronting protocol options work cleanly
 	limAuto, initAuto, cntAuto := buildPsiphonProtocolPlan("auto", "")
-	if len(limAuto) != 0 || cntAuto < 16 || len(initAuto) < 4 {
-		t.Fatalf("unexpected Auto protocol plan: lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
+	if len(limAuto) != 0 || len(initAuto) != 0 || cntAuto != 0 {
+		t.Fatalf("expected unconstrained native Auto protocol plan (nil, nil, 0), got lim=%v init=%v cnt=%d", limAuto, initAuto, cntAuto)
 	}
-	if initAuto[0] != "OSSH" || initAuto[1] != "TLS-OSSH" {
-		t.Fatalf("expected OSSH and TLS-OSSH to lead Auto protocol plan, got %v", initAuto)
+	if gotOssh, _, _ := buildPsiphonProtocolPlanWithCdn("cdn-fronting", "auto", "FRONTED-MEEK-OSSH"); len(gotOssh) != 1 || gotOssh[0] != "FRONTED-MEEK-OSSH" {
+		t.Fatalf("expected [FRONTED-MEEK-OSSH], got %v", gotOssh)
 	}
-	for _, p := range initAuto {
-		if strings.HasPrefix(strings.ToUpper(p), "FRONTED-") {
-			t.Fatalf("expected Auto initial pool to exclude slow FRONTED CDN protocols, got %v", initAuto)
-		}
+	if gotHttp, _, _ := buildPsiphonProtocolPlanWithCdn("cdn-fronting", "auto", "FRONTED-MEEK-HTTP-OSSH"); len(gotHttp) != 1 || gotHttp[0] != "FRONTED-MEEK-HTTP-OSSH" {
+		t.Fatalf("expected [FRONTED-MEEK-HTTP-OSSH], got %v", gotHttp)
+	}
+	if gotQuic, _, _ := buildPsiphonProtocolPlanWithCdn("cdn-fronting", "auto", "FRONTED-MEEK-QUIC-OSSH"); len(gotQuic) != 1 || gotQuic[0] != "FRONTED-MEEK-QUIC-OSSH" {
+		t.Fatalf("expected [FRONTED-MEEK-QUIC-OSSH], got %v", gotQuic)
+	}
+	if gotCdnAlias, _, _ := buildPsiphonProtocolPlanWithCdn("cdn-fronting", "auto", "FRONTED-MEEK-CDN-OSSH"); len(gotCdnAlias) != 2 || gotCdnAlias[0] != "FRONTED-MEEK-OSSH" || gotCdnAlias[1] != "FRONTED-MEEK-HTTP-OSSH" {
+		t.Fatalf("expected FRONTED-MEEK-CDN-OSSH mapped safely to TLS+HTTP fronted meek, got %v", gotCdnAlias)
 	}
 
 	// 2. Auto uses 2 clean direct tunnels to avoid cellular congestion; Turbo-Steady activates 4 parallel tunnels
@@ -676,7 +720,7 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 		t.Fatalf("unexpected turbo-steady quic-tls plan: %v", limQuicTls)
 	}
 
-	// 3. UpstreamProxyURL routes turbo-steady through our SOCKS5 bridge, while leaving direct/auto QUIC-OSSH proxy-free for UDP
+	// 3. UpstreamProxyURL routes TCP through SOCKS5 bridge, while leaving UDP protocols (QUIC-OSSH & FRONTED-MEEK-QUIC-OSSH) proxy-free
 	ap := netip.MustParseAddrPort("127.0.0.1:10855")
 	if got := psiphonUpstreamProxyURL("turbo-steady", "auto", ap); got != "socks5://127.0.0.1:10855" {
 		t.Fatalf("expected bridge socks5 URL for turbo-steady auto, got %q", got)
@@ -686,6 +730,9 @@ func TestPsiphonSelectionStrictness(t *testing.T) {
 	}
 	if got := psiphonUpstreamProxyURL("auto", "quic-obfs", ap); got != "" {
 		t.Fatalf("expected empty upstream proxy URL whenever directProto is quic-obfs, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURLWithCdn("cdn-fronting", "auto", "FRONTED-MEEK-QUIC-OSSH", ap); got != "" {
+		t.Fatalf("expected empty upstream proxy URL whenever cdnProto is FRONTED-MEEK-QUIC-OSSH, got %q", got)
 	}
 
 	// 4. Turbo-Steady rotates CDN edge IPs across parallel tunnel connections (seq=0 vs seq=1)
@@ -822,8 +869,8 @@ func TestAutoRegimesAndDirectMode(t *testing.T) {
 	if got := selectOptimalWarpRegime(true, 110, true, 90); got != "normal" {
 		t.Fatalf("expected normal when clean low-latency UDP works, got %q", got)
 	}
-	if got := selectOptimalWarpRegime(true, 140, false, 0); got != "mci" {
-		t.Fatalf("expected mci Ghost-MASQUE when UDP blocked & MASQUE fast, got %q", got)
+	if got := selectOptimalWarpRegime(true, 140, false, 0); got != "masque" {
+		t.Fatalf("expected masque when UDP blocked & MASQUE fast, got %q", got)
 	}
 	if got := selectOptimalWarpRegime(false, 0, false, 0); got != "extreme" {
 		t.Fatalf("expected extreme when both probes blocked, got %q", got)
@@ -844,13 +891,13 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 	saved := psiphonLastGoodConfig{
 		Mode:           "cdn-fronting",
 		DirectProto:    "auto",
+		CdnProto:       "FRONTED-MEEK-OSSH",
 		TunnelProtocol: "FRONTED-MEEK-OSSH",
 		CdnProvider:    "fastly",
 		CdnHost:        "pypi.org",
 		EdgeEndpoint:   "151.101.66.132:443",
 		ServerRegion:   "NL",
 		RouteLabel:     "Fastly + pypi.org (TLS)",
-		UsedMasque:     false,
 	}
 	if err := savePsiphonLastGood(tmpDir, saved); err != nil {
 		t.Fatalf("savePsiphonLastGood failed: %v", err)
@@ -860,7 +907,7 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected loadPsiphonLastGood to find saved config")
 	}
-	if loaded.EdgeEndpoint != saved.EdgeEndpoint || loaded.TunnelProtocol != saved.TunnelProtocol || loaded.ServerRegion != "NL" {
+	if loaded.EdgeEndpoint != saved.EdgeEndpoint || loaded.TunnelProtocol != saved.TunnelProtocol || loaded.ServerRegion != "NL" || loaded.CdnProto != "FRONTED-MEEK-OSSH" {
 		t.Fatalf("loaded last-good mismatch: %+v", loaded)
 	}
 
@@ -888,15 +935,21 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 		t.Fatalf("expected updated ServerRegion=NL with preserved TunnelProtocol, got %+v", updated)
 	}
 
-	// Verify compatibility rules across Auto (never locks into slow cdn-fronting), matching mode, mismatched mode, and strict directProto
-	if !isPsiphonLastGoodCompatible("auto", "auto", updated) {
+	// Verify compatibility rules across Auto, matching CDN provider/proto/host, and strict region
+	if !isPsiphonLastGoodCompatible("auto", "auto", "auto", "auto", "", "auto", updated) {
 		t.Fatalf("auto mode must accept saved auto last-good config")
 	}
-	if isPsiphonLastGoodCompatible("auto", "auto", saved) {
+	if isPsiphonLastGoodCompatible("auto", "auto", "auto", "auto", "", "auto", saved) {
 		t.Fatalf("auto mode must NOT lock Phase 0 into slow cdn-fronting last-good config")
 	}
-	if isPsiphonLastGoodCompatible("direct", "tls-ossh", saved) {
+	if isPsiphonLastGoodCompatible("direct", "tls-ossh", "auto", "auto", "", "auto", saved) {
 		t.Fatalf("strict direct mode must reject saved cdn-fronting last-good config")
+	}
+	if !isPsiphonLastGoodCompatible("cdn-fronting", "auto", "fastly", "FRONTED-MEEK-OSSH", "pypi.org", "NL", saved) {
+		t.Fatalf("matching cdn-fronting provider/proto/host/region must match saved config")
+	}
+	if isPsiphonLastGoodCompatible("cdn-fronting", "auto", "fastly", "FRONTED-MEEK-QUIC-OSSH", "pypi.org", "NL", saved) {
+		t.Fatalf("mismatched cdnProto must reject incompatible saved cdn-fronting config")
 	}
 
 	// Verify strictHint locks Phase 0 to exact last-working protocol without overriding strict boundaries
@@ -930,8 +983,8 @@ func TestPsiphonLastGoodPersistenceAndPriority(t *testing.T) {
 	}
 
 	// Verify additional WARP Auto edge cases (throttled UDP vs fast MASQUE H2)
-	if got := selectOptimalWarpRegime(true, 85, true, 195); got != "mci" {
-		t.Fatalf("expected mci when MASQUE H2 beats throttled UDP by >65ms, got %q", got)
+	if got := selectOptimalWarpRegime(true, 85, true, 195); got != "masque" {
+		t.Fatalf("expected masque when MASQUE H2 beats throttled UDP by >65ms, got %q", got)
 	}
 	if got := selectOptimalWarpRegime(true, 340, false, 0); got != "severe" {
 		t.Fatalf("expected severe when UDP blocked and MASQUE slow (>260ms), got %q", got)
@@ -1005,16 +1058,19 @@ func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
 }
 
 func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
-	// 1. Default direct Aether candidate list puts 104.28.214.161:443 strictly first ahead of enrolledHost
-	cands := buildMciMasqueCandidateList("162.159.198.2", "104.28.214.161:443")
-	if len(cands) < 4 || cands[0] != "104.28.214.161:443" {
-		t.Fatalf("expected 104.28.214.161:443 at index 0, got %v", cands)
+	// 1. Default candidate list starts with diversified 162.159.198.111:443 (never stalls on static 104.28.214.161)
+	defaultCands := buildMciMasqueCandidateList("162.159.198.2")
+	if len(defaultCands) < 4 || defaultCands[0] != "162.159.198.111:443" {
+		t.Fatalf("expected diversified candidate index 0 = 162.159.198.111:443, got %v", defaultCands)
+	}
+	if !containsStringFold(defaultCands, "104.28.214.161:443") {
+		t.Fatalf("expected 104.28.214.161:443 retained in fallback pool, got %v", defaultCands)
 	}
 
-	// 2. Empty preferred list still starts with 104.28.214.161:443
-	defaultCands := buildMciMasqueCandidateList("162.159.198.2")
-	if len(defaultCands) == 0 || defaultCands[0] != "104.28.214.161:443" {
-		t.Fatalf("expected default candidate index 0 = 104.28.214.161:443, got %v", defaultCands)
+	// 2. Explicit user/saved endpoint is honored strictly at index 0
+	cands := buildMciMasqueCandidateList("162.159.198.2", "104.28.214.161:443")
+	if len(cands) < 4 || cands[0] != "104.28.214.161:443" {
+		t.Fatalf("expected explicit preferred endpoint at index 0, got %v", cands)
 	}
 
 	// 3. mciCapsulePipe buffers consecutive writes cleanly without blocking writer and returns EOF on Close

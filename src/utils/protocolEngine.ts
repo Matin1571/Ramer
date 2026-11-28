@@ -12,17 +12,18 @@ import type {
 } from '../types/ramer';
 
 export const CLEAN_WARP_ENDPOINTS = [
-  { ip: '104.28.214.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 443' },
   { ip: '162.159.198.111', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.111' },
   { ip: '162.159.198.249', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.249' },
   { ip: '162.159.199.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.161' },
+  { ip: '188.114.97.3', port: 443, family: 'IPv4', label: 'Cloudflare Anycast EU-Central' },
   { ip: '162.159.199.46', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.46' },
+  { ip: '162.159.192.1', port: 443, family: 'IPv4', label: 'Cloudflare Clean Engage 192.1' },
+  { ip: '104.28.214.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 443' },
   { ip: '162.159.198.198', port: 854, family: 'IPv4', label: 'Clean Edge 198.198:854' },
   { ip: '162.159.199.13', port: 500, family: 'IPv4', label: 'Clean Edge 199.13:500' },
   { ip: '162.159.198.193', port: 500, family: 'IPv4', label: 'Clean Edge 198.193:500' },
   { ip: '162.159.199.161', port: 894, family: 'IPv4', label: 'Clean Edge 199.161:894' },
   { ip: '162.159.199.192', port: 880, family: 'IPv4', label: 'Clean Edge 199.192:880' },
-  { ip: '188.114.97.3', port: 443, family: 'IPv4', label: 'Cloudflare Anycast EU-Central' },
   { ip: '188.114.96.12', port: 443, family: 'IPv4', label: 'Cloudflare Anycast Clean Pool' },
   { ip: '2606:4700:103::1', port: 443, family: 'IPv6', label: 'Cloudflare MASQUE IPv6 Edge' },
 ] as const;
@@ -48,10 +49,10 @@ export const REGIME_PROFILES: Record<
 > = {
   auto: {
     id: 'auto',
-    title: 'خودکار مستقیم (Aether MASQUE H2)',
-    summary: 'اتصال مستقیم بدون واسطه از طریق Aether MASQUE با HTTP/2 (TCP) و آی‌پی تمیز 104.28.214.161 برای سرعت بالا روی همه اپراتورها از جمله همراه اول.',
-    transportStrategy: 'Direct Aether MASQUE H2 (104.28.214.161) -> Fast Unthrottled',
-    expectedThroughput: 'سرعت بالا و اتصال مستقیم روی همه شبکه‌ها بدون زنجیره‌سازی',
+    title: 'خودکار هوشمند Aether',
+    summary: 'اتصال مستقیم و مستقل از طریق هسته بازنویسی‌شده Aether با رقابت همزمان رنج‌های تمیز کلودفلر (MASQUE HTTP/2، HTTP/3 و WireGuard) بدون گیر کردن روی آی‌پی ثابت.',
+    transportStrategy: 'Aether Diversified Multi-Subnet Race (MASQUE H2/H3 + WireGuard)',
+    expectedThroughput: 'سرعت بالا و اتصال مستقیم روی همه شبکه‌ها بدون زنجیره‌سازی بین هسته‌ها',
   },
   masque: {
     id: 'masque',
@@ -62,23 +63,23 @@ export const REGIME_PROFILES: Record<
   },
   mci: {
     id: 'mci',
-    title: 'ghost-MASQUE (بهینه همراه اول)',
-    summary: 'ضدتراتل اختصاصی ghost-MASQUE: چرخش پورت‌های ۵۰۰/۸۵۴/۸۶۴/۸۸۰/۸۹۴/۴۵۰۰، ترافیک استتار Ghost-MASQUE H2 و مسیر نجات TLS-Frag.',
-    transportStrategy: 'ghost-MASQUE H2 + Clean Multi-Port Roam + TLS-Frag Rescue',
+    title: 'همراه اول (بسته ویژه)',
+    summary: 'چرخش پورت‌های ۵۰۰/۸۵۴/۸۶۴/۸۸۰/۸۹۴/۴۵۰۰ و بهینه‌سازی MTU برای اپراتورهای محدودکننده.',
+    transportStrategy: 'MASQUE H2 + Clean Multi-Port Roam',
     expectedThroughput: 'پایدار بدون افت سرعت مصنوعی روی همراه اول و ایرانسل',
   },
   extreme: {
     id: 'extreme',
-    title: 'فیلترینگ شدید (ترکیب ghost-MASQUE + اختلال شدید)',
-    summary: 'ترکیب کامل روش‌های ghost-MASQUE و اختلال شدید: اجرای همزمان ۳لایه MASQUE H2، چرخش ۱۲ پورت با MTU 1200 و مسیر نجات TLS-Frag.',
-    transportStrategy: '۳لایه همزمان: MASQUE H2 + 12P WG MTU 1200 + TLS-Frag',
+    title: 'فیلترینگ شدید (بسته پیشرفته)',
+    summary: 'اجرای همزمان روش‌های تودرتو (WARP-in-MASQUE / MASQUE-in-MASQUE) و چرخش ۱۲ پورت با MTU 1200.',
+    transportStrategy: 'Nested Aether + 12P WG MTU 1200',
     expectedThroughput: 'حداکثر پایداری در شدیدترین محدودیت و تراتل اپراتور',
   },
   hyper: {
     id: 'hyper',
     title: 'هایپر پرسرعت و پایدار (Hyper-Flow)',
-    summary: 'مهندسی‌شده برای سرعت بالا و پایداری مداوم سایفون: تقطیع سبک هدر ضدتراتل + بافر ۶۴KB + پیش‌گرمایش Ghost-MASQUE.',
-    transportStrategy: 'Hyper-Flow TLS Split + Edge Rotation + MASQUE Warmup',
+    summary: 'مهندسی‌شده برای سرعت بالا و پایداری مداوم سایفون: تقطیع سبک هدر ضدتراتل + بافر ۶۴KB + چرخش مداوم لبه CDN.',
+    transportStrategy: 'Hyper-Flow TLS Split + Edge Rotation',
     expectedThroughput: 'حداکثر سرعت و پایداری مداوم در سایفون',
   },
   standard: {
@@ -232,11 +233,7 @@ export function buildWarpMasqueConfig(
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
           padding_min_bytes: req.paddingRange[0],
           padding_max_bytes: req.paddingRange[1],
-          keepalive_interval_sec: isMultiLayer
-            ? 12
-            : safeRegime === 'severe' || safeRegime === 'blackout'
-            ? 15
-            : 35,
+          keepalive_interval_sec: isMultiLayer ? 12 : 35,
           junk_packet_count: isMultiLayer ? 6 : safeRegime === 'normal' ? 2 : 4,
           warp_deep_scan: Boolean(req.deepScan),
           ...(isMultiLayer
@@ -283,11 +280,20 @@ export function defaultSniForPsiphonCdnProvider(provider?: string): string {
   }
 }
 
+export const PSIPHON_CDN_PROTOS = [
+  { id: 'auto', label: 'خودکار (همه پروتکل‌های CDN Fronting)' },
+  { id: 'FRONTED-MEEK-OSSH', label: 'FRONTED-MEEK-OSSH (HTTPS TLS 443)' },
+  { id: 'FRONTED-MEEK-HTTP-OSSH', label: 'FRONTED-MEEK-HTTP-OSSH (HTTP 80 No-SNI)' },
+  { id: 'FRONTED-MEEK-QUIC-OSSH', label: 'FRONTED-MEEK-QUIC-OSSH (QUIC UDP)' },
+  { id: 'FRONTED-MEEK-CDN-OSSH', label: 'FRONTED-MEEK-CDN-OSSH (CDN Edge)' },
+] as const;
+
 export function buildPsiphonProfile(
   cfg: PsiphonConfig,
   regime: ThreatRegime
 ): Record<string, unknown> {
   const cdnProvider = cfg.cdnProvider || 'auto';
+  const cdnProto = cfg.cdnProto || 'auto';
   const edgeIps = (cfg.cdnEdgeIps || '').trim();
   const effectiveSubProto =
     cfg.tunnelMode === 'turbo-steady' ? cfg.turboStrategy || cfg.directProto || 'auto' : cfg.directProto || 'auto';
@@ -298,6 +304,7 @@ export function buildPsiphonProfile(
     psiphon_direct_proto: effectiveSubProto,
     psiphon_region: cfg.region,
     psiphon_cdn_provider: cdnProvider,
+    psiphon_cdn_proto: cdnProto,
     psiphon_cdn_host: cfg.cdnHost.trim() || defaultSniForPsiphonCdnProvider(cdnProvider),
     ...(edgeIps ? { psiphon_cdn_edge_ips: edgeIps } : {}),
     endpoint: cfg.sshEndpoint.trim(),
