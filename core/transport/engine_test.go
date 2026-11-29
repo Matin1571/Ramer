@@ -121,20 +121,19 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 	}
 
 	bind := newMciMultiBind([3]byte{1, 2, 3}, false)
-	if bind == nil || len(bind.slots) != 8 {
-		t.Fatalf("expected 8 UDP slots in mciMultiBind")
+	if bind == nil || len(bind.slots) != 1 {
+		t.Fatalf("expected 1 stable UDP slot in mciMultiBind, got %v", bind)
 	}
 	if _, _, err := bind.Open(0); err == nil {
 		defer bind.Close()
 		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
-			bind.lastRotateNano.Store(time.Now().Add(-2 * time.Second).UnixNano())
 			dataPkt := make([]byte, 64)
 			dataPkt[0] = 4
 			for i := 0; i < 15; i++ {
 				_ = bind.Send([][]byte{dataPkt}, ep)
 			}
-			if bind.activeIdx.Load() == 0 {
-				t.Fatalf("expected mciMultiBind to rotate slot after txSinceRx >= 14 asymmetric streak")
+			if len(bind.slots) != 1 {
+				t.Fatalf("expected single UDP socket preserved mid-stream without port hopping")
 			}
 		}
 	}
@@ -149,23 +148,13 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected normalized endpoint: %s", got)
 	}
 
-	// Test sliding-window trickle detection in mciMultiBind even when tiny RX packets trickle back
-	bindTrickle := newMciMultiBind([3]byte{0, 0, 0}, false)
-	if _, _, bErr := bindTrickle.Open(0); bErr == nil {
-		defer bindTrickle.Close()
-		if ep, epErr := bindTrickle.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
-			bindTrickle.lastRotateNano.Store(time.Now().Add(-1500 * time.Millisecond).UnixNano())
-			bindTrickle.winStartNano.Store(time.Now().Add(-700 * time.Millisecond).UnixNano())
-			bigData := make([]byte, 1024)
-			bigData[0] = 4
-			for i := 0; i < 9; i++ {
-				bindTrickle.recordRxBytes(64) // trickle RX must not reset window rotation
-				_ = bindTrickle.Send([][]byte{bigData}, ep)
-			}
-			if bindTrickle.activeIdx.Load() == 0 {
-				t.Fatalf("expected sliding-window trickle detector to rotate UDP slot despite small RX")
-			}
-		}
+	mimicry := buildAetherNoizeMimicryPackets()
+	if len(mimicry) < 5 {
+		t.Fatalf("expected >=5 AetherNoize pre-handshake mimicry packets, got %d", len(mimicry))
+	}
+	quicV2 := buildAetherQuicV2BaitDecoy(1200)
+	if len(quicV2) != 1200 || quicV2[1] != 0x6b || quicV2[2] != 0x33 || quicV2[3] != 0x43 || quicV2[4] != 0xcf {
+		t.Fatalf("unexpected QUIC v2 version-negotiation bait packet")
 	}
 
 	// Test protocol-agnostic non-TLS (OSSH/SSH) initial fragmentation across multiple writes
@@ -298,10 +287,10 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 		t.Fatalf("MASQUE client private/public key mismatch")
 	}
 
-	// 4. Multi-port MASQUE candidate ordering
+	// 4. Multi-port MASQUE candidate ordering with CluvexStudio/Aether verified gateways
 	cands := buildMciMasqueCandidateList("162.159.198.9")
 	joined := strings.Join(cands, ",")
-	for _, want := range []string{"162.159.198.9:443", "162.159.198.2:443", "162.159.198.3:8443", "162.159.198.4:4443", "162.159.198.2:8095"} {
+	for _, want := range []string{"162.159.198.9:443", "162.159.199.186:443", "162.159.198.183:8443", "162.159.198.206:4443", "162.159.198.2:8095"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected MASQUE candidates to contain %s, got %s", want, joined)
 		}
@@ -326,16 +315,16 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 
 	// 6. All 6 Aether protocols x 3 transports resolution + netstackUDPConnBind verification
 	pAuto := resolveAetherPlan("auto", "auto", "auto")
-	if !pAuto.AllowMasque || !pAuto.AllowWireGuard || !pAuto.PreferMasque {
+	if !pAuto.AllowMasque || !pAuto.AllowWireGuard || !pAuto.PreferMasque || !pAuto.PreferH2 || !pAuto.PreferH3 {
 		t.Fatalf("unexpected auto/auto plan: %+v", pAuto)
 	}
 	pAutoH2 := resolveAetherPlan("auto", "auto", "h2")
-	if !pAutoH2.AllowMasque || pAutoH2.AllowWireGuard {
-		t.Fatalf("expected auto/h2 plan to focus on MASQUE H2, got %+v", pAutoH2)
+	if !pAutoH2.AllowMasque || pAutoH2.AllowWireGuard || !pAutoH2.PreferH2 || pAutoH2.PreferH3 {
+		t.Fatalf("expected auto/h2 plan to focus strictly on MASQUE H2, got %+v", pAutoH2)
 	}
 	pAutoH3 := resolveAetherPlan("auto", "auto", "h3")
-	if !pAutoH3.AllowWireGuard || !pAutoH3.SendQuicDecoys {
-		t.Fatalf("expected auto/h3 plan to enable QUIC-decoy WireGuard, got %+v", pAutoH3)
+	if !pAutoH3.AllowMasque || !pAutoH3.AllowWireGuard || !pAutoH3.SendQuicDecoys || !pAutoH3.PreferH3 || pAutoH3.PreferH2 {
+		t.Fatalf("expected auto/h3 plan to enable MASQUE H3 + QUIC-decoy WireGuard, got %+v", pAutoH3)
 	}
 	pMasque := resolveAetherPlan("auto", "masque", "auto")
 	if !pMasque.AllowMasque || pMasque.AllowWireGuard || pMasque.UseGoolWGOverM || pMasque.UseMasqueInM {
@@ -1058,10 +1047,10 @@ func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
 }
 
 func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
-	// 1. Default candidate list starts with diversified 162.159.198.111:443 (never stalls on static 104.28.214.161)
+	// 1. Default candidate list starts with CluvexStudio/Aether verified gateway 162.159.199.186:443
 	defaultCands := buildMciMasqueCandidateList("162.159.198.2")
-	if len(defaultCands) < 4 || defaultCands[0] != "162.159.198.111:443" {
-		t.Fatalf("expected diversified candidate index 0 = 162.159.198.111:443, got %v", defaultCands)
+	if len(defaultCands) < 4 || defaultCands[0] != "162.159.199.186:443" {
+		t.Fatalf("expected verified Aether gateway index 0 = 162.159.199.186:443, got %v", defaultCands)
 	}
 	if !containsStringFold(defaultCands, "104.28.214.161:443") {
 		t.Fatalf("expected 104.28.214.161:443 retained in fallback pool, got %v", defaultCands)
@@ -1091,5 +1080,73 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 	}
 	if _, errEOF := p.Read(out[:]); errEOF == nil {
 		t.Fatalf("expected Read on closed empty pipe to return EOF")
+	}
+
+	// 4. stripMciDatagramContext strips leading 0x00 Context-ID varint AND accepts raw IP packets
+	rawIPv4 := make([]byte, 20)
+	rawIPv4[0] = 0x45
+	withCtx := append([]byte{0x00}, rawIPv4...)
+	stripped, okStrip := stripMciDatagramContext(withCtx)
+	if !okStrip || len(stripped) != 20 || stripped[0] != 0x45 {
+		t.Fatalf("expected 0x00 Context-ID stripped leaving 20B IPv4, got ok=%v len=%d", okStrip, len(stripped))
+	}
+	directIP, okDirect := stripMciDatagramContext(rawIPv4)
+	if !okDirect || len(directIP) != 20 || directIP[0] != 0x45 {
+		t.Fatalf("expected raw IPv4 passthrough, got ok=%v len=%d", okDirect, len(directIP))
+	}
+	if _, okBad := stripMciDatagramContext([]byte{0x01, 0x45}); okBad {
+		t.Fatalf("expected short/invalid context payload to be rejected")
+	}
+
+	// 5. SNI resolution and SPKI pinning verification
+	if got := resolveAetherMasqueSni(""); got != "www.cloudflare.com" {
+		t.Fatalf("expected default SNI www.cloudflare.com, got %q", got)
+	}
+	if got := resolveAetherMasqueSni("cloudflare-dns.com"); got != "www.cloudflare.com" {
+		t.Fatalf("expected stale cloudflare-dns.com normalized to www.cloudflare.com, got %q", got)
+	}
+	if got := resolveAetherMasqueSni("speed.cloudflare.com"); got != "speed.cloudflare.com" {
+		t.Fatalf("expected explicit SNI preserved, got %q", got)
+	}
+	if len(aetherMasquePins) != 3 {
+		t.Fatalf("expected 3 Cloudflare MASQUE SPKI pins, got %d", len(aetherMasquePins))
+	}
+	if err := verifyMasquePeerSpki(nil, nil); err == nil {
+		t.Fatalf("expected empty peer certs to fail SPKI pin check")
+	}
+
+	// 6. hasTcpOnlyActiveMasqueLeg only drops UDP:443 when active legs are H2-only
+	engTcp := &Engine{stopCh: make(chan struct{})}
+	engTcp.mciLegs = []*mciSwarmLeg{{id: "h2-1", kind: "masque", subProto: "h2"}}
+	if !engTcp.hasTcpOnlyActiveMasqueLeg() {
+		t.Fatalf("expected H2-only MASQUE leg to drop direct UDP:443")
+	}
+	engH3 := &Engine{stopCh: make(chan struct{})}
+	engH3.mciLegs = []*mciSwarmLeg{{id: "h3-1", kind: "masque", subProto: "h3"}}
+	if engH3.hasTcpOnlyActiveMasqueLeg() {
+		t.Fatalf("expected H3 QUIC MASQUE leg to allow tunneled UDP:443")
+	}
+
+	// 7. Psiphon tunneled DNS wire key & Iran DPI 10.10.34.x sinkhole filter
+	dnsQ := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x06, 'g', 'o', 'o', 'g', 'l', 'e', 0x03, 'c', 'o', 'm', 0x00,
+		0x00, 0x01, 0x00, 0x01,
+	}
+	if key := dnsWireQuestionKey(dnsQ); key == "" {
+		t.Fatalf("expected non-empty DNS wire question key")
+	}
+	sinkResp := append([]byte(nil), dnsQ...)
+	sinkResp[2] = 0x81
+	sinkResp[3] = 0x80
+	sinkResp[7] = 1
+	sinkResp = append(sinkResp, 0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 10, 10, 34, 35)
+	if !dnsWireHasSinkholeIP(sinkResp) {
+		t.Fatalf("expected 10.10.34.35 A record flagged as ISP sinkhole")
+	}
+	cleanResp := append([]byte(nil), sinkResp[:len(sinkResp)-4]...)
+	cleanResp = append(cleanResp, 142, 250, 185, 78)
+	if dnsWireHasSinkholeIP(cleanResp) {
+		t.Fatalf("clean public A record falsely flagged as sinkhole")
 	}
 }

@@ -4,15 +4,17 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.UUID
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 import kotlin.math.max
 
 data class CleanEndpoint(
@@ -100,23 +102,27 @@ data class SafetyAuditSummary(
 
 object RamerConfigEngine {
     val CLEAN_WARP_ENDPOINTS = listOf(
-        CleanEndpoint("162.159.198.111", 443, "MASQUE", "Clean Edge 198.111 (73ms)"),
-        CleanEndpoint("162.159.198.249", 443, "MASQUE", "Clean Edge 198.249 (74ms)"),
-        CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (80ms)"),
+        CleanEndpoint("162.159.199.186", 443, "MASQUE", "Clean MASQUE Gateway 199.186"),
+        CleanEndpoint("162.159.198.183", 443, "MASQUE", "Clean MASQUE Gateway 198.183"),
+        CleanEndpoint("162.159.198.206", 443, "MASQUE", "Clean MASQUE Gateway 198.206"),
+        CleanEndpoint("162.159.198.2", 443, "MASQUE", "Cloudflare MASQUE Seed 198.2"),
+        CleanEndpoint("162.159.199.2", 443, "MASQUE", "Cloudflare MASQUE Seed 199.2"),
+        CleanEndpoint("162.159.198.226", 443, "MASQUE", "Clean MASQUE Gateway 198.226"),
+        CleanEndpoint("162.159.199.87", 443, "MASQUE", "Clean MASQUE Gateway 199.87"),
+        CleanEndpoint("162.159.198.111", 443, "MASQUE", "Clean Edge 198.111 (H2/H3)"),
+        CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (H2/H3)"),
         CleanEndpoint("188.114.97.3", 443, "MASQUE", "Anycast Clean MASQUE 443"),
-        CleanEndpoint("162.159.199.46", 443, "MASQUE", "Clean Edge 199.46 (83ms)"),
         CleanEndpoint("162.159.192.1", 443, "MASQUE", "Cloudflare Core MASQUE 443"),
-        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Clean MASQUE 443"),
-        CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854 (76ms)"),
-        CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500 (79ms)"),
-        CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500 (80ms)"),
-        CleanEndpoint("162.159.199.161", 894, "Aether-UDP", "Clean Edge 199.161 Port 894 (81ms)"),
-        CleanEndpoint("162.159.198.193", 4500, "Aether-UDP", "Clean Edge 198.193 Port 4500 (81ms)"),
-        CleanEndpoint("162.159.199.46", 500, "Aether-UDP", "Clean Edge 199.46 Port 500 (81ms)"),
-        CleanEndpoint("162.159.198.198", 1701, "Aether-UDP", "Clean Edge 198.198 Port 1701 (81ms)"),
-        CleanEndpoint("162.159.199.192", 880, "Aether-UDP", "Clean Edge 199.192 Port 880 (82ms)"),
-        CleanEndpoint("162.159.199.13", 4500, "Aether-UDP", "Clean Edge 199.13 Port 4500 (83ms)"),
-        CleanEndpoint("162.159.199.46", 4500, "Aether-UDP", "Clean Edge 199.46 Port 4500 (84ms)"),
+        CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854"),
+        CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500"),
+        CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500"),
+        CleanEndpoint("162.159.199.161", 894, "Aether-UDP", "Clean Edge 199.161 Port 894"),
+        CleanEndpoint("162.159.198.193", 4500, "Aether-UDP", "Clean Edge 198.193 Port 4500"),
+        CleanEndpoint("162.159.199.46", 500, "Aether-UDP", "Clean Edge 199.46 Port 500"),
+        CleanEndpoint("162.159.198.198", 1701, "Aether-UDP", "Clean Edge 198.198 Port 1701"),
+        CleanEndpoint("162.159.199.192", 880, "Aether-UDP", "Clean Edge 199.192 Port 880"),
+        CleanEndpoint("162.159.199.13", 4500, "Aether-UDP", "Clean Edge 199.13 Port 4500"),
+        CleanEndpoint("162.159.199.46", 4500, "Aether-UDP", "Clean Edge 199.46 Port 4500"),
         CleanEndpoint("162.159.192.1", 2408, "Aether-UDP", "Cloudflare Aether Primary 2408"),
         CleanEndpoint("188.114.97.3", 894, "Aether-UDP", "Anycast Clean Pool Port 894"),
         CleanEndpoint("162.159.193.1", 500, "Aether-UDP", "Cloudflare Edge Port 500"),
@@ -132,6 +138,11 @@ object RamerConfigEngine {
     )
 
     val DEEP_WARP_ENDPOINTS = listOf(
+        CleanEndpoint("162.159.199.188", 443, "MASQUE", "Clean MASQUE Gateway 199.188"),
+        CleanEndpoint("162.159.199.187", 443, "MASQUE", "Clean MASQUE Gateway 199.187"),
+        CleanEndpoint("162.159.198.125", 443, "MASQUE", "Clean MASQUE Gateway 198.125"),
+        CleanEndpoint("162.159.198.72", 443, "MASQUE", "Clean MASQUE Gateway 198.72"),
+        CleanEndpoint("162.159.199.117", 443, "MASQUE", "Clean MASQUE Gateway 199.117"),
         CleanEndpoint("162.159.199.13", 864, "Aether-UDP", "Clean Edge 199.13 Port 864"),
         CleanEndpoint("162.159.192.2", 500, "Aether-UDP", "Cloudflare Deep Pool 500"),
         CleanEndpoint("162.159.192.10", 4500, "Aether-UDP", "Cloudflare Deep Pool 4500"),
@@ -404,17 +415,44 @@ object RamerConfigEngine {
         )
     }
 
+    private fun probeTlsMasqueEndpointMs(ip: String, port: Int, timeoutMs: Int): Int? {
+        return try {
+            val tm = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            val sslCtx = SSLContext.getInstance("TLS")
+            sslCtx.init(null, tm, SecureRandom())
+            val start = System.currentTimeMillis()
+            val rawSock = sslCtx.socketFactory.createSocket() as SSLSocket
+            rawSock.use { ssl ->
+                ssl.soTimeout = timeoutMs
+                val params = ssl.sslParameters
+                params.serverNames = listOf(SNIHostName("www.cloudflare.com"))
+                params.applicationProtocols = arrayOf("h2", "http/1.1")
+                ssl.sslParameters = params
+                ssl.connect(InetSocketAddress(ip, port), timeoutMs)
+                ssl.startHandshake()
+                val rtt = (System.currentTimeMillis() - start).toInt()
+                max(1, rtt)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun scanCleanEndpoints(
         deepScan: Boolean = false,
         warpPrivKey: String = "",
         warpPeerPubKey: String = ""
     ): List<EndpointScanResult> {
-        if (deepScan && warpPrivKey.isNotEmpty()) {
+        if (warpPrivKey.isNotEmpty()) {
             try {
                 val raw = RamerNative.scanWarpEndpoints(
                     warpPrivKey,
                     warpPeerPubKey.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" },
-                    true
+                    deepScan
                 )
                 val obj = JSONObject(raw)
                 val arr = obj.optJSONArray("endpoints")
@@ -425,12 +463,17 @@ object RamerConfigEngine {
                         val epStr = item.optString("endpoint", "").trim()
                         val parts = epStr.split(":")
                         if (parts.size == 2) {
-                            val portNum = parts[1].toIntOrNull() ?: 2408
+                            val portNum = parts[1].toIntOrNull() ?: 443
                             val rtt = item.optInt("latency_ms", 9999)
                             val isOk = item.optBoolean("ok", true)
+                            val labelPrefix = if (portNum == 443 || portNum == 8443 || portNum == 4443 || portNum == 8095) {
+                                "MASQUE"
+                            } else {
+                                "Aether-UDP"
+                            }
                             out.add(
                                 EndpointScanResult(
-                                    CleanEndpoint(parts[0], portNum, "WARP-Deep", "Cloudflare Deep Edge $portNum"),
+                                    CleanEndpoint(parts[0], portNum, labelPrefix, "Aether $labelPrefix :$portNum"),
                                     rtt,
                                     isOk
                                 )
@@ -445,34 +488,12 @@ object RamerConfigEngine {
             }
         }
 
-        val pool = if (deepScan) CLEAN_WARP_ENDPOINTS + DEEP_WARP_ENDPOINTS else CLEAN_WARP_ENDPOINTS
-        val tcpTimeout = if (deepScan) 800 else 1200
-        val udpTimeout = if (deepScan) 650 else 900
+        val pool = (if (deepScan) CLEAN_WARP_ENDPOINTS + DEEP_WARP_ENDPOINTS else CLEAN_WARP_ENDPOINTS)
+            .filter { it.family == "MASQUE" }
+        val tlsTimeout = if (deepScan) 1800 else 2200
         return pool.map { ep ->
-            var latency = 9999
-            var ok = false
-            val start = System.currentTimeMillis()
-            try {
-                Socket().use { sock ->
-                    sock.connect(InetSocketAddress(ep.ip, 443), tcpTimeout)
-                    latency = max(1, (System.currentTimeMillis() - start).toInt())
-                    ok = true
-                }
-            } catch (_: Throwable) {
-                try {
-                    DatagramSocket().use { udp ->
-                        udp.soTimeout = udpTimeout
-                        val probe = ByteArray(48)
-                        SecureRandom().nextBytes(probe)
-                        udp.send(DatagramPacket(probe, probe.size, InetAddress.getByName(ep.ip), ep.port))
-                        latency = max(1, (System.currentTimeMillis() - start).toInt())
-                        ok = true
-                    }
-                } catch (_: Throwable) {
-                    ok = false
-                }
-            }
-            EndpointScanResult(ep, latency, ok)
+            val rtt = probeTlsMasqueEndpointMs(ep.ip, ep.port, tlsTimeout)
+            EndpointScanResult(ep, rtt ?: 9999, rtt != null)
         }.sortedWith(compareBy<EndpointScanResult> { !it.reachable }.thenBy { it.latencyMs })
     }
 

@@ -159,6 +159,7 @@ test('buildWarpMasqueConfig supports 4 clean Aether regimes and all 6 aether_pro
     assert.equal(pOut[0].aether_transport, 'h3');
     assert.equal(pOut[0].transport_mode, 'quic-masque');
     const pTls = pOut[0].tls as Record<string, unknown>;
+    assert.equal(pTls.server_name, 'www.cloudflare.com');
     assert.deepEqual(pTls.alpn, ['h3']);
   }
 });

@@ -466,6 +466,9 @@ func runDirectPsiphonControllerWithCdnOptions(
 		egressRegion = ""
 	}
 	upstreamProxy := psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto, bridgeAddrPort)
+	if upstreamProxy != "" {
+		fragProb = 0.0
+	}
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers

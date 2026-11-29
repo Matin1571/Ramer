@@ -12,11 +12,14 @@ import type {
 } from '../types/ramer';
 
 export const CLEAN_WARP_ENDPOINTS = [
+  { ip: '162.159.199.186', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.186' },
+  { ip: '162.159.198.183', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.183' },
+  { ip: '162.159.198.206', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.206' },
+  { ip: '162.159.198.2', port: 443, family: 'IPv4', label: 'Cloudflare MASQUE Seed 198.2' },
+  { ip: '162.159.199.2', port: 443, family: 'IPv4', label: 'Cloudflare MASQUE Seed 199.2' },
   { ip: '162.159.198.111', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.111' },
-  { ip: '162.159.198.249', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 198.249' },
   { ip: '162.159.199.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.161' },
   { ip: '188.114.97.3', port: 443, family: 'IPv4', label: 'Cloudflare Anycast EU-Central' },
-  { ip: '162.159.199.46', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.46' },
   { ip: '162.159.192.1', port: 443, family: 'IPv4', label: 'Cloudflare Clean Engage 192.1' },
   { ip: '104.28.214.161', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 443' },
   { ip: '162.159.198.198', port: 854, family: 'IPv4', label: 'Clean Edge 198.198:854' },
@@ -226,7 +229,7 @@ export function buildWarpMasqueConfig(
         transport_mode: useTcpH2 ? 'h2-fallback' : 'quic-masque',
         tls: {
           enabled: true,
-          server_name: 'consumer-masque.cloudflareclient.com',
+          server_name: 'www.cloudflare.com',
           alpn: useTcpH2 ? ['h2'] : ['h3'],
         },
         ramer_obfuscation: {

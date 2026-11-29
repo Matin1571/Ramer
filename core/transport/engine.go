@@ -1853,7 +1853,7 @@ func probePsiphonCdnEdge(ipPort, sni, regime string, timeout time.Duration) (int
 	}
 
 	if portStr == "80" {
-		probeReq := "HEAD / HTTP/1.1\r\nHost: nonink-sectrojan-shat.psiphon3.com\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
+		probeReq := "POST / HTTP/1.1\r\nHost: nonink-sectrojan-shat.psiphon3.com\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
 		if _, wErr := io.WriteString(fragConn, probeReq); wErr != nil {
 			return 0, false
 		}
@@ -1893,7 +1893,7 @@ func probePsiphonCdnEdge(ipPort, sni, regime string, timeout time.Duration) (int
 	} else if tlsSni == "digikala.com" || tlsSni == "aparat.com" || tlsSni == "www.akamai.com" {
 		testHost = "engual-enity-vireacy.psiphon3.com"
 	}
-	_, wErr := io.WriteString(tConn, fmt.Sprintf("HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n", testHost))
+	_, wErr := io.WriteString(tConn, fmt.Sprintf("POST / HTTP/1.1\r\nHost: %s\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n", testHost))
 	if wErr != nil {
 		_ = tConn.Close()
 		return 0, false
@@ -2212,7 +2212,7 @@ func (c *psiphonSmartConn) Write(p []byte) (int, error) {
 				return 0, err
 			}
 			if i+1 < len(records) {
-				time.Sleep(time.Duration(1+(int(mciRandByte())%3)) * time.Millisecond)
+				time.Sleep(250 * time.Microsecond)
 			}
 		}
 		return len(p), nil
@@ -2245,9 +2245,6 @@ func (c *psiphonSmartConn) Write(p []byte) (int, error) {
 				return written, err
 			}
 			off = end
-			if off < limit {
-				time.Sleep(time.Duration(1+(int(mciRandByte())%3)) * time.Millisecond)
-			}
 		}
 		if limit < len(p) {
 			n2, err2 := c.Conn.Write(p[limit:])
@@ -3489,6 +3486,20 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 		}
 		b.edgesMu.RUnlock()
 	}
+
+	// 6. Quarantine exhaustion fallback so dialing never returns an empty slice when all edges were marked bad
+	if len(out) == 0 {
+		if parsedIP != nil {
+			out = append(out, net.JoinHostPort(parsedIP.String(), portStr))
+		} else {
+			for _, ipStr := range resolvePsiphonCleanIPs(host, b.regime) {
+				out = append(out, net.JoinHostPort(ipStr, portStr))
+			}
+			if len(out) == 0 && strings.TrimSpace(host) != "" {
+				out = append(out, net.JoinHostPort(strings.TrimSpace(host), portStr))
+			}
+		}
+	}
 	return out
 }
 
@@ -4019,6 +4030,7 @@ type mciFragmentingConn struct {
 	fragMax        int
 	maxFragWrites  int
 	fragLimitBytes int
+	noDelay        bool
 	mu             sync.Mutex
 	writesDone     int
 }
@@ -4060,7 +4072,7 @@ func (c *mciFragmentingConn) Write(p []byte) (int, error) {
 				return written, err
 			}
 			off = end
-			if off < limit {
+			if off < limit && !c.noDelay {
 				time.Sleep(time.Duration(1+(int(mciRandByte())%4)) * time.Millisecond)
 			}
 		}
@@ -4627,7 +4639,13 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
 		}
-		_ = remote.Close()
+		if wc, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else if c, ok := remote.(net.Conn); ok {
+			_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
+		} else {
+			_ = remote.Close()
+		}
 	}()
 	go func() {
 		defer func() { _ = recover() }()
@@ -4638,9 +4656,15 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
 		}
-		_ = client.Close()
+		if wc, ok := client.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = client.Close()
+		}
 	}()
 	wg.Wait()
+	_ = remote.Close()
+	_ = client.Close()
 }
 
 func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
@@ -4736,6 +4760,19 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
+	// Route ALL Psiphon DNS queries strictly through the Psiphon tunnel via DNS-over-TCP,
+	// and drop all non-DNS UDP (especially UDP:443 QUIC) so browsers/apps fall back cleanly to TCP.
+	if e.profile.Mode == "psiphon" {
+		if port == 53 {
+			if resp, err := e.resolvePsiphonTunneledDNS(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
 	// Prevent QUIC UDP:443 leaks when running pure TCP MASQUE without UDP WireGuard leg
 	if isAetherMode(e.profile.Mode) && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
 		return
@@ -4802,6 +4839,189 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	_, _ = udpConn.WriteToUDP(out, clientAddr)
 }
 
+type psiphonWireDnsCacheEntry struct {
+	resp      []byte
+	expiresAt time.Time
+}
+
+var (
+	psiphonWireDnsMu    sync.Mutex
+	psiphonWireDnsCache = make(map[string]psiphonWireDnsCacheEntry)
+)
+
+func dnsWireQuestionKey(query []byte) string {
+	if len(query) <= 14 {
+		return ""
+	}
+	off := 12
+	for off < len(query) {
+		l := int(query[off])
+		off++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || off+l > len(query) {
+			return ""
+		}
+		off += l
+	}
+	if off+4 > len(query) {
+		return ""
+	}
+	return strings.ToLower(string(query[12:off+4]))
+}
+
+// dnsWireHasSinkholeIP inspects RFC 1035 IPv4 A records in a raw DNS wire response
+// and flags Iran/MCI DPI sinkhole answers (10.10.34.0/24).
+func dnsWireHasSinkholeIP(pkt []byte) bool {
+	if len(pkt) < 12 {
+		return false
+	}
+	ancount := int(binary.BigEndian.Uint16(pkt[6:8]))
+	qdcount := int(binary.BigEndian.Uint16(pkt[4:6]))
+	if ancount == 0 {
+		return false
+	}
+	skipName := func(off int) int {
+		for jumps := 0; off < len(pkt) && jumps < 16; jumps++ {
+			l := int(pkt[off])
+			if l == 0 {
+				return off + 1
+			}
+			if l&0xc0 == 0xc0 {
+				if off+2 > len(pkt) {
+					return len(pkt)
+				}
+				return off + 2
+			}
+			off += 1 + l
+		}
+		return len(pkt)
+	}
+	off := 12
+	for q := 0; q < qdcount && off < len(pkt); q++ {
+		off = skipName(off)
+		off += 4
+	}
+	for a := 0; a < ancount && off+10 <= len(pkt); a++ {
+		off = skipName(off)
+		if off+10 > len(pkt) {
+			break
+		}
+		rrType := binary.BigEndian.Uint16(pkt[off : off+2])
+		rdLen := int(binary.BigEndian.Uint16(pkt[off+8 : off+10]))
+		off += 10
+		if off+rdLen > len(pkt) {
+			break
+		}
+		if rrType == 1 && rdLen == 4 {
+			if pkt[off] == 10 && pkt[off+1] == 10 && pkt[off+2] == 34 {
+				return true
+			}
+		}
+		off += rdLen
+	}
+	return false
+}
+
+// resolvePsiphonTunneledDNS resolves raw UDP:53 DNS wire packets strictly inside the active
+// Psiphon tunnel via RFC 1035 DNS-over-TCP (2-byte length prefix), preventing censored ISP DNS leaks.
+func (e *Engine) resolvePsiphonTunneledDNS(query []byte) ([]byte, error) {
+	if len(query) <= 12 {
+		return nil, errors.New("invalid dns query")
+	}
+	if !e.psiphonReady.Load() {
+		return nil, errors.New("psiphon tunnel not ready")
+	}
+
+	qKey := dnsWireQuestionKey(query)
+	if qKey != "" {
+		psiphonWireDnsMu.Lock()
+		ent, ok := psiphonWireDnsCache[qKey]
+		psiphonWireDnsMu.Unlock()
+		if ok && time.Now().Before(ent.expiresAt) && len(ent.resp) >= 12 {
+			cloned := append([]byte(nil), ent.resp...)
+			cloned[0] = query[0]
+			cloned[1] = query[1]
+			return cloned, nil
+		}
+	}
+
+	resolvers := []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
+	socksAddr := e.getPsiphonSocksAddr()
+	sshCli := e.getSshClient()
+	if socksAddr == "" && sshCli == nil {
+		return nil, errors.New("no active psiphon transport for dns")
+	}
+
+	tcpPkt := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(tcpPkt[:2], uint16(len(query)))
+	copy(tcpPkt[2:], query)
+
+	var lastErr error
+	for _, rAddr := range resolvers {
+		if !e.running.Load() {
+			break
+		}
+		var c net.Conn
+		var dErr error
+		if socksAddr != "" {
+			c, dErr = dialViaSocks5(socksAddr, rAddr, 4*time.Second)
+		} else if sshCli != nil {
+			c, dErr = sshCli.Dial("tcp", rAddr)
+		}
+		if dErr != nil || c == nil {
+			lastErr = dErr
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, wErr := c.Write(tcpPkt); wErr != nil {
+			_ = c.Close()
+			lastErr = wErr
+			continue
+		}
+		var lenBuf [2]byte
+		if _, rErr := io.ReadFull(c, lenBuf[:]); rErr != nil {
+			_ = c.Close()
+			lastErr = rErr
+			continue
+		}
+		respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if respLen < 12 || respLen > 4096 {
+			_ = c.Close()
+			lastErr = errors.New("invalid tunneled dns response length")
+			continue
+		}
+		respBuf := make([]byte, respLen)
+		if _, rErr := io.ReadFull(c, respBuf); rErr != nil {
+			_ = c.Close()
+			lastErr = rErr
+			continue
+		}
+		_ = c.Close()
+		if dnsWireHasSinkholeIP(respBuf) {
+			lastErr = errors.New("dns sinkhole rejected")
+			continue
+		}
+		if qKey != "" {
+			psiphonWireDnsMu.Lock()
+			if len(psiphonWireDnsCache) > 512 {
+				psiphonWireDnsCache = make(map[string]psiphonWireDnsCacheEntry)
+			}
+			psiphonWireDnsCache[qKey] = psiphonWireDnsCacheEntry{
+				resp:      append([]byte(nil), respBuf...),
+				expiresAt: time.Now().Add(45 * time.Second),
+			}
+			psiphonWireDnsMu.Unlock()
+		}
+		return respBuf, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("psiphon tunneled dns failed")
+	}
+	return nil, lastErr
+}
+
 func (e *Engine) resolveViaUDPResolvers(query []byte) ([]byte, error) {
 	if len(e.profile.Resolvers) == 0 {
 		return nil, errors.New("no configured resolvers")
@@ -4859,7 +5079,7 @@ func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && readErr == nil && len(body) > 0 {
+		if resp.StatusCode == http.StatusOK && readErr == nil && len(body) > 0 && !dnsWireHasSinkholeIP(body) {
 			return body, nil
 		}
 		lastErr = fmt.Errorf("doh %s status %d", endpoint, resp.StatusCode)

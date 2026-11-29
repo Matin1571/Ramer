@@ -151,6 +151,7 @@ require (
 	github.com/Psiphon-Labs/psiphon-tunnel-core v1.0.11-0.20250122170852-4ba6e22a08f1
 	github.com/bepass-org/warp-plus v1.2.6
 	github.com/gorilla/websocket v1.5.3
+	github.com/quic-go/quic-go v0.54.0
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0
 	github.com/xtls/xray-core v1.250803.0
 	golang.org/x/crypto v0.40.0
@@ -344,6 +345,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -359,12 +361,15 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -455,43 +460,61 @@ var warpDeepScanExtraEndpoints = []string{
 	"8.6.112.1:2408",
 }
 
-// Diverse clean Cloudflare subnets for concurrent MASQUE H2 dialing.
-// Never pins a single static IP alone at index 0.
+const (
+	defaultMasqueSni  = "www.cloudflare.com"
+	fallbackMasqueSni = "consumer-masque.cloudflareclient.com"
+	masqueSendBatchSz = 32 * 1024
+)
+
+var aetherMasquePins = []string{
+	"eb591b36ab26ba617e98371918c10bcdeae3742db6e76543f94be524dce1d555",
+	"2a38b69b256696c09a11fbf1474fe3902363633ab00dd9c297b2de649b72d72e",
+	"3fbb1d7452d32b3881eb4b5d48421445b6b9d8f5225959f033532d502637b040",
+}
+
+// Verified Cloudflare MASQUE gateways & anycast seeds (from CluvexStudio/Aether).
 var mciMasqueSubnets = []string{
-	"162.159.198.111",
-	"162.159.198.249",
-	"162.159.199.161",
-	"162.159.199.46",
-	"188.114.97.3",
-	"162.159.192.1",
-	"104.28.214.161",
+	"162.159.199.186",
+	"162.159.198.183",
+	"162.159.198.206",
 	"162.159.198.2",
-	"162.159.198.3",
-	"162.159.198.4",
+	"162.159.199.2",
+	"162.159.198.226",
+	"162.159.198.125",
+	"162.159.198.72",
+	"162.159.199.87",
+	"162.159.199.117",
+	"162.159.199.48",
+	"162.159.198.1",
+	"162.159.197.2",
+	"162.159.196.1",
+	"162.159.198.111",
+	"162.159.199.161",
+	"188.114.97.3",
+	"104.28.214.161",
 }
 
 var mciMasqueEndpoints = []string{
+	"162.159.199.186:443",
+	"162.159.198.183:443",
+	"162.159.198.206:443",
+	"162.159.198.2:443",
+	"162.159.199.2:443",
+	"162.159.198.226:443",
+	"162.159.198.125:443",
+	"162.159.198.72:443",
+	"162.159.199.87:443",
+	"162.159.199.117:443",
+	"162.159.199.48:443",
 	"162.159.198.111:443",
 	"162.159.199.161:443",
 	"188.114.97.3:443",
-	"162.159.198.249:443",
-	"162.159.199.46:8443",
-	"162.159.192.1:443",
 	"104.28.214.161:443",
-	"162.159.198.2:443",
-	"162.159.198.3:8443",
-	"162.159.198.4:4443",
-	"162.159.198.111:8443",
-	"162.159.199.161:8443",
+	"162.159.199.186:8443",
+	"162.159.198.183:8443",
+	"162.159.198.206:4443",
 	"162.159.198.2:8095",
-	"162.159.198.3:443",
-	"162.159.198.4:8443",
-	"162.159.198.2:8443",
-	"162.159.198.3:4443",
-	"162.159.198.4:8095",
-	"162.159.198.2:4443",
-	"162.159.198.3:8095",
-	"162.159.198.4:443",
+	"162.159.199.2:8443",
 }
 
 // WarpAccountInfo holds Cloudflare WARP WireGuard credentials obtained via Cloudflare registration API.
@@ -587,10 +610,43 @@ type aetherExecutionPlan struct {
 	AllowMasque    bool
 	AllowWireGuard bool
 	PreferMasque   bool
+	PreferH2       bool
+	PreferH3       bool
 	UseGoolWGOverM bool
 	UseGoolWGOverW bool
 	UseMasqueInM   bool
 	SendQuicDecoys bool
+}
+
+func resolveAetherMasqueSni(profileSni string) string {
+	s := strings.TrimSpace(profileSni)
+	if s == "" || strings.EqualFold(s, "cloudflare-dns.com") {
+		return defaultMasqueSni
+	}
+	return s
+}
+
+func verifyMasquePeerSpki(rawCerts [][]byte, expectedPub *ecdsa.PublicKey) error {
+	if len(rawCerts) == 0 {
+		return errors.New("empty masque peer certificates")
+	}
+	cert, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return err
+	}
+	if expectedPub != nil {
+		if ecPub, ok := cert.PublicKey.(*ecdsa.PublicKey); ok && ecPub.Equal(expectedPub) {
+			return nil
+		}
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	spkiHex := hex.EncodeToString(sum[:])
+	for _, pin := range aetherMasquePins {
+		if strings.EqualFold(spkiHex, pin) {
+			return nil
+		}
+	}
+	return errors.New("masque peer spki mismatch")
 }
 
 func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecutionPlan {
@@ -616,6 +672,16 @@ func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecut
 		Regime:    r,
 		Proto:     p,
 		Transport: tr,
+	}
+
+	switch tr {
+	case "h2":
+		plan.PreferH2 = true
+	case "h3":
+		plan.PreferH3 = true
+	default:
+		plan.PreferH2 = true
+		plan.PreferH3 = true
 	}
 
 	switch p {
@@ -644,9 +710,9 @@ func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecut
 			plan.AllowMasque = true
 			plan.PreferMasque = true
 		case "h3":
-			// H3 transport prioritizes QUIC-mimicry UDP WireGuard MultiBind alongside MASQUE H2 race
-			plan.AllowWireGuard = true
 			plan.AllowMasque = true
+			plan.AllowWireGuard = true
+			plan.PreferMasque = true
 			plan.SendQuicDecoys = true
 		default:
 			plan.AllowMasque = true
@@ -659,7 +725,11 @@ func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecut
 	return plan
 }
 
-func newCleanCloudflareHTTPClient(fragSize int) *http.Client {
+func newCleanCloudflareHTTPClient(fragSize int, sniHosts ...string) *http.Client {
+	sniHost := "api.cloudflareclient.com"
+	if len(sniHosts) > 0 && strings.TrimSpace(sniHosts[0]) != "" {
+		sniHost = strings.TrimSpace(sniHosts[0])
+	}
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -674,7 +744,7 @@ func newCleanCloudflareHTTPClient(fragSize int) *http.Client {
 		},
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
-			ServerName: "api.cloudflareclient.com",
+			ServerName: sniHost,
 		},
 		IdleConnTimeout: 15 * time.Second,
 	}
@@ -1621,56 +1691,23 @@ func (e *Engine) monitorWarpHealth(
 	}
 }
 
-// mciMultiBind keeps 8 UDP sockets for proactive 5-tuple source-port hopping and
-// sliding-window anti-trickle failover, emits non-blocking QUIC/STUN/DNS mimicry bursts
-// ahead of WireGuard handshakes and hops, and disguises 32-byte WG keepalives.
+// mciMultiBind maintains a single stable UDP socket (preventing mid-stream NAT/peer
+// disconnections) and emits compact AetherNoize pre-handshake mimicry packets on Init.
 type mciMultiBind struct {
-	slotsMu                  sync.RWMutex
-	slots                    []conn.Bind
-	reserved                 [3]byte
-	sendDecoys               bool
-	decoyActive              atomic.Bool
-	closed                   atomic.Bool
-	proactiveRotIntervalNano int64
-	activeIdx                atomic.Int32
-	txSinceRx                atomic.Int64
-	txDataCount              atomic.Uint64
-	lastRxNano               atomic.Int64
-	awaitingRxNano           atomic.Int64
-	lastRotateNano           atomic.Int64
-	winStartNano             atomic.Int64
-	winTxBytes               atomic.Int64
-	winRxBytes               atomic.Int64
-	slotTxBytes              atomic.Int64
+	slotsMu     sync.RWMutex
+	slots       []conn.Bind
+	reserved    [3]byte
+	sendDecoys  bool
+	decoyActive atomic.Bool
+	closed      atomic.Bool
 }
 
 func newMciMultiBind(reserved [3]byte, sendDecoys bool) *mciMultiBind {
-	slots := make([]conn.Bind, 8)
-	for i := range slots {
-		slots[i] = conn.NewDefaultBind()
-	}
-	now := time.Now().UnixNano()
-	b := &mciMultiBind{
+	slots := []conn.Bind{conn.NewDefaultBind()}
+	return &mciMultiBind{
 		slots:      slots,
 		reserved:   reserved,
 		sendDecoys: sendDecoys,
-	}
-	b.lastRxNano.Store(now)
-	b.lastRotateNano.Store(now)
-	b.winStartNano.Store(now)
-	return b
-}
-
-func (b *mciMultiBind) recordRxBytes(rxLen int) {
-	if rxLen <= 0 {
-		return
-	}
-	now := time.Now().UnixNano()
-	b.lastRxNano.Store(now)
-	winRx := b.winRxBytes.Add(int64(rxLen))
-	if winRx >= 256 || rxLen >= 92 {
-		b.awaitingRxNano.Store(0)
-		b.txSinceRx.Store(0)
 	}
 }
 
@@ -1679,61 +1716,35 @@ func (b *mciMultiBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		return nil, 0, errors.New("mci bind closed")
 	}
 	b.slotsMu.RLock()
-	origSlots := append([]conn.Bind(nil), b.slots...)
+	var primary conn.Bind
+	if len(b.slots) > 0 {
+		primary = b.slots[0]
+	}
 	b.slotsMu.RUnlock()
+	if primary == nil {
+		return nil, 0, errors.New("no udp slot")
+	}
 
-	var allFns []conn.ReceiveFunc
-	var primaryPort uint16
-	compacted := make([]conn.Bind, 0, len(origSlots))
-
-	for i, s := range origSlots {
-		if s == nil {
-			continue
-		}
-		reqPort := uint16(0)
-		if i == 0 {
-			reqPort = port
-		}
-		fns, actualPort, err := s.Open(reqPort)
-		if err != nil {
-			if i == 0 {
-				for _, openedSlot := range compacted {
-					_ = openedSlot.Close()
+	fns, actualPort, err := primary.Open(port)
+	if err != nil {
+		return nil, 0, err
+	}
+	wrapped := make([]conn.ReceiveFunc, len(fns))
+	for i, fn := range fns {
+		origFn := fn
+		wrapped[i] = func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+			n, rErr := origFn(packets, sizes, eps)
+			for j := 0; j < n; j++ {
+				if sizes[j] >= 4 && packets[j][0] >= 1 && packets[j][0] <= 4 {
+					packets[j][1] = 0
+					packets[j][2] = 0
+					packets[j][3] = 0
 				}
-				return nil, 0, err
 			}
-			continue
-		}
-		if i == 0 {
-			primaryPort = actualPort
-		}
-		compacted = append(compacted, s)
-		for _, fn := range fns {
-			origFn := fn
-			allFns = append(allFns, func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
-				n, rErr := origFn(packets, sizes, eps)
-				rxTotal := 0
-				for j := 0; j < n; j++ {
-					if sizes[j] > 0 {
-						rxTotal += sizes[j]
-					}
-					if sizes[j] >= 4 && packets[j][0] >= 1 && packets[j][0] <= 4 {
-						packets[j][1] = 0
-						packets[j][2] = 0
-						packets[j][3] = 0
-					}
-				}
-				if rxTotal > 0 {
-					b.recordRxBytes(rxTotal)
-				}
-				return n, rErr
-			})
+			return n, rErr
 		}
 	}
-	b.slotsMu.Lock()
-	b.slots = compacted
-	b.slotsMu.Unlock()
-	return allFns, primaryPort, nil
+	return wrapped, actualPort, nil
 }
 
 func (b *mciMultiBind) Close() error {
@@ -1759,18 +1770,15 @@ func (b *mciMultiBind) SetMark(mark uint32) error {
 		return nil
 	}
 	b.slotsMu.RLock()
-	slots := append([]conn.Bind(nil), b.slots...)
-	b.slotsMu.RUnlock()
-
-	var firstErr error
-	for _, s := range slots {
-		if s != nil {
-			if err := s.SetMark(mark); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
+	var s0 conn.Bind
+	if len(b.slots) > 0 {
+		s0 = b.slots[0]
 	}
-	return firstErr
+	b.slotsMu.RUnlock()
+	if s0 == nil {
+		return nil
+	}
+	return s0.SetMark(mark)
 }
 
 func (b *mciMultiBind) ParseEndpoint(s string) (conn.Endpoint, error) {
@@ -1813,6 +1821,22 @@ func buildMciQuicInitialDecoy(size int) []byte {
 	pkt[5] = 0x08
 	pkt[14] = 0x08
 	pkt[23] = 0x00
+	return pkt
+}
+
+func buildAetherQuicV2BaitDecoy(size int) []byte {
+	if size < 1200 {
+		size = 1200
+	}
+	pkt := make([]byte, size)
+	_, _ = rand.Read(pkt)
+	pkt[0] = 0xc0 | (pkt[0] & 0x0f)
+	pkt[1] = 0x6b
+	pkt[2] = 0x33
+	pkt[3] = 0x43
+	pkt[4] = 0xcf
+	pkt[5] = 0x08
+	pkt[14] = 0x08
 	return pkt
 }
 
@@ -1863,60 +1887,33 @@ func buildMciDnsDecoy() []byte {
 	return pkt
 }
 
-func (b *mciMultiBind) sendDecoyBurst(slot conn.Bind, ep conn.Endpoint, full bool) {
-	if b.closed.Load() || slot == nil || ep == nil || !b.sendDecoys {
-		return
-	}
-	if !full {
-		warm := [][]byte{
-			buildMciStunDecoy(48 + int(mciRandByte()%36)),
-			buildMciQuicShortDecoy(76 + int(mciRandByte()%72)),
-			buildMciQuicShortDecoy(64 + int(mciRandByte()%48)),
-		}
-		for _, p := range warm {
-			if b.closed.Load() {
-				return
-			}
-			_ = slot.Send([][]byte{p}, ep)
-			time.Sleep(250 * time.Microsecond)
-		}
-		return
-	}
+func buildAetherCrLfDecoy() []byte {
+	ts := time.Now().Unix()
+	var buf [12]byte
+	binary.BigEndian.PutUint64(buf[4:], uint64(ts))
+	buf[0] = '\\r'
+	buf[1] = '\\n'
+	buf[2] = 'C'
+	buf[3] = 'F'
+	return buf[:]
+}
 
-	extraCount := int(mciRandByte() % 6)
-	decoys := make([][]byte, 0, 10+extraCount)
-	decoys = append(decoys,
+func buildAetherHttpPostDecoy() []byte {
+	return []byte("POST /submit HTTP/1.1\\r\\nHost: www.cloudflare.com\\r\\nContent-Length: 0\\r\\n\\r\\n")
+}
+
+func buildAetherNoizeMimicryPackets() [][]byte {
+	return [][]byte{
+		buildAetherCrLfDecoy(),
+		buildAetherHttpPostDecoy(),
+		buildMciStunDecoy(48 + int(mciRandByte()%24)),
 		buildMciDnsDecoy(),
-		buildMciQuicInitialDecoy(1200+int(mciRandByte()%48)),
-		buildMciStunDecoy(44+int(mciRandByte()%40)),
-		buildMciQuicShortDecoy(88+int(mciRandByte()%96)),
-		buildMciStunDecoy(52+int(mciRandByte()%36)),
-		buildMciQuicInitialDecoy(1200+int(mciRandByte()%36)),
-		buildMciDnsDecoy(),
-		buildMciQuicShortDecoy(64+int(mciRandByte()%84)),
-		buildMciStunDecoy(40+int(mciRandByte()%44)),
-		buildMciQuicShortDecoy(72+int(mciRandByte()%104)),
-	)
-	for i := 0; i < extraCount; i++ {
-		switch i % 3 {
-		case 0:
-			decoys = append(decoys, buildMciStunDecoy(44+int(mciRandByte()%48)))
-		case 1:
-			decoys = append(decoys, buildMciQuicShortDecoy(64+int(mciRandByte()%120)))
-		default:
-			decoys = append(decoys, buildMciDnsDecoy())
-		}
-	}
-	for _, d := range decoys {
-		if b.closed.Load() {
-			return
-		}
-		_ = slot.Send([][]byte{d}, ep)
-		time.Sleep(time.Duration(300+int(mciRandByte()%140)*4) * time.Microsecond)
+		buildMciQuicInitialDecoy(256 + int(mciRandByte()%128)),
+		buildMciQuicShortDecoy(72 + int(mciRandByte()%48)),
 	}
 }
 
-func (b *mciMultiBind) emitDecoyBurstAsync(slot conn.Bind, ep conn.Endpoint, full bool) {
+func (b *mciMultiBind) emitDecoyBurstAsync(slot conn.Bind, ep conn.Endpoint) {
 	if b.closed.Load() || slot == nil || ep == nil || !b.sendDecoys {
 		return
 	}
@@ -1926,10 +1923,13 @@ func (b *mciMultiBind) emitDecoyBurstAsync(slot conn.Bind, ep conn.Endpoint, ful
 	go func() {
 		defer func() { _ = recover() }()
 		defer b.decoyActive.Store(false)
-		if b.closed.Load() {
-			return
+		for _, pkt := range buildAetherNoizeMimicryPackets() {
+			if b.closed.Load() {
+				return
+			}
+			_ = slot.Send([][]byte{pkt}, ep)
+			time.Sleep(time.Duration(2+int(mciRandByte()%6)) * time.Millisecond)
 		}
-		b.sendDecoyBurst(slot, ep, full)
 	}()
 }
 
@@ -1939,94 +1939,25 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	}
 
 	b.slotsMu.RLock()
-	if b.closed.Load() || len(b.slots) == 0 {
-		b.slotsMu.RUnlock()
-		return nil
-	}
-
-	isHandshakeInit := false
-	hasData := false
-	batchBytes := 0
-	for _, p := range bufs {
-		batchBytes += len(p)
-		if len(p) >= 4 {
-			if p[0] == 1 {
-				isHandshakeInit = true
-				break
-			}
-			if p[0] == 4 && len(p) > 32 {
-				hasData = true
-			}
-		}
-	}
-
-	nSlots := int32(len(b.slots))
-	idx := b.activeIdx.Load()
-	if idx < 0 || idx >= nSlots {
-		idx = 0
-	}
-	now := time.Now().UnixNano()
-	if hasData && nSlots > 1 {
-		b.awaitingRxNano.CompareAndSwap(0, now)
-		txStreak := b.txSinceRx.Add(1)
-		winTx := b.winTxBytes.Add(int64(batchBytes))
-		slotTx := b.slotTxBytes.Add(int64(batchBytes))
-		winStart := b.winStartNano.Load()
-		winElapsed := now - winStart
-		if winElapsed > int64(1400*time.Millisecond) {
-			if b.winStartNano.CompareAndSwap(winStart, now) {
-				b.winTxBytes.Store(int64(batchBytes))
-				b.winRxBytes.Store(0)
-				winTx = int64(batchBytes)
-				winElapsed = 0
-			}
-		}
-		winRx := b.winRxBytes.Load()
-		awaiting := b.awaitingRxNano.Load()
-		lastRx := b.lastRxNano.Load()
-		lastRot := b.lastRotateNano.Load()
-
-		rotInterval := b.proactiveRotIntervalNano
-		if rotInterval <= 0 {
-			rotInterval = int64(mciProactiveUdpRotateAge)
-		}
-		asymmetricDrop := txStreak >= 14 && (now-lastRot) > int64(700*time.Millisecond)
-		trickleThrottle := winTx >= 8192 && winRx < 1536 && winElapsed >= int64(600*time.Millisecond) &&
-			(now-lastRot) > int64(700*time.Millisecond)
-		rxStall := awaiting > 0 && (now-awaiting) > int64(1500*time.Millisecond) &&
-			(now-lastRx) > int64(1500*time.Millisecond) && (now-lastRot) > int64(900*time.Millisecond)
-		proactiveRotate := slotTx >= mciProactiveUdpMinBytes && (now-lastRot) >= rotInterval
-
-		if asymmetricDrop || trickleThrottle || rxStall || proactiveRotate {
-			nextIdx := (idx + 1) % nSlots
-			if b.lastRotateNano.CompareAndSwap(lastRot, now) {
-				b.activeIdx.Store(nextIdx)
-				b.awaitingRxNano.Store(0)
-				b.txSinceRx.Store(0)
-				b.slotTxBytes.Store(0)
-				b.winStartNano.Store(now)
-				b.winTxBytes.Store(0)
-				b.winRxBytes.Store(0)
-				idx = nextIdx
-				b.emitDecoyBurstAsync(b.slots[idx], ep, false)
-			}
-		}
-	}
-
-	activeSlot := b.slots[idx]
-	var fallbackSlot conn.Bind
-	var fallbackIdx int32
-	if nSlots > 1 {
-		fallbackIdx = (idx + 1) % nSlots
-		fallbackSlot = b.slots[fallbackIdx]
+	var activeSlot conn.Bind
+	if !b.closed.Load() && len(b.slots) > 0 {
+		activeSlot = b.slots[0]
 	}
 	b.slotsMu.RUnlock()
 
 	if activeSlot == nil || b.closed.Load() {
 		return nil
 	}
-	if isHandshakeInit {
-		b.emitDecoyBurstAsync(activeSlot, ep, true)
+
+	isHandshakeInit := false
+	for _, p := range bufs {
+		if len(p) >= 4 && p[0] == 1 {
+			isHandshakeInit = true
+			break
+		}
+	}
+	if isHandshakeInit && b.sendDecoys {
+		b.emitDecoyBurstAsync(activeSlot, ep)
 	}
 
 	outBufs := bufs
@@ -2045,12 +1976,7 @@ func (b *mciMultiBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 		}
 	}
 
-	err := activeSlot.Send(outBufs, ep)
-	if err != nil && fallbackSlot != nil && !b.closed.Load() {
-		b.activeIdx.Store(fallbackIdx)
-		return fallbackSlot.Send(outBufs, ep)
-	}
-	return err
+	return activeSlot.Send(outBufs, ep)
 }
 
 func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
@@ -2310,6 +2236,7 @@ func (e *Engine) probeMciWarpEndpointWithSpeed(
 type mciSwarmLeg struct {
 	id               string
 	kind             string // "masque" | "wg"
+	subProto         string // "h2" | "h3" for masque legs
 	ep               string
 	dev              *device.Device
 	masqueClose      func()
@@ -2642,19 +2569,19 @@ func (e *Engine) hasTcpOnlyActiveMasqueLeg() bool {
 	if len(legs) == 0 {
 		return false
 	}
-	hasMasque := false
-	hasWg := false
+	hasH2 := false
+	hasH3OrWg := false
 	for _, l := range legs {
 		if l == nil || l.retired.Load() {
 			continue
 		}
-		if l.kind == "masque" {
-			hasMasque = true
-		} else if l.kind == "wg" {
-			hasWg = true
+		if l.kind == "wg" || (l.kind == "masque" && l.subProto == "h3") {
+			hasH3OrWg = true
+		} else if l.kind == "masque" {
+			hasH2 = true
 		}
 	}
-	return hasMasque && !hasWg
+	return hasH2 && !hasH3OrWg
 }
 
 func (e *Engine) snapshotMciLegs() []*mciSwarmLeg {
@@ -2670,7 +2597,8 @@ func (e *Engine) refreshMciConnectedBanner() {
 	if len(legs) == 0 {
 		return
 	}
-	masqueCnt := 0
+	h2Cnt := 0
+	h3Cnt := 0
 	wgCnt := 0
 	bestBps := int64(0)
 	firstEp := ""
@@ -2679,7 +2607,11 @@ func (e *Engine) refreshMciConnectedBanner() {
 			continue
 		}
 		if l.kind == "masque" {
-			masqueCnt++
+			if l.subProto == "h3" {
+				h3Cnt++
+			} else {
+				h2Cnt++
+			}
 			if firstEp == "" && l.ep != "" {
 				firstEp = l.ep
 			}
@@ -2697,6 +2629,13 @@ func (e *Engine) refreshMciConnectedBanner() {
 		e.activeWarpEP.Store(firstEp)
 	} else {
 		e.activeWarpEP.Store("")
+	}
+	masqueCnt := h2Cnt + h3Cnt
+	masqueProtoLabel := "MASQUE H2"
+	if h3Cnt > 0 && h2Cnt > 0 {
+		masqueProtoLabel = "MASQUE H3+H2"
+	} else if h3Cnt > 0 {
+		masqueProtoLabel = "MASQUE H3"
 	}
 
 	protoTag := ""
@@ -2730,11 +2669,11 @@ func (e *Engine) refreshMciConnectedBanner() {
 	} else if masqueCnt >= 2 && wgCnt > 0 {
 		e.markConnected(fmt.Sprintf("Aether %s متصل · چندمسیره (%d MASQUE + WG)", modeTitle, masqueCnt), true)
 	} else if masqueCnt >= 2 {
-		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 چندمسیره (%d کانال)", modeTitle, masqueCnt), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · %s چندمسیره (%d کانال)", modeTitle, masqueProtoLabel, masqueCnt), true)
 	} else if masqueCnt == 1 && wgCnt > 0 {
-		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 + WireGuard (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · %s + WireGuard (%s)", modeTitle, masqueProtoLabel, firstEp), true)
 	} else if masqueCnt == 1 {
-		e.markConnected(fmt.Sprintf("Aether %s متصل · MASQUE H2 (%s)", modeTitle, firstEp), true)
+		e.markConnected(fmt.Sprintf("Aether %s متصل · %s (%s)", modeTitle, masqueProtoLabel, firstEp), true)
 	} else if wgCnt >= 2 {
 		e.markConnected(fmt.Sprintf("Aether %s متصل · چندمسیره (%d WireGuard)", modeTitle, wgCnt), true)
 	} else if firstEp != "" {
@@ -2905,6 +2844,34 @@ func buildMciDatagramCapsule(ipPkt []byte) []byte {
 	frame = appendMciVarint(frame, uint64(len(ipPkt)))
 	frame = append(frame, ipPkt...)
 	return frame
+}
+
+func appendMciDatagramCapsule(out []byte, ipPkt []byte) []byte {
+	out = appendMciVarint(out, 0)
+	out = appendMciVarint(out, uint64(len(ipPkt)))
+	return append(out, ipPkt...)
+}
+
+func stripMciDatagramContext(payload []byte) ([]byte, bool) {
+	if len(payload) == 0 {
+		return nil, false
+	}
+	if ctxID, n, ok := parseMciVarint(payload); ok && ctxID == 0 {
+		inner := payload[n:]
+		if len(inner) >= 20 {
+			ver := inner[0] >> 4
+			if ver == 4 || ver == 6 {
+				return inner, true
+			}
+		}
+	}
+	if len(payload) >= 20 {
+		ver := payload[0] >> 4
+		if ver == 4 || ver == 6 {
+			return payload, true
+		}
+	}
+	return nil, false
 }
 
 func generateMciMasqueClientCert() (tls.Certificate, string, error) {
@@ -3101,15 +3068,17 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 
 	bases := []struct {
 		baseURL  string
+		hostHdr  string
 		fragSize int
 	}{
-		{"https://162.159.198.111/v0a4471/reg", 5},
-		{"https://162.159.199.161/v0a4471/reg", 5},
-		{"https://188.114.97.3/v0a4471/reg", 5},
-		{"https://162.159.192.1/v0a4471/reg", 5},
-		{"https://162.159.135.42/v0a4471/reg", 5},
-		{"https://104.28.214.161/v0a4471/reg", 5},
-		{"https://api.cloudflareclient.com/v0a4471/reg", 0},
+		{"https://104.24.4.6/v0a4471/reg", "api.devices.cloudflare.com", 0},
+		{"https://104.18.0.6/v0a4471/reg", "api.devices.cloudflare.com", 0},
+		{"https://162.159.199.186/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.198.183/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.198.2/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.198.111/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://188.114.97.3/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://api.cloudflareclient.com/v0a4471/reg", "api.cloudflareclient.com", 0},
 	}
 
 	raceCtx, raceCancel := context.WithCancel(ctx)
@@ -3124,20 +3093,20 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 
 	for _, att := range bases {
 		wg.Add(1)
-		go func(baseURL string, fragSize int) {
+		go func(baseURL, hostHdr string, fragSize int) {
 			defer func() { _ = recover() }()
 			defer wg.Done()
 
 			if raceCtx.Err() != nil {
 				return
 			}
-			client := newCleanCloudflareHTTPClient(fragSize)
+			client := newCleanCloudflareHTTPClient(fragSize, hostHdr)
 			req, reqErr := http.NewRequestWithContext(raceCtx, "POST", baseURL, bytes.NewReader(regBody))
 			if reqErr != nil {
 				resCh <- enrollRes{err: reqErr}
 				return
 			}
-			req.Host = "api.cloudflareclient.com"
+			req.Host = hostHdr
 			req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 			req.Header.Set("User-Agent", "WARP for Android")
 			req.Header.Set("CF-Client-Version", "a-6.35-4471")
@@ -3168,7 +3137,7 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 				resCh <- enrollRes{err: pReqErr}
 				return
 			}
-			patchReq.Host = "api.cloudflareclient.com"
+			patchReq.Host = hostHdr
 			patchReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
 			patchReq.Header.Set("User-Agent", "WARP for Android")
 			patchReq.Header.Set("CF-Client-Version", "a-6.35-4471")
@@ -3232,7 +3201,7 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 					endpoints:  buildMciMasqueCandidateList(enrolledHost),
 				},
 			}
-		}(att.baseURL, att.fragSize)
+		}(att.baseURL, att.hostHdr, att.fragSize)
 	}
 
 	go func() {
@@ -3289,6 +3258,306 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 	return e.dialMciMasqueLegWithDialer(ctx, id, epAddr, legID, nil, e.mciNetMTU(), nil)
 }
 
+func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity, epAddr, legID string, plan aetherExecutionPlan) (*mciSwarmLeg, error) {
+	if plan.PreferH3 && !plan.PreferH2 {
+		return e.dialMciMasqueH3Leg(ctx, id, epAddr, legID)
+	}
+	if plan.PreferH2 && !plan.PreferH3 {
+		return e.dialMciMasqueLeg(ctx, id, epAddr, legID)
+	}
+
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	winCh := make(chan *mciSwarmLeg, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		leg, err := e.dialMciMasqueH3Leg(raceCtx, id, epAddr, legID+"-h3")
+		if err == nil && leg != nil {
+			select {
+			case winCh <- leg:
+			default:
+				leg.closeNow()
+			}
+		}
+	}()
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		leg, err := e.dialMciMasqueLeg(raceCtx, id, epAddr, legID+"-h2")
+		if err == nil && leg != nil {
+			select {
+			case winCh <- leg:
+			default:
+				leg.closeNow()
+			}
+		}
+	}()
+	go func() {
+		defer func() { _ = recover() }()
+		wg.Wait()
+		close(winCh)
+	}()
+
+	select {
+	case leg, ok := <-winCh:
+		if ok && leg != nil {
+			cancel()
+			go func() {
+				defer func() { _ = recover() }()
+				for extra := range winCh {
+					if extra != nil {
+						extra.closeNow()
+					}
+				}
+			}()
+			return leg, nil
+		}
+		return nil, errors.New("masque h3/h2 race failed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, epAddr, legID string) (*mciSwarmLeg, error) {
+	if id == nil {
+		return nil, errors.New("nil masque identity")
+	}
+	localAddr := id.localIPv4
+	if !localAddr.IsValid() {
+		localAddr = netip.MustParseAddr("172.16.0.2")
+	}
+	mtu := e.mciNetMTU()
+
+	rAddr, rErr := net.ResolveUDPAddr("udp", normalizeAetherMaskEndpoint(epAddr))
+	if rErr != nil {
+		return nil, rErr
+	}
+	udpConn, uErr := net.ListenUDP("udp", nil)
+	if uErr != nil {
+		return nil, uErr
+	}
+	_ = udpConn.SetReadBuffer(512 * 1024)
+	_ = udpConn.SetWriteBuffer(512 * 1024)
+
+	// CluvexStudio/Aether QUIC v2 version-negotiation bait + compact AetherNoize pre-handshake mimicry
+	_, _ = udpConn.WriteToUDP(buildAetherQuicV2BaitDecoy(1200), rAddr)
+	for _, mPkt := range buildAetherNoizeMimicryPackets() {
+		_, _ = udpConn.WriteToUDP(mPkt, rAddr)
+	}
+
+	sniHost := resolveAetherMasqueSni(e.profile.Sni)
+	tlsCfg := &tls.Config{
+		Certificates:       []tls.Certificate{id.clientCert},
+		ServerName:         sniHost,
+		NextProtos:         []string{"h3"},
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return verifyMasquePeerSpki(rawCerts, id.serverPub)
+		},
+	}
+
+	qtr := &quic.Transport{
+		Conn:               udpConn,
+		ConnectionIDLength: 16,
+	}
+	quicConf := &quic.Config{
+		EnableDatagrams: true,
+		MaxIdleTimeout:  30 * time.Second,
+		KeepAlivePeriod: 15 * time.Second,
+	}
+	qConn, qErr := qtr.Dial(ctx, rAddr, tlsCfg, quicConf)
+	if qErr != nil && sniHost != fallbackMasqueSni && ctx.Err() == nil {
+		fbTls := tlsCfg.Clone()
+		fbTls.ServerName = fallbackMasqueSni
+		qConn, qErr = qtr.Dial(ctx, rAddr, fbTls, quicConf)
+	}
+	if qErr != nil {
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, qErr
+	}
+
+	h3Tr := &http3.Transport{
+		EnableDatagrams:    true,
+		DisableCompression: true,
+		AdditionalSettings: map[uint64]uint64{0x276: 1},
+	}
+	h3Conn := h3Tr.NewClientConn(qConn)
+
+	select {
+	case <-h3Conn.ReceivedSettings():
+	case <-h3Conn.Context().Done():
+		_ = qConn.CloseWithError(0, "settings failed")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, errors.New("masque h3 closed before settings")
+	case <-ctx.Done():
+		_ = qConn.CloseWithError(0, "timeout")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, ctx.Err()
+	}
+	if st := h3Conn.Settings(); st != nil && !st.EnableDatagrams {
+		_ = qConn.CloseWithError(0, "datagrams disabled")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, errors.New("masque h3 server did not enable datagrams")
+	}
+
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	rstr, sErr := h3Conn.OpenRequestStream(streamCtx)
+	if sErr != nil {
+		streamCancel()
+		_ = qConn.CloseWithError(0, "stream open fail")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, sErr
+	}
+
+	u, _ := url.Parse("https://cloudflareaccess.com/")
+	req := &http.Request{
+		Method: http.MethodConnect,
+		Proto:  "cf-connect-ip",
+		Host:   "cloudflareaccess.com",
+		URL:    u,
+		Header: http.Header{
+			"Capsule-Protocol": []string{"?1"},
+			"User-Agent":       []string{""},
+		},
+	}
+	if hErr := rstr.SendRequestHeader(req); hErr != nil {
+		streamCancel()
+		_ = rstr.Close()
+		_ = qConn.CloseWithError(0, "header fail")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, hErr
+	}
+	rsp, rspErr := rstr.ReadResponse()
+	if rspErr != nil || rsp == nil || rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
+		streamCancel()
+		_ = rstr.Close()
+		_ = qConn.CloseWithError(0, "connect rejected")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		if rspErr != nil {
+			return nil, rspErr
+		}
+		if rsp != nil {
+			return nil, fmt.Errorf("masque h3 connect status %d", rsp.StatusCode)
+		}
+		return nil, errors.New("nil masque h3 response")
+	}
+
+	tunDev, tnet, tunErr := netstack.CreateNetTUN(
+		[]netip.Addr{localAddr},
+		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
+		mtu,
+	)
+	if tunErr != nil {
+		streamCancel()
+		_ = rstr.Close()
+		_ = qConn.CloseWithError(0, "tun fail")
+		_ = qtr.Close()
+		_ = udpConn.Close()
+		return nil, tunErr
+	}
+
+	sessClosed := make(chan struct{})
+	var closeOnce sync.Once
+	closeSession := func() {
+		closeOnce.Do(func() {
+			close(sessClosed)
+			streamCancel()
+			_ = rstr.Close()
+			_ = qConn.CloseWithError(0, "closed")
+			_ = qtr.Close()
+			_ = udpConn.Close()
+			_ = tunDev.Close()
+		})
+	}
+
+	go func() {
+		defer func() { _ = recover() }()
+		select {
+		case <-e.stopCh:
+			closeSession()
+		case <-sessClosed:
+		}
+	}()
+
+	// TX: Read packets from gVisor netstack -> prepend Context ID 0x00 -> SendDatagram
+	go func() {
+		defer func() {
+			_ = recover()
+			closeSession()
+		}()
+		pktBuf := make([]byte, mtu+128)
+		bufs := [][]byte{pktBuf}
+		sizes := make([]int, 1)
+		for {
+			n, rErr := tunDev.Read(bufs, sizes, 0)
+			if rErr != nil {
+				return
+			}
+			if n > 0 && sizes[0] > 0 {
+				dgram := make([]byte, 1+sizes[0])
+				dgram[0] = 0x00
+				copy(dgram[1:], pktBuf[:sizes[0]])
+				if dErr := rstr.SendDatagram(dgram); dErr != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	// RX: ReceiveDatagram -> strip Context ID 0x00 -> Write IP packet into gVisor netstack
+	go func() {
+		defer func() {
+			_ = recover()
+			closeSession()
+		}()
+		inBufs := make([][]byte, 1)
+		for {
+			dgram, dErr := rstr.ReceiveDatagram(streamCtx)
+			if dErr != nil {
+				return
+			}
+			if ipPkt, ok := stripMciDatagramContext(dgram); ok {
+				inBufs[0] = ipPkt
+				if _, wErr := tunDev.Write(inBufs, 0); wErr != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
+	pErr := probeMciHTTPData(probeCtx, tnet)
+	probeCancel()
+	if pErr != nil {
+		closeSession()
+		return nil, pErr
+	}
+
+	leg := &mciSwarmLeg{
+		id:          legID,
+		kind:        "masque",
+		subProto:    "h3",
+		ep:          rAddr.String(),
+		net:         tnet,
+		masqueClose: closeSession,
+		createdAt:   time.Now(),
+	}
+	leg.lastSpeedBps.Store(192 * 1024)
+	leg.touchHealthy()
+	return leg, nil
+}
+
 func (e *Engine) dialMciMasqueLegWithDialer(
 	ctx context.Context,
 	id *mciMasqueIdentity,
@@ -3318,76 +3587,81 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		return nil, err
 	}
 
-	tlsCfg := &tls.Config{
+	primarySni := resolveAetherMasqueSni(e.profile.Sni)
+	baseTlsCfg := &tls.Config{
 		Certificates:       []tls.Certificate{id.clientCert},
-		ServerName:         "consumer-masque.cloudflareclient.com",
-		NextProtos:         []string{"h2"},
+		ServerName:         primarySni,
+		NextProtos:         []string{"h2", "http/1.1"},
 		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: true,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			if id.serverPub == nil || len(rawCerts) == 0 {
-				return nil
-			}
-			cert, parseErr := x509.ParseCertificate(rawCerts[0])
-			if parseErr != nil {
-				return parseErr
-			}
-			ecPub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-			if !ok {
-				return errors.New("unexpected masque peer key type")
-			}
-			if !ecPub.Equal(id.serverPub) {
-				return errors.New("masque peer key mismatch")
-			}
-			return nil
+			return verifyMasquePeerSpki(rawCerts, id.serverPub)
 		},
+	}
+
+	dialSingleTLS := func(dCtx context.Context, sni string, splitFrag bool) (net.Conn, net.Conn, error) {
+		var rawConn net.Conn
+		var dErr error
+		if customDialFn != nil {
+			rawConn, dErr = customDialFn(dCtx, "tcp", epAddr)
+		} else {
+			rawDialer := &net.Dialer{Timeout: 4200 * time.Millisecond}
+			rawConn, dErr = rawDialer.DialContext(dCtx, "tcp", epAddr)
+		}
+		if dErr != nil {
+			return nil, nil, dErr
+		}
+		if tc, ok := rawConn.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(15 * time.Second)
+			_ = tc.SetReadBuffer(512 * 1024)
+			_ = tc.SetWriteBuffer(512 * 1024)
+		}
+		var baseConn net.Conn = rawConn
+		if splitFrag && customDialFn == nil {
+			baseConn = &mciFragmentingConn{
+				Conn:           rawConn,
+				fragMin:        32,
+				fragMax:        64,
+				maxFragWrites:  1,
+				fragLimitBytes: 256,
+				noDelay:        true,
+			}
+		}
+		cfg := baseTlsCfg.Clone()
+		cfg.ServerName = sni
+		tConn := tls.Client(baseConn, cfg)
+		if hErr := tConn.HandshakeContext(dCtx); hErr != nil {
+			_ = rawConn.Close()
+			return nil, nil, hErr
+		}
+		return tConn, rawConn, nil
 	}
 
 	var rawMu sync.Mutex
 	var activeRaw net.Conn
 	tr := &http2.Transport{
 		DisableCompression: true,
-		ReadIdleTimeout:    12 * time.Second,
-		PingTimeout:        5 * time.Second,
+		ReadIdleTimeout:    15 * time.Second,
+		PingTimeout:        10 * time.Second,
 		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
-			var rawConn net.Conn
-			var dErr error
-			if customDialFn != nil {
-				rawConn, dErr = customDialFn(dCtx, "tcp", epAddr)
-			} else {
-				rawDialer := &net.Dialer{Timeout: 4500 * time.Millisecond}
-				rawConn, dErr = rawDialer.DialContext(dCtx, "tcp", epAddr)
+			tConn, rawConn, err := dialSingleTLS(dCtx, primarySni, false)
+			if err != nil && customDialFn == nil && dCtx.Err() == nil {
+				fbSni := primarySni
+				if fbSni != fallbackMasqueSni {
+					tConn, rawConn, err = dialSingleTLS(dCtx, fallbackMasqueSni, true)
+				} else {
+					tConn, rawConn, err = dialSingleTLS(dCtx, primarySni, true)
+				}
 			}
-			if dErr != nil {
-				return nil, dErr
-			}
-			if tc, ok := rawConn.(*net.TCPConn); ok {
-				_ = tc.SetNoDelay(true)
-				_ = tc.SetKeepAlive(true)
-				_ = tc.SetKeepAlivePeriod(15 * time.Second)
-				_ = tc.SetReadBuffer(512 * 1024)
-				_ = tc.SetWriteBuffer(512 * 1024)
+			if err != nil {
+				return nil, err
 			}
 			rawMu.Lock()
 			activeRaw = rawConn
 			rawMu.Unlock()
-
-			var baseConn net.Conn = rawConn
-			if customDialFn == nil {
-				baseConn = &mciFragmentingConn{
-					Conn:           rawConn,
-					fragMin:        14,
-					fragMax:        24,
-					maxFragWrites:  1,
-					fragLimitBytes: 320,
-				}
-			}
-			tConn := tls.Client(baseConn, tlsCfg.Clone())
-			if hErr := tConn.HandshakeContext(dCtx); hErr != nil {
-				_ = rawConn.Close()
-				return nil, hErr
-			}
 			return tConn, nil
 		},
 	}
@@ -3487,9 +3761,12 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
+	// Coalescing TX pipeline: reader pulls packets from tunDev, batcher combines up to 32KB per H2 frame.
+	outCh := make(chan []byte, 256)
 	go func() {
 		defer func() {
 			_ = recover()
+			close(outCh)
 			closeSession()
 		}()
 		pktBuf := make([]byte, mtuOverride+128)
@@ -3501,10 +3778,43 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 				return
 			}
 			if n > 0 && sizes[0] > 0 {
-				frame := buildMciDatagramCapsule(pktBuf[:sizes[0]])
-				if _, wErr := pipe.Write(frame); wErr != nil {
+				cp := append([]byte(nil), pktBuf[:sizes[0]]...)
+				select {
+				case outCh <- cp:
+				case <-sessClosed:
 					return
 				}
+			}
+		}
+	}()
+
+	go func() {
+		defer func() {
+			_ = recover()
+			closeSession()
+		}()
+		batch := make([]byte, 0, masqueSendBatchSz)
+		for {
+			pkt, ok := <-outCh
+			if !ok {
+				return
+			}
+			batch = appendMciDatagramCapsule(batch[:0], pkt)
+			for len(batch) < masqueSendBatchSz {
+				select {
+				case nextPkt, more := <-outCh:
+					if !more {
+						_, _ = pipe.Write(batch)
+						return
+					}
+					batch = appendMciDatagramCapsule(batch, nextPkt)
+				default:
+					goto flushBatch
+				}
+			}
+		flushBatch:
+			if _, wErr := pipe.Write(batch); wErr != nil {
+				return
 			}
 		}
 	}()
@@ -3526,10 +3836,12 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 				if !ok {
 					break
 				}
-				if capType == 0 && len(payload) >= 20 {
-					inBufs[0] = payload
-					if _, wErr := tunDev.Write(inBufs, 0); wErr != nil {
-						return
+				if capType == 0 {
+					if ipPkt, valid := stripMciDatagramContext(payload); valid {
+						inBufs[0] = ipPkt
+						if _, wErr := tunDev.Write(inBufs, 0); wErr != nil {
+							return
+						}
 					}
 				}
 				rem := len(recvBuf) - consumed
@@ -3538,6 +3850,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			}
 			rn, rErr := rsp.Body.Read(tmp)
 			if rn > 0 {
+				if len(recvBuf)+rn > 256*1024 {
+					recvBuf = recvBuf[:0]
+				}
 				recvBuf = append(recvBuf, tmp[:rn]...)
 			}
 			if rErr != nil {
@@ -3557,6 +3872,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 	leg := &mciSwarmLeg{
 		id:          legID,
 		kind:        "masque",
+		subProto:    "h2",
 		ep:          epAddr,
 		net:         tnet,
 		masqueClose: closeSession,
@@ -3639,14 +3955,20 @@ func (e *Engine) startMciWarpSession(
 	case "masque-in-masque":
 		e.activeTransport.Store("Aether Gool (MASQUE-in-MASQUE): برقراری دو لایه H2...")
 	case "masque":
-		e.activeTransport.Store("Aether MASQUE H2: تست همزمان ساب‌نت‌های تمیز کلودفلر...")
+		if plan.PreferH3 && !plan.PreferH2 {
+			e.activeTransport.Store("Aether MASQUE H3: تست همزمان ساب‌نت‌های تمیز کلودفلر...")
+		} else if plan.PreferH2 && !plan.PreferH3 {
+			e.activeTransport.Store("Aether MASQUE H2: تست همزمان ساب‌نت‌های تمیز کلودفلر...")
+		} else {
+			e.activeTransport.Store("Aether MASQUE H3/H2: تست همزمان ساب‌نت‌های کلودفلر...")
+		}
 	case "wireguard":
 		e.activeTransport.Store("Aether WireGuard: اسکن همزمان پورت‌های تمیز UDP...")
 	default:
 		if plan.Transport == "h3" {
 			e.activeTransport.Store("Aether (H3 QUIC-Mimicry): اسکن همزمان اندپوینت‌ها...")
 		} else {
-			e.activeTransport.Store("Aether: تست همزمان MASQUE H2 و WireGuard روی ساب‌نت‌های کلودفلر...")
+			e.activeTransport.Store("Aether: تست همزمان MASQUE H2/H3 و WireGuard روی ساب‌نت‌های کلودفلر...")
 		}
 	}
 
@@ -3701,7 +4023,7 @@ func (e *Engine) startMciWarpSession(
 						go func(epAddr string, slot int) {
 							defer func() { _ = recover() }()
 							defer bwg.Done()
-							outerLeg, dErr := e.dialMciMasqueLeg(bCtx, id, epAddr, fmt.Sprintf("masque-r%d-p%d-%d", masqueRound, i+slot, time.Now().UnixNano()))
+							outerLeg, dErr := e.dialMciMasqueAutoLeg(bCtx, id, epAddr, fmt.Sprintf("masque-r%d-p%d-%d", masqueRound, i+slot, time.Now().UnixNano()), plan)
 							if dErr != nil || outerLeg == nil {
 								return
 							}
@@ -3838,7 +4160,7 @@ func (e *Engine) startMciWarpSession(
 								localAddr,
 								reservedBytes,
 								plan.SendQuicDecoys,
-								!plan.UseGoolWGOverW,
+								false,
 							)
 							if err != nil || w == nil {
 								return
@@ -4129,7 +4451,7 @@ func (e *Engine) mciSwarmSupervisor(
 				break
 			}
 			dCtx, dCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
-			leg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-ch-%d", time.Now().UnixNano()))
+			leg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-ch-%d", time.Now().UnixNano()), plan)
 			dCancel()
 			if dErr == nil && leg != nil {
 				e.addMciSwarmLeg(leg)
@@ -4224,7 +4546,7 @@ func (e *Engine) mciSwarmSupervisor(
 							break
 						}
 						dCtx, dCancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
-						newLeg, dErr := e.dialMciMasqueLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()))
+						newLeg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()), plan)
 						dCancel()
 						if dErr == nil && newLeg != nil {
 							e.addMciSwarmLeg(newLeg)
@@ -4364,7 +4686,40 @@ func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
 	return ScanWarpEndpointsDeepJSON(privB64, peerPubB64, false)
 }
 
-// ScanWarpEndpointsDeepJSON runs standard or expanded Deep Scan over Cloudflare WARP IP/port ranges.
+func probeMasqueTlsLatencyMs(ctx context.Context, ep string) (int64, bool) {
+	normEp := normalizeAetherMaskEndpoint(ep)
+	if normEp == "" {
+		return 0, false
+	}
+	d := &net.Dialer{Timeout: 2500 * time.Millisecond}
+	t0 := time.Now()
+	raw, err := d.DialContext(ctx, "tcp", normEp)
+	if err != nil {
+		return 0, false
+	}
+	tConn := tls.Client(raw, &tls.Config{
+		ServerName:         defaultMasqueSni,
+		NextProtos:         []string{"h2", "http/1.1"},
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return verifyMasquePeerSpki(rawCerts, nil)
+		},
+	})
+	hErr := tConn.HandshakeContext(ctx)
+	_ = tConn.Close()
+	if hErr != nil {
+		return 0, false
+	}
+	ms := time.Since(t0).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, true
+}
+
+// ScanWarpEndpointsDeepJSON probes both Cloudflare MASQUE (TLS/SPKI-pinned) and WireGuard UDP
+// endpoints concurrently and returns strictly verified results sorted by real latency.
 func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string {
 	encodeScan := func(resp warpScanResponse) string {
 		if resp.Endpoints == nil {
@@ -4403,17 +4758,37 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 	peerHex := hex.EncodeToString(peerRaw)
 	localAddr := netip.MustParseAddr("172.16.0.2")
 
+	// Build MASQUE H2/H3 TLS candidate list + WireGuard UDP candidate list
+	masqueSeen := make(map[string]bool, 32)
+	masqueCandidates := make([]string, 0, 32)
+	addMasque := func(raw string) {
+		norm := normalizeAetherMaskEndpoint(raw)
+		if norm != "" && !masqueSeen[norm] {
+			masqueSeen[norm] = true
+			masqueCandidates = append(masqueCandidates, norm)
+		}
+	}
+	for _, ep := range mciMasqueEndpoints {
+		addMasque(ep)
+	}
+	if deepScan {
+		for _, sub := range mciMasqueSubnets {
+			addMasque(net.JoinHostPort(sub, "443"))
+			addMasque(net.JoinHostPort(sub, "8443"))
+		}
+	}
+
 	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints)
 	if deepScan {
 		capHint += len(warpDeepScanExtraEndpoints)
 	}
-	candidates := make([]string, 0, capHint)
+	wgCandidates := make([]string, 0, capHint)
 	seen := make(map[string]bool, capHint)
 	addCand := func(raw string) {
 		nep := normalizeAetherUdpEndpoint(raw)
 		if nep != "" && !seen[nep] {
 			seen[nep] = true
-			candidates = append(candidates, nep)
+			wgCandidates = append(wgCandidates, nep)
 		}
 	}
 	for _, ep := range defaultWarpFallbackEndpoints {
@@ -4429,10 +4804,10 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 	}
 
 	budget := 7 * time.Second
-	workers := 6
+	workers := 8
 	if deepScan {
 		budget = 11 * time.Second
-		workers = 10
+		workers = 12
 	}
 	scanCtx, scanCancel := context.WithTimeout(context.Background(), budget)
 	defer scanCancel()
@@ -4445,11 +4820,12 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 	}
 
 	var mu sync.Mutex
-	results := make([]WarpScannedEndpoint, 0, len(candidates))
+	results := make([]WarpScannedEndpoint, 0, len(masqueCandidates)+len(wgCandidates))
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 
-	for _, ep := range candidates {
+	// 1. Scan MASQUE TLS/SPKI-pinned endpoints (highest success rate on MCI / blocked UDP)
+	for _, ep := range masqueCandidates {
 		if scanCtx.Err() != nil {
 			break
 		}
@@ -4464,7 +4840,38 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 			}
 			defer func() { <-sem }()
 
-			epCtx, epCancel := context.WithTimeout(scanCtx, 3500*time.Millisecond)
+			epCtx, epCancel := context.WithTimeout(scanCtx, 2800*time.Millisecond)
+			ms, ok := probeMasqueTlsLatencyMs(epCtx, candidate)
+			epCancel()
+			if ok {
+				mu.Lock()
+				results = append(results, WarpScannedEndpoint{
+					Endpoint:  candidate,
+					LatencyMs: ms,
+					Ok:        true,
+				})
+				mu.Unlock()
+			}
+		}(ep)
+	}
+
+	// 2. Scan WireGuard UDP endpoints with genuine Noise handshake + netstack TLS verification
+	for _, ep := range wgCandidates {
+		if scanCtx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(candidate string) {
+			defer func() { _ = recover() }()
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-scanCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			epCtx, epCancel := context.WithTimeout(scanCtx, 3200*time.Millisecond)
 			t0 := time.Now()
 			win, pErr := tmpEng.probeWarpEndpoint(epCtx, candidate, privHex, peerHex, localAddr, [3]byte{}, 4)
 			epCancel()
@@ -4488,15 +4895,9 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 	}
 	wg.Wait()
 
-	for i := 1; i < len(results); i++ {
-		cur := results[i]
-		j := i - 1
-		for j >= 0 && results[j].LatencyMs > cur.LatencyMs {
-			results[j+1] = results[j]
-			j--
-		}
-		results[j+1] = cur
-	}
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].LatencyMs < results[j].LatencyMs
+	})
 
 	if len(results) == 0 {
 		return encodeScan(warpScanResponse{
@@ -6369,7 +6770,7 @@ func probePsiphonCdnEdge(ipPort, sni, regime string, timeout time.Duration) (int
 	}
 
 	if portStr == "80" {
-		probeReq := "HEAD / HTTP/1.1\\r\\nHost: nonink-sectrojan-shat.psiphon3.com\\r\\nUser-Agent: Mozilla/5.0\\r\\nConnection: close\\r\\n\\r\\n"
+		probeReq := "POST / HTTP/1.1\\r\\nHost: nonink-sectrojan-shat.psiphon3.com\\r\\nContent-Type: application/octet-stream\\r\\nContent-Length: 0\\r\\nUser-Agent: Mozilla/5.0\\r\\nConnection: close\\r\\n\\r\\n"
 		if _, wErr := io.WriteString(fragConn, probeReq); wErr != nil {
 			return 0, false
 		}
@@ -6409,7 +6810,7 @@ func probePsiphonCdnEdge(ipPort, sni, regime string, timeout time.Duration) (int
 	} else if tlsSni == "digikala.com" || tlsSni == "aparat.com" || tlsSni == "www.akamai.com" {
 		testHost = "engual-enity-vireacy.psiphon3.com"
 	}
-	_, wErr := io.WriteString(tConn, fmt.Sprintf("HEAD / HTTP/1.1\\r\\nHost: %s\\r\\nUser-Agent: Mozilla/5.0\\r\\nConnection: close\\r\\n\\r\\n", testHost))
+	_, wErr := io.WriteString(tConn, fmt.Sprintf("POST / HTTP/1.1\\r\\nHost: %s\\r\\nContent-Type: application/octet-stream\\r\\nContent-Length: 0\\r\\nUser-Agent: Mozilla/5.0\\r\\nConnection: close\\r\\n\\r\\n", testHost))
 	if wErr != nil {
 		_ = tConn.Close()
 		return 0, false
@@ -6728,7 +7129,7 @@ func (c *psiphonSmartConn) Write(p []byte) (int, error) {
 				return 0, err
 			}
 			if i+1 < len(records) {
-				time.Sleep(time.Duration(1+(int(mciRandByte())%3)) * time.Millisecond)
+				time.Sleep(250 * time.Microsecond)
 			}
 		}
 		return len(p), nil
@@ -6761,9 +7162,6 @@ func (c *psiphonSmartConn) Write(p []byte) (int, error) {
 				return written, err
 			}
 			off = end
-			if off < limit {
-				time.Sleep(time.Duration(1+(int(mciRandByte())%3)) * time.Millisecond)
-			}
 		}
 		if limit < len(p) {
 			n2, err2 := c.Conn.Write(p[limit:])
@@ -8005,6 +8403,20 @@ func (b *psiphonSocksBridge) buildCandidateTargetsWithSeq(host string, port int,
 		}
 		b.edgesMu.RUnlock()
 	}
+
+	// 6. Quarantine exhaustion fallback so dialing never returns an empty slice when all edges were marked bad
+	if len(out) == 0 {
+		if parsedIP != nil {
+			out = append(out, net.JoinHostPort(parsedIP.String(), portStr))
+		} else {
+			for _, ipStr := range resolvePsiphonCleanIPs(host, b.regime) {
+				out = append(out, net.JoinHostPort(ipStr, portStr))
+			}
+			if len(out) == 0 && strings.TrimSpace(host) != "" {
+				out = append(out, net.JoinHostPort(strings.TrimSpace(host), portStr))
+			}
+		}
+	}
 	return out
 }
 
@@ -8535,6 +8947,7 @@ type mciFragmentingConn struct {
 	fragMax        int
 	maxFragWrites  int
 	fragLimitBytes int
+	noDelay        bool
 	mu             sync.Mutex
 	writesDone     int
 }
@@ -8576,7 +8989,7 @@ func (c *mciFragmentingConn) Write(p []byte) (int, error) {
 				return written, err
 			}
 			off = end
-			if off < limit {
+			if off < limit && !c.noDelay {
 				time.Sleep(time.Duration(1+(int(mciRandByte())%4)) * time.Millisecond)
 			}
 		}
@@ -9143,7 +9556,13 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
 		}
-		_ = remote.Close()
+		if wc, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else if c, ok := remote.(net.Conn); ok {
+			_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
+		} else {
+			_ = remote.Close()
+		}
 	}()
 	go func() {
 		defer func() { _ = recover() }()
@@ -9154,9 +9573,15 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
 		}
-		_ = client.Close()
+		if wc, ok := client.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = client.Close()
+		}
 	}()
 	wg.Wait()
+	_ = remote.Close()
+	_ = client.Close()
 }
 
 func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
@@ -9252,6 +9677,19 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
+	// Route ALL Psiphon DNS queries strictly through the Psiphon tunnel via DNS-over-TCP,
+	// and drop all non-DNS UDP (especially UDP:443 QUIC) so browsers/apps fall back cleanly to TCP.
+	if e.profile.Mode == "psiphon" {
+		if port == 53 {
+			if resp, err := e.resolvePsiphonTunneledDNS(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
 	// Prevent QUIC UDP:443 leaks when running pure TCP MASQUE without UDP WireGuard leg
 	if isAetherMode(e.profile.Mode) && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
 		return
@@ -9318,6 +9756,189 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	_, _ = udpConn.WriteToUDP(out, clientAddr)
 }
 
+type psiphonWireDnsCacheEntry struct {
+	resp      []byte
+	expiresAt time.Time
+}
+
+var (
+	psiphonWireDnsMu    sync.Mutex
+	psiphonWireDnsCache = make(map[string]psiphonWireDnsCacheEntry)
+)
+
+func dnsWireQuestionKey(query []byte) string {
+	if len(query) <= 14 {
+		return ""
+	}
+	off := 12
+	for off < len(query) {
+		l := int(query[off])
+		off++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || off+l > len(query) {
+			return ""
+		}
+		off += l
+	}
+	if off+4 > len(query) {
+		return ""
+	}
+	return strings.ToLower(string(query[12:off+4]))
+}
+
+// dnsWireHasSinkholeIP inspects RFC 1035 IPv4 A records in a raw DNS wire response
+// and flags Iran/MCI DPI sinkhole answers (10.10.34.0/24).
+func dnsWireHasSinkholeIP(pkt []byte) bool {
+	if len(pkt) < 12 {
+		return false
+	}
+	ancount := int(binary.BigEndian.Uint16(pkt[6:8]))
+	qdcount := int(binary.BigEndian.Uint16(pkt[4:6]))
+	if ancount == 0 {
+		return false
+	}
+	skipName := func(off int) int {
+		for jumps := 0; off < len(pkt) && jumps < 16; jumps++ {
+			l := int(pkt[off])
+			if l == 0 {
+				return off + 1
+			}
+			if l&0xc0 == 0xc0 {
+				if off+2 > len(pkt) {
+					return len(pkt)
+				}
+				return off + 2
+			}
+			off += 1 + l
+		}
+		return len(pkt)
+	}
+	off := 12
+	for q := 0; q < qdcount && off < len(pkt); q++ {
+		off = skipName(off)
+		off += 4
+	}
+	for a := 0; a < ancount && off+10 <= len(pkt); a++ {
+		off = skipName(off)
+		if off+10 > len(pkt) {
+			break
+		}
+		rrType := binary.BigEndian.Uint16(pkt[off : off+2])
+		rdLen := int(binary.BigEndian.Uint16(pkt[off+8 : off+10]))
+		off += 10
+		if off+rdLen > len(pkt) {
+			break
+		}
+		if rrType == 1 && rdLen == 4 {
+			if pkt[off] == 10 && pkt[off+1] == 10 && pkt[off+2] == 34 {
+				return true
+			}
+		}
+		off += rdLen
+	}
+	return false
+}
+
+// resolvePsiphonTunneledDNS resolves raw UDP:53 DNS wire packets strictly inside the active
+// Psiphon tunnel via RFC 1035 DNS-over-TCP (2-byte length prefix), preventing censored ISP DNS leaks.
+func (e *Engine) resolvePsiphonTunneledDNS(query []byte) ([]byte, error) {
+	if len(query) <= 12 {
+		return nil, errors.New("invalid dns query")
+	}
+	if !e.psiphonReady.Load() {
+		return nil, errors.New("psiphon tunnel not ready")
+	}
+
+	qKey := dnsWireQuestionKey(query)
+	if qKey != "" {
+		psiphonWireDnsMu.Lock()
+		ent, ok := psiphonWireDnsCache[qKey]
+		psiphonWireDnsMu.Unlock()
+		if ok && time.Now().Before(ent.expiresAt) && len(ent.resp) >= 12 {
+			cloned := append([]byte(nil), ent.resp...)
+			cloned[0] = query[0]
+			cloned[1] = query[1]
+			return cloned, nil
+		}
+	}
+
+	resolvers := []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
+	socksAddr := e.getPsiphonSocksAddr()
+	sshCli := e.getSshClient()
+	if socksAddr == "" && sshCli == nil {
+		return nil, errors.New("no active psiphon transport for dns")
+	}
+
+	tcpPkt := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(tcpPkt[:2], uint16(len(query)))
+	copy(tcpPkt[2:], query)
+
+	var lastErr error
+	for _, rAddr := range resolvers {
+		if !e.running.Load() {
+			break
+		}
+		var c net.Conn
+		var dErr error
+		if socksAddr != "" {
+			c, dErr = dialViaSocks5(socksAddr, rAddr, 4*time.Second)
+		} else if sshCli != nil {
+			c, dErr = sshCli.Dial("tcp", rAddr)
+		}
+		if dErr != nil || c == nil {
+			lastErr = dErr
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, wErr := c.Write(tcpPkt); wErr != nil {
+			_ = c.Close()
+			lastErr = wErr
+			continue
+		}
+		var lenBuf [2]byte
+		if _, rErr := io.ReadFull(c, lenBuf[:]); rErr != nil {
+			_ = c.Close()
+			lastErr = rErr
+			continue
+		}
+		respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if respLen < 12 || respLen > 4096 {
+			_ = c.Close()
+			lastErr = errors.New("invalid tunneled dns response length")
+			continue
+		}
+		respBuf := make([]byte, respLen)
+		if _, rErr := io.ReadFull(c, respBuf); rErr != nil {
+			_ = c.Close()
+			lastErr = rErr
+			continue
+		}
+		_ = c.Close()
+		if dnsWireHasSinkholeIP(respBuf) {
+			lastErr = errors.New("dns sinkhole rejected")
+			continue
+		}
+		if qKey != "" {
+			psiphonWireDnsMu.Lock()
+			if len(psiphonWireDnsCache) > 512 {
+				psiphonWireDnsCache = make(map[string]psiphonWireDnsCacheEntry)
+			}
+			psiphonWireDnsCache[qKey] = psiphonWireDnsCacheEntry{
+				resp:      append([]byte(nil), respBuf...),
+				expiresAt: time.Now().Add(45 * time.Second),
+			}
+			psiphonWireDnsMu.Unlock()
+		}
+		return respBuf, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("psiphon tunneled dns failed")
+	}
+	return nil, lastErr
+}
+
 func (e *Engine) resolveViaUDPResolvers(query []byte) ([]byte, error) {
 	if len(e.profile.Resolvers) == 0 {
 		return nil, errors.New("no configured resolvers")
@@ -9375,7 +9996,7 @@ func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && readErr == nil && len(body) > 0 {
+		if resp.StatusCode == http.StatusOK && readErr == nil && len(body) > 0 && !dnsWireHasSinkholeIP(body) {
 			return body, nil
 		}
 		lastErr = fmt.Errorf("doh %s status %d", endpoint, resp.StatusCode)
@@ -10083,6 +10704,9 @@ func runDirectPsiphonControllerWithCdnOptions(
 		egressRegion = ""
 	}
 	upstreamProxy := psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto, bridgeAddrPort)
+	if upstreamProxy != "" {
+		fragProb = 0.0
+	}
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
@@ -11068,20 +11692,19 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 	}
 
 	bind := newMciMultiBind([3]byte{1, 2, 3}, false)
-	if bind == nil || len(bind.slots) != 8 {
-		t.Fatalf("expected 8 UDP slots in mciMultiBind")
+	if bind == nil || len(bind.slots) != 1 {
+		t.Fatalf("expected 1 stable UDP slot in mciMultiBind, got %v", bind)
 	}
 	if _, _, err := bind.Open(0); err == nil {
 		defer bind.Close()
 		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
-			bind.lastRotateNano.Store(time.Now().Add(-2 * time.Second).UnixNano())
 			dataPkt := make([]byte, 64)
 			dataPkt[0] = 4
 			for i := 0; i < 15; i++ {
 				_ = bind.Send([][]byte{dataPkt}, ep)
 			}
-			if bind.activeIdx.Load() == 0 {
-				t.Fatalf("expected mciMultiBind to rotate slot after txSinceRx >= 14 asymmetric streak")
+			if len(bind.slots) != 1 {
+				t.Fatalf("expected single UDP socket preserved mid-stream without port hopping")
 			}
 		}
 	}
@@ -11096,23 +11719,13 @@ func TestMciWarpAntiDpiHelpers(t *testing.T) {
 		t.Fatalf("unexpected normalized endpoint: %s", got)
 	}
 
-	// Test sliding-window trickle detection in mciMultiBind even when tiny RX packets trickle back
-	bindTrickle := newMciMultiBind([3]byte{0, 0, 0}, false)
-	if _, _, bErr := bindTrickle.Open(0); bErr == nil {
-		defer bindTrickle.Close()
-		if ep, epErr := bindTrickle.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
-			bindTrickle.lastRotateNano.Store(time.Now().Add(-1500 * time.Millisecond).UnixNano())
-			bindTrickle.winStartNano.Store(time.Now().Add(-700 * time.Millisecond).UnixNano())
-			bigData := make([]byte, 1024)
-			bigData[0] = 4
-			for i := 0; i < 9; i++ {
-				bindTrickle.recordRxBytes(64) // trickle RX must not reset window rotation
-				_ = bindTrickle.Send([][]byte{bigData}, ep)
-			}
-			if bindTrickle.activeIdx.Load() == 0 {
-				t.Fatalf("expected sliding-window trickle detector to rotate UDP slot despite small RX")
-			}
-		}
+	mimicry := buildAetherNoizeMimicryPackets()
+	if len(mimicry) < 5 {
+		t.Fatalf("expected >=5 AetherNoize pre-handshake mimicry packets, got %d", len(mimicry))
+	}
+	quicV2 := buildAetherQuicV2BaitDecoy(1200)
+	if len(quicV2) != 1200 || quicV2[1] != 0x6b || quicV2[2] != 0x33 || quicV2[3] != 0x43 || quicV2[4] != 0xcf {
+		t.Fatalf("unexpected QUIC v2 version-negotiation bait packet")
 	}
 
 	// Test protocol-agnostic non-TLS (OSSH/SSH) initial fragmentation across multiple writes
@@ -11245,10 +11858,10 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 		t.Fatalf("MASQUE client private/public key mismatch")
 	}
 
-	// 4. Multi-port MASQUE candidate ordering
+	// 4. Multi-port MASQUE candidate ordering with CluvexStudio/Aether verified gateways
 	cands := buildMciMasqueCandidateList("162.159.198.9")
 	joined := strings.Join(cands, ",")
-	for _, want := range []string{"162.159.198.9:443", "162.159.198.2:443", "162.159.198.3:8443", "162.159.198.4:4443", "162.159.198.2:8095"} {
+	for _, want := range []string{"162.159.198.9:443", "162.159.199.186:443", "162.159.198.183:8443", "162.159.198.206:4443", "162.159.198.2:8095"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected MASQUE candidates to contain %s, got %s", want, joined)
 		}
@@ -11273,16 +11886,16 @@ func TestMciGhostMasqueHelpers(t *testing.T) {
 
 	// 6. All 6 Aether protocols x 3 transports resolution + netstackUDPConnBind verification
 	pAuto := resolveAetherPlan("auto", "auto", "auto")
-	if !pAuto.AllowMasque || !pAuto.AllowWireGuard || !pAuto.PreferMasque {
+	if !pAuto.AllowMasque || !pAuto.AllowWireGuard || !pAuto.PreferMasque || !pAuto.PreferH2 || !pAuto.PreferH3 {
 		t.Fatalf("unexpected auto/auto plan: %+v", pAuto)
 	}
 	pAutoH2 := resolveAetherPlan("auto", "auto", "h2")
-	if !pAutoH2.AllowMasque || pAutoH2.AllowWireGuard {
-		t.Fatalf("expected auto/h2 plan to focus on MASQUE H2, got %+v", pAutoH2)
+	if !pAutoH2.AllowMasque || pAutoH2.AllowWireGuard || !pAutoH2.PreferH2 || pAutoH2.PreferH3 {
+		t.Fatalf("expected auto/h2 plan to focus strictly on MASQUE H2, got %+v", pAutoH2)
 	}
 	pAutoH3 := resolveAetherPlan("auto", "auto", "h3")
-	if !pAutoH3.AllowWireGuard || !pAutoH3.SendQuicDecoys {
-		t.Fatalf("expected auto/h3 plan to enable QUIC-decoy WireGuard, got %+v", pAutoH3)
+	if !pAutoH3.AllowMasque || !pAutoH3.AllowWireGuard || !pAutoH3.SendQuicDecoys || !pAutoH3.PreferH3 || pAutoH3.PreferH2 {
+		t.Fatalf("expected auto/h3 plan to enable MASQUE H3 + QUIC-decoy WireGuard, got %+v", pAutoH3)
 	}
 	pMasque := resolveAetherPlan("auto", "masque", "auto")
 	if !pMasque.AllowMasque || pMasque.AllowWireGuard || pMasque.UseGoolWGOverM || pMasque.UseMasqueInM {
@@ -12005,10 +12618,10 @@ func TestBeastModeDeepScanAndCountryDetection(t *testing.T) {
 }
 
 func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
-	// 1. Default candidate list starts with diversified 162.159.198.111:443 (never stalls on static 104.28.214.161)
+	// 1. Default candidate list starts with CluvexStudio/Aether verified gateway 162.159.199.186:443
 	defaultCands := buildMciMasqueCandidateList("162.159.198.2")
-	if len(defaultCands) < 4 || defaultCands[0] != "162.159.198.111:443" {
-		t.Fatalf("expected diversified candidate index 0 = 162.159.198.111:443, got %v", defaultCands)
+	if len(defaultCands) < 4 || defaultCands[0] != "162.159.199.186:443" {
+		t.Fatalf("expected verified Aether gateway index 0 = 162.159.199.186:443, got %v", defaultCands)
 	}
 	if !containsStringFold(defaultCands, "104.28.214.161:443") {
 		t.Fatalf("expected 104.28.214.161:443 retained in fallback pool, got %v", defaultCands)
@@ -12038,6 +12651,74 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 	}
 	if _, errEOF := p.Read(out[:]); errEOF == nil {
 		t.Fatalf("expected Read on closed empty pipe to return EOF")
+	}
+
+	// 4. stripMciDatagramContext strips leading 0x00 Context-ID varint AND accepts raw IP packets
+	rawIPv4 := make([]byte, 20)
+	rawIPv4[0] = 0x45
+	withCtx := append([]byte{0x00}, rawIPv4...)
+	stripped, okStrip := stripMciDatagramContext(withCtx)
+	if !okStrip || len(stripped) != 20 || stripped[0] != 0x45 {
+		t.Fatalf("expected 0x00 Context-ID stripped leaving 20B IPv4, got ok=%v len=%d", okStrip, len(stripped))
+	}
+	directIP, okDirect := stripMciDatagramContext(rawIPv4)
+	if !okDirect || len(directIP) != 20 || directIP[0] != 0x45 {
+		t.Fatalf("expected raw IPv4 passthrough, got ok=%v len=%d", okDirect, len(directIP))
+	}
+	if _, okBad := stripMciDatagramContext([]byte{0x01, 0x45}); okBad {
+		t.Fatalf("expected short/invalid context payload to be rejected")
+	}
+
+	// 5. SNI resolution and SPKI pinning verification
+	if got := resolveAetherMasqueSni(""); got != "www.cloudflare.com" {
+		t.Fatalf("expected default SNI www.cloudflare.com, got %q", got)
+	}
+	if got := resolveAetherMasqueSni("cloudflare-dns.com"); got != "www.cloudflare.com" {
+		t.Fatalf("expected stale cloudflare-dns.com normalized to www.cloudflare.com, got %q", got)
+	}
+	if got := resolveAetherMasqueSni("speed.cloudflare.com"); got != "speed.cloudflare.com" {
+		t.Fatalf("expected explicit SNI preserved, got %q", got)
+	}
+	if len(aetherMasquePins) != 3 {
+		t.Fatalf("expected 3 Cloudflare MASQUE SPKI pins, got %d", len(aetherMasquePins))
+	}
+	if err := verifyMasquePeerSpki(nil, nil); err == nil {
+		t.Fatalf("expected empty peer certs to fail SPKI pin check")
+	}
+
+	// 6. hasTcpOnlyActiveMasqueLeg only drops UDP:443 when active legs are H2-only
+	engTcp := &Engine{stopCh: make(chan struct{})}
+	engTcp.mciLegs = []*mciSwarmLeg{{id: "h2-1", kind: "masque", subProto: "h2"}}
+	if !engTcp.hasTcpOnlyActiveMasqueLeg() {
+		t.Fatalf("expected H2-only MASQUE leg to drop direct UDP:443")
+	}
+	engH3 := &Engine{stopCh: make(chan struct{})}
+	engH3.mciLegs = []*mciSwarmLeg{{id: "h3-1", kind: "masque", subProto: "h3"}}
+	if engH3.hasTcpOnlyActiveMasqueLeg() {
+		t.Fatalf("expected H3 QUIC MASQUE leg to allow tunneled UDP:443")
+	}
+
+	// 7. Psiphon tunneled DNS wire key & Iran DPI 10.10.34.x sinkhole filter
+	dnsQ := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x06, 'g', 'o', 'o', 'g', 'l', 'e', 0x03, 'c', 'o', 'm', 0x00,
+		0x00, 0x01, 0x00, 0x01,
+	}
+	if key := dnsWireQuestionKey(dnsQ); key == "" {
+		t.Fatalf("expected non-empty DNS wire question key")
+	}
+	sinkResp := append([]byte(nil), dnsQ...)
+	sinkResp[2] = 0x81
+	sinkResp[3] = 0x80
+	sinkResp[7] = 1
+	sinkResp = append(sinkResp, 0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 10, 10, 34, 35)
+	if !dnsWireHasSinkholeIP(sinkResp) {
+		t.Fatalf("expected 10.10.34.35 A record flagged as ISP sinkhole")
+	}
+	cleanResp := append([]byte(nil), sinkResp[:len(sinkResp)-4]...)
+	cleanResp = append(cleanResp, 142, 250, 185, 78)
+	if dnsWireHasSinkholeIP(cleanResp) {
+		t.Fatalf("clean public A record falsely flagged as sinkhole")
 	}
 }
 `;
@@ -16417,15 +17098,17 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.UUID
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 import kotlin.math.max
 
 data class CleanEndpoint(
@@ -16513,23 +17196,27 @@ data class SafetyAuditSummary(
 
 object RamerConfigEngine {
     val CLEAN_WARP_ENDPOINTS = listOf(
-        CleanEndpoint("162.159.198.111", 443, "MASQUE", "Clean Edge 198.111 (73ms)"),
-        CleanEndpoint("162.159.198.249", 443, "MASQUE", "Clean Edge 198.249 (74ms)"),
-        CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (80ms)"),
+        CleanEndpoint("162.159.199.186", 443, "MASQUE", "Clean MASQUE Gateway 199.186"),
+        CleanEndpoint("162.159.198.183", 443, "MASQUE", "Clean MASQUE Gateway 198.183"),
+        CleanEndpoint("162.159.198.206", 443, "MASQUE", "Clean MASQUE Gateway 198.206"),
+        CleanEndpoint("162.159.198.2", 443, "MASQUE", "Cloudflare MASQUE Seed 198.2"),
+        CleanEndpoint("162.159.199.2", 443, "MASQUE", "Cloudflare MASQUE Seed 199.2"),
+        CleanEndpoint("162.159.198.226", 443, "MASQUE", "Clean MASQUE Gateway 198.226"),
+        CleanEndpoint("162.159.199.87", 443, "MASQUE", "Clean MASQUE Gateway 199.87"),
+        CleanEndpoint("162.159.198.111", 443, "MASQUE", "Clean Edge 198.111 (H2/H3)"),
+        CleanEndpoint("162.159.199.161", 443, "MASQUE", "Clean Edge 199.161 (H2/H3)"),
         CleanEndpoint("188.114.97.3", 443, "MASQUE", "Anycast Clean MASQUE 443"),
-        CleanEndpoint("162.159.199.46", 443, "MASQUE", "Clean Edge 199.46 (83ms)"),
         CleanEndpoint("162.159.192.1", 443, "MASQUE", "Cloudflare Core MASQUE 443"),
-        CleanEndpoint("104.28.214.161", 443, "MASQUE", "Cloudflare Clean MASQUE 443"),
-        CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854 (76ms)"),
-        CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500 (79ms)"),
-        CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500 (80ms)"),
-        CleanEndpoint("162.159.199.161", 894, "Aether-UDP", "Clean Edge 199.161 Port 894 (81ms)"),
-        CleanEndpoint("162.159.198.193", 4500, "Aether-UDP", "Clean Edge 198.193 Port 4500 (81ms)"),
-        CleanEndpoint("162.159.199.46", 500, "Aether-UDP", "Clean Edge 199.46 Port 500 (81ms)"),
-        CleanEndpoint("162.159.198.198", 1701, "Aether-UDP", "Clean Edge 198.198 Port 1701 (81ms)"),
-        CleanEndpoint("162.159.199.192", 880, "Aether-UDP", "Clean Edge 199.192 Port 880 (82ms)"),
-        CleanEndpoint("162.159.199.13", 4500, "Aether-UDP", "Clean Edge 199.13 Port 4500 (83ms)"),
-        CleanEndpoint("162.159.199.46", 4500, "Aether-UDP", "Clean Edge 199.46 Port 4500 (84ms)"),
+        CleanEndpoint("162.159.198.198", 854, "Aether-UDP", "Clean Edge 198.198 Port 854"),
+        CleanEndpoint("162.159.199.13", 500, "Aether-UDP", "Clean Edge 199.13 Port 500"),
+        CleanEndpoint("162.159.198.193", 500, "Aether-UDP", "Clean Edge 198.193 Port 500"),
+        CleanEndpoint("162.159.199.161", 894, "Aether-UDP", "Clean Edge 199.161 Port 894"),
+        CleanEndpoint("162.159.198.193", 4500, "Aether-UDP", "Clean Edge 198.193 Port 4500"),
+        CleanEndpoint("162.159.199.46", 500, "Aether-UDP", "Clean Edge 199.46 Port 500"),
+        CleanEndpoint("162.159.198.198", 1701, "Aether-UDP", "Clean Edge 198.198 Port 1701"),
+        CleanEndpoint("162.159.199.192", 880, "Aether-UDP", "Clean Edge 199.192 Port 880"),
+        CleanEndpoint("162.159.199.13", 4500, "Aether-UDP", "Clean Edge 199.13 Port 4500"),
+        CleanEndpoint("162.159.199.46", 4500, "Aether-UDP", "Clean Edge 199.46 Port 4500"),
         CleanEndpoint("162.159.192.1", 2408, "Aether-UDP", "Cloudflare Aether Primary 2408"),
         CleanEndpoint("188.114.97.3", 894, "Aether-UDP", "Anycast Clean Pool Port 894"),
         CleanEndpoint("162.159.193.1", 500, "Aether-UDP", "Cloudflare Edge Port 500"),
@@ -16545,6 +17232,11 @@ object RamerConfigEngine {
     )
 
     val DEEP_WARP_ENDPOINTS = listOf(
+        CleanEndpoint("162.159.199.188", 443, "MASQUE", "Clean MASQUE Gateway 199.188"),
+        CleanEndpoint("162.159.199.187", 443, "MASQUE", "Clean MASQUE Gateway 199.187"),
+        CleanEndpoint("162.159.198.125", 443, "MASQUE", "Clean MASQUE Gateway 198.125"),
+        CleanEndpoint("162.159.198.72", 443, "MASQUE", "Clean MASQUE Gateway 198.72"),
+        CleanEndpoint("162.159.199.117", 443, "MASQUE", "Clean MASQUE Gateway 199.117"),
         CleanEndpoint("162.159.199.13", 864, "Aether-UDP", "Clean Edge 199.13 Port 864"),
         CleanEndpoint("162.159.192.2", 500, "Aether-UDP", "Cloudflare Deep Pool 500"),
         CleanEndpoint("162.159.192.10", 4500, "Aether-UDP", "Cloudflare Deep Pool 4500"),
@@ -16817,17 +17509,44 @@ object RamerConfigEngine {
         )
     }
 
+    private fun probeTlsMasqueEndpointMs(ip: String, port: Int, timeoutMs: Int): Int? {
+        return try {
+            val tm = arrayOf<TrustManager>(object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            })
+            val sslCtx = SSLContext.getInstance("TLS")
+            sslCtx.init(null, tm, SecureRandom())
+            val start = System.currentTimeMillis()
+            val rawSock = sslCtx.socketFactory.createSocket() as SSLSocket
+            rawSock.use { ssl ->
+                ssl.soTimeout = timeoutMs
+                val params = ssl.sslParameters
+                params.serverNames = listOf(SNIHostName("www.cloudflare.com"))
+                params.applicationProtocols = arrayOf("h2", "http/1.1")
+                ssl.sslParameters = params
+                ssl.connect(InetSocketAddress(ip, port), timeoutMs)
+                ssl.startHandshake()
+                val rtt = (System.currentTimeMillis() - start).toInt()
+                max(1, rtt)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun scanCleanEndpoints(
         deepScan: Boolean = false,
         warpPrivKey: String = "",
         warpPeerPubKey: String = ""
     ): List<EndpointScanResult> {
-        if (deepScan && warpPrivKey.isNotEmpty()) {
+        if (warpPrivKey.isNotEmpty()) {
             try {
                 val raw = RamerNative.scanWarpEndpoints(
                     warpPrivKey,
                     warpPeerPubKey.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" },
-                    true
+                    deepScan
                 )
                 val obj = JSONObject(raw)
                 val arr = obj.optJSONArray("endpoints")
@@ -16838,12 +17557,17 @@ object RamerConfigEngine {
                         val epStr = item.optString("endpoint", "").trim()
                         val parts = epStr.split(":")
                         if (parts.size == 2) {
-                            val portNum = parts[1].toIntOrNull() ?: 2408
+                            val portNum = parts[1].toIntOrNull() ?: 443
                             val rtt = item.optInt("latency_ms", 9999)
                             val isOk = item.optBoolean("ok", true)
+                            val labelPrefix = if (portNum == 443 || portNum == 8443 || portNum == 4443 || portNum == 8095) {
+                                "MASQUE"
+                            } else {
+                                "Aether-UDP"
+                            }
                             out.add(
                                 EndpointScanResult(
-                                    CleanEndpoint(parts[0], portNum, "WARP-Deep", "Cloudflare Deep Edge $portNum"),
+                                    CleanEndpoint(parts[0], portNum, labelPrefix, "Aether $labelPrefix :$portNum"),
                                     rtt,
                                     isOk
                                 )
@@ -16858,34 +17582,12 @@ object RamerConfigEngine {
             }
         }
 
-        val pool = if (deepScan) CLEAN_WARP_ENDPOINTS + DEEP_WARP_ENDPOINTS else CLEAN_WARP_ENDPOINTS
-        val tcpTimeout = if (deepScan) 800 else 1200
-        val udpTimeout = if (deepScan) 650 else 900
+        val pool = (if (deepScan) CLEAN_WARP_ENDPOINTS + DEEP_WARP_ENDPOINTS else CLEAN_WARP_ENDPOINTS)
+            .filter { it.family == "MASQUE" }
+        val tlsTimeout = if (deepScan) 1800 else 2200
         return pool.map { ep ->
-            var latency = 9999
-            var ok = false
-            val start = System.currentTimeMillis()
-            try {
-                Socket().use { sock ->
-                    sock.connect(InetSocketAddress(ep.ip, 443), tcpTimeout)
-                    latency = max(1, (System.currentTimeMillis() - start).toInt())
-                    ok = true
-                }
-            } catch (_: Throwable) {
-                try {
-                    DatagramSocket().use { udp ->
-                        udp.soTimeout = udpTimeout
-                        val probe = ByteArray(48)
-                        SecureRandom().nextBytes(probe)
-                        udp.send(DatagramPacket(probe, probe.size, InetAddress.getByName(ep.ip), ep.port))
-                        latency = max(1, (System.currentTimeMillis() - start).toInt())
-                        ok = true
-                    }
-                } catch (_: Throwable) {
-                    ok = false
-                }
-            }
-            EndpointScanResult(ep, latency, ok)
+            val rtt = probeTlsMasqueEndpointMs(ep.ip, ep.port, tlsTimeout)
+            EndpointScanResult(ep, rtt ?: 9999, rtt != null)
         }.sortedWith(compareBy<EndpointScanResult> { !it.reachable }.thenBy { it.latencyMs })
     }
 
@@ -17874,7 +18576,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "aether" // "aether" | "psiphon" | "v2ray" | "relay" | "dns"
-    private var currentRegime = "masque" // "auto" | "masque" | "mci" | "extreme" | "standard" | "hyper" | "normal" | "severe" | "blackout"
+    private var currentRegime = "auto" // "auto" | "standard" | "hyper" | "normal" | "severe" | "blackout"
     private var connectTimeoutSec = 300
     private var connectedSinceMs = 0L
     private var lastConnectClickMs = 0L
@@ -19776,7 +20478,7 @@ class MainActivity : AppCompatActivity() {
             mode = "aether",
             regime = currentRegime,
             endpoint = primaryEp,
-            sni = "cloudflare-dns.com",
+            sni = "www.cloudflare.com",
             sharedSecret = creds.privateKey,
             fragmentSize = 5,
             maxQps = qpsPerResolver,
@@ -20601,7 +21303,7 @@ class MainActivity : AppCompatActivity() {
                     homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست سریع اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · رقابت همزمان MASQUE H2 و WireGuard روی رنج‌های کلودفلر"
+                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · رقابت همزمان MASQUE H2/H3 و WireGuard روی رنج‌های کلودفلر"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
                 btnHomeQuickAction.text = "مدیریت Aether"

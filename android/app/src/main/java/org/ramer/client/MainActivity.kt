@@ -101,7 +101,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var connectionState = "disconnected" // "disconnected" | "connecting" | "connected"
     private var selectedProtocol = "aether" // "aether" | "psiphon" | "v2ray" | "relay" | "dns"
-    private var currentRegime = "masque" // "auto" | "masque" | "mci" | "extreme" | "standard" | "hyper" | "normal" | "severe" | "blackout"
+    private var currentRegime = "auto" // "auto" | "standard" | "hyper" | "normal" | "severe" | "blackout"
     private var connectTimeoutSec = 300
     private var connectedSinceMs = 0L
     private var lastConnectClickMs = 0L
@@ -2003,7 +2003,7 @@ class MainActivity : AppCompatActivity() {
             mode = "aether",
             regime = currentRegime,
             endpoint = primaryEp,
-            sni = "cloudflare-dns.com",
+            sni = "www.cloudflare.com",
             sharedSecret = creds.privateKey,
             fragmentSize = 5,
             maxQps = qpsPerResolver,
@@ -2828,7 +2828,7 @@ class MainActivity : AppCompatActivity() {
                     homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست سریع اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · رقابت همزمان MASQUE H2 و WireGuard روی رنج‌های کلودفلر"
+                    homeProtocolSummaryText.text = "کلودفلر Aether مستقیم · رقابت همزمان MASQUE H2/H3 و WireGuard روی رنج‌های کلودفلر"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(idleTileTextHex()))
                 }
                 btnHomeQuickAction.text = "مدیریت Aether"
