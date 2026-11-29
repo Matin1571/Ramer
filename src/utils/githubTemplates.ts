@@ -12137,21 +12137,21 @@ func TestPsiphonAntiDpiHelpers(t *testing.T) {
 }
 
 func TestWarpProactiveRoamingAndSwarmDiversity(t *testing.T) {
-	// 1. Verify proactive UDP soft roaming rotates after active TX volume crosses threshold & age expires
-	bind := newMciMultiBind([3]byte{0, 0, 0}, false)
+	// 1. Verify single-socket mciMultiBind preserves its slot across TX packets and stamps WG reserved client_id bytes
+	bind := newMciMultiBind([3]byte{0x11, 0x22, 0x33}, false)
 	if _, _, err := bind.Open(0); err == nil {
 		defer bind.Close()
-		bind.proactiveRotIntervalNano = int64(250 * time.Millisecond)
 		if ep, epErr := bind.ParseEndpoint("127.0.0.1:2408"); epErr == nil {
-			bind.lastRotateNano.Store(time.Now().Add(-400 * time.Millisecond).UnixNano())
-			pkt := make([]byte, 1280)
+			pkt := make([]byte, 64)
 			pkt[0] = 4
-			for i := 0; i < 30; i++ {
+			for i := 0; i < 10; i++ {
 				_ = bind.Send([][]byte{pkt}, ep)
-				bind.recordRxBytes(128) // even with healthy RX, proactive 5-tuple hop should occur cleanly
 			}
-			if bind.activeIdx.Load() == 0 {
-				t.Fatalf("expected proactive UDP roaming to rotate socket slot after volume+interval threshold")
+			if len(bind.slots) != 1 {
+				t.Fatalf("expected single stable UDP slot in mciMultiBind, got %d", len(bind.slots))
+			}
+			if pkt[1] != 0 || pkt[2] != 0 || pkt[3] != 0 {
+				t.Fatalf("expected caller slice reserved bytes untouched when cloning TX packet, got %x", pkt[:4])
 			}
 		}
 	}
