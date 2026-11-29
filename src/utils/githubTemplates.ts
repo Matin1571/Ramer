@@ -5,7 +5,7 @@ import { ANDROID_DEBUG_KEYSTORE_BASE64 } from './androidDebugKeystore';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.0.9';
+  const safeVersion = cfg.version.trim() || '1.1.0';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -5572,9 +5572,22 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	eng.activeTransport.Store("در حال آماده‌سازی هسته اتصال...")
 	eng.running.Store(true)
 
+	activeMu.Lock()
+	activeEngine = eng
+	activeMu.Unlock()
+
+	clearActiveOnErr := func() {
+		activeMu.Lock()
+		if activeEngine == eng {
+			activeEngine = nil
+		}
+		activeMu.Unlock()
+	}
+
 	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http"
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
+			clearActiveOnErr()
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
 			eng.closeSessionTunFile()
 			return errors.New("empty xray config json")
@@ -5590,18 +5603,21 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
+			clearActiveOnErr()
 			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی V2Ray")
 			eng.closeSessionTunFile()
 			return fmt.Errorf("xray config error: %w", loadErr)
 		}
 		xsrv, newErr := xraycore.New(xcfg)
 		if newErr != nil {
+			clearActiveOnErr()
 			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
 			eng.closeSessionTunFile()
 			return fmt.Errorf("xray init error: %w", newErr)
 		}
 		if startErr := xsrv.Start(); startErr != nil {
 			_ = xsrv.Close()
+			clearActiveOnErr()
 			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
 			eng.closeSessionTunFile()
 			return fmt.Errorf("xray start error: %w", startErr)
@@ -5614,6 +5630,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		if lErr != nil {
 			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
 			if lErr != nil {
+				clearActiveOnErr()
 				eng.running.Store(false)
 				eng.closeSessionTunFile()
 				return fmt.Errorf("socks listener failed: %w", lErr)
@@ -5635,10 +5652,6 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
 	}
-
-	activeMu.Lock()
-	activeEngine = eng
-	activeMu.Unlock()
 
 	if tunFd > 0 {
 		var st syscall.Stat_t
@@ -12766,7 +12779,7 @@ android {
         applicationId '${safePkg}'
         minSdk 24
         targetSdk 34
-        versionCode 10
+        versionCode 11
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'
@@ -18612,6 +18625,10 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var ikev2VpnActive = false
+    @Volatile
+    private var vpnConsentPending = false
+    @Volatile
+    private var warpRegistrationInFlight = false
     private var ikev2StartedAtMs = 0L
     private var pendingIkev2ProfileObj: Any? = null
     private var ikev2NetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -18801,14 +18818,20 @@ class MainActivity : AppCompatActivity() {
                         connectionState = "connecting"
                         hideHomeError()
                         renderHeroState()
+                        uiHandler.removeCallbacks(statsTicker)
+                        uiHandler.post(statsTicker)
                     }
                     "connected" -> {
                         connectionState = "connected"
                         if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
                         hideHomeError()
                         renderHeroState()
+                        uiHandler.removeCallbacks(statsTicker)
+                        uiHandler.post(statsTicker)
                     }
                     "failed" -> {
+                        vpnConsentPending = false
+                        warpRegistrationInFlight = false
                         connectionState = "disconnected"
                         connectedSinceMs = 0L
                         uiHandler.removeCallbacks(statsTicker)
@@ -18818,6 +18841,8 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                     }
                     else -> {
+                        vpnConsentPending = false
+                        warpRegistrationInFlight = false
                         val wasActive = connectionState != "disconnected"
                         connectionState = "disconnected"
                         connectedSinceMs = 0L
@@ -18922,14 +18947,22 @@ class MainActivity : AppCompatActivity() {
                                     if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
                                     hideHomeError()
                                     renderHeroState()
+                                    RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
+                                } else if (cstate == "connected" && RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState != "connected") {
+                                    RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
                                 }
 
                                 if (connectionState == "connecting") {
-                                    // Never show countdown timer while connecting!
+                                    // Never show countdown timer or stale "قطع" while core is starting!
                                     statusText.text = "در حال برقراری اتصال..."
                                     connectionTimerText.visibility = View.GONE
                                     updateHeroCountryBadge("")
-                                    statsSubText.text = transport
+                                    val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
+                                        "در حال آماده‌سازی هسته اتصال..."
+                                    } else {
+                                        transport
+                                    }
+                                    statsSubText.text = effTransport
                                     transportChipText.text = "در حال اتصال"
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
@@ -18961,10 +18994,12 @@ class MainActivity : AppCompatActivity() {
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            vpnConsentPending = false
             if (result.resultCode == Activity.RESULT_OK) {
                 launchVpnService()
             } else {
                 connectionState = "disconnected"
+                connectedSinceMs = 0L
                 renderHeroState()
                 Toast.makeText(this, "اجازه ساخت VPN در اندروید داده نشد.", Toast.LENGTH_SHORT).show()
             }
@@ -19052,14 +19087,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val liveRunning = RamerVpnService.isServiceRunning || (ikev2VpnActive && isSystemVpnTransportActive())
-        if (!liveRunning && !ikev2VpnActive && connectionState != "disconnected") {
+        val serviceActiveOrPending = RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest
+        val liveRunning = serviceActiveOrPending || (ikev2VpnActive && isSystemVpnTransportActive())
+        if (!liveRunning && !ikev2VpnActive && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             uiHandler.removeCallbacks(statsTicker)
             renderHeroState()
-        } else if (RamerVpnService.isServiceRunning) {
-            connectionState = if (RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
+        } else if (serviceActiveOrPending) {
+            connectionState = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
+            if (connectionState == "connected" && connectedSinceMs == 0L) {
+                connectedSinceMs = System.currentTimeMillis()
+            }
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
             uiHandler.post(statsTicker)
@@ -20424,6 +20463,7 @@ class MainActivity : AppCompatActivity() {
     private fun startIsolatedWarpConnection(attemptId: Long) {
         val creds = warpCreds
         if (creds == null || creds.registrationMode != "cloudflare-live") {
+            warpRegistrationInFlight = true
             connectionState = "connecting"
             connectedSinceMs = 0L
             renderHeroState()
@@ -20433,7 +20473,13 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 val fresh = RamerConfigEngine.registerWarpCredentials()
                 runOnUiThread {
-                    if (isFinishing || isDestroyed || attemptId != connectAttemptId) return@runOnUiThread
+                    if (isFinishing || isDestroyed || attemptId != connectAttemptId) {
+                        if (attemptId != connectAttemptId) {
+                            warpRegistrationInFlight = false
+                        }
+                        return@runOnUiThread
+                    }
+                    warpRegistrationInFlight = false
                     if (fresh.registrationMode == "cloudflare-live") {
                         warpCreds = fresh
                         saveVerifiedWarpCreds(fresh)
@@ -20768,13 +20814,19 @@ class MainActivity : AppCompatActivity() {
 
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
+            vpnConsentPending = true
+            connectionState = "connecting"
+            connectedSinceMs = 0L
+            renderHeroState()
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
+            vpnConsentPending = false
             launchVpnService()
         }
     }
 
     private fun launchVpnService() {
+        vpnConsentPending = false
         connectionState = "connecting"
         connectedSinceMs = 0L
         renderHeroState()
@@ -20802,6 +20854,8 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) return
         try {
             connectAttemptId++
+            vpnConsentPending = false
+            warpRegistrationInFlight = false
             connectionState = "disconnected"
             connectedSinceMs = 0L
             lastCountryCode = ""
@@ -21172,6 +21226,9 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "در حال اتصال به $protoTitle..."
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
+                if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
+                    statsSubText.text = "در حال آماده‌سازی هسته اتصال..."
+                }
                 transportChipText.text = "در حال اتصال"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                 if (stateChanged && canAnimate) {
@@ -21977,6 +22034,11 @@ class RamerVpnService : VpnService() {
                 }
             }
         }
+
+        fun syncConnectedNotificationFromUi(countryCode: String, bytesUp: Long, bytesDown: Long) {
+            val inst = activeInstance ?: return
+            inst.syncConnectedFromUi(countryCode, bytesUp, bytesDown)
+        }
     }
 
     @Volatile
@@ -22012,6 +22074,9 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var lastNotifPushMs: Long = 0L
 
+    @Volatile
+    private var lastModeLabel: String = "Aether رایگان"
+
     private var notifReceiverRegistered: Boolean = false
 
     private val notifDisconnectReceiver = object : BroadcastReceiver() {
@@ -22028,6 +22093,25 @@ class RamerVpnService : VpnService() {
     fun triggerUiDisconnect() {
         cancelledBeforeStart = false
         shutdownTunnelAndService(null, "disconnected")
+    }
+
+    fun syncConnectedFromUi(countryCode: String, bytesUp: Long, bytesDown: Long) {
+        val tok = sessionToken
+        if (tok == 0L || serviceDestroyed || !isServiceRunning || currentConnectionState == "connected") {
+            return
+        }
+        currentConnectionState = "connected"
+        val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode.trim())
+        updateLiveNotification(
+            expectedToken = tok,
+            title = "وصل شد ✅ · $lastModeLabel",
+            subtitle = "متصل شد",
+            isConnected = true,
+            countryText = countryLabel,
+            bytesDown = bytesDown.coerceAtLeast(0L),
+            bytesUp = bytesUp.coerceAtLeast(0L),
+            force = true
+        )
     }
 
     override fun onCreate() {
@@ -22084,6 +22168,7 @@ class RamerVpnService : VpnService() {
         val myToken = System.nanoTime()
         sessionToken = myToken
         lastCompletedSessionToken = -1L
+        lastModeLabel = modeLabel
         lastNotifConnected = false
         lastNotifCountry = ""
         lastNotifBytesDown = -1L
@@ -22167,6 +22252,7 @@ class RamerVpnService : VpnService() {
         currentConnectionState = "connecting"
         notifyStateChanged(connected = true, state = "connecting", errorMsg = null)
 
+        val startFinished = AtomicBoolean(false)
         try {
             nativeExecutor.execute {
                 var err = ""
@@ -22195,18 +22281,24 @@ class RamerVpnService : VpnService() {
                     if (sessionToken == myToken) {
                         shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
                     }
+                } finally {
+                    startFinished.set(true)
                 }
             }
         } catch (_: Throwable) {
+            startFinished.set(true)
             closeDetachedFdSafely(tunFd)
             shutdownTunnelAndService("اجرای هسته بومی با خطا مواجه شد.", "failed")
             return START_NOT_STICKY
         }
 
-        // Watchdog thread: patient handshake timeout + main-thread notification transition (open -> closed padlock) + live BigTextStyle stats
+        // Watchdog thread: waits cleanly for StartTunnel() initialization before treating "idle" as stopped,
+        // then drives Connecting -> Connected notification transition & BigTextStyle stats.
         val wt = Thread({
-            val deadlineMs = System.currentTimeMillis() + (timeoutSec + 4) * 1000L
+            val startWaitMs = System.currentTimeMillis()
+            val deadlineMs = startWaitMs + (timeoutSec + 4) * 1000L
             var hasConnected = false
+            var hasSeenNonIdleState = false
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -22223,8 +22315,19 @@ class RamerVpnService : VpnService() {
                     val nowMs = System.currentTimeMillis()
 
                     if (state == "idle") {
-                        break
+                        // Never exit prematurely at t=0 while nativeExecutor is still running stopActiveCoreLocked/StartTunnel!
+                        if (hasSeenNonIdleState || (startFinished.get() && (nowMs - startWaitMs > 1500L))) {
+                            break
+                        }
+                        try {
+                            Thread.sleep(150L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
                     }
+                    hasSeenNonIdleState = true
+
                     if (state == "failed" && sessionToken == myToken) {
                         val msg = lastErr.ifEmpty { "اتصال برقرار نشد؛ لطفاً تنظیمات یا سرور را بررسی کنید." }
                         shutdownTunnelAndService(msg, "failed")
@@ -22480,7 +22583,8 @@ class RamerVpnService : VpnService() {
         isConnected: Boolean,
         countryText: String = "",
         bytesDown: Long = 0L,
-        bytesUp: Long = 0L
+        bytesUp: Long = 0L,
+        onlyAlertOnce: Boolean = true
     ): android.app.Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -22516,7 +22620,7 @@ class RamerVpnService : VpnService() {
             .setContentIntent(openIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, actionLabel, disconnectIntent)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -22542,6 +22646,7 @@ class RamerVpnService : VpnService() {
         }
         try {
             ServiceCompat.startForeground(this, NOTIF_ID, notification, serviceType)
+            return
         } catch (_: Throwable) {
         }
         try {
@@ -22575,12 +22680,21 @@ class RamerVpnService : VpnService() {
         lastNotifPushMs = nowMs
 
         val shouldConfirmPastCooldown = stateChanged && isConnected
+        val allowFreshRender = force || stateChanged
 
         mainHandler.post {
             if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return@post
             try {
-                val notif = buildVpnNotification(title, subtitle, isConnected, countryText, bytesDown, bytesUp)
-                if (force || stateChanged) {
+                val notif = buildVpnNotification(
+                    title = title,
+                    subtitle = subtitle,
+                    isConnected = isConnected,
+                    countryText = countryText,
+                    bytesDown = bytesDown,
+                    bytesUp = bytesUp,
+                    onlyAlertOnce = !allowFreshRender
+                )
+                if (allowFreshRender) {
                     pushForegroundNotificationNow(notif)
                 } else {
                     getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, notif)
@@ -22595,7 +22709,15 @@ class RamerVpnService : VpnService() {
             mainHandler.postDelayed({
                 if (!foregroundPromoted || serviceDestroyed || !isServiceRunning || sessionToken != expectedToken) return@postDelayed
                 try {
-                    val confirmNotif = buildVpnNotification(title, subtitle, true, lastNotifCountry, lastNotifBytesDown.coerceAtLeast(0L), lastNotifBytesUp.coerceAtLeast(0L))
+                    val confirmNotif = buildVpnNotification(
+                        title = title,
+                        subtitle = subtitle,
+                        isConnected = true,
+                        countryText = lastNotifCountry,
+                        bytesDown = lastNotifBytesDown.coerceAtLeast(0L),
+                        bytesUp = lastNotifBytesUp.coerceAtLeast(0L),
+                        onlyAlertOnce = true
+                    )
                     pushForegroundNotificationNow(confirmNotif)
                 } catch (_: Throwable) {
                 }

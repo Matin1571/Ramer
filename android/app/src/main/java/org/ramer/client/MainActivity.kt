@@ -137,6 +137,10 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var ikev2VpnActive = false
+    @Volatile
+    private var vpnConsentPending = false
+    @Volatile
+    private var warpRegistrationInFlight = false
     private var ikev2StartedAtMs = 0L
     private var pendingIkev2ProfileObj: Any? = null
     private var ikev2NetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -326,14 +330,20 @@ class MainActivity : AppCompatActivity() {
                         connectionState = "connecting"
                         hideHomeError()
                         renderHeroState()
+                        uiHandler.removeCallbacks(statsTicker)
+                        uiHandler.post(statsTicker)
                     }
                     "connected" -> {
                         connectionState = "connected"
                         if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
                         hideHomeError()
                         renderHeroState()
+                        uiHandler.removeCallbacks(statsTicker)
+                        uiHandler.post(statsTicker)
                     }
                     "failed" -> {
+                        vpnConsentPending = false
+                        warpRegistrationInFlight = false
                         connectionState = "disconnected"
                         connectedSinceMs = 0L
                         uiHandler.removeCallbacks(statsTicker)
@@ -343,6 +353,8 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                     }
                     else -> {
+                        vpnConsentPending = false
+                        warpRegistrationInFlight = false
                         val wasActive = connectionState != "disconnected"
                         connectionState = "disconnected"
                         connectedSinceMs = 0L
@@ -447,14 +459,22 @@ class MainActivity : AppCompatActivity() {
                                     if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
                                     hideHomeError()
                                     renderHeroState()
+                                    RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
+                                } else if (cstate == "connected" && RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState != "connected") {
+                                    RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
                                 }
 
                                 if (connectionState == "connecting") {
-                                    // Never show countdown timer while connecting!
+                                    // Never show countdown timer or stale "قطع" while core is starting!
                                     statusText.text = "در حال برقراری اتصال..."
                                     connectionTimerText.visibility = View.GONE
                                     updateHeroCountryBadge("")
-                                    statsSubText.text = transport
+                                    val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
+                                        "در حال آماده‌سازی هسته اتصال..."
+                                    } else {
+                                        transport
+                                    }
+                                    statsSubText.text = effTransport
                                     transportChipText.text = "در حال اتصال"
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
@@ -486,10 +506,12 @@ class MainActivity : AppCompatActivity() {
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            vpnConsentPending = false
             if (result.resultCode == Activity.RESULT_OK) {
                 launchVpnService()
             } else {
                 connectionState = "disconnected"
+                connectedSinceMs = 0L
                 renderHeroState()
                 Toast.makeText(this, "اجازه ساخت VPN در اندروید داده نشد.", Toast.LENGTH_SHORT).show()
             }
@@ -577,14 +599,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val liveRunning = RamerVpnService.isServiceRunning || (ikev2VpnActive && isSystemVpnTransportActive())
-        if (!liveRunning && !ikev2VpnActive && connectionState != "disconnected") {
+        val serviceActiveOrPending = RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest
+        val liveRunning = serviceActiveOrPending || (ikev2VpnActive && isSystemVpnTransportActive())
+        if (!liveRunning && !ikev2VpnActive && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             uiHandler.removeCallbacks(statsTicker)
             renderHeroState()
-        } else if (RamerVpnService.isServiceRunning) {
-            connectionState = if (RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
+        } else if (serviceActiveOrPending) {
+            connectionState = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
+            if (connectionState == "connected" && connectedSinceMs == 0L) {
+                connectedSinceMs = System.currentTimeMillis()
+            }
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
             uiHandler.post(statsTicker)
@@ -1949,6 +1975,7 @@ class MainActivity : AppCompatActivity() {
     private fun startIsolatedWarpConnection(attemptId: Long) {
         val creds = warpCreds
         if (creds == null || creds.registrationMode != "cloudflare-live") {
+            warpRegistrationInFlight = true
             connectionState = "connecting"
             connectedSinceMs = 0L
             renderHeroState()
@@ -1958,7 +1985,13 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 val fresh = RamerConfigEngine.registerWarpCredentials()
                 runOnUiThread {
-                    if (isFinishing || isDestroyed || attemptId != connectAttemptId) return@runOnUiThread
+                    if (isFinishing || isDestroyed || attemptId != connectAttemptId) {
+                        if (attemptId != connectAttemptId) {
+                            warpRegistrationInFlight = false
+                        }
+                        return@runOnUiThread
+                    }
+                    warpRegistrationInFlight = false
                     if (fresh.registrationMode == "cloudflare-live") {
                         warpCreds = fresh
                         saveVerifiedWarpCreds(fresh)
@@ -2293,13 +2326,19 @@ class MainActivity : AppCompatActivity() {
 
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
+            vpnConsentPending = true
+            connectionState = "connecting"
+            connectedSinceMs = 0L
+            renderHeroState()
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
+            vpnConsentPending = false
             launchVpnService()
         }
     }
 
     private fun launchVpnService() {
+        vpnConsentPending = false
         connectionState = "connecting"
         connectedSinceMs = 0L
         renderHeroState()
@@ -2327,6 +2366,8 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed) return
         try {
             connectAttemptId++
+            vpnConsentPending = false
+            warpRegistrationInFlight = false
             connectionState = "disconnected"
             connectedSinceMs = 0L
             lastCountryCode = ""
@@ -2697,6 +2738,9 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "در حال اتصال به $protoTitle..."
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
+                if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
+                    statsSubText.text = "در حال آماده‌سازی هسته اتصال..."
+                }
                 transportChipText.text = "در حال اتصال"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                 if (stateChanged && canAnimate) {

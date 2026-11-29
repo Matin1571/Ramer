@@ -655,9 +655,22 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	eng.activeTransport.Store("در حال آماده‌سازی هسته اتصال...")
 	eng.running.Store(true)
 
+	activeMu.Lock()
+	activeEngine = eng
+	activeMu.Unlock()
+
+	clearActiveOnErr := func() {
+		activeMu.Lock()
+		if activeEngine == eng {
+			activeEngine = nil
+		}
+		activeMu.Unlock()
+	}
+
 	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http"
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
+			clearActiveOnErr()
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
 			eng.closeSessionTunFile()
 			return errors.New("empty xray config json")
@@ -673,18 +686,21 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
+			clearActiveOnErr()
 			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی V2Ray")
 			eng.closeSessionTunFile()
 			return fmt.Errorf("xray config error: %w", loadErr)
 		}
 		xsrv, newErr := xraycore.New(xcfg)
 		if newErr != nil {
+			clearActiveOnErr()
 			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
 			eng.closeSessionTunFile()
 			return fmt.Errorf("xray init error: %w", newErr)
 		}
 		if startErr := xsrv.Start(); startErr != nil {
 			_ = xsrv.Close()
+			clearActiveOnErr()
 			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
 			eng.closeSessionTunFile()
 			return fmt.Errorf("xray start error: %w", startErr)
@@ -697,6 +713,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		if lErr != nil {
 			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
 			if lErr != nil {
+				clearActiveOnErr()
 				eng.running.Store(false)
 				eng.closeSessionTunFile()
 				return fmt.Errorf("socks listener failed: %w", lErr)
@@ -718,10 +735,6 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
 	}
-
-	activeMu.Lock()
-	activeEngine = eng
-	activeMu.Unlock()
 
 	if tunFd > 0 {
 		var st syscall.Stat_t

@@ -371,7 +371,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.0.9',
+    version: '1.1.0',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -479,6 +479,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportGo.content, /stopping/);
   assert.match(transportGo.content, /ensurePersistentTunRouter/);
   assert.match(transportGo.content, /isAetherMode/);
+  assert.match(transportGo.content, /clearActiveOnErr/);
   assert.doesNotMatch(transportGo.content, /"speed_drop"|"slow_trickle"/);
   assert.doesNotMatch(transportGo.content, /tunEngine\.Stop\(\)/);
   assert.doesNotMatch(transportGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque|startMciSocks5Bridge/);
@@ -522,8 +523,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.equal(files.length, 94);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 10/);
-  assert.match(appBuildGradle.content, /versionName '1\.0\.9'/);
+  assert.match(appBuildGradle.content, /versionCode 11/);
+  assert.match(appBuildGradle.content, /versionName '1\.1\.0'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
 
@@ -636,6 +637,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(vpnServiceKt.content, /CountDownLatch/);
   assert.match(vpnServiceKt.content, /FOREGROUND_SERVICE_IMMEDIATE/);
   assert.match(vpnServiceKt.content, /pushForegroundNotificationNow/);
+  assert.match(vpnServiceKt.content, /syncConnectedNotificationFromUi/);
+  assert.match(vpnServiceKt.content, /syncConnectedFromUi/);
+  assert.match(vpnServiceKt.content, /hasSeenNonIdleState/);
+  assert.match(vpnServiceKt.content, /startFinished/);
+  assert.match(vpnServiceKt.content, /onlyAlertOnce/);
   assert.match(vpnServiceKt.content, /"connect_timeout_sec":300/);
   assert.doesNotMatch(vpnServiceKt.content, /setUsesChronometer/);
   assert.doesNotMatch(vpnServiceKt.content, /setLargeIcon/);
@@ -669,6 +675,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /applyAppTheme/);
   assert.match(mainActivityKt.content, /bg_nav_active/);
   assert.match(mainActivityKt.content, /playDisconnectRecoilThenIdle/);
+  assert.match(mainActivityKt.content, /vpnConsentPending/);
+  assert.match(mainActivityKt.content, /warpRegistrationInFlight/);
+  assert.match(mainActivityKt.content, /serviceActiveOrPending/);
+  assert.match(mainActivityKt.content, /syncConnectedNotificationFromUi/);
+  assert.match(mainActivityKt.content, /در حال آماده‌سازی هسته اتصال/);
   assert.doesNotMatch(mainActivityKt.content, /اتصال VPN قطع شد/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
