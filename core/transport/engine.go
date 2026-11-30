@@ -96,7 +96,8 @@ func isAetherMode(mode string) bool {
 }
 
 func isIkev2Mode(mode string) bool {
-	return mode == "ikev2" || mode == "relay" || mode == "ikev2-eap"
+	m := strings.ToLower(strings.TrimSpace(mode))
+	return m == "ikev2" || m == "relay" || m == "ikev2-eap"
 }
 
 func (p ClientProfile) isPsiphonBeastMode() bool {

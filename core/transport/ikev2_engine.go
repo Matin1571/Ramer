@@ -221,18 +221,6 @@ var (
 			"FFFFFFFFFFFFFFFF", 16)
 )
 
-func isIkev2Mode(mode string) bool {
-	m := strings.ToLower(strings.TrimSpace(mode))
-	return m == "ikev2" || m == "relay" || m == "ikev2-eap"
-}
-
-func (p ClientProfile) isIkev2ViaAether() bool {
-	if p.Ikev2ViaAether == nil {
-		return true
-	}
-	return *p.Ikev2ViaAether
-}
-
 // ---------- Pure-Go RFC 1320 MD4 & RFC 2759 MS-CHAPv2 / RFC 3079 MSK ----------
 
 func md4Sum(data []byte) [16]byte {

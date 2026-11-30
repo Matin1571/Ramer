@@ -5013,7 +5013,8 @@ func isAetherMode(mode string) bool {
 }
 
 func isIkev2Mode(mode string) bool {
-	return mode == "ikev2" || mode == "relay" || mode == "ikev2-eap"
+	m := strings.ToLower(strings.TrimSpace(mode))
+	return m == "ikev2" || m == "relay" || m == "ikev2-eap"
 }
 
 func (p ClientProfile) isPsiphonBeastMode() bool {
@@ -10799,18 +10800,6 @@ var (
 			"93B4EA988D8FDDC186FFB7DC90A6C08F4DF435C934063199"+
 			"FFFFFFFFFFFFFFFF", 16)
 )
-
-func isIkev2Mode(mode string) bool {
-	m := strings.ToLower(strings.TrimSpace(mode))
-	return m == "ikev2" || m == "relay" || m == "ikev2-eap"
-}
-
-func (p ClientProfile) isIkev2ViaAether() bool {
-	if p.Ikev2ViaAether == nil {
-		return true
-	}
-	return *p.Ikev2ViaAether
-}
 
 // ---------- Pure-Go RFC 1320 MD4 & RFC 2759 MS-CHAPv2 / RFC 3079 MSK ----------
 
@@ -16859,7 +16848,8 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	}
 
 	// 2. MD4 RFC 1320 test vectors & MS-CHAPv2 NTResponse/AuthenticatorResponse deterministic vector
-	if got := hex.EncodeToString(md4Sum([]byte("abc"))); got != "a448017aaf21d8525fc10ae87aa6729d" {
+	md4ABC := md4Sum([]byte("abc"))
+	if got := hex.EncodeToString(md4ABC[:]); got != "a448017aaf21d8525fc10ae87aa6729d" {
 		t.Fatalf("MD4('abc') mismatch: got %s", got)
 	}
 	authChal := bytes.Repeat([]byte{0x11}, 16)

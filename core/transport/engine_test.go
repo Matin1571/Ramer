@@ -1272,7 +1272,8 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	}
 
 	// 2. MD4 RFC 1320 test vectors & MS-CHAPv2 NTResponse/AuthenticatorResponse deterministic vector
-	if got := hex.EncodeToString(md4Sum([]byte("abc"))); got != "a448017aaf21d8525fc10ae87aa6729d" {
+	md4ABC := md4Sum([]byte("abc"))
+	if got := hex.EncodeToString(md4ABC[:]); got != "a448017aaf21d8525fc10ae87aa6729d" {
 		t.Fatalf("MD4('abc') mismatch: got %s", got)
 	}
 	authChal := bytes.Repeat([]byte{0x11}, 16)
