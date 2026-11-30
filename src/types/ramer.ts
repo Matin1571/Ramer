@@ -76,6 +76,7 @@ export interface PsiphonConfig {
   domesticSplitTunnel: boolean;
   beastMode?: boolean;
   deepScan?: boolean;
+  viaAether?: boolean;
 }
 
 export interface ParsedProxyUri {

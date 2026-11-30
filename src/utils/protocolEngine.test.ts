@@ -257,6 +257,7 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(psi.psiphon_cdn_edge_ips, '13.224.161.90, 151.101.1.57:8443');
   assert.equal(psi.psiphon_beast_mode, true);
   assert.equal(psi.psiphon_deep_scan, false);
+  assert.equal(psi.psiphon_via_aether, true);
   assert.equal(psi.connect_timeout_sec, 300);
 
   const psiTurbo = buildPsiphonProfile(
@@ -273,6 +274,7 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
       domesticSplitTunnel: true,
       beastMode: false,
       deepScan: true,
+      viaAether: false,
     },
     'hyper'
   );
@@ -285,6 +287,7 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(psiTurbo.psiphon_cdn_host, 'global.fastly.net');
   assert.equal(psiTurbo.psiphon_beast_mode, false);
   assert.equal(psiTurbo.psiphon_deep_scan, true);
+  assert.equal(psiTurbo.psiphon_via_aether, false);
 
   const psiDirect = buildPsiphonProfile(
     {
@@ -480,6 +483,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportGo.content, /ensurePersistentTunRouter/);
   assert.match(transportGo.content, /isAetherMode/);
   assert.match(transportGo.content, /clearActiveOnErr/);
+  assert.match(transportGo.content, /PsiphonViaAether/);
+  assert.match(transportGo.content, /startAetherUpstreamForPsiphon/);
   assert.doesNotMatch(transportGo.content, /"speed_drop"|"slow_trickle"/);
   assert.doesNotMatch(transportGo.content, /tunEngine\.Stop\(\)/);
   assert.doesNotMatch(transportGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque|startMciSocks5Bridge/);
@@ -489,6 +494,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(psiphonEngineGo.content, /runDirectPsiphonController/);
   assert.match(psiphonEngineGo.content, /runDirectPsiphonControllerWithOptions/);
   assert.match(psiphonEngineGo.content, /runDirectPsiphonControllerWithCdnOptions/);
+  assert.match(psiphonEngineGo.content, /runDirectPsiphonControllerWithChainOptions/);
+  assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlanForChain/);
+  assert.match(psiphonEngineGo.content, /psiphonUpstreamProxyURLForChain/);
   assert.match(psiphonEngineGo.content, /psiphonTunnelPoolSize/);
   assert.match(psiphonEngineGo.content, /resolveFrontingDialStrategy/);
   assert.match(psiphonEngineGo.content, /buildPsiphonProtocolPlan/);
@@ -518,9 +526,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestPsiphonLastGoodPersistenceAndPriority/);
   assert.match(transportTestGo.content, /TestBeastModeDeepScanAndCountryDetection/);
   assert.match(transportTestGo.content, /TestDirectAetherMasqueCandidatePriorityAndPipe/);
+  assert.match(transportTestGo.content, /TestPsiphonViaAetherChaining/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 94);
+  assert.equal(files.length, 95);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 11/);
@@ -541,6 +550,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
 
   const drawablePaths = [
     'android/app/src/main/res/drawable/bg_error_box.xml',
+    'android/app/src/main/res/drawable/bg_error_box_day.xml',
     'android/app/src/main/res/drawable/bg_app_gradient.xml',
     'android/app/src/main/res/drawable/bg_card.xml',
     'android/app/src/main/res/drawable/bg_card_accent.xml',
@@ -661,6 +671,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
   assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V108/);
   assert.match(mainActivityKt.content, /KEY_APP_THEME/);
+  assert.match(mainActivityKt.content, /KEY_PSIPHON_VIA_AETHER/);
+  assert.match(mainActivityKt.content, /switchPsiphonViaAether/);
+  assert.match(mainActivityKt.content, /bg_error_box_day/);
+  assert.match(mainActivityKt.content, /CompoundButtonCompat/);
+  assert.match(mainActivityKt.content, /trackTintList/);
   assert.match(mainActivityKt.content, /timeout120Btn/);
   assert.match(mainActivityKt.content, /timeout300Btn/);
   assert.match(mainActivityKt.content, /POST_NOTIFICATIONS/);
@@ -723,6 +738,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/psiphonCdnEdgeIpInput/);
   assert.match(layoutXml.content, /id\/btnScanPsiphonCdn/);
   assert.match(layoutXml.content, /id\/switchWarpDeepScan/);
+  assert.match(layoutXml.content, /id\/switchPsiphonViaAether/);
   assert.match(layoutXml.content, /id\/switchPsiphonBeastMode/);
   assert.match(layoutXml.content, /id\/switchPsiphonDeepScan/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);

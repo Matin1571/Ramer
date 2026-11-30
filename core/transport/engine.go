@@ -79,6 +79,7 @@ type ClientProfile struct {
 	PsiphonDataDir     string   `json:"psiphon_data_dir"`
 	PsiphonBeastMode   *bool    `json:"psiphon_beast_mode"`
 	PsiphonDeepScan    bool     `json:"psiphon_deep_scan"`
+	PsiphonViaAether   *bool    `json:"psiphon_via_aether"`
 	WarpDeepScan       bool     `json:"warp_deep_scan"`
 	AetherProto        string   `json:"aether_proto"`
 	AetherTransport    string   `json:"aether_transport"`
@@ -93,6 +94,13 @@ func (p ClientProfile) isPsiphonBeastMode() bool {
 		return true
 	}
 	return *p.PsiphonBeastMode
+}
+
+func (p ClientProfile) isPsiphonViaAether() bool {
+	if p.PsiphonViaAether == nil {
+		return true
+	}
+	return *p.PsiphonViaAether
 }
 
 var defaultCdnFrontingIps = []string{
@@ -436,6 +444,8 @@ type Engine struct {
 	psiphonDialTracker *mciDialGuard
 	psiphonDone        chan struct{}
 	psiphonTempDir     string
+	isChildUpstream    bool
+	aetherUpstream     *Engine
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -913,7 +923,9 @@ func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 	e.lastError.Store("")
 	e.activeTransport.Store(transportMsg)
 	e.connectState.Store("connected")
-	e.triggerCountryProbeAsync()
+	if !e.isChildUpstream {
+		e.triggerCountryProbeAsync()
+	}
 }
 
 // verifyXrayConnectivity dials through local Xray SOCKS5 and verifies real end-to-end HTTP or TLS data transfer.
@@ -1372,8 +1384,132 @@ func (e *Engine) resolveAutoPsiphonRegime() string {
 	return selectOptimalPsiphonRegime(fastlyRes.ok, fastlyRes.rtt, akamaiRes.ok, akamaiRes.rtt, dohOk.Load())
 }
 
-// startPsiphonSession connects Psiphon using user SSH/OSSH/Conduit/Multi-CDN Fronting
-// (Amazon CloudFront, Fastly, Cloudflare, Azure, Google) and regime-adapted TLS-Record-Split + Ghost-MASQUE rescue.
+// mapPsiphonRegimeToAether maps Psiphon regime names cleanly to valid Aether regimes without modifying aether_engine.go.
+func mapPsiphonRegimeToAether(regime string, warpDeepScan bool) string {
+	r := strings.ToLower(strings.TrimSpace(regime))
+	switch r {
+	case "normal", "severe", "blackout":
+		return r
+	default:
+		if warpDeepScan {
+			return "severe"
+		}
+		return "auto"
+	}
+}
+
+// startAetherUpstreamForPsiphon launches a completely isolated child Aether Engine on 127.0.0.1:0
+// using existing Aether MASQUE/WireGuard transport logic untouched, returning its ready SOCKS5 AddrPort.
+func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPort, *Engine, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return netip.AddrPort{}, nil, fmt.Errorf("aether local listener failed: %w", err)
+	}
+	ap, err := netip.ParseAddrPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		return netip.AddrPort{}, nil, err
+	}
+
+	childTimeout := int(time.Until(deadline).Seconds())
+	if childTimeout < 20 {
+		childTimeout = 20
+	}
+	if childTimeout > 180 {
+		childTimeout = 180
+	}
+
+	childProf := e.profile
+	childProf.Mode = "aether"
+	childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	childProf.LocalSocksAddr = ap.String()
+	childProf.DomesticSuffixes = nil
+	if childProf.WarpJunkCount < 0 || childProf.WarpJunkCount > 12 {
+		childProf.WarpJunkCount = 4
+	}
+
+	child := &Engine{
+		profile:            childProf,
+		timeoutSec:         childTimeout,
+		aead:               e.aead,
+		httpClient:         e.httpClient,
+		listener:           ln,
+		isChildUpstream:    true,
+		stopCh:             make(chan struct{}),
+		mciDialTracker:     newMciDialGuard(),
+		psiphonDialTracker: newMciDialGuard(),
+		mciStallSig:        make(chan struct{}, 8),
+	}
+	child.tunFd.Store(-1)
+	child.activeWarpEP.Store("")
+	child.activeCountry.Store("")
+	child.lastError.Store("")
+	child.connectState.Store("connecting")
+	child.activeTransport.Store("در حال آماده‌سازی هسته Aether...")
+	child.running.Store(true)
+
+	e.mu.Lock()
+	if !e.running.Load() {
+		e.mu.Unlock()
+		child.Stop()
+		return netip.AddrPort{}, nil, errors.New("parent engine stopped")
+	}
+	oldUpstream := e.aetherUpstream
+	e.aetherUpstream = child
+	e.mu.Unlock()
+	if oldUpstream != nil {
+		oldUpstream.Stop()
+	}
+
+	e.activeTransport.Store("مرحله ۱/۲ (Aether ← Psiphon): در حال اتصال اولیه به هسته Aether...")
+	go child.serveSocksLoop()
+	go child.startWarpSession()
+
+	for e.running.Load() && time.Now().Before(deadline) {
+		cState, _ := child.connectState.Load().(string)
+		if cState == "connected" && child.warpReady.Load() {
+			return ap, child, nil
+		}
+		if cState == "failed" {
+			errTxt, _ := child.lastError.Load().(string)
+			if errTxt == "" {
+				errTxt = "Aether نتوانست به کلودفلر متصل شود"
+			}
+			e.mu.Lock()
+			if e.aetherUpstream == child {
+				e.aetherUpstream = nil
+			}
+			e.mu.Unlock()
+			child.Stop()
+			return netip.AddrPort{}, nil, errors.New(errTxt)
+		}
+		if tr, _ := child.activeTransport.Load().(string); strings.TrimSpace(tr) != "" {
+			e.activeTransport.Store("مرحله ۱/۲ (Aether): " + tr)
+		}
+		select {
+		case <-e.stopCh:
+			e.mu.Lock()
+			if e.aetherUpstream == child {
+				e.aetherUpstream = nil
+			}
+			e.mu.Unlock()
+			child.Stop()
+			return netip.AddrPort{}, nil, errors.New("اتصال توسط کاربر لغو شد")
+		case <-time.After(220 * time.Millisecond):
+		}
+	}
+
+	e.mu.Lock()
+	if e.aetherUpstream == child {
+		e.aetherUpstream = nil
+	}
+	e.mu.Unlock()
+	child.Stop()
+	return netip.AddrPort{}, nil, fmt.Errorf("تایم‌اوت مرحله اول Aether پس از %d ثانیه", childTimeout)
+}
+
+// startPsiphonSession connects Psiphon using direct standalone paths OR (when psiphon_via_aether is ON)
+// connects to Aether first and tunnels Psiphon through the live Aether SOCKS5 leg.
 func (e *Engine) startPsiphonSession() {
 	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
@@ -1381,12 +1517,19 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
-	if strings.EqualFold(e.profile.Regime, "auto") {
-		e.activeTransport.Store("Psiphon (Auto): سنجش پینگ Fastly/Akamai و انتخاب سریع‌ترین حالت شبکه...")
-		resolved := e.resolveAutoPsiphonRegime()
-		e.profile.Regime = resolved
-	} else if strings.EqualFold(e.profile.Regime, "standard") {
-		e.profile.Regime = "hyper"
+	viaAether := e.profile.isPsiphonViaAether()
+	if viaAether {
+		if strings.EqualFold(e.profile.Regime, "auto") || strings.EqualFold(e.profile.Regime, "standard") {
+			e.profile.Regime = "hyper"
+		}
+	} else {
+		if strings.EqualFold(e.profile.Regime, "auto") {
+			e.activeTransport.Store("Psiphon (Auto): سنجش پینگ Fastly/Akamai و انتخاب سریع‌ترین حالت شبکه...")
+			resolved := e.resolveAutoPsiphonRegime()
+			e.profile.Regime = resolved
+		} else if strings.EqualFold(e.profile.Regime, "standard") {
+			e.profile.Regime = "hyper"
+		}
 	}
 	directProto := strings.ToLower(strings.TrimSpace(e.profile.PsiphonDirectProto))
 	if directProto == "" {
@@ -1404,29 +1547,53 @@ func (e *Engine) startPsiphonSession() {
 		cdnHost = psiphonDefaultSniForProvider(cdnProvider)
 	}
 
-	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
+	var viaAetherAddr netip.AddrPort
+	if viaAether {
+		ap, _, aErr := e.startAetherUpstreamForPsiphon(deadline)
+		if aErr != nil {
+			if e.running.Load() {
+				e.markFailed(
+					"اتصال مرحله اول (Aether) برقرار نشد: "+aErr.Error()+" (می‌توانید در بخش کانفیگ Psiphon گزینه Aether to Psiphon را خاموش کنید)",
+					"خطای مرحله اول Aether",
+				)
+			}
+			return
+		}
+		viaAetherAddr = ap
+		e.activeTransport.Store("مرحله ۲/۲: Aether متصل شد · در حال اتصال Psiphon از طریق Aether...")
+	} else {
+		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
+	}
 
-	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool, Direct & TLS Record Split
+	// Path 1: Built-in Free Psiphon Engine (or chained Aether <- Psiphon when viaAether is enabled)
 	var label string
 	switch mode {
 	case "cdn-fronting":
 		label = "CDN-Fronting"
-		e.activeTransport.Store(fmt.Sprintf("Psiphon CDN Fronting (%s): اسکن IPهای تمیز CloudFront/Fastly/CF...", cdnProvider))
+		if !viaAether {
+			e.activeTransport.Store(fmt.Sprintf("Psiphon CDN Fronting (%s): اسکن IPهای تمیز CloudFront/Fastly/CF...", cdnProvider))
+		}
 	case "conduit":
 		label = "Conduit"
-		e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
+		if !viaAether {
+			e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
+		}
 	case "turbo-steady":
 		label = "Turbo-Steady"
-		e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
+		if !viaAether {
+			e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
+		}
 	case "direct":
 		label = "Direct"
-		e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
+		if !viaAether {
+			e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
+		}
 	default:
 		label = "Auto"
 	}
 
 	userEdges := parsePsiphonEdgeIPs(e.profile.PsiphonCdnEdgeIps)
-	e.establishPsiphonFreeBackbone(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges)
+	e.establishPsiphonFreeBackboneWithChain(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr)
 }
 
 func (e *Engine) dialPsiphonSSH(endpoint, user, pass, directProto, cdnHost string) (*ssh.Client, error) {
@@ -2380,6 +2547,7 @@ type psiphonLastGoodConfig struct {
 	EdgeEndpoint   string `json:"edge_endpoint"`
 	ServerRegion   string `json:"server_region"`
 	RouteLabel     string `json:"route_label"`
+	ViaAether      bool   `json:"via_aether"`
 	SavedAtUnix    int64  `json:"saved_at_unix"`
 }
 
@@ -2444,13 +2612,20 @@ func updatePsiphonLastGoodRegion(baseDir, region string) {
 }
 
 func isPsiphonLastGoodCompatible(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion string, cfg psiphonLastGoodConfig) bool {
+	return isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion, false, cfg)
+}
+
+func isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion string, viaAether bool, cfg psiphonLastGoodConfig) bool {
+	if cfg.ViaAether != viaAether {
+		return false
+	}
 	m := strings.ToLower(strings.TrimSpace(mode))
 	cm := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if cm == "" {
 		return false
 	}
 	// Never lock future Auto connections into slow throttled CDN fronting; Auto should always retry fast direct routes first.
-	if m == "auto" && (cm == "cdn-fronting" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cfg.TunnelProtocol)), "FRONTED-")) {
+	if !viaAether && m == "auto" && (cm == "cdn-fronting" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cfg.TunnelProtocol)), "FRONTED-")) {
 		return false
 	}
 	if m != "" && m != "auto" && m != cm {
@@ -2577,9 +2752,6 @@ func evaluatePsiphonEarlyHealth(
 	return false, ""
 }
 
-// establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with embedded live servers,
-// strict last-working connection Phase 0 test, 50 Beast-Mode workers, strong European PoP priority,
-// and automatic reconnect only when the tunnel genuinely exits/disconnects.
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -2588,6 +2760,20 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	cdnProvider string,
 	cdnHost string,
 	userEdges []string,
+) {
+	e.establishPsiphonFreeBackboneWithChain(deadline, modeLabel, mode, directProto, cdnProvider, cdnHost, userEdges, false, netip.AddrPort{})
+}
+
+func (e *Engine) establishPsiphonFreeBackboneWithChain(
+	deadline time.Time,
+	modeLabel string,
+	mode string,
+	directProto string,
+	cdnProvider string,
+	cdnHost string,
+	userEdges []string,
+	viaAether bool,
+	viaAetherAddr netip.AddrPort,
 ) {
 	defer func() { _ = recover() }()
 
@@ -2604,25 +2790,39 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		}
 	}
 
-	bridge, bridgeLn, bridgeAddrPort, err := startPsiphonSocks5Bridge(e.profile.Regime, e.psiphonDialTracker, "", e.stopCh)
-	if err != nil {
-		if e.running.Load() {
-			e.markFailed("خطا در آماده‌سازی پل ارتباطی Psiphon: "+err.Error(), "خطای Psiphon")
+	var bridge *psiphonSocksBridge
+	var bridgeAddrPort netip.AddrPort
+	if viaAether {
+		bridgeAddrPort = viaAetherAddr
+	} else {
+		var bridgeLn net.Listener
+		var bErr error
+		bridge, bridgeLn, bridgeAddrPort, bErr = startPsiphonSocks5Bridge(e.profile.Regime, e.psiphonDialTracker, "", e.stopCh)
+		if bErr != nil {
+			if e.running.Load() {
+				e.markFailed("خطا در آماده‌سازی پل ارتباطی Psiphon: "+bErr.Error(), "خطای Psiphon")
+			}
+			return
 		}
-		return
-	}
-	bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
 
-	e.mu.Lock()
-	if !e.running.Load() {
+		e.mu.Lock()
+		if !e.running.Load() {
+			e.mu.Unlock()
+			_ = bridgeLn.Close()
+			bridge.closeAllConns()
+			return
+		}
+		e.psiphonBridgeLn = bridgeLn
+		e.psiphonBridgeSrv = bridge
 		e.mu.Unlock()
-		_ = bridgeLn.Close()
-		bridge.closeAllConns()
-		return
 	}
-	e.psiphonBridgeLn = bridgeLn
-	e.psiphonBridgeSrv = bridge
-	e.mu.Unlock()
+
+	closeBridgeConns := func() {
+		if bridge != nil {
+			bridge.closeAllConns()
+		}
+	}
 
 	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
 	baseDir := strings.TrimSpace(e.profile.PsiphonDataDir)
@@ -2654,9 +2854,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			return nil, false, ""
 		}
 
-		bridge.resetWin()
-		bridge.attempt.Store(int32(passAttempt))
-		bridge.strictWebPorts.Store(passMode == "cdn-fronting")
+		if bridge != nil {
+			bridge.resetWin()
+			bridge.attempt.Store(int32(passAttempt))
+			bridge.strictWebPorts.Store(passMode == "cdn-fronting")
+		}
 
 		psiphonAddrPort, apErr := allocateFreeLoopbackAddrPort()
 		if apErr != nil {
@@ -2698,7 +2900,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithCdnOptions(
+			err := runDirectPsiphonControllerWithChainOptions(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
@@ -2709,6 +2911,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				passCdnProto,
 				passHintProto,
 				strictHint,
+				viaAether,
 				int(passBudget.Seconds()),
 				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
@@ -2727,7 +2930,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if e.running.Load() && e.psiphonReady.Load() {
 								tp, _ := connectedProto.Load().(string)
 								if tp != "" {
-									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
+									if viaAether {
+										e.activeTransport.Store(fmt.Sprintf("Aether ← Psiphon متصل (%s · %s)", tp, regUpper))
+									} else {
+										e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
+									}
 								}
 								updatePsiphonLastGoodRegion(baseDir, regUpper)
 							}
@@ -2769,7 +2976,17 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		var errMsg string
 
 		buildSavedConfig := func() psiphonLastGoodConfig {
-			win := bridge.snapshotWin()
+			var win psiphonBridgeWinDetails
+			var routeLbl string
+			if bridge != nil {
+				win = bridge.snapshotWin()
+				routeLbl = win.RouteLabel
+				if routeLbl == "" {
+					routeLbl = bridge.lastRouteLabel()
+				}
+			} else if viaAether {
+				routeLbl = "Aether ← Psiphon"
+			}
 			tpRaw, _ := connectedProto.Load().(string)
 			if tpRaw == "" {
 				tpRaw = passHintProto
@@ -2786,10 +3003,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			if effHost == "" {
 				effHost = passCdnHost
 			}
-			effRoute := win.RouteLabel
-			if effRoute == "" {
-				effRoute = bridge.lastRouteLabel()
-			}
 			return psiphonLastGoodConfig{
 				Mode:           passMode,
 				DirectProto:    passDirectProto,
@@ -2799,7 +3012,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				CdnHost:        effHost,
 				EdgeEndpoint:   win.EdgeEndpoint,
 				ServerRegion:   srvReg,
-				RouteLabel:     effRoute,
+				RouteLabel:     routeLbl,
+				ViaAether:      viaAether,
 				SavedAtUnix:    time.Now().Unix(),
 			}
 		}
@@ -2827,7 +3041,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			select {
 			case <-e.stopCh:
 				pCancel()
-				bridge.closeAllConns()
+				closeBridgeConns()
 				select {
 				case <-attemptDone:
 				case <-time.After(1200 * time.Millisecond):
@@ -2857,7 +3071,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if !e.running.Load() {
 						e.mu.Unlock()
 						pCancel()
-						bridge.closeAllConns()
+						closeBridgeConns()
 						select {
 						case <-attemptDone:
 						case <-time.After(1200 * time.Millisecond):
@@ -2867,7 +3081,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					e.psiphonSocksAddr = psiphonAddrStr
 					e.mu.Unlock()
 					e.psiphonReady.Store(true)
-					routeInfo := bridge.lastRouteLabel()
+					routeInfo := ""
+					if bridge != nil {
+						routeInfo = bridge.lastRouteLabel()
+					}
 					srvReg, _ := connectedRegion.Load().(string)
 					bannerParts := []string{connectedProtoName}
 					if srvReg != "" {
@@ -2876,7 +3093,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if routeInfo != "" {
 						bannerParts = append(bannerParts, routeInfo)
 					}
-					h := markPassConnected(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")))
+					prefix := "Psiphon متصل"
+					if viaAether {
+						prefix = "Aether ← Psiphon متصل"
+					}
+					h := markPassConnected(fmt.Sprintf("%s (%s)", prefix, strings.Join(bannerParts, " · ")))
 					return h, true, ""
 				}
 			}
@@ -2884,7 +3105,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before next pass
 		pCancel()
-		bridge.closeAllConns()
+		closeBridgeConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
@@ -2916,10 +3137,25 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	for e.running.Load() {
 		var activeHandle *psiphonActiveHandle
 
-		// Phase 0: Save-and-Retry-First (strictly validates mode, CDN proto/host/provider, and requested region)
+		if viaAether {
+			e.mu.Lock()
+			upEng := e.aetherUpstream
+			e.mu.Unlock()
+			needUp := upEng == nil || !upEng.running.Load() || !upEng.warpReady.Load() || upEng.connectState.Load() == "failed"
+			if needUp {
+				ap, _, aErr := e.startAetherUpstreamForPsiphon(activeDeadline)
+				if aErr != nil {
+					lastErrMsg = aErr.Error()
+					break
+				}
+				bridgeAddrPort = ap
+			}
+		}
+
+		// Phase 0: Save-and-Retry-First (strictly validates mode, chain state, CDN proto/host/provider, and requested region)
 		if tryLastGoodPhase0 {
 			tryLastGoodPhase0 = false
-			if hasPrevLastGood && isPsiphonLastGoodCompatible(mode, directProto, cdnProvider, cdnProto, cdnHost, e.profile.PsiphonRegion, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
+			if hasPrevLastGood && isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, e.profile.PsiphonRegion, viaAether, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
 				lgMode := prevLastGood.Mode
 				if lgMode == "" {
 					lgMode = mode
@@ -2949,21 +3185,23 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 
 				edgeReachable := true
-				if lgMode != "direct" && prevLastGood.EdgeEndpoint != "" {
+				if !viaAether && lgMode != "direct" && prevLastGood.EdgeEndpoint != "" {
 					e.activeTransport.Store(fmt.Sprintf("Psiphon: تست اول آخرین اتصال موفق (%s)...", prevLastGood.EdgeEndpoint))
 					edgeReachable = probePsiphonSavedEdgeReachable(prevLastGood.EdgeEndpoint, lgCdnHost, 1600*time.Millisecond)
 				}
 				if edgeReachable {
-					mergedEdges := prependUniqueEdge(prevLastGood.EdgeEndpoint, userEdges)
-					bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
-					bridge.setPreferredEdge(prevLastGood.EdgeEndpoint, true)
-					if prevLastGood.EdgeEndpoint != "" && lgCdnProv != "" {
-						bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
-							Provider:  lgCdnProv,
-							Endpoint:  prevLastGood.EdgeEndpoint,
-							Sni:       lgCdnHost,
-							LatencyMs: 40,
-						}})
+					if bridge != nil {
+						mergedEdges := prependUniqueEdge(prevLastGood.EdgeEndpoint, userEdges)
+						bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
+						bridge.setPreferredEdge(prevLastGood.EdgeEndpoint, true)
+						if prevLastGood.EdgeEndpoint != "" && lgCdnProv != "" {
+							bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
+								Provider:  lgCdnProv,
+								Endpoint:  prevLastGood.EdgeEndpoint,
+								Sni:       lgCdnHost,
+								LatencyMs: 40,
+							}})
+						}
 					}
 
 					fastBudget := 9 * time.Second
@@ -2977,7 +3215,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if hintDesc == "" {
 						hintDesc = lgMode
 					}
-					if prevLastGood.EdgeEndpoint != "" {
+					if !viaAether && prevLastGood.EdgeEndpoint != "" {
 						hintDesc = fmt.Sprintf("%s · %s", hintDesc, prevLastGood.EdgeEndpoint)
 					}
 					if lgRegion != "" {
@@ -3008,16 +3246,22 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 				if activeHandle == nil && e.running.Load() {
-					bridge.setPreferredEdge("", false)
-					bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
-					e.activeTransport.Store("Psiphon: ورود به تست همزمان همه سرورها...")
+					if bridge != nil {
+						bridge.setPreferredEdge("", false)
+						bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+					}
+					if viaAether {
+						e.activeTransport.Store("مرحله ۲/۲ (Aether ← Psiphon): تست همزمان سرورهای Psiphon...")
+					} else {
+						e.activeTransport.Store("Psiphon: ورود به تست همزمان همه سرورها...")
+					}
 				}
 			}
 		}
 
-		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected
+		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected (skipped when tunneling via Aether)
 		ensureCdnScanned := func() {
-			if preScanned || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
+			if viaAether || preScanned || bridge == nil || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
 				return
 			}
 			preScanned = true
@@ -3033,13 +3277,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 		}
 
-		if activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
+		if !viaAether && activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
 			ensureCdnScanned()
 		}
 
 		// Native Official-App Pass: unconstrained single concurrent pass across all servers/PoPs (~15s connect)
 		if activeHandle == nil && e.running.Load() && time.Until(activeDeadline) > 3*time.Second {
-			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+			if bridge != nil {
+				bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+			}
 			country := preferredCountry
 			countryLabel := country
 			if countryLabel == "" {
@@ -3058,6 +3304,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 
 			remTotal := time.Until(activeDeadline)
+			passPrefix := fmt.Sprintf("Psiphon (%s)", modeLabel)
+			if viaAether {
+				passPrefix = fmt.Sprintf("مرحله ۲/۲ (Aether ← Psiphon %s)", modeLabel)
+			}
 			h, ok, errStr := runControllerPass(
 				1,
 				activeDeadline,
@@ -3070,7 +3320,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				"",
 				false,
 				remTotal,
-				fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
+				fmt.Sprintf("%s: %s...", passPrefix, stageDesc),
 			)
 			if ok && h != nil {
 				activeHandle = h
@@ -3083,7 +3333,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			break
 		}
 
-		// Post-connect monitor: saves last_good after 15s and only switches when the Psiphon tunnel genuinely exits
+		// Post-connect monitor: saves last_good after 15s and only switches when the Psiphon tunnel (or child Aether) genuinely exits
 		stabilized := false
 		shouldSwitch := false
 
@@ -3095,7 +3345,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			case <-e.stopCh:
 				ticker.Stop()
 				activeHandle.cancel()
-				bridge.closeAllConns()
+				closeBridgeConns()
 				select {
 				case <-activeHandle.done:
 				case <-time.After(2200 * time.Millisecond):
@@ -3109,6 +3359,16 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 				shouldSwitch = true
 			case now := <-ticker.C:
+				if viaAether {
+					e.mu.Lock()
+					upEng := e.aetherUpstream
+					e.mu.Unlock()
+					if upEng == nil || !upEng.running.Load() || upEng.connectState.Load() == "failed" {
+						lastErrMsg = "مسیر مرحله اول Aether قطع شد"
+						shouldSwitch = true
+						break
+					}
+				}
 				elapsed := now.Sub(activeHandle.connectedAt)
 				if !stabilized && elapsed >= 15*time.Second {
 					stabilized = true
@@ -3116,12 +3376,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if curReg, _ := e.activeCountry.Load().(string); len(curReg) == 2 {
 						latest.ServerRegion = curReg
 					}
-					if win := bridge.snapshotWin(); win.EdgeEndpoint != "" {
-						latest.EdgeEndpoint = win.EdgeEndpoint
-						if win.RouteLabel != "" {
-							latest.RouteLabel = win.RouteLabel
+					if bridge != nil {
+						if win := bridge.snapshotWin(); win.EdgeEndpoint != "" {
+							latest.EdgeEndpoint = win.EdgeEndpoint
+							if win.RouteLabel != "" {
+								latest.RouteLabel = win.RouteLabel
+							}
 						}
 					}
+					latest.ViaAether = viaAether
 					latest.SavedAtUnix = time.Now().Unix()
 					_ = savePsiphonLastGood(baseDir, latest)
 					prevLastGood = latest
@@ -3137,7 +3400,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		if !shouldSwitch || !e.running.Load() {
 			activeHandle.cancel()
-			bridge.closeAllConns()
+			closeBridgeConns()
 			select {
 			case <-activeHandle.done:
 			case <-time.After(2200 * time.Millisecond):
@@ -3159,10 +3422,14 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		e.psiphonReady.Store(false)
 		e.connectState.Store("connecting")
-		e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
+		if viaAether {
+			e.activeTransport.Store("Aether ← Psiphon: قطع ناگهانی مسیر؛ اتصال مجدد...")
+		} else {
+			e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
+		}
 
 		activeHandle.cancel()
-		bridge.closeAllConns()
+		closeBridgeConns()
 		select {
 		case <-activeHandle.done:
 		case <-e.stopCh:
@@ -3170,8 +3437,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		case <-time.After(2200 * time.Millisecond):
 		}
 
-		bridge.setPreferredEdge("", false)
-		bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		if bridge != nil {
+			bridge.setPreferredEdge("", false)
+			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		}
 		failoverSec := e.timeoutSec
 		if failoverSec < 90 {
 			failoverSec = 90
@@ -3181,7 +3450,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Auto یا CDN Fronting را امتحان کنید.", modeLabel, e.timeoutSec)
-		if mode == "cdn-fronting" && preferredCountry != "" {
+		if viaAether {
+			failMsg = fmt.Sprintf("اتصال مرحله دوم Psiphon از طریق Aether (%s) برقرار نشد؛ می‌توانید منطقه را روی Auto بگذارید یا Aether to Psiphon را تست کنید.", modeLabel)
+		} else if mode == "cdn-fronting" && preferredCountry != "" {
 			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت استفاده کنید.", preferredCountry)
 		}
 		if lastErrMsg != "" {
@@ -4413,6 +4684,8 @@ func (e *Engine) Stop() {
 		pTmpDir := e.psiphonTempDir
 		e.psiphonTempDir = ""
 		e.psiphonSocksAddr = ""
+		aetherUp := e.aetherUpstream
+		e.aetherUpstream = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -4430,6 +4703,9 @@ func (e *Engine) Stop() {
 		}
 		if pBridgeSrv != nil {
 			pBridgeSrv.closeAllConns()
+		}
+		if aetherUp != nil {
+			aetherUp.Stop()
 		}
 		if xsrv != nil {
 			_ = xsrv.Close()
@@ -4451,10 +4727,12 @@ func (e *Engine) Stop() {
 		e.warpMu.Unlock()
 
 		// 2 & 3. Tear down persistent TUN router targets cleanly & close ONLY this session's detached TUN fd.
-		// Never call tun2socks engine.Stop() repeatedly (prevents v2.6.0 gVisor teardown double-close crashes).
-		activeSocksTarget.Store("")
-		closeAllTunRouterConns()
-		e.closeSessionTunFile()
+		// Never call tun2socks engine.Stop() repeatedly, and NEVER touch global TUN router from a child upstream engine!
+		if !e.isChildUpstream {
+			activeSocksTarget.Store("")
+			closeAllTunRouterConns()
+			e.closeSessionTunFile()
+		}
 
 		var stopWg sync.WaitGroup
 		if e.tunPumpDone != nil {

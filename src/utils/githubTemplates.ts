@@ -4996,6 +4996,7 @@ type ClientProfile struct {
 	PsiphonDataDir     string   \`json:"psiphon_data_dir"\`
 	PsiphonBeastMode   *bool    \`json:"psiphon_beast_mode"\`
 	PsiphonDeepScan    bool     \`json:"psiphon_deep_scan"\`
+	PsiphonViaAether   *bool    \`json:"psiphon_via_aether"\`
 	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
 	AetherProto        string   \`json:"aether_proto"\`
 	AetherTransport    string   \`json:"aether_transport"\`
@@ -5010,6 +5011,13 @@ func (p ClientProfile) isPsiphonBeastMode() bool {
 		return true
 	}
 	return *p.PsiphonBeastMode
+}
+
+func (p ClientProfile) isPsiphonViaAether() bool {
+	if p.PsiphonViaAether == nil {
+		return true
+	}
+	return *p.PsiphonViaAether
 }
 
 var defaultCdnFrontingIps = []string{
@@ -5353,6 +5361,8 @@ type Engine struct {
 	psiphonDialTracker *mciDialGuard
 	psiphonDone        chan struct{}
 	psiphonTempDir     string
+	isChildUpstream    bool
+	aetherUpstream     *Engine
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -5830,7 +5840,9 @@ func (e *Engine) markConnected(transportMsg string, isWarp bool) {
 	e.lastError.Store("")
 	e.activeTransport.Store(transportMsg)
 	e.connectState.Store("connected")
-	e.triggerCountryProbeAsync()
+	if !e.isChildUpstream {
+		e.triggerCountryProbeAsync()
+	}
 }
 
 // verifyXrayConnectivity dials through local Xray SOCKS5 and verifies real end-to-end HTTP or TLS data transfer.
@@ -6289,8 +6301,132 @@ func (e *Engine) resolveAutoPsiphonRegime() string {
 	return selectOptimalPsiphonRegime(fastlyRes.ok, fastlyRes.rtt, akamaiRes.ok, akamaiRes.rtt, dohOk.Load())
 }
 
-// startPsiphonSession connects Psiphon using user SSH/OSSH/Conduit/Multi-CDN Fronting
-// (Amazon CloudFront, Fastly, Cloudflare, Azure, Google) and regime-adapted TLS-Record-Split + Ghost-MASQUE rescue.
+// mapPsiphonRegimeToAether maps Psiphon regime names cleanly to valid Aether regimes without modifying aether_engine.go.
+func mapPsiphonRegimeToAether(regime string, warpDeepScan bool) string {
+	r := strings.ToLower(strings.TrimSpace(regime))
+	switch r {
+	case "normal", "severe", "blackout":
+		return r
+	default:
+		if warpDeepScan {
+			return "severe"
+		}
+		return "auto"
+	}
+}
+
+// startAetherUpstreamForPsiphon launches a completely isolated child Aether Engine on 127.0.0.1:0
+// using existing Aether MASQUE/WireGuard transport logic untouched, returning its ready SOCKS5 AddrPort.
+func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPort, *Engine, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return netip.AddrPort{}, nil, fmt.Errorf("aether local listener failed: %w", err)
+	}
+	ap, err := netip.ParseAddrPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		return netip.AddrPort{}, nil, err
+	}
+
+	childTimeout := int(time.Until(deadline).Seconds())
+	if childTimeout < 20 {
+		childTimeout = 20
+	}
+	if childTimeout > 180 {
+		childTimeout = 180
+	}
+
+	childProf := e.profile
+	childProf.Mode = "aether"
+	childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	childProf.LocalSocksAddr = ap.String()
+	childProf.DomesticSuffixes = nil
+	if childProf.WarpJunkCount < 0 || childProf.WarpJunkCount > 12 {
+		childProf.WarpJunkCount = 4
+	}
+
+	child := &Engine{
+		profile:            childProf,
+		timeoutSec:         childTimeout,
+		aead:               e.aead,
+		httpClient:         e.httpClient,
+		listener:           ln,
+		isChildUpstream:    true,
+		stopCh:             make(chan struct{}),
+		mciDialTracker:     newMciDialGuard(),
+		psiphonDialTracker: newMciDialGuard(),
+		mciStallSig:        make(chan struct{}, 8),
+	}
+	child.tunFd.Store(-1)
+	child.activeWarpEP.Store("")
+	child.activeCountry.Store("")
+	child.lastError.Store("")
+	child.connectState.Store("connecting")
+	child.activeTransport.Store("در حال آماده‌سازی هسته Aether...")
+	child.running.Store(true)
+
+	e.mu.Lock()
+	if !e.running.Load() {
+		e.mu.Unlock()
+		child.Stop()
+		return netip.AddrPort{}, nil, errors.New("parent engine stopped")
+	}
+	oldUpstream := e.aetherUpstream
+	e.aetherUpstream = child
+	e.mu.Unlock()
+	if oldUpstream != nil {
+		oldUpstream.Stop()
+	}
+
+	e.activeTransport.Store("مرحله ۱/۲ (Aether ← Psiphon): در حال اتصال اولیه به هسته Aether...")
+	go child.serveSocksLoop()
+	go child.startWarpSession()
+
+	for e.running.Load() && time.Now().Before(deadline) {
+		cState, _ := child.connectState.Load().(string)
+		if cState == "connected" && child.warpReady.Load() {
+			return ap, child, nil
+		}
+		if cState == "failed" {
+			errTxt, _ := child.lastError.Load().(string)
+			if errTxt == "" {
+				errTxt = "Aether نتوانست به کلودفلر متصل شود"
+			}
+			e.mu.Lock()
+			if e.aetherUpstream == child {
+				e.aetherUpstream = nil
+			}
+			e.mu.Unlock()
+			child.Stop()
+			return netip.AddrPort{}, nil, errors.New(errTxt)
+		}
+		if tr, _ := child.activeTransport.Load().(string); strings.TrimSpace(tr) != "" {
+			e.activeTransport.Store("مرحله ۱/۲ (Aether): " + tr)
+		}
+		select {
+		case <-e.stopCh:
+			e.mu.Lock()
+			if e.aetherUpstream == child {
+				e.aetherUpstream = nil
+			}
+			e.mu.Unlock()
+			child.Stop()
+			return netip.AddrPort{}, nil, errors.New("اتصال توسط کاربر لغو شد")
+		case <-time.After(220 * time.Millisecond):
+		}
+	}
+
+	e.mu.Lock()
+	if e.aetherUpstream == child {
+		e.aetherUpstream = nil
+	}
+	e.mu.Unlock()
+	child.Stop()
+	return netip.AddrPort{}, nil, fmt.Errorf("تایم‌اوت مرحله اول Aether پس از %d ثانیه", childTimeout)
+}
+
+// startPsiphonSession connects Psiphon using direct standalone paths OR (when psiphon_via_aether is ON)
+// connects to Aether first and tunnels Psiphon through the live Aether SOCKS5 leg.
 func (e *Engine) startPsiphonSession() {
 	defer func() { _ = recover() }()
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
@@ -6298,12 +6434,19 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
-	if strings.EqualFold(e.profile.Regime, "auto") {
-		e.activeTransport.Store("Psiphon (Auto): سنجش پینگ Fastly/Akamai و انتخاب سریع‌ترین حالت شبکه...")
-		resolved := e.resolveAutoPsiphonRegime()
-		e.profile.Regime = resolved
-	} else if strings.EqualFold(e.profile.Regime, "standard") {
-		e.profile.Regime = "hyper"
+	viaAether := e.profile.isPsiphonViaAether()
+	if viaAether {
+		if strings.EqualFold(e.profile.Regime, "auto") || strings.EqualFold(e.profile.Regime, "standard") {
+			e.profile.Regime = "hyper"
+		}
+	} else {
+		if strings.EqualFold(e.profile.Regime, "auto") {
+			e.activeTransport.Store("Psiphon (Auto): سنجش پینگ Fastly/Akamai و انتخاب سریع‌ترین حالت شبکه...")
+			resolved := e.resolveAutoPsiphonRegime()
+			e.profile.Regime = resolved
+		} else if strings.EqualFold(e.profile.Regime, "standard") {
+			e.profile.Regime = "hyper"
+		}
 	}
 	directProto := strings.ToLower(strings.TrimSpace(e.profile.PsiphonDirectProto))
 	if directProto == "" {
@@ -6321,29 +6464,53 @@ func (e *Engine) startPsiphonSession() {
 		cdnHost = psiphonDefaultSniForProvider(cdnProvider)
 	}
 
-	e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
+	var viaAetherAddr netip.AddrPort
+	if viaAether {
+		ap, _, aErr := e.startAetherUpstreamForPsiphon(deadline)
+		if aErr != nil {
+			if e.running.Load() {
+				e.markFailed(
+					"اتصال مرحله اول (Aether) برقرار نشد: "+aErr.Error()+" (می‌توانید در بخش کانفیگ Psiphon گزینه Aether to Psiphon را خاموش کنید)",
+					"خطای مرحله اول Aether",
+				)
+			}
+			return
+		}
+		viaAetherAddr = ap
+		e.activeTransport.Store("مرحله ۲/۲: Aether متصل شد · در حال اتصال Psiphon از طریق Aether...")
+	} else {
+		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
+	}
 
-	// Path 1: Built-in Free Psiphon Engine with Multi-CDN Clean Edge Steering, 4-Tunnel Turbo-Steady Pool, Direct & TLS Record Split
+	// Path 1: Built-in Free Psiphon Engine (or chained Aether <- Psiphon when viaAether is enabled)
 	var label string
 	switch mode {
 	case "cdn-fronting":
 		label = "CDN-Fronting"
-		e.activeTransport.Store(fmt.Sprintf("Psiphon CDN Fronting (%s): اسکن IPهای تمیز CloudFront/Fastly/CF...", cdnProvider))
+		if !viaAether {
+			e.activeTransport.Store(fmt.Sprintf("Psiphon CDN Fronting (%s): اسکن IPهای تمیز CloudFront/Fastly/CF...", cdnProvider))
+		}
 	case "conduit":
 		label = "Conduit"
-		e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
+		if !viaAether {
+			e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
+		}
 	case "turbo-steady":
 		label = "Turbo-Steady"
-		e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
+		if !viaAether {
+			e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
+		}
 	case "direct":
 		label = "Direct"
-		e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
+		if !viaAether {
+			e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
+		}
 	default:
 		label = "Auto"
 	}
 
 	userEdges := parsePsiphonEdgeIPs(e.profile.PsiphonCdnEdgeIps)
-	e.establishPsiphonFreeBackbone(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges)
+	e.establishPsiphonFreeBackboneWithChain(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr)
 }
 
 func (e *Engine) dialPsiphonSSH(endpoint, user, pass, directProto, cdnHost string) (*ssh.Client, error) {
@@ -7297,6 +7464,7 @@ type psiphonLastGoodConfig struct {
 	EdgeEndpoint   string \`json:"edge_endpoint"\`
 	ServerRegion   string \`json:"server_region"\`
 	RouteLabel     string \`json:"route_label"\`
+	ViaAether      bool   \`json:"via_aether"\`
 	SavedAtUnix    int64  \`json:"saved_at_unix"\`
 }
 
@@ -7361,13 +7529,20 @@ func updatePsiphonLastGoodRegion(baseDir, region string) {
 }
 
 func isPsiphonLastGoodCompatible(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion string, cfg psiphonLastGoodConfig) bool {
+	return isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion, false, cfg)
+}
+
+func isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion string, viaAether bool, cfg psiphonLastGoodConfig) bool {
+	if cfg.ViaAether != viaAether {
+		return false
+	}
 	m := strings.ToLower(strings.TrimSpace(mode))
 	cm := strings.ToLower(strings.TrimSpace(cfg.Mode))
 	if cm == "" {
 		return false
 	}
 	// Never lock future Auto connections into slow throttled CDN fronting; Auto should always retry fast direct routes first.
-	if m == "auto" && (cm == "cdn-fronting" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cfg.TunnelProtocol)), "FRONTED-")) {
+	if !viaAether && m == "auto" && (cm == "cdn-fronting" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cfg.TunnelProtocol)), "FRONTED-")) {
 		return false
 	}
 	if m != "" && m != "auto" && m != cm {
@@ -7494,9 +7669,6 @@ func evaluatePsiphonEarlyHealth(
 	return false, ""
 }
 
-// establishPsiphonFreeBackbone runs direct psiphon-tunnel-core with embedded live servers,
-// strict last-working connection Phase 0 test, 50 Beast-Mode workers, strong European PoP priority,
-// and automatic reconnect only when the tunnel genuinely exits/disconnects.
 func (e *Engine) establishPsiphonFreeBackbone(
 	deadline time.Time,
 	modeLabel string,
@@ -7505,6 +7677,20 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	cdnProvider string,
 	cdnHost string,
 	userEdges []string,
+) {
+	e.establishPsiphonFreeBackboneWithChain(deadline, modeLabel, mode, directProto, cdnProvider, cdnHost, userEdges, false, netip.AddrPort{})
+}
+
+func (e *Engine) establishPsiphonFreeBackboneWithChain(
+	deadline time.Time,
+	modeLabel string,
+	mode string,
+	directProto string,
+	cdnProvider string,
+	cdnHost string,
+	userEdges []string,
+	viaAether bool,
+	viaAetherAddr netip.AddrPort,
 ) {
 	defer func() { _ = recover() }()
 
@@ -7521,25 +7707,39 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		}
 	}
 
-	bridge, bridgeLn, bridgeAddrPort, err := startPsiphonSocks5Bridge(e.profile.Regime, e.psiphonDialTracker, "", e.stopCh)
-	if err != nil {
-		if e.running.Load() {
-			e.markFailed("خطا در آماده‌سازی پل ارتباطی Psiphon: "+err.Error(), "خطای Psiphon")
+	var bridge *psiphonSocksBridge
+	var bridgeAddrPort netip.AddrPort
+	if viaAether {
+		bridgeAddrPort = viaAetherAddr
+	} else {
+		var bridgeLn net.Listener
+		var bErr error
+		bridge, bridgeLn, bridgeAddrPort, bErr = startPsiphonSocks5Bridge(e.profile.Regime, e.psiphonDialTracker, "", e.stopCh)
+		if bErr != nil {
+			if e.running.Load() {
+				e.markFailed("خطا در آماده‌سازی پل ارتباطی Psiphon: "+bErr.Error(), "خطای Psiphon")
+			}
+			return
 		}
-		return
-	}
-	bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
 
-	e.mu.Lock()
-	if !e.running.Load() {
+		e.mu.Lock()
+		if !e.running.Load() {
+			e.mu.Unlock()
+			_ = bridgeLn.Close()
+			bridge.closeAllConns()
+			return
+		}
+		e.psiphonBridgeLn = bridgeLn
+		e.psiphonBridgeSrv = bridge
 		e.mu.Unlock()
-		_ = bridgeLn.Close()
-		bridge.closeAllConns()
-		return
 	}
-	e.psiphonBridgeLn = bridgeLn
-	e.psiphonBridgeSrv = bridge
-	e.mu.Unlock()
+
+	closeBridgeConns := func() {
+		if bridge != nil {
+			bridge.closeAllConns()
+		}
+	}
 
 	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
 	baseDir := strings.TrimSpace(e.profile.PsiphonDataDir)
@@ -7571,9 +7771,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			return nil, false, ""
 		}
 
-		bridge.resetWin()
-		bridge.attempt.Store(int32(passAttempt))
-		bridge.strictWebPorts.Store(passMode == "cdn-fronting")
+		if bridge != nil {
+			bridge.resetWin()
+			bridge.attempt.Store(int32(passAttempt))
+			bridge.strictWebPorts.Store(passMode == "cdn-fronting")
+		}
 
 		psiphonAddrPort, apErr := allocateFreeLoopbackAddrPort()
 		if apErr != nil {
@@ -7615,7 +7817,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithCdnOptions(
+			err := runDirectPsiphonControllerWithChainOptions(
 				pCtx,
 				bridgeAddrPort,
 				baseDir,
@@ -7626,6 +7828,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				passCdnProto,
 				passHintProto,
 				strictHint,
+				viaAether,
 				int(passBudget.Seconds()),
 				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
@@ -7644,7 +7847,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 							if e.running.Load() && e.psiphonReady.Load() {
 								tp, _ := connectedProto.Load().(string)
 								if tp != "" {
-									e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
+									if viaAether {
+										e.activeTransport.Store(fmt.Sprintf("Aether ← Psiphon متصل (%s · %s)", tp, regUpper))
+									} else {
+										e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
+									}
 								}
 								updatePsiphonLastGoodRegion(baseDir, regUpper)
 							}
@@ -7686,7 +7893,17 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		var errMsg string
 
 		buildSavedConfig := func() psiphonLastGoodConfig {
-			win := bridge.snapshotWin()
+			var win psiphonBridgeWinDetails
+			var routeLbl string
+			if bridge != nil {
+				win = bridge.snapshotWin()
+				routeLbl = win.RouteLabel
+				if routeLbl == "" {
+					routeLbl = bridge.lastRouteLabel()
+				}
+			} else if viaAether {
+				routeLbl = "Aether ← Psiphon"
+			}
 			tpRaw, _ := connectedProto.Load().(string)
 			if tpRaw == "" {
 				tpRaw = passHintProto
@@ -7703,10 +7920,6 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			if effHost == "" {
 				effHost = passCdnHost
 			}
-			effRoute := win.RouteLabel
-			if effRoute == "" {
-				effRoute = bridge.lastRouteLabel()
-			}
 			return psiphonLastGoodConfig{
 				Mode:           passMode,
 				DirectProto:    passDirectProto,
@@ -7716,7 +7929,8 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				CdnHost:        effHost,
 				EdgeEndpoint:   win.EdgeEndpoint,
 				ServerRegion:   srvReg,
-				RouteLabel:     effRoute,
+				RouteLabel:     routeLbl,
+				ViaAether:      viaAether,
 				SavedAtUnix:    time.Now().Unix(),
 			}
 		}
@@ -7744,7 +7958,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			select {
 			case <-e.stopCh:
 				pCancel()
-				bridge.closeAllConns()
+				closeBridgeConns()
 				select {
 				case <-attemptDone:
 				case <-time.After(1200 * time.Millisecond):
@@ -7774,7 +7988,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if !e.running.Load() {
 						e.mu.Unlock()
 						pCancel()
-						bridge.closeAllConns()
+						closeBridgeConns()
 						select {
 						case <-attemptDone:
 						case <-time.After(1200 * time.Millisecond):
@@ -7784,7 +7998,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					e.psiphonSocksAddr = psiphonAddrStr
 					e.mu.Unlock()
 					e.psiphonReady.Store(true)
-					routeInfo := bridge.lastRouteLabel()
+					routeInfo := ""
+					if bridge != nil {
+						routeInfo = bridge.lastRouteLabel()
+					}
 					srvReg, _ := connectedRegion.Load().(string)
 					bannerParts := []string{connectedProtoName}
 					if srvReg != "" {
@@ -7793,7 +8010,11 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if routeInfo != "" {
 						bannerParts = append(bannerParts, routeInfo)
 					}
-					h := markPassConnected(fmt.Sprintf("Psiphon متصل (%s)", strings.Join(bannerParts, " · ")))
+					prefix := "Psiphon متصل"
+					if viaAether {
+						prefix = "Aether ← Psiphon متصل"
+					}
+					h := markPassConnected(fmt.Sprintf("%s (%s)", prefix, strings.Join(bannerParts, " · ")))
 					return h, true, ""
 				}
 			}
@@ -7801,7 +8022,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before next pass
 		pCancel()
-		bridge.closeAllConns()
+		closeBridgeConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
@@ -7833,10 +8054,25 @@ func (e *Engine) establishPsiphonFreeBackbone(
 	for e.running.Load() {
 		var activeHandle *psiphonActiveHandle
 
-		// Phase 0: Save-and-Retry-First (strictly validates mode, CDN proto/host/provider, and requested region)
+		if viaAether {
+			e.mu.Lock()
+			upEng := e.aetherUpstream
+			e.mu.Unlock()
+			needUp := upEng == nil || !upEng.running.Load() || !upEng.warpReady.Load() || upEng.connectState.Load() == "failed"
+			if needUp {
+				ap, _, aErr := e.startAetherUpstreamForPsiphon(activeDeadline)
+				if aErr != nil {
+					lastErrMsg = aErr.Error()
+					break
+				}
+				bridgeAddrPort = ap
+			}
+		}
+
+		// Phase 0: Save-and-Retry-First (strictly validates mode, chain state, CDN proto/host/provider, and requested region)
 		if tryLastGoodPhase0 {
 			tryLastGoodPhase0 = false
-			if hasPrevLastGood && isPsiphonLastGoodCompatible(mode, directProto, cdnProvider, cdnProto, cdnHost, e.profile.PsiphonRegion, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
+			if hasPrevLastGood && isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, e.profile.PsiphonRegion, viaAether, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
 				lgMode := prevLastGood.Mode
 				if lgMode == "" {
 					lgMode = mode
@@ -7866,21 +8102,23 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 
 				edgeReachable := true
-				if lgMode != "direct" && prevLastGood.EdgeEndpoint != "" {
+				if !viaAether && lgMode != "direct" && prevLastGood.EdgeEndpoint != "" {
 					e.activeTransport.Store(fmt.Sprintf("Psiphon: تست اول آخرین اتصال موفق (%s)...", prevLastGood.EdgeEndpoint))
 					edgeReachable = probePsiphonSavedEdgeReachable(prevLastGood.EdgeEndpoint, lgCdnHost, 1600*time.Millisecond)
 				}
 				if edgeReachable {
-					mergedEdges := prependUniqueEdge(prevLastGood.EdgeEndpoint, userEdges)
-					bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
-					bridge.setPreferredEdge(prevLastGood.EdgeEndpoint, true)
-					if prevLastGood.EdgeEndpoint != "" && lgCdnProv != "" {
-						bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
-							Provider:  lgCdnProv,
-							Endpoint:  prevLastGood.EdgeEndpoint,
-							Sni:       lgCdnHost,
-							LatencyMs: 40,
-						}})
+					if bridge != nil {
+						mergedEdges := prependUniqueEdge(prevLastGood.EdgeEndpoint, userEdges)
+						bridge.setOptions(lgMode, lgDirectProto, lgCdnProv, lgCdnHost, mergedEdges)
+						bridge.setPreferredEdge(prevLastGood.EdgeEndpoint, true)
+						if prevLastGood.EdgeEndpoint != "" && lgCdnProv != "" {
+							bridge.updateVerifiedEdges([]PsiphonCdnScannedEdge{{
+								Provider:  lgCdnProv,
+								Endpoint:  prevLastGood.EdgeEndpoint,
+								Sni:       lgCdnHost,
+								LatencyMs: 40,
+							}})
+						}
 					}
 
 					fastBudget := 9 * time.Second
@@ -7894,7 +8132,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if hintDesc == "" {
 						hintDesc = lgMode
 					}
-					if prevLastGood.EdgeEndpoint != "" {
+					if !viaAether && prevLastGood.EdgeEndpoint != "" {
 						hintDesc = fmt.Sprintf("%s · %s", hintDesc, prevLastGood.EdgeEndpoint)
 					}
 					if lgRegion != "" {
@@ -7925,16 +8163,22 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					}
 				}
 				if activeHandle == nil && e.running.Load() {
-					bridge.setPreferredEdge("", false)
-					bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
-					e.activeTransport.Store("Psiphon: ورود به تست همزمان همه سرورها...")
+					if bridge != nil {
+						bridge.setPreferredEdge("", false)
+						bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+					}
+					if viaAether {
+						e.activeTransport.Store("مرحله ۲/۲ (Aether ← Psiphon): تست همزمان سرورهای Psiphon...")
+					} else {
+						e.activeTransport.Store("Psiphon: ورود به تست همزمان همه سرورها...")
+					}
 				}
 			}
 		}
 
-		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected
+		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected (skipped when tunneling via Aether)
 		ensureCdnScanned := func() {
-			if preScanned || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
+			if viaAether || preScanned || bridge == nil || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
 				return
 			}
 			preScanned = true
@@ -7950,13 +8194,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 		}
 
-		if activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
+		if !viaAether && activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
 			ensureCdnScanned()
 		}
 
 		// Native Official-App Pass: unconstrained single concurrent pass across all servers/PoPs (~15s connect)
 		if activeHandle == nil && e.running.Load() && time.Until(activeDeadline) > 3*time.Second {
-			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+			if bridge != nil {
+				bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+			}
 			country := preferredCountry
 			countryLabel := country
 			if countryLabel == "" {
@@ -7975,6 +8221,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			}
 
 			remTotal := time.Until(activeDeadline)
+			passPrefix := fmt.Sprintf("Psiphon (%s)", modeLabel)
+			if viaAether {
+				passPrefix = fmt.Sprintf("مرحله ۲/۲ (Aether ← Psiphon %s)", modeLabel)
+			}
 			h, ok, errStr := runControllerPass(
 				1,
 				activeDeadline,
@@ -7987,7 +8237,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				"",
 				false,
 				remTotal,
-				fmt.Sprintf("Psiphon (%s): %s...", modeLabel, stageDesc),
+				fmt.Sprintf("%s: %s...", passPrefix, stageDesc),
 			)
 			if ok && h != nil {
 				activeHandle = h
@@ -8000,7 +8250,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			break
 		}
 
-		// Post-connect monitor: saves last_good after 15s and only switches when the Psiphon tunnel genuinely exits
+		// Post-connect monitor: saves last_good after 15s and only switches when the Psiphon tunnel (or child Aether) genuinely exits
 		stabilized := false
 		shouldSwitch := false
 
@@ -8012,7 +8262,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 			case <-e.stopCh:
 				ticker.Stop()
 				activeHandle.cancel()
-				bridge.closeAllConns()
+				closeBridgeConns()
 				select {
 				case <-activeHandle.done:
 				case <-time.After(2200 * time.Millisecond):
@@ -8026,6 +8276,16 @@ func (e *Engine) establishPsiphonFreeBackbone(
 				}
 				shouldSwitch = true
 			case now := <-ticker.C:
+				if viaAether {
+					e.mu.Lock()
+					upEng := e.aetherUpstream
+					e.mu.Unlock()
+					if upEng == nil || !upEng.running.Load() || upEng.connectState.Load() == "failed" {
+						lastErrMsg = "مسیر مرحله اول Aether قطع شد"
+						shouldSwitch = true
+						break
+					}
+				}
 				elapsed := now.Sub(activeHandle.connectedAt)
 				if !stabilized && elapsed >= 15*time.Second {
 					stabilized = true
@@ -8033,12 +8293,15 @@ func (e *Engine) establishPsiphonFreeBackbone(
 					if curReg, _ := e.activeCountry.Load().(string); len(curReg) == 2 {
 						latest.ServerRegion = curReg
 					}
-					if win := bridge.snapshotWin(); win.EdgeEndpoint != "" {
-						latest.EdgeEndpoint = win.EdgeEndpoint
-						if win.RouteLabel != "" {
-							latest.RouteLabel = win.RouteLabel
+					if bridge != nil {
+						if win := bridge.snapshotWin(); win.EdgeEndpoint != "" {
+							latest.EdgeEndpoint = win.EdgeEndpoint
+							if win.RouteLabel != "" {
+								latest.RouteLabel = win.RouteLabel
+							}
 						}
 					}
+					latest.ViaAether = viaAether
 					latest.SavedAtUnix = time.Now().Unix()
 					_ = savePsiphonLastGood(baseDir, latest)
 					prevLastGood = latest
@@ -8054,7 +8317,7 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		if !shouldSwitch || !e.running.Load() {
 			activeHandle.cancel()
-			bridge.closeAllConns()
+			closeBridgeConns()
 			select {
 			case <-activeHandle.done:
 			case <-time.After(2200 * time.Millisecond):
@@ -8076,10 +8339,14 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 		e.psiphonReady.Store(false)
 		e.connectState.Store("connecting")
-		e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
+		if viaAether {
+			e.activeTransport.Store("Aether ← Psiphon: قطع ناگهانی مسیر؛ اتصال مجدد...")
+		} else {
+			e.activeTransport.Store("Psiphon: قطع ناگهانی سرور؛ انتقال سریع به سرور جدید...")
+		}
 
 		activeHandle.cancel()
-		bridge.closeAllConns()
+		closeBridgeConns()
 		select {
 		case <-activeHandle.done:
 		case <-e.stopCh:
@@ -8087,8 +8354,10 @@ func (e *Engine) establishPsiphonFreeBackbone(
 		case <-time.After(2200 * time.Millisecond):
 		}
 
-		bridge.setPreferredEdge("", false)
-		bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		if bridge != nil {
+			bridge.setPreferredEdge("", false)
+			bridge.setOptions(mode, directProto, cdnProvider, cdnHost, userEdges)
+		}
 		failoverSec := e.timeoutSec
 		if failoverSec < 90 {
 			failoverSec = 90
@@ -8098,7 +8367,9 @@ func (e *Engine) establishPsiphonFreeBackbone(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Auto یا CDN Fronting را امتحان کنید.", modeLabel, e.timeoutSec)
-		if mode == "cdn-fronting" && preferredCountry != "" {
+		if viaAether {
+			failMsg = fmt.Sprintf("اتصال مرحله دوم Psiphon از طریق Aether (%s) برقرار نشد؛ می‌توانید منطقه را روی Auto بگذارید یا Aether to Psiphon را تست کنید.", modeLabel)
+		} else if mode == "cdn-fronting" && preferredCountry != "" {
 			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت استفاده کنید.", preferredCountry)
 		}
 		if lastErrMsg != "" {
@@ -9330,6 +9601,8 @@ func (e *Engine) Stop() {
 		pTmpDir := e.psiphonTempDir
 		e.psiphonTempDir = ""
 		e.psiphonSocksAddr = ""
+		aetherUp := e.aetherUpstream
+		e.aetherUpstream = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -9347,6 +9620,9 @@ func (e *Engine) Stop() {
 		}
 		if pBridgeSrv != nil {
 			pBridgeSrv.closeAllConns()
+		}
+		if aetherUp != nil {
+			aetherUp.Stop()
 		}
 		if xsrv != nil {
 			_ = xsrv.Close()
@@ -9368,10 +9644,12 @@ func (e *Engine) Stop() {
 		e.warpMu.Unlock()
 
 		// 2 & 3. Tear down persistent TUN router targets cleanly & close ONLY this session's detached TUN fd.
-		// Never call tun2socks engine.Stop() repeatedly (prevents v2.6.0 gVisor teardown double-close crashes).
-		activeSocksTarget.Store("")
-		closeAllTunRouterConns()
-		e.closeSessionTunFile()
+		// Never call tun2socks engine.Stop() repeatedly, and NEVER touch global TUN router from a child upstream engine!
+		if !e.isChildUpstream {
+			activeSocksTarget.Store("")
+			closeAllTunRouterConns()
+			e.closeSessionTunFile()
+		}
 
 		var stopWg sync.WaitGroup
 		if e.tunPumpDone != nil {
@@ -10447,6 +10725,102 @@ func buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hint
 	return nil, reordered, initialCount
 }
 
+func isPsiphonUdpOnlyProto(proto string) bool {
+	p := strings.ToUpper(strings.TrimSpace(proto))
+	return p == "QUIC-OSSH" ||
+		p == "FRONTED-MEEK-QUIC-OSSH" ||
+		p == "INPROXY-WEBRTC-QUIC-OSSH" ||
+		p == "INPROXY-WEBRTC-OSSH"
+}
+
+func filterOutUdpPsiphonProtos(protos []string) []string {
+	if len(protos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(protos))
+	for _, p := range protos {
+		if !isPsiphonUdpOnlyProto(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// buildPsiphonProtocolPlanForChain adapts Psiphon protocol constraints when tunneling through Aether SOCKS5
+// so UDP-only modes cleanly fall back to TCP-over-SOCKS5 transports instead of bypassing the Aether upstream.
+func buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto string, strictHint, viaAether bool) (limit []string, initial []string, initialCount int) {
+	if !viaAether {
+		return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto, strictHint)
+	}
+	m := strings.ToLower(strings.TrimSpace(mode))
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	cp := strings.ToUpper(strings.TrimSpace(cdnProto))
+	effDirect := dp
+	if m == "direct" && dp == "quic-obfs" {
+		effDirect = "auto"
+	}
+	effCdn := cp
+	if m == "cdn-fronting" && cp == "FRONTED-MEEK-QUIC-OSSH" {
+		effCdn = ""
+	}
+	effHint := hintProto
+	if isPsiphonUdpOnlyProto(effHint) {
+		effHint = ""
+	}
+	limit, initial, initialCount = buildPsiphonProtocolPlanWithCdnStrictHint(m, effDirect, effCdn, effHint, strictHint)
+	limit = filterOutUdpPsiphonProtos(limit)
+	initial = filterOutUdpPsiphonProtos(initial)
+	if len(limit) == 0 {
+		switch m {
+		case "cdn-fronting":
+			limit = []string{"FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-OSSH"}
+			initial = nil
+		case "conduit":
+			limit = []string{"INPROXY-WEBRTC-FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-OSSH", "TLS-OSSH"}
+			initial = nil
+		case "direct":
+			limit = []string{"TLS-OSSH", "OSSH", "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-SESSION-TICKET-OSSH"}
+			initial = nil
+		default:
+			limit = []string{
+				"TLS-OSSH",
+				"OSSH",
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}
+			if len(initial) == 0 {
+				initial = []string{"TLS-OSSH", "FRONTED-MEEK-OSSH", "OSSH"}
+				initialCount = 6
+			}
+		}
+		h := strings.ToUpper(strings.TrimSpace(effHint))
+		if h != "" {
+			for idx, p := range limit {
+				if strings.EqualFold(p, h) {
+					if strictHint {
+						return []string{p}, nil, 0
+					}
+					if idx > 0 {
+						promoted := make([]string, 0, len(limit))
+						promoted = append(promoted, p)
+						promoted = append(promoted, limit[:idx]...)
+						promoted = append(promoted, limit[idx+1:]...)
+						limit = promoted
+					}
+					break
+				}
+			}
+		}
+	}
+	if len(initial) == 0 {
+		initialCount = 0
+	}
+	return limit, initial, initialCount
+}
+
 func isCdnFrontingDomain(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "" {
@@ -10572,14 +10946,21 @@ func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.Addr
 }
 
 func psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto string, bridgeAddrPort netip.AddrPort) string {
+	return psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, false)
+}
+
+func psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto string, bridgeAddrPort netip.AddrPort, viaAether bool) string {
+	if !bridgeAddrPort.IsValid() {
+		return ""
+	}
+	if viaAether {
+		return fmt.Sprintf("socks5://%s", bridgeAddrPort.String())
+	}
 	m := strings.ToLower(strings.TrimSpace(mode))
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	cp := strings.ToUpper(strings.TrimSpace(cdnProto))
 	// QUIC protocols use UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
 	if dp == "quic-obfs" || m == "auto-quic" || (m == "cdn-fronting" && cp == "FRONTED-MEEK-QUIC-OSSH") {
-		return ""
-	}
-	if !bridgeAddrPort.IsValid() {
 		return ""
 	}
 	return fmt.Sprintf("socks5://%s", bridgeAddrPort.String())
@@ -10696,6 +11077,40 @@ func runDirectPsiphonControllerWithCdnOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithChainOptions(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		cdnProto,
+		hintProto,
+		strictHint,
+		false,
+		timeoutSec,
+		beastMode,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithChainOptions(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	viaAether bool,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	psiphonCoreControllerMu.Lock()
 	defer psiphonCoreControllerMu.Unlock()
 
@@ -10703,7 +11118,7 @@ func runDirectPsiphonControllerWithCdnOptions(
 		return ctx.Err()
 	}
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto, strictHint)
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, viaAether)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -10716,8 +11131,8 @@ func runDirectPsiphonControllerWithCdnOptions(
 	if egressRegion == "AUTO" {
 		egressRegion = ""
 	}
-	upstreamProxy := psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto, bridgeAddrPort)
-	if upstreamProxy != "" {
+	upstreamProxy := psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, viaAether)
+	if upstreamProxy != "" || viaAether {
 		fragProb = 0.0
 	}
 	workerPool := 16
@@ -12734,6 +13149,99 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 		t.Fatalf("clean public A record falsely flagged as sinkhole")
 	}
 }
+
+func TestPsiphonViaAetherChaining(t *testing.T) {
+	// 1. PsiphonViaAether defaults to true when nil/omitted, respects explicit false/true
+	var defaultProf ClientProfile
+	if !defaultProf.isPsiphonViaAether() {
+		t.Fatalf("expected nil PsiphonViaAether to default to true")
+	}
+	offVal := false
+	offProf := ClientProfile{PsiphonViaAether: &offVal}
+	if offProf.isPsiphonViaAether() {
+		t.Fatalf("expected explicit PsiphonViaAether=false to return false")
+	}
+	onVal := true
+	onProf := ClientProfile{PsiphonViaAether: &onVal}
+	if !onProf.isPsiphonViaAether() {
+		t.Fatalf("expected explicit PsiphonViaAether=true to return true")
+	}
+
+	// 2. TCP-over-SOCKS5 protocol plan filters UDP-only QUIC/WebRTC protocols when viaAether=true
+	limAuto, initAuto, _ := buildPsiphonProtocolPlanForChain("auto", "auto", "auto", "", false, true)
+	if len(limAuto) == 0 || containsStringFold(limAuto, "QUIC-OSSH") || containsStringFold(limAuto, "FRONTED-MEEK-QUIC-OSSH") {
+		t.Fatalf("expected viaAether auto plan to keep TCP-only protocols without QUIC/WebRTC, got %v", limAuto)
+	}
+	if !containsStringFold(limAuto, "TLS-OSSH") || !containsStringFold(limAuto, "FRONTED-MEEK-OSSH") {
+		t.Fatalf("expected TCP TLS-OSSH and FRONTED-MEEK-OSSH preserved in viaAether plan, got %v (init=%v)", limAuto, initAuto)
+	}
+	limDirectQuic, _, _ := buildPsiphonProtocolPlanForChain("direct", "quic-obfs", "auto", "", false, true)
+	if len(limDirectQuic) == 0 || limDirectQuic[0] != "TLS-OSSH" || containsStringFold(limDirectQuic, "QUIC-OSSH") {
+		t.Fatalf("expected direct quic-obfs fallback to TCP protocols led by TLS-OSSH when viaAether=true, got %v", limDirectQuic)
+	}
+	limCdnQuic, _, _ := buildPsiphonProtocolPlanForChain("cdn-fronting", "auto", "FRONTED-MEEK-QUIC-OSSH", "", false, true)
+	if len(limCdnQuic) == 0 || !containsStringFold(limCdnQuic, "FRONTED-MEEK-OSSH") || containsStringFold(limCdnQuic, "FRONTED-MEEK-QUIC-OSSH") {
+		t.Fatalf("expected FRONTED-MEEK-QUIC-OSSH fallback to TCP fronted protocols when viaAether=true, got %v", limCdnQuic)
+	}
+	limConduit, _, _ := buildPsiphonProtocolPlanForChain("conduit", "auto", "auto", "", false, true)
+	if containsStringFold(limConduit, "INPROXY-WEBRTC-OSSH") || containsStringFold(limConduit, "INPROXY-WEBRTC-QUIC-OSSH") {
+		t.Fatalf("expected conduit under viaAether to avoid WebRTC UDP protocols, got %v", limConduit)
+	}
+
+	// 3. UpstreamProxyURL forces SOCKS5 bridge URL unconditionally when viaAether=true
+	ap := netip.MustParseAddrPort("127.0.0.1:41234")
+	if got := psiphonUpstreamProxyURLForChain("direct", "quic-obfs", "auto", ap, true); got != "socks5://127.0.0.1:41234" {
+		t.Fatalf("expected viaAether upstream socks5 URL even for quic-obfs, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURLForChain("cdn-fronting", "auto", "FRONTED-MEEK-QUIC-OSSH", ap, true); got != "socks5://127.0.0.1:41234" {
+		t.Fatalf("expected viaAether upstream socks5 URL even for FRONTED-MEEK-QUIC-OSSH, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURLForChain("direct", "quic-obfs", "auto", ap, false); got != "" {
+		t.Fatalf("expected direct quic-obfs with viaAether=false to bypass SOCKS5 proxy, got %q", got)
+	}
+
+	// 4. Last-good compatibility isolates viaAether vs standalone Psiphon caches
+	savedViaAether := psiphonLastGoodConfig{
+		Mode:           "auto",
+		DirectProto:    "auto",
+		TunnelProtocol: "TLS-OSSH",
+		ServerRegion:   "DE",
+		ViaAether:      true,
+	}
+	if !isPsiphonLastGoodCompatibleWithChain("auto", "auto", "auto", "auto", "", "DE", true, savedViaAether) {
+		t.Fatalf("matching viaAether=true saved config should be compatible")
+	}
+	if isPsiphonLastGoodCompatibleWithChain("auto", "auto", "auto", "auto", "", "DE", false, savedViaAether) {
+		t.Fatalf("standalone Psiphon (viaAether=false) must reject cached viaAether=true entry")
+	}
+
+	// 5. Psiphon regime mapping for child Aether upstream
+	if got := mapPsiphonRegimeToAether("blackout", true); got != "blackout" {
+		t.Fatalf("expected blackout mapped to blackout, got %q", got)
+	}
+	if got := mapPsiphonRegimeToAether("hyper", false); got != "auto" {
+		t.Fatalf("expected hyper without deepScan mapped to auto, got %q", got)
+	}
+	if got := mapPsiphonRegimeToAether("hyper", true); got != "severe" {
+		t.Fatalf("expected hyper with deepScan mapped to severe, got %q", got)
+	}
+
+	// 6. Stopping an isolated child upstream Engine must preserve global TUN activeSocksTarget
+	activeSocksTarget.Store("127.0.0.1:19999")
+	defer activeSocksTarget.Store("")
+	child := &Engine{
+		stopCh:          make(chan struct{}),
+		clientConns:     make(map[net.Conn]struct{}),
+		isChildUpstream: true,
+		profile:         ClientProfile{Mode: "aether"},
+	}
+	child.running.Store(true)
+	child.Stop()
+	if got := activeSocksTarget.Load(); got != "127.0.0.1:19999" {
+		t.Fatalf("child Engine.Stop must not clear global activeSocksTarget, got %q", got)
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -12885,6 +13393,14 @@ dependencies {
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
     <solid android:color="#2A1215" />
     <stroke android:width="1dp" android:color="#EF4444" />
+    <corners android:radius="14dp" />
+</shape>
+`;
+
+  const bgErrorBoxDayXml = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FEF2F2" />
+    <stroke android:width="1.2dp" android:color="#EF4444" />
     <corners android:radius="14dp" />
 </shape>
 `;
@@ -13665,9 +14181,9 @@ dependencies {
     android:shape="rectangle">
     <gradient
         android:angle="270"
-        android:centerColor="#EEF4FF"
-        android:endColor="#E2E8F0"
-        android:startColor="#F8FAFC" />
+        android:centerColor="#DCE6F5"
+        android:endColor="#CFDCEF"
+        android:startColor="#E8F0FA" />
 </shape>
 `;
 
@@ -13677,11 +14193,11 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:endColor="#F0F5FAFF"
-                android:startColor="#FAFFFFFF" />
+                android:endColor="#F5F8FC"
+                android:startColor="#FFFFFF" />
             <stroke
-                android:width="1dp"
-                android:color="#CBD5E1" />
+                android:width="1.1dp"
+                android:color="#94A3B8" />
             <corners android:radius="20dp" />
         </shape>
     </item>
@@ -13708,11 +14224,11 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:endColor="#F7F1F5F9"
-                android:startColor="#FAFFFFFF" />
+                android:endColor="#F1F5F9"
+                android:startColor="#FFFFFF" />
             <stroke
                 android:width="1.2dp"
-                android:color="#CBD5E1" />
+                android:color="#94A3B8" />
             <corners android:radius="28dp" />
         </shape>
     </item>
@@ -13739,12 +14255,12 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:centerColor="#F8FAFC"
-                android:endColor="#F1F5F9"
+                android:centerColor="#FFFFFF"
+                android:endColor="#F8FAFC"
                 android:startColor="#FFFFFF" />
             <stroke
                 android:width="1.2dp"
-                android:color="#CBD5E1" />
+                android:color="#94A3B8" />
             <corners android:radius="22dp" />
         </shape>
     </item>
@@ -13758,7 +14274,7 @@ dependencies {
                 android:angle="270"
                 android:centerColor="#00FFFFFF"
                 android:endColor="#00FFFFFF"
-                android:startColor="#70FFFFFF" />
+                android:startColor="#60FFFFFF" />
             <corners android:radius="21dp" />
         </shape>
     </item>
@@ -13771,12 +14287,12 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:centerColor="#F3F7FF"
-                android:endColor="#E8F0FE"
+                android:centerColor="#F5F9FF"
+                android:endColor="#EAF1FE"
                 android:startColor="#FFFFFF" />
             <stroke
                 android:width="1.4dp"
-                android:color="#93C5FD" />
+                android:color="#60A5FA" />
             <corners android:radius="26dp" />
         </shape>
     </item>
@@ -13834,9 +14350,9 @@ dependencies {
     android:shape="rectangle">
     <gradient
         android:angle="315"
-        android:centerColor="#F8FAFC"
-        android:endColor="#EFF6FF"
-        android:startColor="#FFFFFF" />
+        android:centerColor="#EDF2F9"
+        android:endColor="#E5ECF6"
+        android:startColor="#F1F5F9" />
     <stroke
         android:width="1dp"
         android:color="#CBD5E1" />
@@ -13852,8 +14368,8 @@ dependencies {
         android:endColor="#F8FAFC"
         android:startColor="#FFFFFF" />
     <stroke
-        android:width="1dp"
-        android:color="#CBD5E1" />
+        android:width="1.1dp"
+        android:color="#B8C6D8" />
     <corners android:radius="16dp" />
 </shape>
 `;
@@ -13866,7 +14382,7 @@ dependencies {
         android:endColor="#F8FAFC"
         android:startColor="#FFFFFF" />
     <stroke
-        android:width="1dp"
+        android:width="1.2dp"
         android:color="#94A3B8" />
     <corners android:radius="14dp" />
 </shape>
@@ -13878,11 +14394,11 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:endColor="#EEF2F6"
+                android:endColor="#EAF0F6"
                 android:startColor="#FFFFFF" />
             <stroke
-                android:width="1dp"
-                android:color="#CBD5E1" />
+                android:width="1.1dp"
+                android:color="#94A3B8" />
             <corners android:radius="14dp" />
         </shape>
     </item>
@@ -14030,8 +14546,8 @@ dependencies {
 
   const bgCodeBoxDayXml = `<?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#F1F5F9" />
-    <stroke android:width="1dp" android:color="#CBD5E1" />
+    <solid android:color="#F8FAFC" />
+    <stroke android:width="1.1dp" android:color="#94A3B8" />
     <corners android:radius="12dp" />
 </shape>
 `;
@@ -15849,6 +16365,49 @@ dependencies {
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="Aether to Psiphon (اول Aether بعد Psiphon)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="اتصال مرحله‌ای از طریق تونل Aether به سایفون برای انتخاب کشور و لوکیشن دلخواه (پیش‌فرض روشن)"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchPsiphonViaAether"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="true" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -18396,6 +18955,7 @@ object RamerConfigEngine {
         psiphonCdnEdgeIps: String = "",
         psiphonBeastMode: Boolean = true,
         psiphonDeepScan: Boolean = false,
+        psiphonViaAether: Boolean = true,
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = ""
@@ -18422,38 +18982,42 @@ object RamerConfigEngine {
             put("anti_amplification_lock", antiAmp)
             put("local_socks_addr", "127.0.0.1:10808")
 
-            when (mode) {
-                "aether", "warp" -> {
-                    val fallbacksArr = JSONArray()
-                    val seenEps = HashSet<String>()
-                    if (savedWarpEndpoint.isNotEmpty()) {
-                        fallbacksArr.put(savedWarpEndpoint)
-                        seenEps.add(savedWarpEndpoint)
-                    }
-                    CLEAN_WARP_ENDPOINTS.forEach {
+            fun appendAetherOptions() {
+                val fallbacksArr = JSONArray()
+                val seenEps = HashSet<String>()
+                if (savedWarpEndpoint.isNotEmpty()) {
+                    fallbacksArr.put(savedWarpEndpoint)
+                    seenEps.add(savedWarpEndpoint)
+                }
+                CLEAN_WARP_ENDPOINTS.forEach {
+                    val ep = "\${it.ip}:\${it.port}"
+                    if (seenEps.add(ep)) fallbacksArr.put(ep)
+                }
+                if (warpDeepScan) {
+                    DEEP_WARP_ENDPOINTS.forEach {
                         val ep = "\${it.ip}:\${it.port}"
                         if (seenEps.add(ep)) fallbacksArr.put(ep)
                     }
-                    if (warpDeepScan) {
-                        DEEP_WARP_ENDPOINTS.forEach {
-                            val ep = "\${it.ip}:\${it.port}"
-                            if (seenEps.add(ep)) fallbacksArr.put(ep)
-                        }
-                    }
-                    if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
-                    put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
-                    put("warp_deep_scan", warpDeepScan)
-                    put("aether_proto", aetherProto.ifEmpty { "auto" })
-                    put("aether_transport", aetherTransport.ifEmpty { "auto" })
-                    put("warp_fallbacks", fallbacksArr)
+                }
+                if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+                put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
+                put("warp_deep_scan", warpDeepScan)
+                put("aether_proto", aetherProto.ifEmpty { "auto" })
+                put("aether_transport", aetherTransport.ifEmpty { "auto" })
+                put("warp_fallbacks", fallbacksArr)
+                if (warpCreds != null) {
+                    put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
+                    put("warp_private_key", warpCreds.privateKey)
+                    put("warp_peer_public_key", warpCreds.peerPublicKey)
+                    put("warp_local_ip", warpCreds.ipv4)
+                    put("warp_reserved", JSONArray(warpCreds.reserved))
+                }
+            }
+
+            when (mode) {
+                "aether", "warp" -> {
+                    appendAetherOptions()
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
-                    if (warpCreds != null) {
-                        put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
-                        put("warp_private_key", warpCreds.privateKey)
-                        put("warp_peer_public_key", warpCreds.peerPublicKey)
-                        put("warp_local_ip", warpCreds.ipv4)
-                        put("warp_reserved", JSONArray(warpCreds.reserved))
-                    }
                 }
                 "psiphon" -> {
                     val effCdnProvider = psiphonCdnProvider.ifEmpty { "auto" }
@@ -18465,6 +19029,10 @@ object RamerConfigEngine {
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
                     put("psiphon_beast_mode", psiphonBeastMode)
                     put("psiphon_deep_scan", psiphonDeepScan)
+                    put("psiphon_via_aether", psiphonViaAether)
+                    if (psiphonViaAether) {
+                        appendAetherOptions()
+                    }
                     if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
@@ -18504,6 +19072,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Ikev2VpnProfile
@@ -18539,6 +19108,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.CompoundButtonCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -18580,6 +19150,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
         private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
         private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
+        private const val KEY_PSIPHON_VIA_AETHER = "psiphon_via_aether"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -18745,6 +19316,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonModeDirectBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
+    private lateinit var switchPsiphonViaAether: SwitchCompat
     private lateinit var switchPsiphonBeastMode: SwitchCompat
     private lateinit var switchPsiphonDeepScan: SwitchCompat
     private lateinit var psiphonTurboSection: LinearLayout
@@ -19247,6 +19819,7 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
+        switchPsiphonViaAether = findViewById(R.id.switchPsiphonViaAether)
         switchPsiphonBeastMode = findViewById(R.id.switchPsiphonBeastMode)
         switchPsiphonDeepScan = findViewById(R.id.switchPsiphonDeepScan)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
@@ -19406,6 +19979,7 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
+        switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
 
@@ -19448,6 +20022,7 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_PROTO, psiphonCdnProto)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
+            .putBoolean(KEY_PSIPHON_VIA_AETHER, switchPsiphonViaAether.isChecked)
             .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
             .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
             .apply()
@@ -19760,7 +20335,7 @@ class MainActivity : AppCompatActivity() {
             val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
             if (err != null || parsed == null) {
                 parsedSummaryText.text = err ?: "لینک معتبر نیست"
-                parsedSummaryText.setTextColor(Color.parseColor("#F87171"))
+                parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                 return@setOnClickListener
             }
             if (!savedV2rayUris.contains(raw)) {
@@ -19927,6 +20502,11 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
+        switchPsiphonViaAether.setOnCheckedChangeListener { _, _ ->
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
         switchPsiphonBeastMode.setOnCheckedChangeListener { _, _ ->
             savePsiphonPrefs()
             updatePsiphonUI()
@@ -20040,7 +20620,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
             }
-            psiphonScanStatusText.setTextColor(Color.parseColor("#FBBF24"))
+            psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#B45309" else "#FBBF24"))
             Thread({
                 val raw = try {
                     RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow, deepNow)
@@ -20073,16 +20653,16 @@ class MainActivity : AppCompatActivity() {
                                 savePsiphonPrefs()
                                 updatePsiphonUI()
                                 psiphonScanStatusText.text = "✓ \${eps.length()} آیپی سالم پیدا شد: \${previewList.joinToString(" | ")}"
-                                psiphonScanStatusText.setTextColor(Color.parseColor("#34D399"))
+                                psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 return@runOnUiThread
                             }
                         }
                         val errMsg = obj.optString("error", "هیچ IP تمیز CDN پاسخ نداد؛ از حالت Auto یا IP دلخواه استفاده کنید.")
                         psiphonScanStatusText.text = errMsg
-                        psiphonScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                        psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                     } catch (_: Throwable) {
                         psiphonScanStatusText.text = "اسکن ناموفق بود؛ می‌توانید IP را دستی وارد کنید."
-                        psiphonScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                        psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                     }
                 }
             }, "ramvpn-psiphon-cdn-scan").start()
@@ -20553,6 +21133,15 @@ class MainActivity : AppCompatActivity() {
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
         val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
+        val viaAether = switchPsiphonViaAether.isChecked
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
+        }
+        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
@@ -20567,6 +21156,12 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
             psiphonMode = psiphonMode,
             psiphonDirectProto = effectiveSubProto,
             psiphonCdnProto = psiphonCdnProto,
@@ -20576,6 +21171,7 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnEdgeIps = cdnEdgeIps,
             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
+            psiphonViaAether = viaAether,
             psiphonSshUser = "",
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir
@@ -21319,6 +21915,7 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto · همه کشورها" else RamerConfigEngine.countryDisplayLabel(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
+                val chainPrefix = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider (\${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel"
                     "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
@@ -21332,7 +21929,7 @@ class MainActivity : AppCompatActivity() {
                     "auto" -> "Auto"
                     else -> psiphonMode
                 }
-                homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
+                homeProtocolSummaryText.text = "$chainPrefix · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
             }
@@ -21393,14 +21990,15 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: \${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (\${psiphonRegion.uppercase(Locale.US)})"
+        val chainLabel = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
         val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
         val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
-            "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
-            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · \${psiphonCdnProvider.uppercase(Locale.US)} · \${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · رقابت همزمان و سریع مثل نسخه رسمی Psiphon"
+            "turbo-steady" -> "\${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
+            "direct" -> "\${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
+            "conduit" -> "\${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge"
+            "cdn-fronting" -> "\${chainLabel}حالت CDN Fronting · \${psiphonCdnProvider.uppercase(Locale.US)} · \${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
+            else -> "\${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge"
         }
     }
 
@@ -21482,11 +22080,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun idleTileBgRes(): Int = if (isDayTheme) R.drawable.bg_btn_tile_idle_day else R.drawable.bg_btn_tile_idle
 
-    private fun idleTileTextHex(): String = if (isDayTheme) "#334155" else "#CBD5E1"
+    private fun idleTileTextHex(): String = if (isDayTheme) "#1E293B" else "#CBD5E1"
 
     private fun navIdleBgRes(): Int = if (isDayTheme) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle
 
-    private fun navIdleTextHex(): String = if (isDayTheme) "#475569" else "#94A3B8"
+    private fun navIdleTextHex(): String = if (isDayTheme) "#334155" else "#94A3B8"
 
     private fun updatePickerValueLabels() {
         aetherProtoValueText.text = RamerConfigEngine.AETHER_PROTOCOLS.firstOrNull { it.first == aetherProto }?.second
@@ -21744,6 +22342,7 @@ class MainActivity : AppCompatActivity() {
             R.drawable.bg_telemetry_up to "bg_telemetry_up",
             R.drawable.bg_pill_badge to "bg_pill_badge",
             R.drawable.bg_code_box to "bg_code_box",
+            R.drawable.bg_error_box to "bg_error_box",
             R.drawable.bg_nav_idle to "bg_nav_idle",
             R.drawable.bg_header_glass to "bg_header_glass",
             R.drawable.bg_bottom_dock to "bg_bottom_dock"
@@ -21778,8 +22377,8 @@ class MainActivity : AppCompatActivity() {
                 .apply()
         }
 
-        window.statusBarColor = Color.parseColor(if (isDay) "#F8FAFC" else "#050B18")
-        window.navigationBarColor = Color.parseColor(if (isDay) "#E2E8F0" else "#040812")
+        window.statusBarColor = Color.parseColor(if (isDay) "#E8F0FA" else "#050B18")
+        window.navigationBarColor = Color.parseColor(if (isDay) "#CFDCEF" else "#040812")
         try {
             WindowInsetsControllerCompat(window, window.decorView).apply {
                 isAppearanceLightStatusBars = isDay
@@ -21806,6 +22405,7 @@ class MainActivity : AppCompatActivity() {
             "bg_telemetry_up" to (if (isDay) R.drawable.bg_telemetry_up_day else R.drawable.bg_telemetry_up),
             "bg_pill_badge" to (if (isDay) R.drawable.bg_pill_badge_day else R.drawable.bg_pill_badge),
             "bg_code_box" to (if (isDay) R.drawable.bg_code_box_day else R.drawable.bg_code_box),
+            "bg_error_box" to (if (isDay) R.drawable.bg_error_box_day else R.drawable.bg_error_box),
             "bg_nav_idle" to (if (isDay) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle),
             "bg_header_glass" to (if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass),
             "bg_bottom_dock" to (if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
@@ -21813,22 +22413,47 @@ class MainActivity : AppCompatActivity() {
 
         val nightToDayColor = mapOf(
             Color.parseColor("#F8FAFC") to Color.parseColor("#0F172A"),
-            Color.parseColor("#E2E8F0") to Color.parseColor("#1E293B"),
-            Color.parseColor("#CBD5E1") to Color.parseColor("#334155"),
+            Color.parseColor("#E2E8F0") to Color.parseColor("#0F172A"),
+            Color.parseColor("#CBD5E1") to Color.parseColor("#1E293B"),
             Color.parseColor("#94A3B8") to Color.parseColor("#475569"),
-            Color.parseColor("#A5B4FC") to Color.parseColor("#4338CA"),
+            Color.parseColor("#A5B4FC") to Color.parseColor("#3730A3"),
+            Color.parseColor("#818CF8") to Color.parseColor("#4338CA"),
             Color.parseColor("#6EE7B7") to Color.parseColor("#047857"),
             Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
-            Color.parseColor("#34D399") to Color.parseColor("#059669"),
-            Color.parseColor("#38BDF8") to Color.parseColor("#0284C7")
+            Color.parseColor("#34D399") to Color.parseColor("#047857"),
+            Color.parseColor("#38BDF8") to Color.parseColor("#0369A1"),
+            Color.parseColor("#FCA5A5") to Color.parseColor("#991B1B"),
+            Color.parseColor("#F87171") to Color.parseColor("#DC2626"),
+            Color.parseColor("#FBBF24") to Color.parseColor("#B45309"),
+            Color.parseColor("#FDE68A") to Color.parseColor("#92400E")
+        )
+
+        val checkboxTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(
+                Color.parseColor(if (isDay) "#4F46E5" else "#6366F1"),
+                Color.parseColor(if (isDay) "#64748B" else "#94A3B8")
+            )
+        )
+        val switchThumbTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(
+                Color.parseColor(if (isDay) "#4F46E5" else "#E0E7FF"),
+                Color.parseColor(if (isDay) "#FFFFFF" else "#CBD5E1")
+            )
+        )
+        val switchTrackTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(
+                Color.parseColor(if (isDay) "#A5B4FC" else "#4F46E5"),
+                Color.parseColor(if (isDay) "#CBD5E1" else "#334155")
+            )
         )
 
         val protectedDarkContainerTexts = setOf<View>(
             connectButtonLabel,
             connectedFlagText,
-            connectedCountryNameText,
-            homeErrorText,
-            btnDismissError
+            connectedCountryNameText
         )
 
         fun applyWalk(v: View) {
@@ -21837,28 +22462,55 @@ class MainActivity : AppCompatActivity() {
                     bgResLookup[key]?.let { resId -> v.setBackgroundResource(resId) }
                 }
             }
-            if (v is TextView && v !is Button && v !in protectedDarkContainerTexts) {
-                val baseColor = themeTextBaseColors[v]
-                if (baseColor != null) {
-                    val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
-                    v.setTextColor(targetColor)
+            when (v) {
+                is CheckBox -> {
+                    CompoundButtonCompat.setButtonTintList(v, checkboxTint)
+                    v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#CBD5E1"))
+                }
+                is SwitchCompat -> {
+                    v.thumbTintList = switchThumbTint
+                    v.trackTintList = switchTrackTint
+                }
+                is SeekBar -> {
+                    val accent = ColorStateList.valueOf(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
+                    v.progressTintList = accent
+                    v.thumbTintList = accent
+                }
+                is TextView -> {
+                    if (v !is Button && v !in protectedDarkContainerTexts) {
+                        val baseColor = themeTextBaseColors[v]
+                        if (baseColor != null) {
+                            val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
+                            v.setTextColor(targetColor)
+                        }
+                        if (v is EditText) {
+                            v.setHintTextColor(Color.parseColor("#64748B"))
+                        }
+                    }
                 }
             }
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnHomeQuickAction,
-                    btnToggleRawProfile, btnCopyRawProfile
+                    btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
-                    if (v === btnPasteV2rayUri || v === btnLoadSampleUri || v === btnSaveV2rayConfig || v === btnScanIps || v === btnLoadSampleLegacy || v === btnCopyRawProfile) {
-                        v.setTextColor(Color.parseColor(idleTileTextHex()))
-                    } else if (v === btnToggleRawProfile) {
-                        v.setTextColor(Color.parseColor(if (isDay) "#475569" else "#94A3B8"))
-                    } else if (v === btnTestAllV2rayDelay || v === btnScanPsiphonCdn || v === btnHomeQuickAction) {
-                        v.setTextColor(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+                    when (v) {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnDismissError -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
+                        }
+                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnCopyRawProfile -> {
+                            v.setTextColor(Color.parseColor(idleTileTextHex()))
+                        }
+                        btnToggleRawProfile -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
+                        }
+                        btnTestAllV2rayDelay, btnScanPsiphonCdn, btnHomeQuickAction -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
+                        }
                     }
                 }
             }
@@ -22149,6 +22801,7 @@ class RamerVpnService : VpnService() {
 
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
+        var psiphonViaAether = true
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -22156,9 +22809,10 @@ class RamerVpnService : VpnService() {
             timeoutSec = obj.optInt("connect_timeout_sec", 300).coerceIn(15, 360)
             tunnelMode = obj.optString("mode", "aether")
             tunnelRegime = obj.optString("regime", "auto")
+            psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
-                "psiphon" -> "Psiphon رایگان"
+                "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
             }
@@ -22193,7 +22847,7 @@ class RamerVpnService : VpnService() {
         val tunMtu = when {
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
-            tunnelMode == "psiphon" && tunnelRegime in listOf("severe", "blackout") -> 1200
+            tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
             else -> 1280
         }
 
@@ -22871,6 +23525,12 @@ class RamerVpnService : VpnService() {
             language: "xml",
             description: "پس‌زمینه بنر نمایش خطای اتصال در صفحه اصلی",
             content: bgErrorBoxXml,
+          },
+          {
+            path: "android/app/src/main/res/drawable/bg_error_box_day.xml",
+            language: "xml",
+            description: "پس‌زمینه روشن بنر نمایش خطای اتصال در تم روز",
+            content: bgErrorBoxDayXml,
           },
           ...Object.entries(ANDROID_BRAND_PNG_BASE64).map(([assetPath, base64Data]) => ({
             path: assetPath,

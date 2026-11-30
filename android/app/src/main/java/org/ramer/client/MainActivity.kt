@@ -16,6 +16,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Ikev2VpnProfile
@@ -51,6 +52,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.CompoundButtonCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -92,6 +94,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_CDN_EDGE_IPS = "psiphon_cdn_edge_ips"
         private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
         private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
+        private const val KEY_PSIPHON_VIA_AETHER = "psiphon_via_aether"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -257,6 +260,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonModeDirectBtn: Button
     private lateinit var psiphonModeConduitBtn: Button
     private lateinit var psiphonModeCdnBtn: Button
+    private lateinit var switchPsiphonViaAether: SwitchCompat
     private lateinit var switchPsiphonBeastMode: SwitchCompat
     private lateinit var switchPsiphonDeepScan: SwitchCompat
     private lateinit var psiphonTurboSection: LinearLayout
@@ -759,6 +763,7 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn = findViewById(R.id.psiphonModeDirectBtn)
         psiphonModeConduitBtn = findViewById(R.id.psiphonModeConduitBtn)
         psiphonModeCdnBtn = findViewById(R.id.psiphonModeCdnBtn)
+        switchPsiphonViaAether = findViewById(R.id.switchPsiphonViaAether)
         switchPsiphonBeastMode = findViewById(R.id.switchPsiphonBeastMode)
         switchPsiphonDeepScan = findViewById(R.id.switchPsiphonDeepScan)
         psiphonTurboSection = findViewById(R.id.psiphonTurboSection)
@@ -918,6 +923,7 @@ class MainActivity : AppCompatActivity() {
         }
         psiphonCdnHostInput.setText(savedCdnHost)
         psiphonCdnEdgeIpInput.setText(prefs.getString(KEY_PSIPHON_CDN_EDGE_IPS, "") ?: "")
+        switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
 
@@ -960,6 +966,7 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PSIPHON_CDN_PROTO, psiphonCdnProto)
             .putString(KEY_PSIPHON_CDN_HOST, psiphonCdnHostInput.text.toString().trim())
             .putString(KEY_PSIPHON_CDN_EDGE_IPS, psiphonCdnEdgeIpInput.text.toString().trim())
+            .putBoolean(KEY_PSIPHON_VIA_AETHER, switchPsiphonViaAether.isChecked)
             .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
             .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
             .apply()
@@ -1272,7 +1279,7 @@ class MainActivity : AppCompatActivity() {
             val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
             if (err != null || parsed == null) {
                 parsedSummaryText.text = err ?: "لینک معتبر نیست"
-                parsedSummaryText.setTextColor(Color.parseColor("#F87171"))
+                parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                 return@setOnClickListener
             }
             if (!savedV2rayUris.contains(raw)) {
@@ -1439,6 +1446,11 @@ class MainActivity : AppCompatActivity() {
         psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
+        switchPsiphonViaAether.setOnCheckedChangeListener { _, _ ->
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
         switchPsiphonBeastMode.setOnCheckedChangeListener { _, _ ->
             savePsiphonPrefs()
             updatePsiphonUI()
@@ -1552,7 +1564,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "در حال تست واقعی مسیر Psiphon Meek روی لبه Fastly و Akamai..."
             }
-            psiphonScanStatusText.setTextColor(Color.parseColor("#FBBF24"))
+            psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#B45309" else "#FBBF24"))
             Thread({
                 val raw = try {
                     RamerNative.scanPsiphonCdn(psiphonCdnProvider, sniNow, deepNow)
@@ -1585,16 +1597,16 @@ class MainActivity : AppCompatActivity() {
                                 savePsiphonPrefs()
                                 updatePsiphonUI()
                                 psiphonScanStatusText.text = "✓ ${eps.length()} آیپی سالم پیدا شد: ${previewList.joinToString(" | ")}"
-                                psiphonScanStatusText.setTextColor(Color.parseColor("#34D399"))
+                                psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 return@runOnUiThread
                             }
                         }
                         val errMsg = obj.optString("error", "هیچ IP تمیز CDN پاسخ نداد؛ از حالت Auto یا IP دلخواه استفاده کنید.")
                         psiphonScanStatusText.text = errMsg
-                        psiphonScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                        psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                     } catch (_: Throwable) {
                         psiphonScanStatusText.text = "اسکن ناموفق بود؛ می‌توانید IP را دستی وارد کنید."
-                        psiphonScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                        psiphonScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                     }
                 }
             }, "ramvpn-psiphon-cdn-scan").start()
@@ -2065,6 +2077,15 @@ class MainActivity : AppCompatActivity() {
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
         val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
+        val viaAether = switchPsiphonViaAether.isChecked
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
+        }
+        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "psiphon",
@@ -2079,6 +2100,12 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
             psiphonMode = psiphonMode,
             psiphonDirectProto = effectiveSubProto,
             psiphonCdnProto = psiphonCdnProto,
@@ -2088,6 +2115,7 @@ class MainActivity : AppCompatActivity() {
             psiphonCdnEdgeIps = cdnEdgeIps,
             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
+            psiphonViaAether = viaAether,
             psiphonSshUser = "",
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir
@@ -2831,6 +2859,7 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto · همه کشورها" else RamerConfigEngine.countryDisplayLabel(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
+                val chainPrefix = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
                 val detail = when (psiphonMode) {
                     "cdn-fronting" -> "CDN: $psiphonCdnProvider (${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel"
                     "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
@@ -2844,7 +2873,7 @@ class MainActivity : AppCompatActivity() {
                     "auto" -> "Auto"
                     else -> psiphonMode
                 }
-                homeProtocolSummaryText.text = "Psiphon رایگان · $modeTitle ($detail)"
+                homeProtocolSummaryText.text = "$chainPrefix · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
             }
@@ -2905,14 +2934,15 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: ${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (${psiphonRegion.uppercase(Locale.US)})"
+        val chainLabel = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
         val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
         val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
-            "direct" -> "حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
-            "conduit" -> "حالت Conduit · عبور همتا (InProxy WebRTC) · $beastLabel · $regionBadge"
-            "cdn-fronting" -> "حالت CDN Fronting (شیر و خورشید) · ${psiphonCdnProvider.uppercase(Locale.US)} · ${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge · رقابت همزمان و سریع مثل نسخه رسمی Psiphon"
+            "turbo-steady" -> "${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
+            "direct" -> "${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
+            "conduit" -> "${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge"
+            "cdn-fronting" -> "${chainLabel}حالت CDN Fronting · ${psiphonCdnProvider.uppercase(Locale.US)} · ${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
+            else -> "${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge"
         }
     }
 
@@ -2994,11 +3024,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun idleTileBgRes(): Int = if (isDayTheme) R.drawable.bg_btn_tile_idle_day else R.drawable.bg_btn_tile_idle
 
-    private fun idleTileTextHex(): String = if (isDayTheme) "#334155" else "#CBD5E1"
+    private fun idleTileTextHex(): String = if (isDayTheme) "#1E293B" else "#CBD5E1"
 
     private fun navIdleBgRes(): Int = if (isDayTheme) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle
 
-    private fun navIdleTextHex(): String = if (isDayTheme) "#475569" else "#94A3B8"
+    private fun navIdleTextHex(): String = if (isDayTheme) "#334155" else "#94A3B8"
 
     private fun updatePickerValueLabels() {
         aetherProtoValueText.text = RamerConfigEngine.AETHER_PROTOCOLS.firstOrNull { it.first == aetherProto }?.second
@@ -3256,6 +3286,7 @@ class MainActivity : AppCompatActivity() {
             R.drawable.bg_telemetry_up to "bg_telemetry_up",
             R.drawable.bg_pill_badge to "bg_pill_badge",
             R.drawable.bg_code_box to "bg_code_box",
+            R.drawable.bg_error_box to "bg_error_box",
             R.drawable.bg_nav_idle to "bg_nav_idle",
             R.drawable.bg_header_glass to "bg_header_glass",
             R.drawable.bg_bottom_dock to "bg_bottom_dock"
@@ -3290,8 +3321,8 @@ class MainActivity : AppCompatActivity() {
                 .apply()
         }
 
-        window.statusBarColor = Color.parseColor(if (isDay) "#F8FAFC" else "#050B18")
-        window.navigationBarColor = Color.parseColor(if (isDay) "#E2E8F0" else "#040812")
+        window.statusBarColor = Color.parseColor(if (isDay) "#E8F0FA" else "#050B18")
+        window.navigationBarColor = Color.parseColor(if (isDay) "#CFDCEF" else "#040812")
         try {
             WindowInsetsControllerCompat(window, window.decorView).apply {
                 isAppearanceLightStatusBars = isDay
@@ -3318,6 +3349,7 @@ class MainActivity : AppCompatActivity() {
             "bg_telemetry_up" to (if (isDay) R.drawable.bg_telemetry_up_day else R.drawable.bg_telemetry_up),
             "bg_pill_badge" to (if (isDay) R.drawable.bg_pill_badge_day else R.drawable.bg_pill_badge),
             "bg_code_box" to (if (isDay) R.drawable.bg_code_box_day else R.drawable.bg_code_box),
+            "bg_error_box" to (if (isDay) R.drawable.bg_error_box_day else R.drawable.bg_error_box),
             "bg_nav_idle" to (if (isDay) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle),
             "bg_header_glass" to (if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass),
             "bg_bottom_dock" to (if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
@@ -3325,22 +3357,47 @@ class MainActivity : AppCompatActivity() {
 
         val nightToDayColor = mapOf(
             Color.parseColor("#F8FAFC") to Color.parseColor("#0F172A"),
-            Color.parseColor("#E2E8F0") to Color.parseColor("#1E293B"),
-            Color.parseColor("#CBD5E1") to Color.parseColor("#334155"),
+            Color.parseColor("#E2E8F0") to Color.parseColor("#0F172A"),
+            Color.parseColor("#CBD5E1") to Color.parseColor("#1E293B"),
             Color.parseColor("#94A3B8") to Color.parseColor("#475569"),
-            Color.parseColor("#A5B4FC") to Color.parseColor("#4338CA"),
+            Color.parseColor("#A5B4FC") to Color.parseColor("#3730A3"),
+            Color.parseColor("#818CF8") to Color.parseColor("#4338CA"),
             Color.parseColor("#6EE7B7") to Color.parseColor("#047857"),
             Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
-            Color.parseColor("#34D399") to Color.parseColor("#059669"),
-            Color.parseColor("#38BDF8") to Color.parseColor("#0284C7")
+            Color.parseColor("#34D399") to Color.parseColor("#047857"),
+            Color.parseColor("#38BDF8") to Color.parseColor("#0369A1"),
+            Color.parseColor("#FCA5A5") to Color.parseColor("#991B1B"),
+            Color.parseColor("#F87171") to Color.parseColor("#DC2626"),
+            Color.parseColor("#FBBF24") to Color.parseColor("#B45309"),
+            Color.parseColor("#FDE68A") to Color.parseColor("#92400E")
+        )
+
+        val checkboxTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(
+                Color.parseColor(if (isDay) "#4F46E5" else "#6366F1"),
+                Color.parseColor(if (isDay) "#64748B" else "#94A3B8")
+            )
+        )
+        val switchThumbTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(
+                Color.parseColor(if (isDay) "#4F46E5" else "#E0E7FF"),
+                Color.parseColor(if (isDay) "#FFFFFF" else "#CBD5E1")
+            )
+        )
+        val switchTrackTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(
+                Color.parseColor(if (isDay) "#A5B4FC" else "#4F46E5"),
+                Color.parseColor(if (isDay) "#CBD5E1" else "#334155")
+            )
         )
 
         val protectedDarkContainerTexts = setOf<View>(
             connectButtonLabel,
             connectedFlagText,
-            connectedCountryNameText,
-            homeErrorText,
-            btnDismissError
+            connectedCountryNameText
         )
 
         fun applyWalk(v: View) {
@@ -3349,28 +3406,55 @@ class MainActivity : AppCompatActivity() {
                     bgResLookup[key]?.let { resId -> v.setBackgroundResource(resId) }
                 }
             }
-            if (v is TextView && v !is Button && v !in protectedDarkContainerTexts) {
-                val baseColor = themeTextBaseColors[v]
-                if (baseColor != null) {
-                    val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
-                    v.setTextColor(targetColor)
+            when (v) {
+                is CheckBox -> {
+                    CompoundButtonCompat.setButtonTintList(v, checkboxTint)
+                    v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#CBD5E1"))
+                }
+                is SwitchCompat -> {
+                    v.thumbTintList = switchThumbTint
+                    v.trackTintList = switchTrackTint
+                }
+                is SeekBar -> {
+                    val accent = ColorStateList.valueOf(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
+                    v.progressTintList = accent
+                    v.thumbTintList = accent
+                }
+                is TextView -> {
+                    if (v !is Button && v !in protectedDarkContainerTexts) {
+                        val baseColor = themeTextBaseColors[v]
+                        if (baseColor != null) {
+                            val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
+                            v.setTextColor(targetColor)
+                        }
+                        if (v is EditText) {
+                            v.setHintTextColor(Color.parseColor("#64748B"))
+                        }
+                    }
                 }
             }
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnHomeQuickAction,
-                    btnToggleRawProfile, btnCopyRawProfile
+                    btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
-                    if (v === btnPasteV2rayUri || v === btnLoadSampleUri || v === btnSaveV2rayConfig || v === btnScanIps || v === btnLoadSampleLegacy || v === btnCopyRawProfile) {
-                        v.setTextColor(Color.parseColor(idleTileTextHex()))
-                    } else if (v === btnToggleRawProfile) {
-                        v.setTextColor(Color.parseColor(if (isDay) "#475569" else "#94A3B8"))
-                    } else if (v === btnTestAllV2rayDelay || v === btnScanPsiphonCdn || v === btnHomeQuickAction) {
-                        v.setTextColor(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+                    when (v) {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnDismissError -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
+                        }
+                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnCopyRawProfile -> {
+                            v.setTextColor(Color.parseColor(idleTileTextHex()))
+                        }
+                        btnToggleRawProfile -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
+                        }
+                        btnTestAllV2rayDelay, btnScanPsiphonCdn, btnHomeQuickAction -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
+                        }
                     }
                 }
             }

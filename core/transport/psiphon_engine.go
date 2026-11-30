@@ -196,6 +196,102 @@ func buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hint
 	return nil, reordered, initialCount
 }
 
+func isPsiphonUdpOnlyProto(proto string) bool {
+	p := strings.ToUpper(strings.TrimSpace(proto))
+	return p == "QUIC-OSSH" ||
+		p == "FRONTED-MEEK-QUIC-OSSH" ||
+		p == "INPROXY-WEBRTC-QUIC-OSSH" ||
+		p == "INPROXY-WEBRTC-OSSH"
+}
+
+func filterOutUdpPsiphonProtos(protos []string) []string {
+	if len(protos) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(protos))
+	for _, p := range protos {
+		if !isPsiphonUdpOnlyProto(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// buildPsiphonProtocolPlanForChain adapts Psiphon protocol constraints when tunneling through Aether SOCKS5
+// so UDP-only modes cleanly fall back to TCP-over-SOCKS5 transports instead of bypassing the Aether upstream.
+func buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto string, strictHint, viaAether bool) (limit []string, initial []string, initialCount int) {
+	if !viaAether {
+		return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto, strictHint)
+	}
+	m := strings.ToLower(strings.TrimSpace(mode))
+	dp := strings.ToLower(strings.TrimSpace(directProto))
+	cp := strings.ToUpper(strings.TrimSpace(cdnProto))
+	effDirect := dp
+	if m == "direct" && dp == "quic-obfs" {
+		effDirect = "auto"
+	}
+	effCdn := cp
+	if m == "cdn-fronting" && cp == "FRONTED-MEEK-QUIC-OSSH" {
+		effCdn = ""
+	}
+	effHint := hintProto
+	if isPsiphonUdpOnlyProto(effHint) {
+		effHint = ""
+	}
+	limit, initial, initialCount = buildPsiphonProtocolPlanWithCdnStrictHint(m, effDirect, effCdn, effHint, strictHint)
+	limit = filterOutUdpPsiphonProtos(limit)
+	initial = filterOutUdpPsiphonProtos(initial)
+	if len(limit) == 0 {
+		switch m {
+		case "cdn-fronting":
+			limit = []string{"FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-OSSH"}
+			initial = nil
+		case "conduit":
+			limit = []string{"INPROXY-WEBRTC-FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-OSSH", "TLS-OSSH"}
+			initial = nil
+		case "direct":
+			limit = []string{"TLS-OSSH", "OSSH", "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-SESSION-TICKET-OSSH"}
+			initial = nil
+		default:
+			limit = []string{
+				"TLS-OSSH",
+				"OSSH",
+				"FRONTED-MEEK-HTTP-OSSH",
+				"FRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-HTTPS-OSSH",
+				"UNFRONTED-MEEK-OSSH",
+				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+			}
+			if len(initial) == 0 {
+				initial = []string{"TLS-OSSH", "FRONTED-MEEK-OSSH", "OSSH"}
+				initialCount = 6
+			}
+		}
+		h := strings.ToUpper(strings.TrimSpace(effHint))
+		if h != "" {
+			for idx, p := range limit {
+				if strings.EqualFold(p, h) {
+					if strictHint {
+						return []string{p}, nil, 0
+					}
+					if idx > 0 {
+						promoted := make([]string, 0, len(limit))
+						promoted = append(promoted, p)
+						promoted = append(promoted, limit[:idx]...)
+						promoted = append(promoted, limit[idx+1:]...)
+						limit = promoted
+					}
+					break
+				}
+			}
+		}
+	}
+	if len(initial) == 0 {
+		initialCount = 0
+	}
+	return limit, initial, initialCount
+}
+
 func isCdnFrontingDomain(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "" {
@@ -321,14 +417,21 @@ func psiphonUpstreamProxyURL(mode, directProto string, bridgeAddrPort netip.Addr
 }
 
 func psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto string, bridgeAddrPort netip.AddrPort) string {
+	return psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, false)
+}
+
+func psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto string, bridgeAddrPort netip.AddrPort, viaAether bool) string {
+	if !bridgeAddrPort.IsValid() {
+		return ""
+	}
+	if viaAether {
+		return fmt.Sprintf("socks5://%s", bridgeAddrPort.String())
+	}
 	m := strings.ToLower(strings.TrimSpace(mode))
 	dp := strings.ToLower(strings.TrimSpace(directProto))
 	cp := strings.ToUpper(strings.TrimSpace(cdnProto))
 	// QUIC protocols use UDP; passing a TCP-only SOCKS5 UpstreamProxyURL breaks direct QUIC tunnels.
 	if dp == "quic-obfs" || m == "auto-quic" || (m == "cdn-fronting" && cp == "FRONTED-MEEK-QUIC-OSSH") {
-		return ""
-	}
-	if !bridgeAddrPort.IsValid() {
 		return ""
 	}
 	return fmt.Sprintf("socks5://%s", bridgeAddrPort.String())
@@ -445,6 +548,40 @@ func runDirectPsiphonControllerWithCdnOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithChainOptions(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		cdnProto,
+		hintProto,
+		strictHint,
+		false,
+		timeoutSec,
+		beastMode,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithChainOptions(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	viaAether bool,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	psiphonCoreControllerMu.Lock()
 	defer psiphonCoreControllerMu.Unlock()
 
@@ -452,7 +589,7 @@ func runDirectPsiphonControllerWithCdnOptions(
 		return ctx.Err()
 	}
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto, strictHint)
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, viaAether)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -465,8 +602,8 @@ func runDirectPsiphonControllerWithCdnOptions(
 	if egressRegion == "AUTO" {
 		egressRegion = ""
 	}
-	upstreamProxy := psiphonUpstreamProxyURLWithCdn(mode, directProto, cdnProto, bridgeAddrPort)
-	if upstreamProxy != "" {
+	upstreamProxy := psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, viaAether)
+	if upstreamProxy != "" || viaAether {
 		fragProb = 0.0
 	}
 	workerPool := 16

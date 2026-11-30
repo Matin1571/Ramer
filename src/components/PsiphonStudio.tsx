@@ -133,6 +133,7 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
     domesticSplitTunnel: true,
     beastMode: true,
     deepScan: false,
+    viaAether: true,
   });
   const [copied, setCopied] = useState(false);
 
@@ -399,11 +400,27 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
             <div data-testid="psiphon-auto-summary" className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3.5 text-xs leading-relaxed text-indigo-900">
               {config.tunnelMode === 'conduit'
                 ? 'در حالت Conduit تمام تمرکز روی رله‌های همتا (InProxy WebRTC) و fallback به مسیرهای Fronted-Meek است؛ نیازی به وارد کردن IP یا SSH نیست.'
-                : `در حالت خودکار (Auto)، هسته سایفون به‌صورت کاملاً مستقل و همزمان (${config.beastMode ? 'Beast Mode' : 'رقابت استاندارد'}) با اولویت آخرین سرور موفق و بدون تکیه به هسته Aether به سریع‌ترین سرور متصل می‌شود.`}
+                : config.viaAether ?? true
+                  ? `در حالت Aether to Psiphon (${config.beastMode ? 'Beast Mode' : 'رقابت استاندارد'})، ابتدا تونل Aether متصل می‌شود و سپس سایفون از بستر Aether برای انتخاب کشور و لوکیشن دلخواه عبور می‌کند.`
+                  : `در حالت خودکار (Auto)، هسته سایفون به‌صورت کاملاً مستقل و همزمان (${config.beastMode ? 'Beast Mode' : 'رقابت استاندارد'}) با اولویت آخرین سرور موفق و بدون تکیه به هسته Aether به سریع‌ترین سرور متصل می‌شود.`}
             </div>
           )}
 
           <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-2">
+            <label className="sm:col-span-2 flex items-start gap-2.5 rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 cursor-pointer hover:border-indigo-400 transition-colors">
+              <input
+                type="checkbox"
+                data-testid="psiphon-via-aether-toggle"
+                checked={config.viaAether ?? true}
+                onChange={(e) => setConfig((prev) => ({ ...prev, viaAether: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 accent-indigo-600 rounded"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="block font-semibold text-slate-900">Aether to Psiphon (اول Aether بعد Psiphon)</strong>
+                اتصال ابتدا به هسته Aether و سپس عبور سایفون از روی آن برای استفاده از لوکیشن‌های مختلف (پیش‌فرض روشن)
+              </span>
+            </label>
+
             <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 cursor-pointer hover:border-indigo-300 transition-colors">
               <input
                 type="checkbox"

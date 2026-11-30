@@ -317,6 +317,7 @@ export function buildPsiphonProfile(
     domestic_suffixes: cfg.domesticSplitTunnel ? ['.ir', '.shaparak.ir', '.gov.ir'] : [],
     psiphon_beast_mode: cfg.beastMode ?? true,
     psiphon_deep_scan: Boolean(cfg.deepScan),
+    psiphon_via_aether: cfg.viaAether ?? true,
     connect_timeout_sec: 300,
   };
 }

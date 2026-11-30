@@ -1289,6 +1289,7 @@ object RamerConfigEngine {
         psiphonCdnEdgeIps: String = "",
         psiphonBeastMode: Boolean = true,
         psiphonDeepScan: Boolean = false,
+        psiphonViaAether: Boolean = true,
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = ""
@@ -1315,38 +1316,42 @@ object RamerConfigEngine {
             put("anti_amplification_lock", antiAmp)
             put("local_socks_addr", "127.0.0.1:10808")
 
-            when (mode) {
-                "aether", "warp" -> {
-                    val fallbacksArr = JSONArray()
-                    val seenEps = HashSet<String>()
-                    if (savedWarpEndpoint.isNotEmpty()) {
-                        fallbacksArr.put(savedWarpEndpoint)
-                        seenEps.add(savedWarpEndpoint)
-                    }
-                    CLEAN_WARP_ENDPOINTS.forEach {
+            fun appendAetherOptions() {
+                val fallbacksArr = JSONArray()
+                val seenEps = HashSet<String>()
+                if (savedWarpEndpoint.isNotEmpty()) {
+                    fallbacksArr.put(savedWarpEndpoint)
+                    seenEps.add(savedWarpEndpoint)
+                }
+                CLEAN_WARP_ENDPOINTS.forEach {
+                    val ep = "${it.ip}:${it.port}"
+                    if (seenEps.add(ep)) fallbacksArr.put(ep)
+                }
+                if (warpDeepScan) {
+                    DEEP_WARP_ENDPOINTS.forEach {
                         val ep = "${it.ip}:${it.port}"
                         if (seenEps.add(ep)) fallbacksArr.put(ep)
                     }
-                    if (warpDeepScan) {
-                        DEEP_WARP_ENDPOINTS.forEach {
-                            val ep = "${it.ip}:${it.port}"
-                            if (seenEps.add(ep)) fallbacksArr.put(ep)
-                        }
-                    }
-                    if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
-                    put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
-                    put("warp_deep_scan", warpDeepScan)
-                    put("aether_proto", aetherProto.ifEmpty { "auto" })
-                    put("aether_transport", aetherTransport.ifEmpty { "auto" })
-                    put("warp_fallbacks", fallbacksArr)
+                }
+                if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+                put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
+                put("warp_deep_scan", warpDeepScan)
+                put("aether_proto", aetherProto.ifEmpty { "auto" })
+                put("aether_transport", aetherTransport.ifEmpty { "auto" })
+                put("warp_fallbacks", fallbacksArr)
+                if (warpCreds != null) {
+                    put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
+                    put("warp_private_key", warpCreds.privateKey)
+                    put("warp_peer_public_key", warpCreds.peerPublicKey)
+                    put("warp_local_ip", warpCreds.ipv4)
+                    put("warp_reserved", JSONArray(warpCreds.reserved))
+                }
+            }
+
+            when (mode) {
+                "aether", "warp" -> {
+                    appendAetherOptions()
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
-                    if (warpCreds != null) {
-                        put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
-                        put("warp_private_key", warpCreds.privateKey)
-                        put("warp_peer_public_key", warpCreds.peerPublicKey)
-                        put("warp_local_ip", warpCreds.ipv4)
-                        put("warp_reserved", JSONArray(warpCreds.reserved))
-                    }
                 }
                 "psiphon" -> {
                     val effCdnProvider = psiphonCdnProvider.ifEmpty { "auto" }
@@ -1358,6 +1363,10 @@ object RamerConfigEngine {
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
                     put("psiphon_beast_mode", psiphonBeastMode)
                     put("psiphon_deep_scan", psiphonDeepScan)
+                    put("psiphon_via_aether", psiphonViaAether)
+                    if (psiphonViaAether) {
+                        appendAetherOptions()
+                    }
                     if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)

@@ -1150,3 +1150,96 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 		t.Fatalf("clean public A record falsely flagged as sinkhole")
 	}
 }
+
+func TestPsiphonViaAetherChaining(t *testing.T) {
+	// 1. PsiphonViaAether defaults to true when nil/omitted, respects explicit false/true
+	var defaultProf ClientProfile
+	if !defaultProf.isPsiphonViaAether() {
+		t.Fatalf("expected nil PsiphonViaAether to default to true")
+	}
+	offVal := false
+	offProf := ClientProfile{PsiphonViaAether: &offVal}
+	if offProf.isPsiphonViaAether() {
+		t.Fatalf("expected explicit PsiphonViaAether=false to return false")
+	}
+	onVal := true
+	onProf := ClientProfile{PsiphonViaAether: &onVal}
+	if !onProf.isPsiphonViaAether() {
+		t.Fatalf("expected explicit PsiphonViaAether=true to return true")
+	}
+
+	// 2. TCP-over-SOCKS5 protocol plan filters UDP-only QUIC/WebRTC protocols when viaAether=true
+	limAuto, initAuto, _ := buildPsiphonProtocolPlanForChain("auto", "auto", "auto", "", false, true)
+	if len(limAuto) == 0 || containsStringFold(limAuto, "QUIC-OSSH") || containsStringFold(limAuto, "FRONTED-MEEK-QUIC-OSSH") {
+		t.Fatalf("expected viaAether auto plan to keep TCP-only protocols without QUIC/WebRTC, got %v", limAuto)
+	}
+	if !containsStringFold(limAuto, "TLS-OSSH") || !containsStringFold(limAuto, "FRONTED-MEEK-OSSH") {
+		t.Fatalf("expected TCP TLS-OSSH and FRONTED-MEEK-OSSH preserved in viaAether plan, got %v (init=%v)", limAuto, initAuto)
+	}
+	limDirectQuic, _, _ := buildPsiphonProtocolPlanForChain("direct", "quic-obfs", "auto", "", false, true)
+	if len(limDirectQuic) == 0 || limDirectQuic[0] != "TLS-OSSH" || containsStringFold(limDirectQuic, "QUIC-OSSH") {
+		t.Fatalf("expected direct quic-obfs fallback to TCP protocols led by TLS-OSSH when viaAether=true, got %v", limDirectQuic)
+	}
+	limCdnQuic, _, _ := buildPsiphonProtocolPlanForChain("cdn-fronting", "auto", "FRONTED-MEEK-QUIC-OSSH", "", false, true)
+	if len(limCdnQuic) == 0 || !containsStringFold(limCdnQuic, "FRONTED-MEEK-OSSH") || containsStringFold(limCdnQuic, "FRONTED-MEEK-QUIC-OSSH") {
+		t.Fatalf("expected FRONTED-MEEK-QUIC-OSSH fallback to TCP fronted protocols when viaAether=true, got %v", limCdnQuic)
+	}
+	limConduit, _, _ := buildPsiphonProtocolPlanForChain("conduit", "auto", "auto", "", false, true)
+	if containsStringFold(limConduit, "INPROXY-WEBRTC-OSSH") || containsStringFold(limConduit, "INPROXY-WEBRTC-QUIC-OSSH") {
+		t.Fatalf("expected conduit under viaAether to avoid WebRTC UDP protocols, got %v", limConduit)
+	}
+
+	// 3. UpstreamProxyURL forces SOCKS5 bridge URL unconditionally when viaAether=true
+	ap := netip.MustParseAddrPort("127.0.0.1:41234")
+	if got := psiphonUpstreamProxyURLForChain("direct", "quic-obfs", "auto", ap, true); got != "socks5://127.0.0.1:41234" {
+		t.Fatalf("expected viaAether upstream socks5 URL even for quic-obfs, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURLForChain("cdn-fronting", "auto", "FRONTED-MEEK-QUIC-OSSH", ap, true); got != "socks5://127.0.0.1:41234" {
+		t.Fatalf("expected viaAether upstream socks5 URL even for FRONTED-MEEK-QUIC-OSSH, got %q", got)
+	}
+	if got := psiphonUpstreamProxyURLForChain("direct", "quic-obfs", "auto", ap, false); got != "" {
+		t.Fatalf("expected direct quic-obfs with viaAether=false to bypass SOCKS5 proxy, got %q", got)
+	}
+
+	// 4. Last-good compatibility isolates viaAether vs standalone Psiphon caches
+	savedViaAether := psiphonLastGoodConfig{
+		Mode:           "auto",
+		DirectProto:    "auto",
+		TunnelProtocol: "TLS-OSSH",
+		ServerRegion:   "DE",
+		ViaAether:      true,
+	}
+	if !isPsiphonLastGoodCompatibleWithChain("auto", "auto", "auto", "auto", "", "DE", true, savedViaAether) {
+		t.Fatalf("matching viaAether=true saved config should be compatible")
+	}
+	if isPsiphonLastGoodCompatibleWithChain("auto", "auto", "auto", "auto", "", "DE", false, savedViaAether) {
+		t.Fatalf("standalone Psiphon (viaAether=false) must reject cached viaAether=true entry")
+	}
+
+	// 5. Psiphon regime mapping for child Aether upstream
+	if got := mapPsiphonRegimeToAether("blackout", true); got != "blackout" {
+		t.Fatalf("expected blackout mapped to blackout, got %q", got)
+	}
+	if got := mapPsiphonRegimeToAether("hyper", false); got != "auto" {
+		t.Fatalf("expected hyper without deepScan mapped to auto, got %q", got)
+	}
+	if got := mapPsiphonRegimeToAether("hyper", true); got != "severe" {
+		t.Fatalf("expected hyper with deepScan mapped to severe, got %q", got)
+	}
+
+	// 6. Stopping an isolated child upstream Engine must preserve global TUN activeSocksTarget
+	activeSocksTarget.Store("127.0.0.1:19999")
+	defer activeSocksTarget.Store("")
+	child := &Engine{
+		stopCh:          make(chan struct{}),
+		clientConns:     make(map[net.Conn]struct{}),
+		isChildUpstream: true,
+		profile:         ClientProfile{Mode: "aether"},
+	}
+	child.running.Store(true)
+	child.Stop()
+	if got := activeSocksTarget.Load(); got != "127.0.0.1:19999" {
+		t.Fatalf("child Engine.Stop must not clear global activeSocksTarget, got %q", got)
+	}
+}
+
