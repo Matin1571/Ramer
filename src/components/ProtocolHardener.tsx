@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Check, Copy, RefreshCw, Shield } from 'lucide-react';
-import type { HardenerOptions, LegacyServerInput, ThreatRegime } from '../types/ramer';
+import { Activity, Check, Copy, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
+import type { HardenerOptions, LegacyServerInput, SavedIkev2ServerItem, ThreatRegime } from '../types/ramer';
 import {
   buildHardenedProxyConfig,
   buildLegacyIkev2EapProfile,
@@ -28,15 +28,19 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
   const [v2rayError, setV2rayError] = useState<string | null>(null);
   const [hardenedJson, setHardenedJson] = useState<string>('');
 
-  // IKEv2 EAP state (Direct Android 11+ VpnManager, bridge removed)
+  // IKEv2 EAP state (strongSwan-compatible native Go engine + optional Aether upstream chain)
   const [legacyInput, setLegacyInput] = useState<LegacyServerInput>({
     protocol: 'ikev2',
+    name: '',
     host: '',
     port: 4500,
     serverIdentity: '',
     username: '',
     psk: '',
+    viaAether: true,
   });
+  const [savedIkev2Servers, setSavedIkev2Servers] = useState<SavedIkev2ServerItem[]>([]);
+  const [selectedIkev2Id, setSelectedIkev2Id] = useState<string | null>(null);
   const [legacyError, setLegacyError] = useState<string | null>(null);
   const [legacyOutput, setLegacyOutput] = useState<{
     androidApiTarget: string;
@@ -69,6 +73,17 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
     setV2rayError(null);
   };
 
+  const regenerateOutputIfVisible = (nextInput: LegacyServerInput) => {
+    if (!legacyOutput) return;
+    if (validateLegacyServerInput(nextInput) === null) {
+      const bundle = buildLegacyIkev2EapProfile(nextInput);
+      setLegacyOutput({
+        androidApiTarget: bundle.androidApiTarget,
+        clientConfig: JSON.stringify(bundle.clientConfig, null, 2),
+      });
+    }
+  };
+
   const handleGenerateLegacyEap = () => {
     const err = validateLegacyServerInput(legacyInput);
     if (err) {
@@ -84,16 +99,85 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
     });
   };
 
-  const handleLoadSampleLegacy = () => {
-    setLegacyInput({
+  const handleSaveIkev2Server = () => {
+    const err = validateLegacyServerInput(legacyInput);
+    if (err) {
+      setLegacyError(err);
+      return;
+    }
+    setLegacyError(null);
+    const cleanHost = legacyInput.host.trim();
+    const cleanPort = legacyInput.port || 4500;
+    const cleanId = (legacyInput.serverIdentity || '').trim() || cleanHost;
+    const cleanName = (legacyInput.name || '').trim() || `${cleanHost}:${cleanPort}`;
+    const existing = savedIkev2Servers.find(
+      (s) => s.host === cleanHost && s.port === cleanPort && s.username === legacyInput.username.trim()
+    );
+    const itemId = existing?.id || `${cleanHost}-${cleanPort}-${Date.now()}`;
+    const newItem: SavedIkev2ServerItem = {
+      id: itemId,
+      name: cleanName,
+      host: cleanHost,
+      port: cleanPort,
+      serverIdentity: cleanId,
+      username: legacyInput.username.trim(),
+      psk: legacyInput.psk,
+      delayLabel: existing?.delayLabel,
+    };
+    setSavedIkev2Servers((prev) =>
+      existing ? prev.map((s) => (s.id === existing.id ? newItem : s)) : [newItem, ...prev]
+    );
+    setSelectedIkev2Id(itemId);
+  };
+
+  const handleSelectIkev2Server = (item: SavedIkev2ServerItem) => {
+    const nextInput: LegacyServerInput = {
       protocol: 'ikev2',
+      name: item.name,
+      host: item.host,
+      port: item.port,
+      serverIdentity: item.serverIdentity,
+      username: item.username,
+      psk: item.psk,
+      viaAether: legacyInput.viaAether ?? true,
+    };
+    setLegacyInput(nextInput);
+    setSelectedIkev2Id(item.id);
+    setLegacyError(null);
+    regenerateOutputIfVisible(nextInput);
+  };
+
+  const handleDeleteIkev2Server = (id: string) => {
+    setSavedIkev2Servers((prev) => prev.filter((s) => s.id !== id));
+    if (selectedIkev2Id === id) {
+      setSelectedIkev2Id(null);
+    }
+  };
+
+  const handleMarkRealDelayStatus = (id?: string) => {
+    const note =
+      (legacyInput.viaAether ?? true)
+        ? 'آماده تست Real Delay روی اندروید (مسیر Aether ← IKEv2)'
+        : 'آماده تست Real Delay روی اندروید (مسیر مستقیم UDP)';
+    setSavedIkev2Servers((prev) =>
+      prev.map((s) => (!id || s.id === id ? { ...s, delayLabel: note } : s))
+    );
+  };
+
+  const handleLoadSampleLegacy = () => {
+    const sample: LegacyServerInput = {
+      protocol: 'ikev2',
+      name: 'StrongSwan-DE',
       host: '198.51.100.42',
       port: 4500,
       serverIdentity: 'vpn.ramer-bridge.org',
       username: 'ramer_user',
       psk: 'RamerStrongEAP#2026',
-    });
+      viaAether: legacyInput.viaAether ?? true,
+    };
+    setLegacyInput(sample);
     setLegacyError(null);
+    regenerateOutputIfVisible(sample);
   };
 
   const copyText = async (key: string, text: string) => {
@@ -110,7 +194,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
             مبدل مقاوم‌سازی V2Ray و پیکربندی IKEv2 EAP
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            لینک‌های VLESS، REALITY، VMess، Trojan، Shadowsocks، WireGuard و SOCKS/HTTP را به کانال مقاوم تبدیل کنید یا مشخصات IKEv2 EAP-MSCHAPv2 (بومی اندروید ۱۱+) را تنظیم کنید.
+            لینک‌های VLESS، REALITY، VMess، Trojan، Shadowsocks، WireGuard و SOCKS/HTTP را به کانال مقاوم تبدیل کنید یا سرورهای IKEv2 EAP-MSCHAPv2 (هسته strongSwan Go) را مدیریت کنید.
           </p>
         </div>
 
@@ -292,11 +376,47 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               </button>
             </div>
 
+            <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
+              <label htmlFor="ikev2-via-aether" className="flex items-center justify-between gap-3 cursor-pointer">
+                <div>
+                  <span className="block text-xs font-semibold text-slate-900">Aether to IKEv2 (پیش‌فرض روشن)</span>
+                  <span className="block text-[11px] text-slate-600 mt-0.5">
+                    اتصال اول به Aether سپس تونل IKEv2 strongSwan (تغییر موقعیت و عبور از فیلتر UDP)
+                  </span>
+                </div>
+                <input
+                  id="ikev2-via-aether"
+                  type="checkbox"
+                  checked={legacyInput.viaAether ?? true}
+                  onChange={(e) => {
+                    const next = { ...legacyInput, viaAether: e.target.checked };
+                    setLegacyInput(next);
+                    regenerateOutputIfVisible(next);
+                  }}
+                  className="h-4 w-4 accent-teal-700 rounded shrink-0"
+                />
+              </label>
+            </div>
+
+            <div>
+              <label htmlFor="ikev2-name" className="block text-xs font-medium text-slate-700 mb-1">
+                نام دلخواه سرور (اختیاری)
+              </label>
+              <input
+                id="ikev2-name"
+                type="text"
+                value={legacyInput.name || ''}
+                onChange={(e) => setLegacyInput((prev) => ({ ...prev, name: e.target.value }))}
+                placeholder="مثلاً سرور آلمان ۱"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+              />
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <span className="block text-xs font-medium text-slate-700 mb-1">پروتکل</span>
                 <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-teal-800">
-                  IKEv2 (UDP 500/4500)
+                  IKEv2 (strongSwan Go)
                 </div>
               </div>
               <div>
@@ -381,53 +501,145 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleGenerateLegacyEap}
-              className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors"
-            >
-              ساخت پروفایل IKEv2 EAP
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleSaveIkev2Server}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>ذخیره در لیست سرورها</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleGenerateLegacyEap}
+                className="rounded-lg bg-teal-700 px-3 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
+              >
+                ساخت پروفایل IKEv2 EAP
+              </button>
+            </div>
           </div>
 
-          <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-            <div className="border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">خروجی پروفایل استاندارد IKEv2 EAP-MSCHAPv2</h2>
-              <p className="text-xs text-slate-500">
-                بدون نیاز به پل TLS یا پورت ۴۴۳؛ مستقیماً از طریق Ikev2VpnProfile و VpnManager بومی اندروید ۱۱+ اجرا می‌شود.
-              </p>
+          <div className="lg:col-span-7 space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">سرورهای ذخیره‌شده IKEv2 ({savedIkev2Servers.length})</h2>
+                  <p className="text-xs text-slate-500">امکان ذخیره چند سرور و تست پینگ واقعی (Real Delay) در اپلیکیشن اندروید</p>
+                </div>
+                {savedIkev2Servers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleMarkRealDelayStatus()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Activity className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                    <span>وضعیت Real Delay همه</span>
+                  </button>
+                )}
+              </div>
+
+              {savedIkev2Servers.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-4 text-xs text-slate-600 text-center">
+                  هنوز سروری ذخیره نشده است؛ مشخصات سرور را پر کرده و «ذخیره در لیست سرورها» را بزنید.
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {savedIkev2Servers.map((item) => {
+                    const isSelected = selectedIkev2Id === item.id;
+                    return (
+                      <li
+                        key={item.id}
+                        className={`flex flex-col gap-2 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                          isSelected ? 'border-teal-600 bg-teal-50/40' : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-900 truncate">{item.name}</span>
+                            {isSelected && (
+                              <span className="rounded bg-teal-700 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                                فعال
+                              </span>
+                            )}
+                          </div>
+                          <p dir="ltr" className="text-[11px] font-mono text-slate-600 truncate">
+                            {item.host}:{item.port} • ID: {item.serverIdentity} • User: {item.username}
+                          </p>
+                          {item.delayLabel && (
+                            <p className="text-[11px] font-medium text-teal-800">{item.delayLabel}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectIkev2Server(item)}
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                          >
+                            انتخاب
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMarkRealDelayStatus(item.id)}
+                            className="rounded border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800 hover:bg-teal-100"
+                          >
+                            تست Real Delay
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`حذف سرور ${item.name}`}
+                            onClick={() => handleDeleteIkev2Server(item.id)}
+                            className="rounded border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
 
-            {!legacyOutput ? (
-              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-14 text-center space-y-2">
-                <p className="text-sm font-medium text-slate-800">مشخصات سرور، Server Identity، نام کاربری و رمز عبور EAP را وارد کنید</p>
+            <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+              <div className="border-b border-slate-100 pb-3">
+                <h2 className="text-base font-semibold text-slate-900">خروجی پروفایل استاندارد IKEv2 EAP-MSCHAPv2</h2>
                 <p className="text-xs text-slate-500">
-                  اپلیکیشن اندروید RAM VPN پروفایل رسمی IKEv2 EAP-MSCHAPv2 را مستقیماً در هسته سیستم ثبت و متصل می‌کند.
+                  مبتنی بر هسته اختصاصی strongSwan Go (RFC 7296 + ESP + Netstack)؛ بدون وابستگی به VpnManager سیستم و با پشتیبانی Aether to IKEv2.
                 </p>
               </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3 py-2 text-xs font-medium text-teal-900">
-                  بستر اجرا در اپ اندروید: <span dir="ltr" className="font-mono">{legacyOutput.androidApiTarget}</span>
-                </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">تنظیمات کلاینت IKEv2 EAP (ikev2-eap-profile.json)</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('legacy-cli', legacyOutput.clientConfig)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
-                    >
-                      {copiedKey === 'legacy-cli' ? 'کپی شد' : 'کپی JSON'}
-                    </button>
-                  </div>
-                  <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 text-xs text-slate-100 font-mono">
-                    <code>{legacyOutput.clientConfig}</code>
-                  </pre>
+              {!legacyOutput ? (
+                <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-10 text-center space-y-2">
+                  <p className="text-sm font-medium text-slate-800">مشخصات سرور، Server Identity، نام کاربری و رمز عبور EAP را وارد کنید</p>
+                  <p className="text-xs text-slate-500">
+                    در اپلیکیشن اندروید RAM VPN می‌توانید چند سرور ذخیره کنید، Real Delay بگیرید و با سوییچ Aether to IKEv2 از تونل دوطبقه استفاده کنید.
+                  </p>
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-lg border border-teal-200 bg-teal-50/60 px-3 py-2 text-xs font-medium text-teal-900">
+                    بستر اجرا در اپ اندروید: <span className="font-semibold">{legacyOutput.androidApiTarget}</span>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-800">تنظیمات کلاینت IKEv2 EAP (ikev2-eap-profile.json)</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText('legacy-cli', legacyOutput.clientConfig)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
+                      >
+                        {copiedKey === 'legacy-cli' ? 'کپی شد' : 'کپی JSON'}
+                      </button>
+                    </div>
+                    <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 text-xs text-slate-100 font-mono">
+                      <code>{legacyOutput.clientConfig}</code>
+                    </pre>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

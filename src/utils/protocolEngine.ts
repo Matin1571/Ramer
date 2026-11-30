@@ -632,20 +632,23 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
 } {
   const primaryPort = input.port || 4500;
   const effIdentity = (input.serverIdentity || '').trim() || input.host.trim();
+  const viaAether = input.viaAether ?? true;
 
   return {
-    androidApiTarget: 'API 30+ (Android 11+ Native VpnManager)',
+    androidApiTarget: 'هسته اختصاصی strongSwan Go (IKEv2 + ESP + Netstack)',
     clientConfig: {
-      ramer_mode: 'ikev2-eap',
+      mode: 'ikev2',
+      ramer_mode: 'ikev2',
       legacy_protocol: 'ikev2',
       auth_method: 'EAP-MSCHAPv2',
-      server_host: input.host.trim(),
-      server_port: primaryPort,
-      server_identity: effIdentity,
-      username: input.username.trim(),
+      ikev2_host: input.host.trim(),
+      ikev2_port: primaryPort,
+      ikev2_server_identity: effIdentity,
+      ikev2_user: input.username.trim(),
+      ikev2_via_aether: viaAether,
+      aether_chain_enabled: viaAether,
       password_protected: true,
-      mtu: 1280,
-      bypassable: false,
+      mtu: viaAether ? 1140 : 1200,
     },
   };
 }

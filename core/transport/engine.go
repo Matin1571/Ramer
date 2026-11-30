@@ -81,12 +81,22 @@ type ClientProfile struct {
 	PsiphonDeepScan    bool     `json:"psiphon_deep_scan"`
 	PsiphonViaAether   *bool    `json:"psiphon_via_aether"`
 	WarpDeepScan       bool     `json:"warp_deep_scan"`
-	AetherProto        string   `json:"aether_proto"`
-	AetherTransport    string   `json:"aether_transport"`
+	AetherProto         string   `json:"aether_proto"`
+	AetherTransport     string   `json:"aether_transport"`
+	Ikev2Host           string   `json:"ikev2_host"`
+	Ikev2Port           int      `json:"ikev2_port"`
+	Ikev2ServerIdentity string   `json:"ikev2_server_identity"`
+	Ikev2User           string   `json:"ikev2_user"`
+	Ikev2Pass           string   `json:"ikev2_pass"`
+	Ikev2ViaAether      *bool    `json:"ikev2_via_aether"`
 }
 
 func isAetherMode(mode string) bool {
 	return mode == "aether" || mode == "warp"
+}
+
+func isIkev2Mode(mode string) bool {
+	return mode == "ikev2" || mode == "relay" || mode == "ikev2-eap"
 }
 
 func (p ClientProfile) isPsiphonBeastMode() bool {
@@ -101,6 +111,13 @@ func (p ClientProfile) isPsiphonViaAether() bool {
 		return true
 	}
 	return *p.PsiphonViaAether
+}
+
+func (p ClientProfile) isIkev2ViaAether() bool {
+	if p.Ikev2ViaAether == nil {
+		return true
+	}
+	return *p.Ikev2ViaAether
 }
 
 var defaultCdnFrontingIps = []string{
@@ -446,6 +463,7 @@ type Engine struct {
 	psiphonTempDir     string
 	isChildUpstream    bool
 	aetherUpstream     *Engine
+	ikev2Sess          *ikev2Session
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -739,6 +757,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWarpSession()
 		case prof.Mode == "psiphon":
 			go eng.startPsiphonSession()
+		case isIkev2Mode(prof.Mode):
+			go eng.startIkev2Session()
 		case prof.Mode == "blackout-dns":
 			go eng.verifyDnsSession()
 		default:
@@ -897,6 +917,15 @@ func (e *Engine) triggerCountryProbeAsync() {
 							code = fetchCloudflareTraceCountry(c)
 						}
 					}
+				case "ikev2", "relay", "ikev2-eap":
+					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						c, err := ikSess.tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
 				}
 				if code != "" && e.running.Load() {
 					e.activeCountry.Store(code)
@@ -975,8 +1004,15 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-// TestProxyDelayJSON spins up an isolated ephemeral Xray-core instance and probes real end-to-end delay in milliseconds.
+// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay in milliseconds.
 func TestProxyDelayJSON(profileJSON string) string {
+	var modeProbe struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil && isIkev2Mode(modeProbe.Mode) {
+		return testIkev2DelayJSON(profileJSON)
+	}
+
 	type delayResp struct {
 		Ok      bool   `json:"ok"`
 		DelayMs int64  `json:"delay_ms"`
@@ -4686,6 +4722,8 @@ func (e *Engine) Stop() {
 		e.psiphonSocksAddr = ""
 		aetherUp := e.aetherUpstream
 		e.aetherUpstream = nil
+		ikSess := e.ikev2Sess
+		e.ikev2Sess = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -4706,6 +4744,9 @@ func (e *Engine) Stop() {
 		}
 		if aetherUp != nil {
 			aetherUp.Stop()
+		}
+		if ikSess != nil {
+			ikSess.Close()
 		}
 		if xsrv != nil {
 			_ = xsrv.Close()
@@ -4901,6 +4942,10 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 
+	case "ikev2", "relay", "ikev2-eap":
+		e.handleIkev2Stream(conn, targetAddr)
+		return
+
 	default:
 		// blackout-dns (Telegram-only mode): TLS fragment + DoH assistance
 		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
@@ -5061,6 +5106,11 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 				_, _ = udpConn.WriteToUDP(out, clientAddr)
 			}
 		}
+		return
+	}
+
+	if isIkev2Mode(e.profile.Mode) {
+		_ = e.handleIkev2UDP(udpConn, clientAddr, hdr, payload, host, port)
 		return
 	}
 

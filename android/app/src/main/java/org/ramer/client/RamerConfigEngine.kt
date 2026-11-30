@@ -1161,10 +1161,18 @@ object RamerConfigEngine {
     fun validateIkev2EapInput(
         host: String,
         username: String,
-        password: String
+        password: String,
+        portStr: String = "4500"
     ): String? {
         if (host.trim().isEmpty()) {
             return "آدرس IP یا دامنه سرور IKEv2 را وارد کنید."
+        }
+        val cleanPort = portStr.trim()
+        if (cleanPort.isNotEmpty()) {
+            val p = cleanPort.toIntOrNull()
+            if (p == null || p !in 1..65535) {
+                return "پورت IKEv2 باید بین 1 تا 65535 باشد (مثلاً 4500 یا 500)."
+            }
         }
         if (username.trim().isEmpty() || password.trim().isEmpty()) {
             return "نام کاربری و رمز عبور EAP الزامی است."
@@ -1280,6 +1288,11 @@ object RamerConfigEngine {
         proxyPath: String = "/",
         proxySecurity: String = "tls",
         ikev2ServerIdentity: String = "",
+        ikev2Host: String = "",
+        ikev2Port: Int = 4500,
+        ikev2User: String = "",
+        ikev2Pass: String = "",
+        ikev2ViaAether: Boolean = true,
         psiphonMode: String = "auto",
         psiphonDirectProto: String = "auto",
         psiphonCdnProto: String = "auto",
@@ -1371,6 +1384,19 @@ object RamerConfigEngine {
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
+                }
+                "ikev2", "relay", "ikev2-eap" -> {
+                    val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }
+                    val effPort = ikev2Port.coerceIn(1, 65535)
+                    put("ikev2_host", effHost)
+                    put("ikev2_port", effPort)
+                    put("ikev2_server_identity", ikev2ServerIdentity.trim())
+                    put("ikev2_user", ikev2User.trim())
+                    put("ikev2_pass", ikev2Pass)
+                    put("ikev2_via_aether", ikev2ViaAether)
+                    if (ikev2ViaAether) {
+                        appendAetherOptions()
+                    }
                 }
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> {
                     if (xrayConfigJson.isNotEmpty()) {

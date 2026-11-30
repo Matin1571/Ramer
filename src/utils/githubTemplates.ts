@@ -4998,12 +4998,22 @@ type ClientProfile struct {
 	PsiphonDeepScan    bool     \`json:"psiphon_deep_scan"\`
 	PsiphonViaAether   *bool    \`json:"psiphon_via_aether"\`
 	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
-	AetherProto        string   \`json:"aether_proto"\`
-	AetherTransport    string   \`json:"aether_transport"\`
+	AetherProto         string   \`json:"aether_proto"\`
+	AetherTransport     string   \`json:"aether_transport"\`
+	Ikev2Host           string   \`json:"ikev2_host"\`
+	Ikev2Port           int      \`json:"ikev2_port"\`
+	Ikev2ServerIdentity string   \`json:"ikev2_server_identity"\`
+	Ikev2User           string   \`json:"ikev2_user"\`
+	Ikev2Pass           string   \`json:"ikev2_pass"\`
+	Ikev2ViaAether      *bool    \`json:"ikev2_via_aether"\`
 }
 
 func isAetherMode(mode string) bool {
 	return mode == "aether" || mode == "warp"
+}
+
+func isIkev2Mode(mode string) bool {
+	return mode == "ikev2" || mode == "relay" || mode == "ikev2-eap"
 }
 
 func (p ClientProfile) isPsiphonBeastMode() bool {
@@ -5018,6 +5028,13 @@ func (p ClientProfile) isPsiphonViaAether() bool {
 		return true
 	}
 	return *p.PsiphonViaAether
+}
+
+func (p ClientProfile) isIkev2ViaAether() bool {
+	if p.Ikev2ViaAether == nil {
+		return true
+	}
+	return *p.Ikev2ViaAether
 }
 
 var defaultCdnFrontingIps = []string{
@@ -5363,6 +5380,7 @@ type Engine struct {
 	psiphonTempDir     string
 	isChildUpstream    bool
 	aetherUpstream     *Engine
+	ikev2Sess          *ikev2Session
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -5656,6 +5674,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWarpSession()
 		case prof.Mode == "psiphon":
 			go eng.startPsiphonSession()
+		case isIkev2Mode(prof.Mode):
+			go eng.startIkev2Session()
 		case prof.Mode == "blackout-dns":
 			go eng.verifyDnsSession()
 		default:
@@ -5814,6 +5834,15 @@ func (e *Engine) triggerCountryProbeAsync() {
 							code = fetchCloudflareTraceCountry(c)
 						}
 					}
+				case "ikev2", "relay", "ikev2-eap":
+					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						c, err := ikSess.tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
 				}
 				if code != "" && e.running.Load() {
 					e.activeCountry.Store(code)
@@ -5892,8 +5921,15 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-// TestProxyDelayJSON spins up an isolated ephemeral Xray-core instance and probes real end-to-end delay in milliseconds.
+// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay in milliseconds.
 func TestProxyDelayJSON(profileJSON string) string {
+	var modeProbe struct {
+		Mode string \`json:"mode"\`
+	}
+	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil && isIkev2Mode(modeProbe.Mode) {
+		return testIkev2DelayJSON(profileJSON)
+	}
+
 	type delayResp struct {
 		Ok      bool   \`json:"ok"\`
 		DelayMs int64  \`json:"delay_ms"\`
@@ -9603,6 +9639,8 @@ func (e *Engine) Stop() {
 		e.psiphonSocksAddr = ""
 		aetherUp := e.aetherUpstream
 		e.aetherUpstream = nil
+		ikSess := e.ikev2Sess
+		e.ikev2Sess = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -9623,6 +9661,9 @@ func (e *Engine) Stop() {
 		}
 		if aetherUp != nil {
 			aetherUp.Stop()
+		}
+		if ikSess != nil {
+			ikSess.Close()
 		}
 		if xsrv != nil {
 			_ = xsrv.Close()
@@ -9818,6 +9859,10 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 
+	case "ikev2", "relay", "ikev2-eap":
+		e.handleIkev2Stream(conn, targetAddr)
+		return
+
 	default:
 		// blackout-dns (Telegram-only mode): TLS fragment + DoH assistance
 		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
@@ -9978,6 +10023,11 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 				_, _ = udpConn.WriteToUDP(out, clientAddr)
 			}
 		}
+		return
+	}
+
+	if isIkev2Mode(e.profile.Mode) {
+		_ = e.handleIkev2UDP(udpConn, clientAddr, hdr, payload, host, port)
 		return
 	}
 
@@ -10524,6 +10574,3544 @@ func (e *Engine) SealPacket(plain []byte) ([]byte, error) {
 		return nil, err
 	}
 	return e.aead.Seal(nonce, nonce, plain, nil), nil
+}
+`;
+
+  const goIkev2Engine = `package transport
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/des"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"math/big"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf16"
+
+	"golang.org/x/crypto/chacha20poly1305"
+	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+// IKEv2 protocol constants (RFC 7296 / RFC 3948 / RFC 4303 / RFC 7383 / RFC 7427)
+const (
+	ikeHeaderLen = 28
+
+	ikeExchangeSAInit        uint8 = 34
+	ikeExchangeAuth          uint8 = 35
+	ikeExchangeCreateChildSA uint8 = 36
+	ikeExchangeInformational uint8 = 37
+
+	ikeFlagInitiator uint8 = 0x08
+	ikeFlagResponse  uint8 = 0x20
+
+	ikePayloadNone    uint8 = 0
+	ikePayloadSA      uint8 = 33
+	ikePayloadKE      uint8 = 34
+	ikePayloadIDi     uint8 = 35
+	ikePayloadIDr     uint8 = 36
+	ikePayloadCERT    uint8 = 37
+	ikePayloadCERTREQ uint8 = 38
+	ikePayloadAUTH    uint8 = 39
+	ikePayloadNonce   uint8 = 40
+	ikePayloadNotify  uint8 = 41
+	ikePayloadDelete  uint8 = 42
+	ikePayloadTSi     uint8 = 44
+	ikePayloadTSr     uint8 = 45
+	ikePayloadSK      uint8 = 46
+	ikePayloadCP      uint8 = 47
+	ikePayloadEAP     uint8 = 48
+	ikePayloadSKF     uint8 = 53
+
+	ikeProtoIKE uint8 = 1
+	ikeProtoESP uint8 = 3
+
+	ikeTransformEncr  uint8 = 1
+	ikeTransformPRF   uint8 = 2
+	ikeTransformInteg uint8 = 3
+	ikeTransformDH    uint8 = 4
+	ikeTransformESN   uint8 = 5
+
+	ikeEncrAESCBC            uint16 = 12
+	ikeEncrAESGCM16          uint16 = 20
+	ikeEncrChaCha20Poly1305  uint16 = 28
+	ikePRFHMACSHA1           uint16 = 2
+	ikePRFHMACSHA256         uint16 = 5
+	ikePRFHMACSHA384         uint16 = 6
+	ikePRFHMACSHA512         uint16 = 7
+	ikeAuthHMACSHA1_96       uint16 = 2
+	ikeAuthHMACSHA256_128    uint16 = 12
+	ikeAuthHMACSHA384_192    uint16 = 13
+	ikeAuthHMACSHA512_256    uint16 = 14
+	ikeDHMODP1024            uint16 = 2
+	ikeDHMODP1536            uint16 = 5
+	ikeDHMODP2048            uint16 = 14
+	ikeDHMODP3072            uint16 = 15
+	ikeDHMODP4096            uint16 = 16
+	ikeDHECP256              uint16 = 19
+	ikeDHECP384              uint16 = 20
+	ikeDHECP521              uint16 = 21
+	ikeDHCurve25519          uint16 = 31
+
+	ikeNotifyNoProposalChosen       uint16 = 14
+	ikeNotifyInvalidKEPayload       uint16 = 17
+	ikeNotifyAuthenticationFailed   uint16 = 24
+	ikeNotifySinglePairRequired     uint16 = 34
+	ikeNotifyFailedCPRequired       uint16 = 37
+	ikeNotifyTSUnacceptable         uint16 = 38
+	ikeNotifyNoAdditionalSAs        uint16 = 35
+	ikeNotifyInitialContact         uint16 = 16384
+	ikeNotifyNatDetectionSourceIP   uint16 = 16388
+	ikeNotifyNatDetectionDestIP     uint16 = 16389
+	ikeNotifyCookie                 uint16 = 16390
+	ikeNotifyMobikeSupported        uint16 = 16396
+	ikeNotifyRekeySA                uint16 = 16393
+	ikeNotifyFragmentationSupported uint16 = 16430
+	ikeNotifySignatureHashAlgs      uint16 = 16431
+
+	ikeAuthRSASig      uint8 = 1
+	ikeAuthPSK         uint8 = 2
+	ikeAuthECDSA256    uint8 = 9
+	ikeAuthECDSA384    uint8 = 10
+	ikeAuthECDSA521    uint8 = 11
+	ikeAuthDigitalSig  uint8 = 14
+
+	eapCodeRequest  uint8 = 1
+	eapCodeResponse uint8 = 2
+	eapCodeSuccess  uint8 = 3
+	eapCodeFailure  uint8 = 4
+
+	eapTypeIdentity uint8 = 1
+	eapTypeNak      uint8 = 3
+	eapTypeMD5      uint8 = 4
+	eapTypeGTC      uint8 = 6
+	eapTypeMSCHAPv2 uint8 = 26
+
+	mschapOpChallenge uint8 = 1
+	mschapOpResponse  uint8 = 2
+	mschapOpSuccess   uint8 = 3
+	mschapOpFailure   uint8 = 4
+
+	cpCfgRequest uint8 = 1
+	cpCfgReply   uint8 = 2
+
+	cpAttrInternalIP4Addr    uint16 = 1
+	cpAttrInternalIP4Netmask uint16 = 2
+	cpAttrInternalIP4DNS     uint16 = 3
+)
+
+// RFC 3526 & RFC 2409 MODP primes
+var (
+	modp1024P, _ = new(big.Int).SetString(
+		"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"+
+			"29024E088A67CC74020BBEA63B139B22514A08798E3404DD"+
+			"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"+
+			"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"+
+			"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381"+
+			"FFFFFFFFFFFFFFFF", 16)
+	modp1536P, _ = new(big.Int).SetString(
+		"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"+
+			"29024E088A67CC74020BBEA63B139B22514A08798E3404DD"+
+			"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"+
+			"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"+
+			"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"+
+			"C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"+
+			"83655D23DCA3AD961C62F356208552BB9ED529077096966D"+
+			"670C354E4ABC9804F1746C08CA237327FFFFFFFFFFFFFFFF", 16)
+	modp2048P, _ = new(big.Int).SetString(
+		"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"+
+			"29024E088A67CC74020BBEA63B139B22514A08798E3404DD"+
+			"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"+
+			"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"+
+			"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"+
+			"C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"+
+			"83655D23DCA3AD961C62F356208552BB9ED529077096966D"+
+			"670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"+
+			"E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9"+
+			"DE2BCBF6955817183995497CEA956AE515D2261898FA0510"+
+			"15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16)
+	modp3072P, _ = new(big.Int).SetString(
+		"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"+
+			"29024E088A67CC74020BBEA63B139B22514A08798E3404DD"+
+			"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"+
+			"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"+
+			"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"+
+			"C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"+
+			"83655D23DCA3AD961C62F356208552BB9ED529077096966D"+
+			"670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"+
+			"E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9"+
+			"DE2BCBF6955817183995497CEA956AE515D2261898FA0510"+
+			"15728E5A8AAAC42DAD33170D04507A33A85521ABDF1CBA64"+
+			"ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7"+
+			"ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6B"+
+			"F12FFA06D98A0864D87602733EC86A64521F2B18177B200C"+
+			"BBE117577A615D6C770988C0BAD946E208E24FA074E5AB31"+
+			"43DB5BFCE0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF", 16)
+	modp4096P, _ = new(big.Int).SetString(
+		"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"+
+			"29024E088A67CC74020BBEA63B139B22514A08798E3404DD"+
+			"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"+
+			"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"+
+			"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"+
+			"C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"+
+			"83655D23DCA3AD961C62F356208552BB9ED529077096966D"+
+			"670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"+
+			"E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9"+
+			"DE2BCBF6955817183995497CEA956AE515D2261898FA0510"+
+			"15728E5A8AAAC42DAD33170D04507A33A85521ABDF1CBA64"+
+			"ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7"+
+			"ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6B"+
+			"F12FFA06D98A0864D87602733EC86A64521F2B18177B200C"+
+			"BBE117577A615D6C770988C0BAD946E208E24FA074E5AB31"+
+			"43DB5BFCE0FD108E4B82D120A92108011A723C12A787E6D7"+
+			"88719A10BDBA5B2699C327186AF4E23C1A946834B6150BDA"+
+			"2583E9CA2AD44CE8DBBBC2DB04DE8EF92E8EFC141FBECAA6"+
+			"287C59474E6BC05D99B2964FA090C3A2233BA186515BE7ED"+
+			"1F612970CEE2D7AFB81BDD762170481CD0069127D5B05AA9"+
+			"93B4EA988D8FDDC186FFB7DC90A6C08F4DF435C934063199"+
+			"FFFFFFFFFFFFFFFF", 16)
+)
+
+func isIkev2Mode(mode string) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	return m == "ikev2" || m == "relay" || m == "ikev2-eap"
+}
+
+func (p ClientProfile) isIkev2ViaAether() bool {
+	if p.Ikev2ViaAether == nil {
+		return true
+	}
+	return *p.Ikev2ViaAether
+}
+
+// ---------- Pure-Go RFC 1320 MD4 & RFC 2759 MS-CHAPv2 / RFC 3079 MSK ----------
+
+func md4Sum(data []byte) [16]byte {
+	padLen := 64 - (len(data)+9)%64
+	if padLen == 64 {
+		padLen = 0
+	}
+	buf := make([]byte, len(data)+1+padLen+8)
+	copy(buf, data)
+	buf[len(data)] = 0x80
+	binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(len(data))*8)
+
+	var a, b, c, d uint32 = 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476
+	rotl := func(x uint32, n uint) uint32 { return (x << n) | (x >> (32 - n)) }
+
+	var x [16]uint32
+	for off := 0; off < len(buf); off += 64 {
+		for i := 0; i < 16; i++ {
+			x[i] = binary.LittleEndian.Uint32(buf[off+i*4:])
+		}
+		aa, bb, cc, dd := a, b, c, d
+
+		// Round 1
+		s1 := [4]uint{3, 7, 11, 19}
+		for i := 0; i < 16; i++ {
+			f := (b & c) | ((^b) & d)
+			t := rotl(a+f+x[i], s1[i%4])
+			a, d, c, b = d, c, b, t
+		}
+		// Round 2
+		s2 := [4]uint{3, 5, 9, 13}
+		for i := 0; i < 16; i++ {
+			idx := (i%4)*4 + i/4
+			g := (b & c) | (b & d) | (c & d)
+			t := rotl(a+g+x[idx]+0x5a827999, s2[i%4])
+			a, d, c, b = d, c, b, t
+		}
+		// Round 3
+		idx3 := [16]int{0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15}
+		s3 := [4]uint{3, 9, 11, 15}
+		for i := 0; i < 16; i++ {
+			h := b ^ c ^ d
+			t := rotl(a+h+x[idx3[i]]+0x6ed9eba1, s3[i%4])
+			a, d, c, b = d, c, b, t
+		}
+
+		a += aa
+		b += bb
+		c += cc
+		d += dd
+	}
+	var out [16]byte
+	binary.LittleEndian.PutUint32(out[0:4], a)
+	binary.LittleEndian.PutUint32(out[4:8], b)
+	binary.LittleEndian.PutUint32(out[8:12], c)
+	binary.LittleEndian.PutUint32(out[12:16], d)
+	return out
+}
+
+func ntPasswordHash(password string) [16]byte {
+	u16 := utf16.Encode([]rune(password))
+	b := make([]byte, len(u16)*2)
+	for i, w := range u16 {
+		binary.LittleEndian.PutUint16(b[i*2:], w)
+	}
+	return md4Sum(b)
+}
+
+func mschapv2ChallengeHash(peerChallenge, authChallenge []byte, username string) [8]byte {
+	// RFC 2759 §8.2: strip domain prefix if user enters DOMAIN\\user
+	user := username
+	if idx := strings.LastIndex(user, \`\\\`); idx >= 0 {
+		user = user[idx+1:]
+	}
+	h := sha1.New()
+	h.Write(peerChallenge[:16])
+	h.Write(authChallenge[:16])
+	h.Write([]byte(user))
+	sum := h.Sum(nil)
+	var out [8]byte
+	copy(out[:], sum[:8])
+	return out
+}
+
+func desKeyFrom7Bytes(in []byte) []byte {
+	var k [8]byte
+	k[0] = in[0] >> 1
+	k[1] = ((in[0] & 0x01) << 6) | (in[1] >> 2)
+	k[2] = ((in[1] & 0x03) << 5) | (in[2] >> 3)
+	k[3] = ((in[2] & 0x07) << 4) | (in[3] >> 4)
+	k[4] = ((in[3] & 0x0f) << 3) | (in[4] >> 5)
+	k[5] = ((in[4] & 0x1f) << 2) | (in[5] >> 6)
+	k[6] = ((in[5] & 0x3f) << 1) | (in[6] >> 7)
+	k[7] = in[6] & 0x7f
+	for i := range k {
+		v := k[i] << 1
+		// Set odd parity bit (LSB)
+		ones := 0
+		for b := 1; b < 8; b++ {
+			if (v & (1 << b)) != 0 {
+				ones++
+			}
+		}
+		if ones%2 == 0 {
+			v |= 1
+		}
+		k[i] = v
+	}
+	return k[:]
+}
+
+func mschapv2NtResponse(authChallenge, peerChallenge []byte, username, password string) ([24]byte, [16]byte) {
+	var ntResp [24]byte
+	ntHash := ntPasswordHash(password)
+	chal := mschapv2ChallengeHash(peerChallenge, authChallenge, username)
+
+	var zpHash [21]byte
+	copy(zpHash[:16], ntHash[:])
+
+	for i := 0; i < 3; i++ {
+		blk, _ := des.NewCipher(desKeyFrom7Bytes(zpHash[i*7 : (i+1)*7]))
+		blk.Encrypt(ntResp[i*8:(i+1)*8], chal[:])
+	}
+	ntHashHash := md4Sum(ntHash[:])
+	return ntResp, ntHashHash
+}
+
+func mschapv2AuthenticatorResponse(ntHashHash [16]byte, ntResp [24]byte, peerChallenge, authChallenge []byte, username string) string {
+	magic1 := []byte{
+		0x4D, 0x61, 0x67, 0x69, 0x63, 0x20, 0x73, 0x65, 0x72, 0x76,
+		0x65, 0x72, 0x20, 0x74, 0x6F, 0x20, 0x63, 0x6C, 0x69, 0x65,
+		0x6E, 0x74, 0x20, 0x73, 0x69, 0x67, 0x6E, 0x69, 0x6E, 0x67,
+		0x20, 0x63, 0x6F, 0x6E, 0x73, 0x74, 0x61, 0x6E, 0x74,
+	}
+	magic2 := []byte{
+		0x50, 0x61, 0x64, 0x20, 0x74, 0x6F, 0x20, 0x6D, 0x61, 0x6B,
+		0x65, 0x20, 0x69, 0x74, 0x20, 0x64, 0x6F, 0x20, 0x6D, 0x6F,
+		0x72, 0x65, 0x20, 0x74, 0x68, 0x61, 0x6E, 0x20, 0x6F, 0x6E,
+		0x65, 0x20, 0x69, 0x74, 0x65, 0x72, 0x61, 0x74, 0x69, 0x6F,
+		0x6E,
+	}
+	h := sha1.New()
+	h.Write(ntHashHash[:])
+	h.Write(ntResp[:])
+	h.Write(magic1)
+	digest := h.Sum(nil)
+
+	chal := mschapv2ChallengeHash(peerChallenge, authChallenge, username)
+	h2 := sha1.New()
+	h2.Write(digest)
+	h2.Write(chal[:])
+	h2.Write(magic2)
+	return "S=" + strings.ToUpper(hex.EncodeToString(h2.Sum(nil)))
+}
+
+// RFC 3079 §3.3 + draft-kamath-pppext-eap-mschapv2-02 MSK derivation (64 bytes: RecvKey[16] | SendKey[16] | zero[32])
+func mschapv2MasterSessionKey(ntHashHash [16]byte, ntResp [24]byte) []byte {
+	magicMaster := []byte("This is the MPPE Master Key")
+	magicSend := []byte("On the client side, this is the send key; on the server side, it is the receive key.")
+	magicRecv := []byte("On the client side, this is the receive key; on the server side, it is the send key.")
+	var shsPad1 [40]byte
+	var shsPad2 [40]byte
+	for i := range shsPad2 {
+		shsPad2[i] = 0xF2
+	}
+
+	h := sha1.New()
+	h.Write(ntHashHash[:])
+	h.Write(ntResp[:])
+	h.Write(magicMaster)
+	masterKey := h.Sum(nil)[:16]
+
+	derive := func(label []byte) []byte {
+		sh := sha1.New()
+		sh.Write(masterKey)
+		sh.Write(shsPad1[:])
+		sh.Write(label)
+		sh.Write(shsPad2[:])
+		return sh.Sum(nil)[:16]
+	}
+	recvKey := derive(magicRecv)
+	sendKey := derive(magicSend)
+	msk := make([]byte, 64)
+	copy(msk[0:16], recvKey)
+	copy(msk[16:32], sendKey)
+	return msk
+}
+
+// ---------- IKEv2 Crypto / PRF / DH Suites ----------
+
+type ikeCipherSuite struct {
+	EncrID      uint16
+	EncrKeyLen  int // bytes (excluding salt)
+	EncrSaltLen int // bytes (4 for AEAD, 0 for CBC)
+	IsAEAD      bool
+	PRFID       uint16
+	PRFKeyLen   int
+	IntegID     uint16
+	IntegKeyLen int
+	IntegICVLen int
+	DHGroup     uint16
+}
+
+func ikeNewHashFunc(prfID uint16) func() hash.Hash {
+	switch prfID {
+	case ikePRFHMACSHA384:
+		return sha512.New384
+	case ikePRFHMACSHA512:
+		return sha512.New
+	case ikePRFHMACSHA1:
+		return sha1.New
+	default:
+		return sha256.New
+	}
+}
+
+func ikePRF(prfID uint16, key, data []byte) []byte {
+	mac := hmac.New(ikeNewHashFunc(prfID), key)
+	mac.Write(data)
+	return mac.Sum(nil)
+}
+
+func ikePRFPlus(prfID uint16, key, seed []byte, outLen int) []byte {
+	out := make([]byte, 0, outLen+64)
+	var prev []byte
+	counter := byte(1)
+	for len(out) < outLen {
+		mac := hmac.New(ikeNewHashFunc(prfID), key)
+		mac.Write(prev)
+		mac.Write(seed)
+		mac.Write([]byte{counter})
+		prev = mac.Sum(nil)
+		out = append(out, prev...)
+		counter++
+	}
+	return out[:outLen]
+}
+
+func ikeIntegHashFunc(integID uint16) (func() hash.Hash, int, int) {
+	switch integID {
+	case ikeAuthHMACSHA256_128:
+		return sha256.New, 32, 16
+	case ikeAuthHMACSHA384_192:
+		return sha512.New384, 48, 24
+	case ikeAuthHMACSHA512_256:
+		return sha512.New, 64, 32
+	case ikeAuthHMACSHA1_96:
+		return sha1.New, 20, 12
+	default:
+		return nil, 0, 0
+	}
+}
+
+type ikeDHKeyPair struct {
+	Group  uint16
+	Pub    []byte
+	Secret func(peerPub []byte) ([]byte, error)
+}
+
+func generateIKEDHKeyPair(group uint16) (*ikeDHKeyPair, error) {
+	switch group {
+	case ikeDHCurve25519:
+		priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		return &ikeDHKeyPair{
+			Group: group,
+			Pub:   priv.PublicKey().Bytes(),
+			Secret: func(peerPub []byte) ([]byte, error) {
+				pk, err := ecdh.X25519().NewPublicKey(peerPub)
+				if err != nil {
+					return nil, err
+				}
+				return priv.ECDH(pk)
+			},
+		}, nil
+
+	case ikeDHECP256, ikeDHECP384, ikeDHECP521:
+		var curve ecdh.Curve
+		var coordLen int
+		switch group {
+		case ikeDHECP256:
+			curve, coordLen = ecdh.P256(), 32
+		case ikeDHECP384:
+			curve, coordLen = ecdh.P384(), 48
+		default:
+			curve, coordLen = ecdh.P521(), 66
+		}
+		priv, err := curve.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		rawPub := priv.PublicKey().Bytes() // 0x04 || X || Y
+		if len(rawPub) != 1+2*coordLen {
+			return nil, errors.New("unexpected ecdh pub length")
+		}
+		return &ikeDHKeyPair{
+			Group: group,
+			Pub:   append([]byte(nil), rawPub[1:]...), // IKEv2 encodes X || Y without 0x04
+			Secret: func(peerPub []byte) ([]byte, error) {
+				if len(peerPub) != 2*coordLen {
+					return nil, fmt.Errorf("invalid ecp peer length %d (want %d)", len(peerPub), 2*coordLen)
+				}
+				full := make([]byte, 1+len(peerPub))
+				full[0] = 0x04
+				copy(full[1:], peerPub)
+				pk, err := curve.NewPublicKey(full)
+				if err != nil {
+					return nil, err
+				}
+				return priv.ECDH(pk) // RFC 5903: padded x-coordinate
+			},
+		}, nil
+
+	case ikeDHMODP1024, ikeDHMODP1536, ikeDHMODP2048, ikeDHMODP3072, ikeDHMODP4096:
+		var prime *big.Int
+		switch group {
+		case ikeDHMODP1024:
+			prime = modp1024P
+		case ikeDHMODP1536:
+			prime = modp1536P
+		case ikeDHMODP2048:
+			prime = modp2048P
+		case ikeDHMODP3072:
+			prime = modp3072P
+		default:
+			prime = modp4096P
+		}
+		byteLen := (prime.BitLen() + 7) / 8
+		privBytes := make([]byte, 32)
+		if _, err := rand.Read(privBytes); err != nil {
+			return nil, err
+		}
+		privInt := new(big.Int).SetBytes(privBytes)
+		if privInt.Sign() == 0 {
+			privInt.SetInt64(2)
+		}
+		g := big.NewInt(2)
+		pubInt := new(big.Int).Exp(g, privInt, prime)
+		pub := make([]byte, byteLen)
+		pubInt.FillBytes(pub)
+		return &ikeDHKeyPair{
+			Group: group,
+			Pub:   pub,
+			Secret: func(peerPub []byte) ([]byte, error) {
+				if len(peerPub) == 0 {
+					return nil, errors.New("empty modp peer public key")
+				}
+				peerInt := new(big.Int).SetBytes(peerPub)
+				if peerInt.Cmp(big.NewInt(1)) <= 0 || peerInt.Cmp(new(big.Int).Sub(prime, big.NewInt(1))) >= 0 {
+					return nil, errors.New("invalid modp peer public value")
+				}
+				shared := new(big.Int).Exp(peerInt, privInt, prime)
+				out := make([]byte, byteLen)
+				shared.FillBytes(out)
+				return out, nil
+			},
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported DH group %d", group)
+	}
+}
+
+// ---------- Wire Payload Marshaling / Parsing ----------
+
+type ikePayload struct {
+	Type     uint8
+	Critical bool
+	Body     []byte
+}
+
+func marshalIKEPayloads(payloads []ikePayload) (uint8, []byte) {
+	if len(payloads) == 0 {
+		return ikePayloadNone, nil
+	}
+	var buf bytes.Buffer
+	for i, p := range payloads {
+		next := ikePayloadNone
+		if i+1 < len(payloads) {
+			next = payloads[i+1].Type
+		}
+		var flags uint8
+		if p.Critical {
+			flags = 0x80
+		}
+		var hdr [4]byte
+		hdr[0] = next
+		hdr[1] = flags
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(4+len(p.Body)))
+		buf.Write(hdr[:])
+		buf.Write(p.Body)
+	}
+	return payloads[0].Type, buf.Bytes()
+}
+
+func parseIKEPayloads(firstType uint8, data []byte) ([]ikePayload, error) {
+	var out []ikePayload
+	curType := firstType
+	off := 0
+	for curType != ikePayloadNone {
+		if off+4 > len(data) {
+			return nil, errors.New("truncated ike payload header")
+		}
+		nextType := data[off]
+		flags := data[off+1]
+		pLen := int(binary.BigEndian.Uint16(data[off+2 : off+4]))
+		if pLen < 4 || off+pLen > len(data) {
+			return nil, fmt.Errorf("invalid ike payload length %d", pLen)
+		}
+		body := append([]byte(nil), data[off+4:off+pLen]...)
+		out = append(out, ikePayload{
+			Type:     curType,
+			Critical: (flags & 0x80) != 0,
+			Body:     body,
+		})
+		off += pLen
+		curType = nextType
+	}
+	return out, nil
+}
+
+func buildIKEHeader(spiI, spiR [8]byte, nextPayload, exchange, flags uint8, msgID uint32, bodyLen int) []byte {
+	hdr := make([]byte, ikeHeaderLen)
+	copy(hdr[0:8], spiI[:])
+	copy(hdr[8:16], spiR[:])
+	hdr[16] = nextPayload
+	hdr[17] = 0x20 // IKEv2 2.0
+	hdr[18] = exchange
+	hdr[19] = flags
+	binary.BigEndian.PutUint32(hdr[20:24], msgID)
+	binary.BigEndian.PutUint32(hdr[24:28], uint32(ikeHeaderLen+bodyLen))
+	return hdr
+}
+
+type ikeTransform struct {
+	Type    uint8
+	ID      uint16
+	KeyBits uint16 // 0 means omit KeyLength attribute
+}
+
+type ikeProposalSpec struct {
+	Num        uint8
+	ProtoID    uint8
+	SPI        []byte
+	Transforms []ikeTransform
+}
+
+func marshalSAPayload(proposals []ikeProposalSpec) []byte {
+	var out bytes.Buffer
+	for pIdx, prop := range proposals {
+		var pBuf bytes.Buffer
+		for tIdx, tr := range prop.Transforms {
+			var tBody bytes.Buffer
+			if tr.KeyBits > 0 {
+				tBody.Write([]byte{0x80, 0x0E}) // TV Attribute: Key Length (14)
+				var kb [2]byte
+				binary.BigEndian.PutUint16(kb[:], tr.KeyBits)
+				tBody.Write(kb[:])
+			}
+			tLast := byte(3)
+			if tIdx == len(prop.Transforms)-1 {
+				tLast = 0
+			}
+			var tHdr [8]byte
+			tHdr[0] = tLast
+			tHdr[1] = 0
+			binary.BigEndian.PutUint16(tHdr[2:4], uint16(8+tBody.Len()))
+			tHdr[4] = tr.Type
+			tHdr[5] = 0
+			binary.BigEndian.PutUint16(tHdr[6:8], tr.ID)
+			pBuf.Write(tHdr[:])
+			pBuf.Write(tBody.Bytes())
+		}
+		pLast := byte(2)
+		if pIdx == len(proposals)-1 {
+			pLast = 0
+		}
+		var pHdr [8]byte
+		pHdr[0] = pLast
+		pHdr[1] = 0
+		binary.BigEndian.PutUint16(pHdr[2:4], uint16(8+len(prop.SPI)+pBuf.Len()))
+		pHdr[4] = prop.Num
+		pHdr[5] = prop.ProtoID
+		pHdr[6] = byte(len(prop.SPI))
+		pHdr[7] = byte(len(prop.Transforms))
+		out.Write(pHdr[:])
+		out.Write(prop.SPI)
+		out.Write(pBuf.Bytes())
+	}
+	return out.Bytes()
+}
+
+func parseSAPayload(body []byte) ([]ikeProposalSpec, error) {
+	var out []ikeProposalSpec
+	off := 0
+	for off < len(body) {
+		if off+8 > len(body) {
+			return nil, errors.New("truncated SA proposal")
+		}
+		lastSub := body[off]
+		pLen := int(binary.BigEndian.Uint16(body[off+2 : off+4]))
+		if pLen < 8 || off+pLen > len(body) {
+			return nil, errors.New("invalid SA proposal len")
+		}
+		pNum := body[off+4]
+		protoID := body[off+5]
+		spiSize := int(body[off+6])
+		numTrans := int(body[off+7])
+		tOff := off + 8 + spiSize
+		if tOff > off+pLen {
+			return nil, errors.New("invalid SA proposal SPI size")
+		}
+		spi := append([]byte(nil), body[off+8:tOff]...)
+		var transforms []ikeTransform
+		for i := 0; i < numTrans && tOff < off+pLen; i++ {
+			if tOff+8 > off+pLen {
+				return nil, errors.New("truncated transform")
+			}
+			tLen := int(binary.BigEndian.Uint16(body[tOff+2 : tOff+4]))
+			if tLen < 8 || tOff+tLen > off+pLen {
+				return nil, errors.New("invalid transform len")
+			}
+			tr := ikeTransform{
+				Type: body[tOff+4],
+				ID:   binary.BigEndian.Uint16(body[tOff+6 : tOff+8]),
+			}
+			aOff := tOff + 8
+			for aOff+2 <= tOff+tLen {
+				rawType := binary.BigEndian.Uint16(body[aOff : aOff+2])
+				if rawType&0x8000 != 0 {
+					if aOff+4 > tOff+tLen {
+						break
+					}
+					if (rawType & 0x7FFF) == 14 {
+						tr.KeyBits = binary.BigEndian.Uint16(body[aOff+2 : aOff+4])
+					}
+					aOff += 4
+				} else {
+					if aOff+4 > tOff+tLen {
+						break
+					}
+					aLen := int(binary.BigEndian.Uint16(body[aOff+2 : aOff+4]))
+					aOff += 4 + aLen
+				}
+			}
+			transforms = append(transforms, tr)
+			tOff += tLen
+		}
+		out = append(out, ikeProposalSpec{
+			Num:        pNum,
+			ProtoID:    protoID,
+			SPI:        spi,
+			Transforms: transforms,
+		})
+		off += pLen
+		if lastSub == 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+func buildIKEInitProposals() []ikeProposalSpec {
+	prfs := []ikeTransform{
+		{Type: ikeTransformPRF, ID: ikePRFHMACSHA256},
+		{Type: ikeTransformPRF, ID: ikePRFHMACSHA384},
+		{Type: ikeTransformPRF, ID: ikePRFHMACSHA512},
+		{Type: ikeTransformPRF, ID: ikePRFHMACSHA1},
+	}
+	dhs := []ikeTransform{
+		{Type: ikeTransformDH, ID: ikeDHCurve25519},
+		{Type: ikeTransformDH, ID: ikeDHECP256},
+		{Type: ikeTransformDH, ID: ikeDHECP384},
+		{Type: ikeTransformDH, ID: ikeDHMODP2048},
+		{Type: ikeTransformDH, ID: ikeDHMODP3072},
+		{Type: ikeTransformDH, ID: ikeDHMODP4096},
+		{Type: ikeTransformDH, ID: ikeDHMODP1536},
+		{Type: ikeTransformDH, ID: ikeDHMODP1024},
+	}
+	integs := []ikeTransform{
+		{Type: ikeTransformInteg, ID: ikeAuthHMACSHA256_128},
+		{Type: ikeTransformInteg, ID: ikeAuthHMACSHA384_192},
+		{Type: ikeTransformInteg, ID: ikeAuthHMACSHA512_256},
+		{Type: ikeTransformInteg, ID: ikeAuthHMACSHA1_96},
+	}
+
+	p1 := ikeProposalSpec{Num: 1, ProtoID: ikeProtoIKE}
+	p1.Transforms = append(p1.Transforms,
+		ikeTransform{Type: ikeTransformEncr, ID: ikeEncrAESGCM16, KeyBits: 256},
+		ikeTransform{Type: ikeTransformEncr, ID: ikeEncrAESGCM16, KeyBits: 128},
+		ikeTransform{Type: ikeTransformEncr, ID: ikeEncrChaCha20Poly1305},
+	)
+	p1.Transforms = append(p1.Transforms, prfs...)
+	p1.Transforms = append(p1.Transforms, dhs...)
+
+	p2 := ikeProposalSpec{Num: 2, ProtoID: ikeProtoIKE}
+	p2.Transforms = append(p2.Transforms,
+		ikeTransform{Type: ikeTransformEncr, ID: ikeEncrAESCBC, KeyBits: 256},
+		ikeTransform{Type: ikeTransformEncr, ID: ikeEncrAESCBC, KeyBits: 128},
+	)
+	p2.Transforms = append(p2.Transforms, prfs...)
+	p2.Transforms = append(p2.Transforms, integs...)
+	p2.Transforms = append(p2.Transforms, dhs...)
+	return []ikeProposalSpec{p1, p2}
+}
+
+func buildESPChildProposals(localSPI [4]byte) []ikeProposalSpec {
+	p1 := ikeProposalSpec{
+		Num:     1,
+		ProtoID: ikeProtoESP,
+		SPI:     append([]byte(nil), localSPI[:]...),
+		Transforms: []ikeTransform{
+			{Type: ikeTransformEncr, ID: ikeEncrAESGCM16, KeyBits: 256},
+			{Type: ikeTransformEncr, ID: ikeEncrAESGCM16, KeyBits: 128},
+			{Type: ikeTransformEncr, ID: ikeEncrChaCha20Poly1305},
+			{Type: ikeTransformESN, ID: 0},
+		},
+	}
+	p2 := ikeProposalSpec{
+		Num:     2,
+		ProtoID: ikeProtoESP,
+		SPI:     append([]byte(nil), localSPI[:]...),
+		Transforms: []ikeTransform{
+			{Type: ikeTransformEncr, ID: ikeEncrAESCBC, KeyBits: 256},
+			{Type: ikeTransformEncr, ID: ikeEncrAESCBC, KeyBits: 128},
+			{Type: ikeTransformInteg, ID: ikeAuthHMACSHA256_128},
+			{Type: ikeTransformInteg, ID: ikeAuthHMACSHA384_192},
+			{Type: ikeTransformInteg, ID: ikeAuthHMACSHA512_256},
+			{Type: ikeTransformInteg, ID: ikeAuthHMACSHA1_96},
+			{Type: ikeTransformESN, ID: 0},
+		},
+	}
+	return []ikeProposalSpec{p1, p2}
+}
+
+func buildKEPayload(group uint16, pub []byte) []byte {
+	b := make([]byte, 4+len(pub))
+	binary.BigEndian.PutUint16(b[0:2], group)
+	copy(b[4:], pub)
+	return b
+}
+
+func buildNotifyPayload(protoID uint8, spi []byte, nType uint16, nData []byte) []byte {
+	b := make([]byte, 4+len(spi)+len(nData))
+	b[0] = protoID
+	b[1] = byte(len(spi))
+	binary.BigEndian.PutUint16(b[2:4], nType)
+	copy(b[4:], spi)
+	copy(b[4+len(spi):], nData)
+	return b
+}
+
+func buildIDBody(idStr string, forceIPv4 bool) []byte {
+	s := strings.TrimSpace(idStr)
+	if forceIPv4 {
+		if ip := net.ParseIP(s); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil {
+				b := make([]byte, 4+4)
+				b[0] = 1 // ID_IPV4_ADDR
+				copy(b[4:], ip4)
+				return b
+			}
+		}
+	}
+	var idType uint8 = 2 // ID_FQDN
+	if strings.Contains(s, "@") {
+		idType = 3 // ID_RFC822_ADDR
+	} else if ip := net.ParseIP(s); ip != nil && ip.To4() != nil {
+		idType = 1 // ID_IPV4_ADDR
+		b := make([]byte, 8)
+		b[0] = idType
+		copy(b[4:], ip.To4())
+		return b
+	}
+	b := make([]byte, 4+len(s))
+	b[0] = idType
+	copy(b[4:], s)
+	return b
+}
+
+func buildTSAllIPv4Payload() []byte {
+	// Traffic Selector: 1 TS (IPv4 0.0.0.0 - 255.255.255.255, all protos, ports 0-65535)
+	b := make([]byte, 4+16)
+	b[0] = 1 // Number of TSs
+	// TS entry
+	b[4] = 7 // TS_IPV4_ADDR_RANGE
+	b[5] = 0 // Protocol ID = any
+	binary.BigEndian.PutUint16(b[6:8], 16)
+	binary.BigEndian.PutUint16(b[8:10], 0)
+	binary.BigEndian.PutUint16(b[10:12], 65535)
+	copy(b[12:16], []byte{0, 0, 0, 0})
+	copy(b[16:20], []byte{255, 255, 255, 255})
+	return b
+}
+
+func buildCPRequestPayload() []byte {
+	// CFG_REQUEST requesting INTERNAL_IP4_ADDRESS (1), INTERNAL_IP4_NETMASK (2), INTERNAL_IP4_DNS (3)
+	b := make([]byte, 4+12)
+	b[0] = cpCfgRequest
+	binary.BigEndian.PutUint16(b[4:6], cpAttrInternalIP4Addr)
+	binary.BigEndian.PutUint16(b[8:10], cpAttrInternalIP4Netmask)
+	binary.BigEndian.PutUint16(b[12:14], cpAttrInternalIP4DNS)
+	return b
+}
+
+func parseCPReply(body []byte) (assignedIP netip.Addr, dnsServers []netip.Addr) {
+	if len(body) < 4 || body[0] != cpCfgReply {
+		return netip.Addr{}, nil
+	}
+	off := 4
+	for off+4 <= len(body) {
+		aType := binary.BigEndian.Uint16(body[off : off+2]) & 0x7FFF
+		aLen := int(binary.BigEndian.Uint16(body[off+2 : off+4]))
+		off += 4
+		if off+aLen > len(body) {
+			break
+		}
+		val := body[off : off+aLen]
+		if aType == cpAttrInternalIP4Addr && len(val) == 4 {
+			if addr, ok := netip.AddrFromSlice(val); ok {
+				assignedIP = addr
+			}
+		} else if aType == cpAttrInternalIP4DNS && len(val) == 4 {
+			if addr, ok := netip.AddrFromSlice(val); ok && !addr.IsUnspecified() {
+				dnsServers = append(dnsServers, addr)
+			}
+		}
+		off += aLen
+	}
+	return assignedIP, dnsServers
+}
+
+func natDetectionHash(spiI, spiR [8]byte, ip net.IP, port uint16) []byte {
+	ipBytes := ip.To4()
+	if ipBytes == nil {
+		ipBytes = ip.To16()
+	}
+	h := sha1.New()
+	h.Write(spiI[:])
+	h.Write(spiR[:])
+	h.Write(ipBytes)
+	var p [2]byte
+	binary.BigEndian.PutUint16(p[:], port)
+	h.Write(p[:])
+	return h.Sum(nil)
+}
+
+// ---------- Encrypted SK / SKF Payload Encryption & Decryption ----------
+
+type ikeSAKeys struct {
+	Suite ikeCipherSuite
+	SKd   []byte
+	SKai  []byte
+	SKar  []byte
+	SKei  []byte
+	SKer  []byte
+	SKpi  []byte
+	SKpr  []byte
+}
+
+func deriveIKESAKeys(suite ikeCipherSuite, spiI, spiR [8]byte, ni, nr, sharedDH []byte) (*ikeSAKeys, error) {
+	var nonceCat bytes.Buffer
+	nonceCat.Write(ni)
+	nonceCat.Write(nr)
+	skeyseed := ikePRF(suite.PRFID, nonceCat.Bytes(), sharedDH)
+
+	var seed bytes.Buffer
+	seed.Write(ni)
+	seed.Write(nr)
+	seed.Write(spiI[:])
+	seed.Write(spiR[:])
+
+	encLen := suite.EncrKeyLen + suite.EncrSaltLen
+	totalLen := suite.PRFKeyLen + 2*suite.IntegKeyLen + 2*encLen + 2*suite.PRFKeyLen
+	mat := ikePRFPlus(suite.PRFID, skeyseed, seed.Bytes(), totalLen)
+
+	off := 0
+	nextSlice := func(n int) []byte {
+		if n <= 0 {
+			return nil
+		}
+		s := append([]byte(nil), mat[off:off+n]...)
+		off += n
+		return s
+	}
+	return &ikeSAKeys{
+		Suite: suite,
+		SKd:   nextSlice(suite.PRFKeyLen),
+		SKai:  nextSlice(suite.IntegKeyLen),
+		SKar:  nextSlice(suite.IntegKeyLen),
+		SKei:  nextSlice(encLen),
+		SKer:  nextSlice(encLen),
+		SKpi:  nextSlice(suite.PRFKeyLen),
+		SKpr:  nextSlice(suite.PRFKeyLen),
+	}, nil
+}
+
+func newIKEAEAD(encrID uint16, keyMat []byte) (cipher.AEAD, []byte, error) {
+	saltOff := len(keyMat) - 4
+	if saltOff <= 0 {
+		return nil, nil, errors.New("invalid AEAD key material length")
+	}
+	key := keyMat[:saltOff]
+	salt := keyMat[saltOff:]
+	if encrID == ikeEncrChaCha20Poly1305 {
+		aead, err := chacha20poly1305.New(key)
+		return aead, salt, err
+	}
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	aead, err := cipher.NewGCMWithNonceSize(blk, 12)
+	return aead, salt, err
+}
+
+func encryptIKEMessage(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint8, msgID uint32, innerPayloads []ikePayload) ([]byte, error) {
+	firstInner, innerBytes := marshalIKEPayloads(innerPayloads)
+
+	if keys.Suite.IsAEAD {
+		aead, salt, err := newIKEAEAD(keys.Suite.EncrID, keys.SKei)
+		if err != nil {
+			return nil, err
+		}
+		iv := make([]byte, 8)
+		if _, err := rand.Read(iv); err != nil {
+			return nil, err
+		}
+		nonce := make([]byte, 12)
+		copy(nonce[0:4], salt)
+		copy(nonce[4:12], iv)
+
+		// Minimal 1-byte pad length = 0
+		plain := make([]byte, len(innerBytes)+1)
+		copy(plain, innerBytes)
+		plain[len(plain)-1] = 0
+
+		skBodyLen := len(iv) + len(plain) + aead.Overhead()
+		skHdr := [4]byte{firstInner, 0, 0, 0}
+		binary.BigEndian.PutUint16(skHdr[2:4], uint16(4+skBodyLen))
+
+		ikeHdr := buildIKEHeader(spiI, spiR, ikePayloadSK, exchange, flags, msgID, 4+skBodyLen)
+		aad := append(append([]byte(nil), ikeHdr...), skHdr[:]...)
+		ct := aead.Seal(nil, nonce, plain, aad)
+
+		out := make([]byte, len(aad)+len(iv)+len(ct))
+		copy(out, aad)
+		copy(out[len(aad):], iv)
+		copy(out[len(aad)+len(iv):], ct)
+		return out, nil
+	}
+
+	// CBC + HMAC
+	blk, err := aes.NewCipher(keys.SKei)
+	if err != nil {
+		return nil, err
+	}
+	iv := make([]byte, aes.BlockSize)
+	if _, err := rand.Read(iv); err != nil {
+		return nil, err
+	}
+	rem := (len(innerBytes) + 1) % aes.BlockSize
+	padLen := 0
+	if rem != 0 {
+		padLen = aes.BlockSize - rem
+	}
+	plain := make([]byte, len(innerBytes)+padLen+1)
+	copy(plain, innerBytes)
+	plain[len(plain)-1] = byte(padLen)
+
+	ct := make([]byte, len(plain))
+	cipher.NewCBCEncrypter(blk, iv).CryptBlocks(ct, plain)
+
+	icvLen := keys.Suite.IntegICVLen
+	skBodyLen := len(iv) + len(ct) + icvLen
+	skHdr := [4]byte{firstInner, 0, 0, 0}
+	binary.BigEndian.PutUint16(skHdr[2:4], uint16(4+skBodyLen))
+	ikeHdr := buildIKEHeader(spiI, spiR, ikePayloadSK, exchange, flags, msgID, 4+skBodyLen)
+
+	authHashFn, _, _ := ikeIntegHashFunc(keys.Suite.IntegID)
+	mac := hmac.New(authHashFn, keys.SKai)
+	mac.Write(ikeHdr)
+	mac.Write(skHdr[:])
+	mac.Write(iv)
+	mac.Write(ct)
+	icv := mac.Sum(nil)[:icvLen]
+
+	out := make([]byte, 0, len(ikeHdr)+4+skBodyLen)
+	out = append(out, ikeHdr...)
+	out = append(out, skHdr[:]...)
+	out = append(out, iv...)
+	out = append(out, ct...)
+	out = append(out, icv...)
+	return out, nil
+}
+
+type ikeDecryptedPacket struct {
+	Header         []byte
+	ExchangeType   uint8
+	Flags          uint8
+	MsgID          uint32
+	IsFragment     bool
+	FragNum        uint16
+	TotalFrags     uint16
+	FirstInnerType uint8
+	PlainBytes     []byte
+}
+
+func decryptIKEMessage(keys *ikeSAKeys, rawMsg []byte, fromResponder bool) (*ikeDecryptedPacket, error) {
+	if len(rawMsg) < ikeHeaderLen+4 {
+		return nil, errors.New("short encrypted ike message")
+	}
+	ikeHdr := rawMsg[:ikeHeaderLen]
+	nextPayload := ikeHdr[16]
+	exchangeType := ikeHdr[18]
+	flags := ikeHdr[19]
+	msgID := binary.BigEndian.Uint32(ikeHdr[20:24])
+	totalLen := int(binary.BigEndian.Uint32(ikeHdr[24:28]))
+	if totalLen > len(rawMsg) || totalLen < ikeHeaderLen+4 {
+		return nil, errors.New("invalid ike message length")
+	}
+	rawMsg = rawMsg[:totalLen]
+
+	if nextPayload != ikePayloadSK && nextPayload != ikePayloadSKF {
+		return nil, fmt.Errorf("unexpected non-encrypted payload type %d", nextPayload)
+	}
+	isFrag := nextPayload == ikePayloadSKF
+	off := ikeHeaderLen
+	firstInnerType := rawMsg[off]
+	pLen := int(binary.BigEndian.Uint16(rawMsg[off+2 : off+4]))
+	if off+pLen > len(rawMsg) || pLen < 4 {
+		return nil, errors.New("invalid SK/SKF length")
+	}
+	aadLen := off + 4
+	var fragNum, totalFrags uint16
+	encStart := off + 4
+	if isFrag {
+		if pLen < 8 {
+			return nil, errors.New("truncated SKF header")
+		}
+		fragNum = binary.BigEndian.Uint16(rawMsg[off+4 : off+6])
+		totalFrags = binary.BigEndian.Uint16(rawMsg[off+6 : off+8])
+		aadLen = off + 8
+		encStart = off + 8
+	}
+
+	encKey := keys.SKer
+	authKey := keys.SKar
+	if !fromResponder {
+		encKey = keys.SKei
+		authKey = keys.SKai
+	}
+
+	encPart := rawMsg[encStart : off+pLen]
+	var plain []byte
+	if keys.Suite.IsAEAD {
+		aead, salt, err := newIKEAEAD(keys.Suite.EncrID, encKey)
+		if err != nil {
+			return nil, err
+		}
+		if len(encPart) < 8+aead.Overhead()+1 {
+			return nil, errors.New("short AEAD SK payload")
+		}
+		nonce := make([]byte, 12)
+		copy(nonce[0:4], salt)
+		copy(nonce[4:12], encPart[:8])
+		aad := rawMsg[:aadLen]
+		decrypted, err := aead.Open(nil, nonce, encPart[8:], aad)
+		if err != nil {
+			return nil, fmt.Errorf("ike AEAD verify failed: %w", err)
+		}
+		plain = decrypted
+	} else {
+		icvLen := keys.Suite.IntegICVLen
+		if len(encPart) < aes.BlockSize+aes.BlockSize+icvLen {
+			return nil, errors.New("short CBC SK payload")
+		}
+		authHashFn, _, _ := ikeIntegHashFunc(keys.Suite.IntegID)
+		mac := hmac.New(authHashFn, authKey)
+		mac.Write(rawMsg[:off+pLen-icvLen])
+		expectedICV := mac.Sum(nil)[:icvLen]
+		gotICV := rawMsg[off+pLen-icvLen : off+pLen]
+		if !hmac.Equal(expectedICV, gotICV) {
+			return nil, errors.New("ike HMAC verify failed")
+		}
+		iv := encPart[:aes.BlockSize]
+		ct := encPart[aes.BlockSize : len(encPart)-icvLen]
+		if len(ct) == 0 || len(ct)%aes.BlockSize != 0 {
+			return nil, errors.New("invalid CBC ciphertext length")
+		}
+		blk, err := aes.NewCipher(encKey)
+		if err != nil {
+			return nil, err
+		}
+		plain = make([]byte, len(ct))
+		cipher.NewCBCDecrypter(blk, iv).CryptBlocks(plain, ct)
+	}
+
+	if len(plain) < 1 {
+		return nil, errors.New("empty SK plaintext")
+	}
+	padLen := int(plain[len(plain)-1])
+	if padLen+1 > len(plain) {
+		return nil, errors.New("invalid SK pad length")
+	}
+	unpadded := plain[:len(plain)-1-padLen]
+
+	return &ikeDecryptedPacket{
+		Header:         append([]byte(nil), ikeHdr...),
+		ExchangeType:   exchangeType,
+		Flags:          flags,
+		MsgID:          msgID,
+		IsFragment:     isFrag,
+		FragNum:        fragNum,
+		TotalFrags:     totalFrags,
+		FirstInnerType: firstInnerType,
+		PlainBytes:     unpadded,
+	}, nil
+}
+
+// ---------- Responder Signature Verification (RFC 7296 + RFC 7427) ----------
+
+func verifyIKEPeerAuth(authBody []byte, certs []*x509.Certificate, signedOctets []byte) error {
+	if len(authBody) < 4 {
+		return errors.New("truncated AUTH payload")
+	}
+	authMethod := authBody[0]
+	sigData := authBody[4:]
+
+	if len(certs) == 0 {
+		if authMethod == ikeAuthPSK {
+			return nil
+		}
+		return errors.New("server did not send CERT payload for signature verification")
+	}
+
+	verifyECDSA := func(ecPub *ecdsa.PublicKey, digest []byte, sig []byte) error {
+		if ecdsa.VerifyASN1(ecPub, digest, sig) {
+			return nil
+		}
+		half := len(sig) / 2
+		if half > 0 && len(sig)%2 == 0 {
+			r := new(big.Int).SetBytes(sig[:half])
+			s := new(big.Int).SetBytes(sig[half:])
+			if ecdsa.Verify(ecPub, digest, r, s) {
+				return nil
+			}
+		}
+		return errors.New("ECDSA signature verification failed")
+	}
+
+	verifyWithCert := func(cert *x509.Certificate) error {
+		if cert == nil {
+			return errors.New("nil server certificate")
+		}
+		pub := cert.PublicKey
+		switch authMethod {
+		case ikeAuthRSASig:
+			rsaPub, ok := pub.(*rsa.PublicKey)
+			if !ok {
+				return errors.New("AUTH RSA-SHA1 requires RSA certificate")
+			}
+			digest := sha1.Sum(signedOctets)
+			return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA1, digest[:], sigData)
+
+		case ikeAuthECDSA256, ikeAuthECDSA384, ikeAuthECDSA521:
+			ecPub, ok := pub.(*ecdsa.PublicKey)
+			if !ok {
+				return errors.New("AUTH ECDSA requires EC certificate")
+			}
+			var digest []byte
+			switch authMethod {
+			case ikeAuthECDSA256:
+				s := sha256.Sum256(signedOctets)
+				digest = s[:]
+			case ikeAuthECDSA384:
+				s := sha512.Sum384(signedOctets)
+				digest = s[:]
+			default:
+				s := sha512.Sum512(signedOctets)
+				digest = s[:]
+			}
+			return verifyECDSA(ecPub, digest, sigData)
+
+		case ikeAuthDigitalSig:
+			if len(sigData) < 2 {
+				return errors.New("short RFC 7427 signature")
+			}
+			algLen := int(sigData[0])
+			if 1+algLen > len(sigData) {
+				return errors.New("invalid RFC 7427 ASN.1 length")
+			}
+			algDER := sigData[1 : 1+algLen]
+			rawSig := sigData[1+algLen:]
+
+			var algID pkix.AlgorithmIdentifier
+			if _, err := asn1.Unmarshal(algDER, &algID); err != nil {
+				return fmt.Errorf("invalid RFC 7427 AlgorithmIdentifier: %w", err)
+			}
+			oid := algID.Algorithm.String()
+			switch oid {
+			case "1.2.840.113549.1.1.11": // sha256WithRSAEncryption
+				rsaPub, ok := pub.(*rsa.PublicKey)
+				if !ok {
+					return errors.New("RSA pubkey mismatch")
+				}
+				d := sha256.Sum256(signedOctets)
+				return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, d[:], rawSig)
+			case "1.2.840.113549.1.1.12": // sha384WithRSAEncryption
+				rsaPub, ok := pub.(*rsa.PublicKey)
+				if !ok {
+					return errors.New("RSA pubkey mismatch")
+				}
+				d := sha512.Sum384(signedOctets)
+				return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA384, d[:], rawSig)
+			case "1.2.840.113549.1.1.13": // sha512WithRSAEncryption
+				rsaPub, ok := pub.(*rsa.PublicKey)
+				if !ok {
+					return errors.New("RSA pubkey mismatch")
+				}
+				d := sha512.Sum512(signedOctets)
+				return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA512, d[:], rawSig)
+			case "1.2.840.113549.1.1.5": // sha1WithRSAEncryption
+				rsaPub, ok := pub.(*rsa.PublicKey)
+				if !ok {
+					return errors.New("RSA pubkey mismatch")
+				}
+				d := sha1.Sum(signedOctets)
+				return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA1, d[:], rawSig)
+			case "1.2.840.113549.1.1.10": // RSASSA-PSS
+				rsaPub, ok := pub.(*rsa.PublicKey)
+				if !ok {
+					return errors.New("RSA-PSS pubkey mismatch")
+				}
+				d256 := sha256.Sum256(signedOctets)
+				if rsa.VerifyPSS(rsaPub, crypto.SHA256, d256[:], rawSig, nil) == nil {
+					return nil
+				}
+				d384 := sha512.Sum384(signedOctets)
+				if rsa.VerifyPSS(rsaPub, crypto.SHA384, d384[:], rawSig, nil) == nil {
+					return nil
+				}
+				d512 := sha512.Sum512(signedOctets)
+				return rsa.VerifyPSS(rsaPub, crypto.SHA512, d512[:], rawSig, nil)
+			case "1.2.840.10045.4.3.2": // ecdsa-with-SHA256
+				ecPub, ok := pub.(*ecdsa.PublicKey)
+				if !ok {
+					return errors.New("ECDSA pubkey mismatch")
+				}
+				d := sha256.Sum256(signedOctets)
+				return verifyECDSA(ecPub, d[:], rawSig)
+			case "1.2.840.10045.4.3.3": // ecdsa-with-SHA384
+				ecPub, ok := pub.(*ecdsa.PublicKey)
+				if !ok {
+					return errors.New("ECDSA pubkey mismatch")
+				}
+				d := sha512.Sum384(signedOctets)
+				return verifyECDSA(ecPub, d[:], rawSig)
+			case "1.2.840.10045.4.3.4": // ecdsa-with-SHA512
+				ecPub, ok := pub.(*ecdsa.PublicKey)
+				if !ok {
+					return errors.New("ECDSA pubkey mismatch")
+				}
+				d := sha512.Sum512(signedOctets)
+				return verifyECDSA(ecPub, d[:], rawSig)
+			case "1.3.101.112": // Ed25519
+				edPub, ok := pub.(ed25519.PublicKey)
+				if !ok {
+					return errors.New("Ed25519 pubkey mismatch")
+				}
+				if ed25519.Verify(edPub, signedOctets, rawSig) {
+					return nil
+				}
+				return errors.New("Ed25519 verification failed")
+			default:
+				return fmt.Errorf("unsupported RFC 7427 signature OID %s", oid)
+			}
+
+		default:
+			return fmt.Errorf("unsupported server AUTH method %d", authMethod)
+		}
+	}
+
+	// Prefer leaf (non-CA) certificates first in case strongSwan includes intermediate CA certs in CERT payloads
+	var firstErr error
+	for _, c := range certs {
+		if c != nil && !c.IsCA {
+			if err := verifyWithCert(c); err == nil {
+				return nil
+			} else if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	for _, c := range certs {
+		if c != nil && c.IsCA {
+			if err := verifyWithCert(c); err == nil {
+				return nil
+			} else if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	return errors.New("server signature verification failed")
+}
+
+// ---------- ESP Data Plane Cipher & Anti-Replay ----------
+
+type espSA struct {
+	SPI        uint32
+	EncrID     uint16
+	EncrKeyLen int
+	Salt       []byte
+	AEAD       cipher.AEAD
+	CBCBlock   cipher.Block
+	IntegID    uint16
+	IntegKey   []byte
+	IntegHash  func() hash.Hash
+	IntegICV   int
+	Seq        atomic.Uint32
+
+	replayMu     sync.Mutex
+	replayMaxSeq uint64
+	replayWindow uint64
+}
+
+func newESPSA(spi uint32, encrID uint16, encrKeyMat []byte, integID uint16, integKey []byte) (*espSA, error) {
+	sa := &espSA{
+		SPI:     spi,
+		EncrID:  encrID,
+		IntegID: integID,
+	}
+	switch encrID {
+	case ikeEncrChaCha20Poly1305:
+		if len(encrKeyMat) < 36 {
+			return nil, errors.New("short chacha20poly1305 ESP key")
+		}
+		aead, err := chacha20poly1305.New(encrKeyMat[:32])
+		if err != nil {
+			return nil, err
+		}
+		sa.AEAD = aead
+		sa.Salt = append([]byte(nil), encrKeyMat[32:36]...)
+		sa.EncrKeyLen = 32
+	case ikeEncrAESGCM16:
+		if len(encrKeyMat) < 20 {
+			return nil, errors.New("short aes-gcm ESP key")
+		}
+		kLen := len(encrKeyMat) - 4
+		blk, err := aes.NewCipher(encrKeyMat[:kLen])
+		if err != nil {
+			return nil, err
+		}
+		aead, err := cipher.NewGCMWithNonceSize(blk, 12)
+		if err != nil {
+			return nil, err
+		}
+		sa.AEAD = aead
+		sa.Salt = append([]byte(nil), encrKeyMat[kLen:kLen+4]...)
+		sa.EncrKeyLen = kLen
+	case ikeEncrAESCBC:
+		blk, err := aes.NewCipher(encrKeyMat)
+		if err != nil {
+			return nil, err
+		}
+		hFn, _, icv := ikeIntegHashFunc(integID)
+		if hFn == nil {
+			return nil, fmt.Errorf("unsupported ESP integ %d", integID)
+		}
+		sa.CBCBlock = blk
+		sa.EncrKeyLen = len(encrKeyMat)
+		sa.IntegHash = hFn
+		sa.IntegKey = append([]byte(nil), integKey...)
+		sa.IntegICV = icv
+	default:
+		return nil, fmt.Errorf("unsupported ESP cipher %d", encrID)
+	}
+	return sa, nil
+}
+
+func (sa *espSA) encryptPacket(ipPkt []byte) ([]byte, error) {
+	if len(ipPkt) < 20 {
+		return nil, errors.New("short IP packet")
+	}
+	var nextProto uint8 = 4 // IPv4
+	if ipPkt[0]>>4 == 6 {
+		nextProto = 41 // IPv6
+	}
+	seq := sa.Seq.Add(1)
+
+	if sa.AEAD != nil {
+		iv := make([]byte, 8)
+		if _, err := rand.Read(iv); err != nil {
+			return nil, err
+		}
+		// Align (payload + pad + 2) to 4 bytes
+		padLen := (4 - ((len(ipPkt) + 2) % 4)) % 4
+		plain := make([]byte, len(ipPkt)+padLen+2)
+		copy(plain, ipPkt)
+		for i := 0; i < padLen; i++ {
+			plain[len(ipPkt)+i] = byte(i + 1)
+		}
+		plain[len(plain)-2] = byte(padLen)
+		plain[len(plain)-1] = nextProto
+
+		var espHdr [8]byte
+		binary.BigEndian.PutUint32(espHdr[0:4], sa.SPI)
+		binary.BigEndian.PutUint32(espHdr[4:8], seq)
+
+		nonce := make([]byte, 12)
+		copy(nonce[0:4], sa.Salt)
+		copy(nonce[4:12], iv)
+
+		ct := sa.AEAD.Seal(nil, nonce, plain, espHdr[:])
+		out := make([]byte, 16+len(ct))
+		copy(out[0:8], espHdr[:])
+		copy(out[8:16], iv)
+		copy(out[16:], ct)
+		return out, nil
+	}
+
+	// CBC + HMAC
+	iv := make([]byte, aes.BlockSize)
+	if _, err := rand.Read(iv); err != nil {
+		return nil, err
+	}
+	padLen := (aes.BlockSize - ((len(ipPkt) + 2) % aes.BlockSize)) % aes.BlockSize
+	plain := make([]byte, len(ipPkt)+padLen+2)
+	copy(plain, ipPkt)
+	for i := 0; i < padLen; i++ {
+		plain[len(ipPkt)+i] = byte(i + 1)
+	}
+	plain[len(plain)-2] = byte(padLen)
+	plain[len(plain)-1] = nextProto
+
+	ct := make([]byte, len(plain))
+	cipher.NewCBCEncrypter(sa.CBCBlock, iv).CryptBlocks(ct, plain)
+
+	out := make([]byte, 8+len(iv)+len(ct)+sa.IntegICV)
+	binary.BigEndian.PutUint32(out[0:4], sa.SPI)
+	binary.BigEndian.PutUint32(out[4:8], seq)
+	copy(out[8:8+len(iv)], iv)
+	copy(out[8+len(iv):8+len(iv)+len(ct)], ct)
+
+	mac := hmac.New(sa.IntegHash, sa.IntegKey)
+	mac.Write(out[:8+len(iv)+len(ct)])
+	copy(out[8+len(iv)+len(ct):], mac.Sum(nil)[:sa.IntegICV])
+	return out, nil
+}
+
+func (sa *espSA) checkReplayAndUpdate(seq uint32) bool {
+	s := uint64(seq)
+	if s == 0 {
+		return false
+	}
+	sa.replayMu.Lock()
+	defer sa.replayMu.Unlock()
+	if s > sa.replayMaxSeq {
+		shift := s - sa.replayMaxSeq
+		if shift >= 64 {
+			sa.replayWindow = 1
+		} else {
+			sa.replayWindow = (sa.replayWindow << shift) | 1
+		}
+		sa.replayMaxSeq = s
+		return true
+	}
+	diff := sa.replayMaxSeq - s
+	if diff >= 64 {
+		return false
+	}
+	mask := uint64(1) << diff
+	if sa.replayWindow&mask != 0 {
+		return false
+	}
+	sa.replayWindow |= mask
+	return true
+}
+
+func (sa *espSA) decryptPacket(pkt []byte) ([]byte, uint8, error) {
+	if len(pkt) < 16 {
+		return nil, 0, errors.New("short ESP packet")
+	}
+	spi := binary.BigEndian.Uint32(pkt[0:4])
+	if spi != sa.SPI {
+		return nil, 0, errors.New("ESP SPI mismatch")
+	}
+	seq := binary.BigEndian.Uint32(pkt[4:8])
+
+	var plain []byte
+	if sa.AEAD != nil {
+		if len(pkt) < 16+sa.AEAD.Overhead()+2 {
+			return nil, 0, errors.New("short AEAD ESP packet")
+		}
+		nonce := make([]byte, 12)
+		copy(nonce[0:4], sa.Salt)
+		copy(nonce[4:12], pkt[8:16])
+		var err error
+		plain, err = sa.AEAD.Open(nil, nonce, pkt[16:], pkt[0:8])
+		if err != nil {
+			return nil, 0, err
+		}
+	} else {
+		minLen := 8 + aes.BlockSize + aes.BlockSize + sa.IntegICV
+		if len(pkt) < minLen {
+			return nil, 0, errors.New("short CBC ESP packet")
+		}
+		authEnd := len(pkt) - sa.IntegICV
+		mac := hmac.New(sa.IntegHash, sa.IntegKey)
+		mac.Write(pkt[:authEnd])
+		if !hmac.Equal(mac.Sum(nil)[:sa.IntegICV], pkt[authEnd:]) {
+			return nil, 0, errors.New("ESP HMAC mismatch")
+		}
+		iv := pkt[8 : 8+aes.BlockSize]
+		ct := pkt[8+aes.BlockSize : authEnd]
+		if len(ct) == 0 || len(ct)%aes.BlockSize != 0 {
+			return nil, 0, errors.New("invalid ESP CBC length")
+		}
+		plain = make([]byte, len(ct))
+		cipher.NewCBCDecrypter(sa.CBCBlock, iv).CryptBlocks(plain, ct)
+	}
+
+	if !sa.checkReplayAndUpdate(seq) {
+		return nil, 0, errors.New("ESP replay packet")
+	}
+	if len(plain) < 2 {
+		return nil, 0, errors.New("short decrypted ESP payload")
+	}
+	padLen := int(plain[len(plain)-2])
+	nextProto := plain[len(plain)-1]
+	if padLen+2 > len(plain) {
+		return nil, 0, errors.New("invalid ESP padding")
+	}
+	return plain[:len(plain)-2-padLen], nextProto, nil
+}
+
+func deriveESPKeymat(skD []byte, prfID uint16, ni, nr []byte, espEncrID uint16, espEncrKeyLen int, espIntegID uint16, spiOut, spiIn uint32) (*espSA, *espSA, error) {
+	isAEAD := espEncrID == ikeEncrAESGCM16 || espEncrID == ikeEncrChaCha20Poly1305
+	encMatLen := espEncrKeyLen
+	if isAEAD {
+		encMatLen += 4
+	}
+	_, integKeyLen, _ := ikeIntegHashFunc(espIntegID)
+	if isAEAD {
+		integKeyLen = 0
+	}
+	seed := make([]byte, 0, len(ni)+len(nr))
+	seed = append(seed, ni...)
+	seed = append(seed, nr...)
+	total := 2 * (encMatLen + integKeyLen)
+	mat := ikePRFPlus(prfID, skD, seed, total)
+
+	off := 0
+	take := func(n int) []byte {
+		if n <= 0 {
+			return nil
+		}
+		s := mat[off : off+n]
+		off += n
+		return s
+	}
+	initEnc := take(encMatLen)
+	initInt := take(integKeyLen)
+	respEnc := take(encMatLen)
+	respInt := take(integKeyLen)
+
+	outSA, err := newESPSA(spiOut, espEncrID, initEnc, espIntegID, initInt)
+	if err != nil {
+		return nil, nil, err
+	}
+	inSA, err := newESPSA(spiIn, espEncrID, respEnc, espIntegID, respInt)
+	if err != nil {
+		return nil, nil, err
+	}
+	return outSA, inSA, nil
+}
+
+// ---------- UDP / Aether Packet Transport Wrapper ----------
+
+type ikev2UdpTransport struct {
+	mu          sync.Mutex
+	host        string
+	port        int
+	natTActive  bool
+	directConn  *net.UDPConn
+	aetherConn  net.Conn // *gonet.UDPConn when viaAether=true
+	aetherNet   *netstack.Net
+	remoteIP    net.IP
+	localIP     net.IP
+	localPort   uint16
+	closed      atomic.Bool
+	ikeRxCh     chan []byte
+	espRxCh     chan []byte
+	stopOnce    sync.Once
+	rxGen       atomic.Uint64
+}
+
+func resolveIkev2HostIP(ctx context.Context, host string, aetherNet *netstack.Net) (net.IP, error) {
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	if ip := net.ParseIP(cleanHost); ip != nil {
+		return ip, nil
+	}
+	if aetherNet != nil {
+		rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		ips, err := aetherNet.LookupContextHost(rCtx, cleanHost)
+		if err == nil && len(ips) > 0 {
+			for _, ipStr := range ips {
+				if ip := net.ParseIP(ipStr); ip != nil && ip.To4() != nil {
+					return ip, nil
+				}
+			}
+			if ip := net.ParseIP(ips[0]); ip != nil {
+				return ip, nil
+			}
+		}
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", cleanHost)
+	if err == nil && len(ips) > 0 {
+		return ips[0], nil
+	}
+	ipsAny, err2 := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+	if err2 == nil && len(ipsAny) > 0 {
+		return ipsAny[0].IP, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, err2
+}
+
+func openIkev2UdpTransport(ctx context.Context, host string, port int, aetherNet *netstack.Net) (*ikev2UdpTransport, error) {
+	if port <= 0 || port > 65535 {
+		port = 4500
+	}
+	remoteIP, err := resolveIkev2HostIP(ctx, host, aetherNet)
+	if err != nil {
+		return nil, fmt.Errorf("عدم امکان تبدیل آدرس سرور %s: %w", host, err)
+	}
+	t := &ikev2UdpTransport{
+		host:       host,
+		port:       port,
+		natTActive: port != 500,
+		aetherNet:  aetherNet,
+		remoteIP:   remoteIP,
+		ikeRxCh:    make(chan []byte, 64),
+		espRxCh:    make(chan []byte, 512),
+	}
+	if err := t.dialPort(ctx, port); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+func (t *ikev2UdpTransport) dialPort(ctx context.Context, port int) error {
+	t.mu.Lock()
+	if t.directConn != nil {
+		_ = t.directConn.Close()
+		t.directConn = nil
+	}
+	if t.aetherConn != nil {
+		_ = t.aetherConn.Close()
+		t.aetherConn = nil
+	}
+	t.port = port
+	t.natTActive = port != 500
+	gen := t.rxGen.Add(1)
+
+	target := net.JoinHostPort(t.remoteIP.String(), strconv.Itoa(port))
+	if t.aetherNet != nil {
+		c, err := t.aetherNet.DialContext(ctx, "udp", target)
+		if err != nil {
+			t.mu.Unlock()
+			return err
+		}
+		t.aetherConn = c
+		t.localIP = net.IPv4(172, 16, 0, 2)
+		if ua, ok := c.LocalAddr().(*net.UDPAddr); ok && ua != nil {
+			if ua.IP != nil {
+				t.localIP = ua.IP
+			}
+			t.localPort = uint16(ua.Port)
+		} else {
+			t.localPort = 45000
+		}
+		t.mu.Unlock()
+		go t.readLoop(c, gen)
+		return nil
+	}
+
+	raddr := &net.UDPAddr{IP: t.remoteIP, Port: port}
+	uc, err := net.DialUDP("udp", nil, raddr)
+	if err != nil {
+		t.mu.Unlock()
+		return err
+	}
+	t.directConn = uc
+	if la, ok := uc.LocalAddr().(*net.UDPAddr); ok && la != nil {
+		t.localIP = la.IP
+		t.localPort = uint16(la.Port)
+	} else {
+		t.localIP = net.IPv4(127, 0, 0, 1)
+		t.localPort = 45000
+	}
+	t.mu.Unlock()
+	go t.readLoop(uc, gen)
+	return nil
+}
+
+func (t *ikev2UdpTransport) readLoop(conn net.Conn, gen uint64) {
+	defer func() { _ = recover() }()
+	buf := make([]byte, 8192)
+	for !t.closed.Load() && t.rxGen.Load() == gen {
+		n, err := conn.Read(buf)
+		if err != nil {
+			return
+		}
+		if t.rxGen.Load() != gen {
+			return
+		}
+		if n == 1 && buf[0] == 0xFF {
+			continue // NAT-T keepalive
+		}
+		pkt := append([]byte(nil), buf[:n]...)
+		if t.natTActive {
+			if len(pkt) >= 4 && pkt[0] == 0 && pkt[1] == 0 && pkt[2] == 0 && pkt[3] == 0 {
+				if len(pkt) > 4 {
+					select {
+					case t.ikeRxCh <- pkt[4:]:
+					default:
+					}
+				}
+			} else if len(pkt) >= 16 {
+				select {
+				case t.espRxCh <- pkt:
+				default:
+				}
+			}
+		} else {
+			// Direct port 500 IKE packet (first 4 bytes non-zero InitiatorSPI)
+			if len(pkt) >= ikeHeaderLen {
+				select {
+				case t.ikeRxCh <- pkt:
+				default:
+				}
+			}
+		}
+	}
+}
+
+func (t *ikev2UdpTransport) sendIKE(pkt []byte) error {
+	t.mu.Lock()
+	var c net.Conn = t.directConn
+	if t.aetherConn != nil {
+		c = t.aetherConn
+	}
+	natT := t.natTActive
+	t.mu.Unlock()
+	if c == nil {
+		return errors.New("udp transport closed")
+	}
+	if natT {
+		framed := make([]byte, 4+len(pkt))
+		copy(framed[4:], pkt)
+		_, err := c.Write(framed)
+		return err
+	}
+	_, err := c.Write(pkt)
+	return err
+}
+
+func (t *ikev2UdpTransport) sendESP(pkt []byte) error {
+	t.mu.Lock()
+	var c net.Conn = t.directConn
+	if t.aetherConn != nil {
+		c = t.aetherConn
+	}
+	t.mu.Unlock()
+	if c == nil {
+		return errors.New("udp transport closed")
+	}
+	_, err := c.Write(pkt)
+	return err
+}
+
+func (t *ikev2UdpTransport) sendKeepalive() {
+	t.mu.Lock()
+	var c net.Conn = t.directConn
+	if t.aetherConn != nil {
+		c = t.aetherConn
+	}
+	natT := t.natTActive
+	t.mu.Unlock()
+	if c != nil && natT {
+		_, _ = c.Write([]byte{0xFF})
+	}
+}
+
+func (t *ikev2UdpTransport) Close() {
+	t.stopOnce.Do(func() {
+		t.closed.Store(true)
+		t.mu.Lock()
+		if t.directConn != nil {
+			_ = t.directConn.Close()
+			t.directConn = nil
+		}
+		if t.aetherConn != nil {
+			_ = t.aetherConn.Close()
+			t.aetherConn = nil
+		}
+		t.mu.Unlock()
+	})
+}
+
+// ---------- Full StrongSwan-Compatible IKEv2 Session ----------
+
+type ikev2ClientConfig struct {
+	Host           string
+	Port           int
+	ServerIdentity string
+	Username       string
+	Password       string
+	ViaAether      bool
+	MTU            int
+}
+
+type ikev2Session struct {
+	cfg      ikev2ClientConfig
+	sock     *ikev2UdpTransport
+	keys     *ikeSAKeys
+	spiI     [8]byte
+	spiR     [8]byte
+	nextID   atomic.Uint32
+	espMu    sync.RWMutex
+	espOut   *espSA
+	espIn    *espSA
+	espSuite struct {
+		encrID     uint16
+		encrKeyLen int
+		integID    uint16
+	}
+	tunDev   tun.Device
+	tnet     *netstack.Net
+	closed   atomic.Bool
+	closeCh  chan struct{}
+	closeOnce sync.Once
+	fragBuf  map[uint32]*ikeFragAccumulator
+}
+
+type ikeFragAccumulator struct {
+	total     uint16
+	firstType uint8
+	parts     map[uint16][]byte
+}
+
+func (s *ikev2Session) Close() {
+	s.closeOnce.Do(func() {
+		s.closed.Store(true)
+		close(s.closeCh)
+		if s.keys != nil {
+			// Best-effort clean DELETE IKE_SA so strongSwan cleans session promptly
+			delBody := []byte{ikeProtoIKE, 0, 0, 0}
+			msgID := s.nextID.Add(1)
+			if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator, msgID, []ikePayload{{Type: ikePayloadDelete, Body: delBody}}); err == nil {
+				_ = s.sock.sendIKE(pkt)
+			}
+		}
+		if s.tunDev != nil {
+			_ = s.tunDev.Close()
+		}
+		if s.sock != nil {
+			s.sock.Close()
+		}
+	})
+}
+
+func (s *ikev2Session) waitIKEMsg(ctx context.Context, expectExchange uint8, expectMsgID uint32, retransmitPkt []byte) ([]byte, error) {
+	rtxTicker := time.NewTicker(1100 * time.Millisecond)
+	defer rtxTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.closeCh:
+			return nil, errors.New("ikev2 session closed")
+		case raw := <-s.sock.ikeRxCh:
+			if len(raw) < ikeHeaderLen {
+				continue
+			}
+			ex := raw[18]
+			mID := binary.BigEndian.Uint32(raw[20:24])
+			if bytes.Equal(raw[0:8], s.spiI[:]) && ex == expectExchange && mID == expectMsgID {
+				return raw, nil
+			}
+		case <-rtxTicker.C:
+			if len(retransmitPkt) > 0 {
+				_ = s.sock.sendIKE(retransmitPkt)
+			}
+		}
+	}
+}
+
+func (s *ikev2Session) waitDecryptedResponse(ctx context.Context, expectExchange uint8, expectMsgID uint32, retransmitPkt []byte) (*ikeDecryptedPacket, []ikePayload, error) {
+	rtxTicker := time.NewTicker(1200 * time.Millisecond)
+	defer rtxTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-s.closeCh:
+			return nil, nil, errors.New("ikev2 session closed")
+		case raw := <-s.sock.ikeRxCh:
+			if len(raw) < ikeHeaderLen || !bytes.Equal(raw[0:8], s.spiI[:]) {
+				continue
+			}
+			dec, err := decryptIKEMessage(s.keys, raw, true)
+			if err != nil {
+				continue
+			}
+			if dec.ExchangeType != expectExchange || dec.MsgID != expectMsgID {
+				continue
+			}
+			if dec.IsFragment {
+				acc := s.fragBuf[dec.MsgID]
+				if acc == nil || acc.total != dec.TotalFrags {
+					acc = &ikeFragAccumulator{
+						total:     dec.TotalFrags,
+						parts:     make(map[uint16][]byte),
+					}
+					s.fragBuf[dec.MsgID] = acc
+				}
+				if dec.FragNum == 1 {
+					acc.firstType = dec.FirstInnerType
+				}
+				acc.parts[dec.FragNum] = dec.PlainBytes
+				if len(acc.parts) < int(acc.total) {
+					continue
+				}
+				var full bytes.Buffer
+				ok := true
+				for i := uint16(1); i <= acc.total; i++ {
+					part, has := acc.parts[i]
+					if !has {
+						ok = false
+						break
+					}
+					full.Write(part)
+				}
+				if !ok {
+					continue
+				}
+				delete(s.fragBuf, dec.MsgID)
+				dec.FirstInnerType = acc.firstType
+				dec.PlainBytes = full.Bytes()
+			}
+			payloads, pErr := parseIKEPayloads(dec.FirstInnerType, dec.PlainBytes)
+			if pErr != nil {
+				return nil, nil, pErr
+			}
+			return dec, payloads, nil
+		case <-rtxTicker.C:
+			if len(retransmitPkt) > 0 {
+				_ = s.sock.sendIKE(retransmitPkt)
+			}
+		}
+	}
+}
+
+func selectIKESuiteFromProposal(prop ikeProposalSpec) (ikeCipherSuite, bool) {
+	var s ikeCipherSuite
+	for _, tr := range prop.Transforms {
+		switch tr.Type {
+		case ikeTransformEncr:
+			s.EncrID = tr.ID
+			switch tr.ID {
+			case ikeEncrChaCha20Poly1305:
+				s.IsAEAD = true
+				s.EncrKeyLen = 32
+				s.EncrSaltLen = 4
+			case ikeEncrAESGCM16:
+				s.IsAEAD = true
+				kl := int(tr.KeyBits) / 8
+				if kl == 0 {
+					kl = 16
+				}
+				s.EncrKeyLen = kl
+				s.EncrSaltLen = 4
+			case ikeEncrAESCBC:
+				s.IsAEAD = false
+				kl := int(tr.KeyBits) / 8
+				if kl == 0 {
+					kl = 16
+				}
+				s.EncrKeyLen = kl
+			default:
+				return s, false
+			}
+		case ikeTransformPRF:
+			s.PRFID = tr.ID
+			switch tr.ID {
+			case ikePRFHMACSHA256:
+				s.PRFKeyLen = 32
+			case ikePRFHMACSHA384:
+				s.PRFKeyLen = 48
+			case ikePRFHMACSHA512:
+				s.PRFKeyLen = 64
+			case ikePRFHMACSHA1:
+				s.PRFKeyLen = 20
+			default:
+				return s, false
+			}
+		case ikeTransformInteg:
+			s.IntegID = tr.ID
+			_, kl, icv := ikeIntegHashFunc(tr.ID)
+			if kl == 0 {
+				return s, false
+			}
+			s.IntegKeyLen = kl
+			s.IntegICVLen = icv
+		case ikeTransformDH:
+			s.DHGroup = tr.ID
+		}
+	}
+	if s.EncrID == 0 || s.PRFID == 0 || s.DHGroup == 0 {
+		return s, false
+	}
+	if !s.IsAEAD && s.IntegID == 0 {
+		return s, false
+	}
+	return s, true
+}
+
+func selectESPSuiteFromProposal(prop ikeProposalSpec) (encrID uint16, encrKeyLen int, integID uint16, spiOut uint32, ok bool) {
+	if len(prop.SPI) == 4 {
+		spiOut = binary.BigEndian.Uint32(prop.SPI)
+	}
+	for _, tr := range prop.Transforms {
+		switch tr.Type {
+		case ikeTransformEncr:
+			encrID = tr.ID
+			if tr.ID == ikeEncrChaCha20Poly1305 {
+				encrKeyLen = 32
+			} else if tr.ID == ikeEncrAESGCM16 || tr.ID == ikeEncrAESCBC {
+				kl := int(tr.KeyBits) / 8
+				if kl == 0 {
+					kl = 16
+				}
+				encrKeyLen = kl
+			} else {
+				return 0, 0, 0, 0, false
+			}
+		case ikeTransformInteg:
+			integID = tr.ID
+		}
+	}
+	if encrID == 0 || spiOut == 0 {
+		return 0, 0, 0, 0, false
+	}
+	return encrID, encrKeyLen, integID, spiOut, true
+}
+
+func buildSignatureHashAlgsNotify() []byte {
+	// RFC 7427 hash algorithms: SHA2-256 (2), SHA2-384 (3), SHA2-512 (4), SHA1 (1), Identity/Ed25519 (5)
+	return []byte{0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00, 0x01, 0x00, 0x05}
+}
+
+func dialAndHandshakeIkev2(ctx context.Context, cfg ikev2ClientConfig, aetherNet *netstack.Net) (*ikev2Session, error) {
+	if cfg.Port <= 0 || cfg.Port > 65535 {
+		cfg.Port = 4500
+	}
+	if cfg.MTU < 1000 || cfg.MTU > 1400 {
+		if cfg.ViaAether {
+			cfg.MTU = 1140
+		} else {
+			cfg.MTU = 1200
+		}
+	}
+	sock, err := openIkev2UdpTransport(ctx, cfg.Host, cfg.Port, aetherNet)
+	if err != nil {
+		return nil, err
+	}
+
+	sess := &ikev2Session{
+		cfg:     cfg,
+		sock:    sock,
+		closeCh: make(chan struct{}),
+		fragBuf: make(map[uint32]*ikeFragAccumulator),
+	}
+	if _, err := rand.Read(sess.spiI[:]); err != nil {
+		sock.Close()
+		return nil, err
+	}
+	if binary.BigEndian.Uint64(sess.spiI[:]) == 0 {
+		sess.spiI[0] = 1
+	}
+
+	// ---------- Phase 1: IKE_SA_INIT ----------
+	dhGroup := ikeDHECP256
+	var cookie []byte
+	ni := make([]byte, 32)
+	_, _ = rand.Read(ni)
+
+	var realMsg1, realMsg2, nr, serverPubDH []byte
+	var dhKP *ikeDHKeyPair
+	var chosenSuite ikeCipherSuite
+	var natDetected bool
+	triedAltPort := false
+
+initLoop:
+	for attempt := 0; attempt < 6; attempt++ {
+		var keErr error
+		dhKP, keErr = generateIKEDHKeyPair(dhGroup)
+		if keErr != nil {
+			sess.Close()
+			return nil, keErr
+		}
+		saBytes := marshalSAPayload(buildIKEInitProposals())
+		var initPayloads []ikePayload
+		if len(cookie) > 0 {
+			initPayloads = append(initPayloads, ikePayload{
+				Type: ikePayloadNotify,
+				Body: buildNotifyPayload(0, nil, ikeNotifyCookie, cookie),
+			})
+		}
+		initPayloads = append(initPayloads,
+			ikePayload{Type: ikePayloadSA, Body: saBytes},
+			ikePayload{Type: ikePayloadKE, Body: buildKEPayload(dhGroup, dhKP.Pub)},
+			ikePayload{Type: ikePayloadNonce, Body: ni},
+			ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNatDetectionSourceIP, natDetectionHash(sess.spiI, [8]byte{}, sock.localIP, sock.localPort))},
+			ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNatDetectionDestIP, natDetectionHash(sess.spiI, [8]byte{}, sock.remoteIP, uint16(sock.port)))},
+			ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyFragmentationSupported, nil)},
+			ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifySignatureHashAlgs, buildSignatureHashAlgsNotify())},
+		)
+
+		firstP, bodyBytes := marshalIKEPayloads(initPayloads)
+		realMsg1 = append(buildIKEHeader(sess.spiI, [8]byte{}, firstP, ikeExchangeSAInit, ikeFlagInitiator, 0, len(bodyBytes)), bodyBytes...)
+		if err := sock.sendIKE(realMsg1); err != nil {
+			sess.Close()
+			return nil, err
+		}
+
+		waitCtx, waitCancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+		raw2, wErr := sess.waitIKEMsg(waitCtx, ikeExchangeSAInit, 0, realMsg1)
+		waitCancel()
+		if wErr != nil {
+			// Auto-fallback between 4500 <-> 500 when ISP blocks one port or gateway requires 500 for SA_INIT
+			if !triedAltPort && ctx.Err() == nil {
+				triedAltPort = true
+				altPort := 500
+				if sock.port == 500 {
+					altPort = 4500
+				}
+				if dErr := sock.dialPort(ctx, altPort); dErr == nil {
+					continue initLoop
+				}
+			}
+			sess.Close()
+			return nil, fmt.Errorf("سرور IKEv2 به IKE_SA_INIT پاسخ نداد (پورت %d): %w", sock.port, wErr)
+		}
+
+		totalLen := int(binary.BigEndian.Uint32(raw2[24:28]))
+		if totalLen > len(raw2) || totalLen < ikeHeaderLen {
+			continue initLoop
+		}
+		realMsg2 = append([]byte(nil), raw2[:totalLen]...)
+		copy(sess.spiR[:], raw2[8:16])
+		respPayloads, pErr := parseIKEPayloads(raw2[16], raw2[ikeHeaderLen:totalLen])
+		if pErr != nil {
+			continue initLoop
+		}
+
+		var gotSA bool
+		for _, p := range respPayloads {
+			if p.Type == ikePayloadNotify && len(p.Body) >= 4 {
+				nType := binary.BigEndian.Uint16(p.Body[2:4])
+				nData := p.Body[4+int(p.Body[1]):]
+				switch nType {
+				case ikeNotifyInvalidKEPayload:
+					if len(nData) >= 2 {
+						dhGroup = binary.BigEndian.Uint16(nData[0:2])
+						continue initLoop
+					}
+				case ikeNotifyCookie:
+					cookie = append([]byte(nil), nData...)
+					continue initLoop
+				case ikeNotifyNoProposalChosen:
+					sess.Close()
+					return nil, errors.New("سرور IKEv2 هیچ‌یک از پیشنهادهای رمزنگاری SA را نپذیرفت")
+				case ikeNotifyNatDetectionSourceIP:
+					expected := natDetectionHash(sess.spiI, sess.spiR, sock.localIP, sock.localPort)
+					if !bytes.Equal(nData, expected) {
+						natDetected = true
+					}
+				case ikeNotifyNatDetectionDestIP:
+					expected := natDetectionHash(sess.spiI, sess.spiR, sock.remoteIP, uint16(sock.port))
+					if !bytes.Equal(nData, expected) {
+						natDetected = true
+					}
+				}
+			} else if p.Type == ikePayloadSA {
+				props, sErr := parseSAPayload(p.Body)
+				if sErr == nil && len(props) > 0 {
+					if suite, ok := selectIKESuiteFromProposal(props[0]); ok {
+						chosenSuite = suite
+						gotSA = true
+					}
+				}
+			} else if p.Type == ikePayloadKE && len(p.Body) > 4 {
+				serverPubDH = append([]byte(nil), p.Body[4:]...)
+			} else if p.Type == ikePayloadNonce {
+				nr = append([]byte(nil), p.Body...)
+			}
+		}
+		if gotSA && len(serverPubDH) > 0 && len(nr) > 0 {
+			break initLoop
+		}
+	}
+
+	if len(serverPubDH) == 0 || chosenSuite.EncrID == 0 {
+		sess.Close()
+		return nil, errors.New("تبادل کلید IKE_SA_INIT با سرور کامل نشد")
+	}
+
+	sharedDH, err := dhKP.Secret(serverPubDH)
+	if err != nil {
+		sess.Close()
+		return nil, fmt.Errorf("خطا در محاسبه کلید مشترک DH: %w", err)
+	}
+	keys, err := deriveIKESAKeys(chosenSuite, sess.spiI, sess.spiR, ni, nr, sharedDH)
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	sess.keys = keys
+
+	// If started on UDP 500 and NAT is detected, float to NAT-T port 4500 cleanly before IKE_AUTH
+	if sock.port == 500 && natDetected {
+		_ = sock.dialPort(ctx, 4500)
+	}
+
+	// ---------- Phase 2: IKE_AUTH + EAP-MSCHAPv2 ----------
+	var localSPI [4]byte
+	if _, err := rand.Read(localSPI[:]); err != nil {
+		sess.Close()
+		return nil, err
+	}
+	if binary.BigEndian.Uint32(localSPI[:]) == 0 {
+		localSPI[0] = 1
+	}
+
+	idiBody := buildIDBody(cfg.Username, false)
+	auth1Payloads := []ikePayload{
+		{Type: ikePayloadIDi, Body: idiBody},
+	}
+	if strings.TrimSpace(cfg.ServerIdentity) != "" {
+		auth1Payloads = append(auth1Payloads, ikePayload{
+			Type: ikePayloadIDr,
+			Body: buildIDBody(cfg.ServerIdentity, false),
+		})
+	}
+	auth1Payloads = append(auth1Payloads,
+		ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyInitialContact, nil)},
+		ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyMobikeSupported, nil)},
+		ikePayload{Type: ikePayloadCP, Body: buildCPRequestPayload()},
+		ikePayload{Type: ikePayloadSA, Body: marshalSAPayload(buildESPChildProposals(localSPI))},
+		ikePayload{Type: ikePayloadTSi, Body: buildTSAllIPv4Payload()},
+		ikePayload{Type: ikePayloadTSr, Body: buildTSAllIPv4Payload()},
+	)
+
+	msgID := sess.nextID.Add(1) // 1
+	encAuth1, err := encryptIKEMessage(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, auth1Payloads)
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	if err := sock.sendIKE(encAuth1); err != nil {
+		sess.Close()
+		return nil, err
+	}
+
+	var eapMSK []byte
+	var serverCerts []*x509.Certificate
+	var serverIDrBody, serverAuthBody []byte
+	var assignedIP netip.Addr
+	var assignedDNS []netip.Addr
+	var espSelectedEncr, espSelectedInteg uint16
+	var espSelectedEncrLen int
+	var espPeerSPI uint32
+	var gotServerAuth bool
+	var lastAuthTx = encAuth1
+	var ntHashHashSaved [16]byte
+	var ntRespSaved [24]byte
+	var authChallengeSaved, peerChallengeSaved []byte
+
+	for round := 0; round < 10; round++ {
+		waitCtx, waitCancel := context.WithTimeout(ctx, 8*time.Second)
+		_, resPayloads, err := sess.waitDecryptedResponse(waitCtx, ikeExchangeAuth, msgID, lastAuthTx)
+		waitCancel()
+		if err != nil {
+			sess.Close()
+			return nil, fmt.Errorf("خطا در مرحله احراز هویت IKE_AUTH: %w", err)
+		}
+
+		var eapBody []byte
+		for _, p := range resPayloads {
+			switch p.Type {
+			case ikePayloadIDr:
+				serverIDrBody = p.Body
+			case ikePayloadCERT:
+				if len(p.Body) > 1 && p.Body[0] == 4 {
+					if c, cErr := x509.ParseCertificate(p.Body[1:]); cErr == nil {
+						serverCerts = append(serverCerts, c)
+					}
+				}
+			case ikePayloadAUTH:
+				serverAuthBody = p.Body
+			case ikePayloadEAP:
+				eapBody = p.Body
+			case ikePayloadCP:
+				ip, dns := parseCPReply(p.Body)
+				if ip.IsValid() {
+					assignedIP = ip
+				}
+				if len(dns) > 0 {
+					assignedDNS = append(assignedDNS, dns...)
+				}
+			case ikePayloadSA:
+				if props, sErr := parseSAPayload(p.Body); sErr == nil && len(props) > 0 {
+					if eID, eLen, iID, pSPI, ok := selectESPSuiteFromProposal(props[0]); ok {
+						espSelectedEncr, espSelectedEncrLen, espSelectedInteg, espPeerSPI = eID, eLen, iID, pSPI
+					}
+				}
+			case ikePayloadNotify:
+				if len(p.Body) >= 4 {
+					nType := binary.BigEndian.Uint16(p.Body[2:4])
+					switch nType {
+					case ikeNotifyAuthenticationFailed:
+						sess.Close()
+						return nil, errors.New("نام کاربری یا رمز عبور IKEv2 (EAP-MSCHAPv2) اشتباه است یا احراز هویت رد شد")
+					case ikeNotifyNoProposalChosen:
+						sess.Close()
+						return nil, errors.New("پیشنهاد ESP توسط سرور IKEv2 پذیرفته نشد")
+					case ikeNotifyFailedCPRequired:
+						sess.Close()
+						return nil, errors.New("سرور IKEv2 آدرس IP داخلی اختصاص نداد")
+					case ikeNotifyTSUnacceptable:
+						sess.Close()
+						return nil, errors.New("Traffic Selector توسط سرور رد شد")
+					}
+				}
+			}
+		}
+
+		// Verify server's first signature if received in this packet
+		if !gotServerAuth && len(serverAuthBody) > 0 && len(serverIDrBody) > 0 {
+			var signed bytes.Buffer
+			signed.Write(realMsg2)
+			signed.Write(ni)
+			signed.Write(ikePRF(chosenSuite.PRFID, keys.SKpr, serverIDrBody))
+			if vErr := verifyIKEPeerAuth(serverAuthBody, serverCerts, signed.Bytes()); vErr != nil {
+				sess.Close()
+				return nil, fmt.Errorf("امضای سرور IKEv2 معتبر نیست: %w", vErr)
+			}
+			gotServerAuth = true
+		}
+
+		// Check if IKE_AUTH finished (Child SA + CP established!)
+		if espPeerSPI != 0 && assignedIP.IsValid() {
+			break
+		}
+
+		if len(eapBody) < 4 {
+			sess.Close()
+			return nil, errors.New("پاسخ EAP از سرور IKEv2 دریافت نشد")
+		}
+		eapCode := eapBody[0]
+		eapID := eapBody[1]
+
+		if eapCode == eapCodeFailure {
+			sess.Close()
+			return nil, errors.New("احراز هویت EAP-MSCHAPv2 توسط سرور رد شد (نام کاربری/رمز عبور نادرست)")
+		}
+
+		var nextPayloads []ikePayload
+		if eapCode == eapCodeSuccess {
+			// Final IKE_AUTH request carrying AUTH(MSK) per RFC 7296 §2.16
+			authKey := keys.SKpi
+			if len(eapMSK) > 0 {
+				authKey = eapMSK
+			}
+			prfPad := ikePRF(chosenSuite.PRFID, authKey, []byte("Key Pad for IKEv2"))
+			var initSigned bytes.Buffer
+			initSigned.Write(realMsg1)
+			initSigned.Write(nr)
+			initSigned.Write(ikePRF(chosenSuite.PRFID, keys.SKpi, idiBody))
+			mac := ikePRF(chosenSuite.PRFID, prfPad, initSigned.Bytes())
+
+			authPayload := make([]byte, 4+len(mac))
+			authPayload[0] = ikeAuthPSK
+			copy(authPayload[4:], mac)
+			nextPayloads = []ikePayload{{Type: ikePayloadAUTH, Body: authPayload}}
+		} else if eapCode == eapCodeRequest && len(eapBody) >= 5 {
+			eapType := eapBody[4]
+			switch eapType {
+			case eapTypeIdentity:
+				resp := make([]byte, 5+len(cfg.Username))
+				resp[0] = eapCodeResponse
+				resp[1] = eapID
+				binary.BigEndian.PutUint16(resp[2:4], uint16(len(resp)))
+				resp[4] = eapTypeIdentity
+				copy(resp[5:], cfg.Username)
+				nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
+
+			case eapTypeMD5:
+				if len(eapBody) < 6 {
+					sess.Close()
+					return nil, errors.New("پاسخ EAP-MD5 ناقص")
+				}
+				vLen := int(eapBody[5])
+				if 6+vLen > len(eapBody) {
+					sess.Close()
+					return nil, errors.New("چالش EAP-MD5 ناقص")
+				}
+				chal := eapBody[6 : 6+vLen]
+				h := md5.New()
+				h.Write([]byte{eapID})
+				h.Write([]byte(cfg.Password))
+				h.Write(chal)
+				dig := h.Sum(nil)
+				resp := make([]byte, 6+len(dig))
+				resp[0] = eapCodeResponse
+				resp[1] = eapID
+				binary.BigEndian.PutUint16(resp[2:4], uint16(len(resp)))
+				resp[4] = eapTypeMD5
+				resp[5] = byte(len(dig))
+				copy(resp[6:], dig)
+				nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
+
+			case eapTypeGTC:
+				resp := make([]byte, 5+len(cfg.Password))
+				resp[0] = eapCodeResponse
+				resp[1] = eapID
+				binary.BigEndian.PutUint16(resp[2:4], uint16(len(resp)))
+				resp[4] = eapTypeGTC
+				copy(resp[5:], cfg.Password)
+				nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
+
+			case eapTypeMSCHAPv2:
+				if len(eapBody) < 6 {
+					sess.Close()
+					return nil, errors.New("بسته EAP-MSCHAPv2 ناقص است")
+				}
+				op := eapBody[5]
+				switch op {
+				case mschapOpChallenge:
+					// eapCode(1) + eapID(1) + eapLen(2) + type=26(1) + op=1(1) + msID(1) + msLen(2) + valSize=16(1) + challenge(16) + name...
+					if len(eapBody) < 26 {
+						sess.Close()
+						return nil, errors.New("چالش EAP-MSCHAPv2 ناقص است")
+					}
+					msID := eapBody[6]
+					valSize := int(eapBody[9])
+					if valSize < 16 || 10+valSize > len(eapBody) {
+						sess.Close()
+						return nil, errors.New("طول چالش MS-CHAPv2 نامعتبر است")
+					}
+					authChallengeSaved = append([]byte(nil), eapBody[10:26]...)
+					peerChallengeSaved = make([]byte, 16)
+					_, _ = rand.Read(peerChallengeSaved)
+
+					ntRespSaved, ntHashHashSaved = mschapv2NtResponse(authChallengeSaved, peerChallengeSaved, cfg.Username, cfg.Password)
+					eapMSK = mschapv2MasterSessionKey(ntHashHashSaved, ntRespSaved)
+
+					// Response Value-Size = 49 (PeerChallenge[16] + Reserved[8] + NtResponse[24] + Flags[1])
+					msLen := 4 + 1 + 49 + len(cfg.Username)
+					totalEapLen := 5 + msLen
+					resp := make([]byte, totalEapLen)
+					resp[0] = eapCodeResponse
+					resp[1] = eapID
+					binary.BigEndian.PutUint16(resp[2:4], uint16(totalEapLen))
+					resp[4] = eapTypeMSCHAPv2
+					resp[5] = mschapOpResponse
+					resp[6] = msID
+					binary.BigEndian.PutUint16(resp[7:9], uint16(msLen))
+					resp[9] = 49
+					copy(resp[10:26], peerChallengeSaved)
+					copy(resp[34:58], ntRespSaved[:])
+					resp[58] = 0 // Flags
+					copy(resp[59:], cfg.Username)
+					nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
+
+				case mschapOpSuccess:
+					// Verify server S=... authenticator response if present
+					if len(eapBody) > 9 && len(authChallengeSaved) == 16 {
+						msg := string(eapBody[9:])
+						expectedS := mschapv2AuthenticatorResponse(ntHashHashSaved, ntRespSaved, peerChallengeSaved, authChallengeSaved, cfg.Username)
+						if strings.Contains(msg, "S=") && !strings.Contains(strings.ToUpper(msg), expectedS) {
+							sess.Close()
+							return nil, errors.New("پاسخ احراز هویت متقابل MS-CHAPv2 نامعتبر است")
+						}
+					}
+					// Send MSCHAPv2 Success Response (6 bytes)
+					resp := []byte{eapCodeResponse, eapID, 0x00, 0x06, eapTypeMSCHAPv2, mschapOpSuccess}
+					nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
+
+				case mschapOpFailure:
+					sess.Close()
+					return nil, errors.New("نام کاربری یا رمز عبور EAP-MSCHAPv2 اشتباه است")
+
+				default:
+					sess.Close()
+					return nil, fmt.Errorf("اپکد ناشناخته MS-CHAPv2: %d", op)
+				}
+
+			default:
+				// Politely NAK and ask for EAP-MSCHAPv2 (Type 26)
+				resp := []byte{eapCodeResponse, eapID, 0x00, 0x06, eapTypeNak, eapTypeMSCHAPv2}
+				nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
+			}
+		} else {
+			sess.Close()
+			return nil, fmt.Errorf("وضعیت غیرمنتظره EAP کد=%d", eapCode)
+		}
+
+		msgID = sess.nextID.Add(1)
+		encNext, err := encryptIKEMessage(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, nextPayloads)
+		if err != nil {
+			sess.Close()
+			return nil, err
+		}
+		lastAuthTx = encNext
+		if err := sock.sendIKE(encNext); err != nil {
+			sess.Close()
+			return nil, err
+		}
+	}
+
+	if !assignedIP.IsValid() || espPeerSPI == 0 {
+		sess.Close()
+		return nil, errors.New("تونل IKEv2 کامل نشد (IP اختصاص داده نشد یا ESP برقرار نشد)")
+	}
+
+	localSPIVal := binary.BigEndian.Uint32(localSPI[:])
+	outSA, inSA, err := deriveESPKeymat(keys.SKd, chosenSuite.PRFID, ni, nr, espSelectedEncr, espSelectedEncrLen, espSelectedInteg, espPeerSPI, localSPIVal)
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	sess.espOut = outSA
+	sess.espIn = inSA
+	sess.espSuite.encrID = espSelectedEncr
+	sess.espSuite.encrKeyLen = espSelectedEncrLen
+	sess.espSuite.integID = espSelectedInteg
+
+	if len(assignedDNS) == 0 {
+		assignedDNS = []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("8.8.8.8")}
+	}
+	tunDev, tnet, err := netstack.CreateNetTUN([]netip.Addr{assignedIP}, assignedDNS, cfg.MTU)
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	sess.tunDev = tunDev
+	sess.tnet = tnet
+
+	// Launch ESP TX, ESP RX, IKE control/DPD responder, and NAT-T keepalive loops
+	go sess.txTunLoop()
+	go sess.rxEspLoop()
+	go sess.ikeControlLoop()
+	go sess.keepaliveLoop()
+
+	return sess, nil
+}
+
+func (s *ikev2Session) txTunLoop() {
+	defer func() { _ = recover() }()
+	defer s.Close()
+	buf := make([]byte, s.cfg.MTU+128)
+	bufs := [][]byte{buf}
+	sizes := []int{0}
+	for !s.closed.Load() {
+		n, err := s.tunDev.Read(bufs, sizes, 0)
+		if err != nil {
+			return
+		}
+		if n > 0 && sizes[0] > 0 {
+			s.espMu.RLock()
+			outSA := s.espOut
+			s.espMu.RUnlock()
+			if outSA == nil {
+				continue
+			}
+			espPkt, eErr := outSA.encryptPacket(buf[:sizes[0]])
+			if eErr != nil {
+				continue
+			}
+			if wErr := s.sock.sendESP(espPkt); wErr != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *ikev2Session) rxEspLoop() {
+	defer func() { _ = recover() }()
+	for !s.closed.Load() {
+		select {
+		case <-s.closeCh:
+			return
+		case pkt := <-s.sock.espRxCh:
+			s.espMu.RLock()
+			inSA := s.espIn
+			s.espMu.RUnlock()
+			if inSA == nil {
+				continue
+			}
+			plainIP, nextProto, err := inSA.decryptPacket(pkt)
+			if err != nil || len(plainIP) < 20 {
+				continue
+			}
+			if nextProto != 4 && nextProto != 41 {
+				continue
+			}
+			_, _ = s.tunDev.Write([][]byte{plainIP}, 0)
+		}
+	}
+}
+
+func (s *ikev2Session) ikeControlLoop() {
+	defer func() { _ = recover() }()
+	for !s.closed.Load() {
+		select {
+		case <-s.closeCh:
+			return
+		case raw := <-s.sock.ikeRxCh:
+			if len(raw) < ikeHeaderLen || !bytes.Equal(raw[0:8], s.spiI[:]) {
+				continue
+			}
+			dec, err := decryptIKEMessage(s.keys, raw, true)
+			if err != nil {
+				continue
+			}
+			// Ignore responses here; only handle responder-initiated requests (flag Response == 0)
+			if dec.Flags&ikeFlagResponse != 0 {
+				continue
+			}
+			payloads, pErr := parseIKEPayloads(dec.FirstInnerType, dec.PlainBytes)
+			if pErr != nil {
+				continue
+			}
+			switch dec.ExchangeType {
+			case ikeExchangeInformational:
+				for _, p := range payloads {
+					if p.Type == ikePayloadDelete && len(p.Body) >= 4 && p.Body[0] == ikeProtoIKE {
+						// Responder closed IKE SA
+						s.Close()
+						return
+					}
+				}
+				// Reply cleanly to strongSwan DPD / INFORMATIONAL ping!
+				// Initiator replying to Responder must set Initiator(0x08) | Response(0x20).
+				ack, aErr := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator|ikeFlagResponse, dec.MsgID, nil)
+				if aErr == nil {
+					_ = s.sock.sendIKE(ack)
+				}
+			case ikeExchangeCreateChildSA:
+				// Handle Child SA rekey cleanly if responder initiates it; otherwise notify NO_ADDITIONAL_SAS
+				s.handleResponderCreateChildSA(dec.MsgID, payloads)
+			}
+		}
+	}
+}
+
+func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ikePayload) {
+	var newLocalSPI [4]byte
+	_, _ = rand.Read(newLocalSPI[:])
+	if binary.BigEndian.Uint32(newLocalSPI[:]) == 0 {
+		newLocalSPI[0] = 2
+	}
+
+	var nrPeer []byte
+	var peerProp *ikeProposalSpec
+	var peerPubDH []byte
+	var peerDHGroup uint16
+	var hasRekeyNotify bool
+
+	for _, p := range payloads {
+		switch p.Type {
+		case ikePayloadNonce:
+			nrPeer = p.Body
+		case ikePayloadSA:
+			if props, err := parseSAPayload(p.Body); err == nil && len(props) > 0 {
+				peerProp = &props[0]
+			}
+		case ikePayloadKE:
+			if len(p.Body) > 4 {
+				peerDHGroup = binary.BigEndian.Uint16(p.Body[0:2])
+				peerPubDH = p.Body[4:]
+			}
+		case ikePayloadNotify:
+			if len(p.Body) >= 4 && binary.BigEndian.Uint16(p.Body[2:4]) == ikeNotifyRekeySA {
+				hasRekeyNotify = true
+			}
+		}
+	}
+
+	if !hasRekeyNotify || peerProp == nil || len(nrPeer) == 0 {
+		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoAdditionalSAs, nil)}}
+		if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, rej); err == nil {
+			_ = s.sock.sendIKE(pkt)
+		}
+		return
+	}
+
+	eID, eLen, iID, pSPI, ok := selectESPSuiteFromProposal(*peerProp)
+	if !ok {
+		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
+		if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, rej); err == nil {
+			_ = s.sock.sendIKE(pkt)
+		}
+		return
+	}
+
+	niLocal := make([]byte, 32)
+	_, _ = rand.Read(niLocal)
+	var sharedDH []byte
+	var respPayloads []ikePayload
+
+	respProp := *peerProp
+	respProp.SPI = append([]byte(nil), newLocalSPI[:]...)
+	respPayloads = append(respPayloads,
+		ikePayload{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{respProp})},
+		ikePayload{Type: ikePayloadNonce, Body: niLocal},
+	)
+	if peerDHGroup != 0 && len(peerPubDH) > 0 {
+		if kp, kErr := generateIKEDHKeyPair(peerDHGroup); kErr == nil {
+			if sec, sErr := kp.Secret(peerPubDH); sErr == nil {
+				sharedDH = sec
+				respPayloads = append(respPayloads, ikePayload{Type: ikePayloadKE, Body: buildKEPayload(peerDHGroup, kp.Pub)})
+			}
+		}
+	}
+	respPayloads = append(respPayloads,
+		ikePayload{Type: ikePayloadTSi, Body: buildTSAllIPv4Payload()},
+		ikePayload{Type: ikePayloadTSr, Body: buildTSAllIPv4Payload()},
+	)
+
+	var seed bytes.Buffer
+	if len(sharedDH) > 0 {
+		seed.Write(sharedDH)
+	}
+	seed.Write(nrPeer) // Responder was initiator of this CREATE_CHILD_SA
+	seed.Write(niLocal)
+
+	isAEAD := eID == ikeEncrAESGCM16 || eID == ikeEncrChaCha20Poly1305
+	encMatLen := eLen
+	if isAEAD {
+		encMatLen += 4
+	}
+	_, integKeyLen, _ := ikeIntegHashFunc(iID)
+	if isAEAD {
+		integKeyLen = 0
+	}
+	mat := ikePRFPlus(s.keys.Suite.PRFID, s.keys.SKd, seed.Bytes(), 2*(encMatLen+integKeyLen))
+	off := 0
+	take := func(n int) []byte {
+		if n <= 0 {
+			return nil
+		}
+		sl := mat[off : off+n]
+		off += n
+		return sl
+	}
+	// Note RFC 7296 §2.17: Initiator of CREATE_CHILD_SA (server) gets first half (our Inbound)!
+	srvEnc := take(encMatLen)
+	srvInt := take(integKeyLen)
+	cliEnc := take(encMatLen)
+	cliInt := take(integKeyLen)
+
+	localSPIVal := binary.BigEndian.Uint32(newLocalSPI[:])
+	newInSA, err1 := newESPSA(localSPIVal, eID, srvEnc, iID, srvInt)
+	newOutSA, err2 := newESPSA(pSPI, eID, cliEnc, iID, cliInt)
+	if err1 != nil || err2 != nil {
+		return
+	}
+
+	pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, respPayloads)
+	if err != nil {
+		return
+	}
+	_ = s.sock.sendIKE(pkt)
+
+	s.espMu.Lock()
+	s.espIn = newInSA
+	s.espOut = newOutSA
+	s.espMu.Unlock()
+}
+
+func (s *ikev2Session) keepaliveLoop() {
+	defer func() { _ = recover() }()
+	ka := time.NewTicker(25 * time.Second)
+	dpd := time.NewTicker(42 * time.Second)
+	defer ka.Stop()
+	defer dpd.Stop()
+	for {
+		select {
+		case <-s.closeCh:
+			return
+		case <-ka.C:
+			s.sock.sendKeepalive()
+		case <-dpd.C:
+			if s.keys != nil {
+				mID := s.nextID.Add(1)
+				if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator, mID, nil); err == nil {
+					_ = s.sock.sendIKE(pkt)
+				}
+			}
+		}
+	}
+}
+
+func probeIkev2NetstackData(ctx context.Context, tnet *netstack.Net) (int64, error) {
+	if tnet == nil {
+		return -1, errors.New("nil ikev2 netstack")
+	}
+	targets := []struct {
+		addr string
+		req  string
+	}{
+		{"1.1.1.1:80", "GET /cdn-cgi/trace HTTP/1.1\\r\\nHost: 1.1.1.1\\r\\nConnection: close\\r\\n\\r\\n"},
+		{"cp.cloudflare.com:80", "GET /generate_204 HTTP/1.1\\r\\nHost: cp.cloudflare.com\\r\\nConnection: close\\r\\n\\r\\n"},
+		{"www.gstatic.com:80", "GET /generate_204 HTTP/1.1\\r\\nHost: www.gstatic.com\\r\\nConnection: close\\r\\n\\r\\n"},
+	}
+	var lastErr error
+	for _, tgt := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		start := time.Now()
+		c, err := tnet.DialContext(ctx, "tcp", tgt.addr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		dl, hasDL := ctx.Deadline()
+		if hasDL {
+			_ = c.SetDeadline(dl)
+		} else {
+			_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+		}
+		_, wErr := io.WriteString(c, tgt.req)
+		if wErr != nil {
+			_ = c.Close()
+			lastErr = wErr
+			continue
+		}
+		buf := make([]byte, 256)
+		n, rErr := c.Read(buf)
+		_ = c.Close()
+		if n > 0 && strings.Contains(string(buf[:n]), "HTTP/") {
+			ms := time.Since(start).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			return ms, nil
+		}
+		if rErr != nil {
+			lastErr = rErr
+		} else {
+			lastErr = errors.New("empty HTTP response inside IKEv2 tunnel")
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("ikev2 data probe failed")
+	}
+	return -1, lastErr
+}
+
+// ---------- Engine Integration & Aether Chaining ----------
+
+func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) {
+	host := strings.TrimSpace(prof.Ikev2Host)
+	port := prof.Ikev2Port
+	if host == "" && strings.TrimSpace(prof.Endpoint) != "" {
+		if h, pStr, err := net.SplitHostPort(strings.TrimSpace(prof.Endpoint)); err == nil {
+			host = strings.Trim(h, "[]")
+			if p, pErr := strconv.Atoi(pStr); pErr == nil && p > 0 {
+				port = p
+			}
+		} else {
+			host = strings.TrimSpace(prof.Endpoint)
+		}
+	}
+	if port <= 0 || port > 65535 {
+		port = 4500
+	}
+	user := strings.TrimSpace(prof.Ikev2User)
+	if user == "" {
+		user = strings.TrimSpace(prof.ProxyUuid)
+	}
+	pass := prof.Ikev2Pass
+	if pass == "" {
+		pass = prof.ProxyPassword
+	}
+	if pass == "" {
+		pass = prof.SharedSecret
+	}
+	srvID := strings.TrimSpace(prof.Ikev2ServerIdentity)
+	if srvID == "" {
+		srvID = strings.TrimSpace(prof.Sni)
+	}
+	if host == "" || user == "" || pass == "" {
+		return ikev2ClientConfig{}, errors.New("مشخصات سرور، نام کاربری یا رمز عبور IKEv2 ناقص است")
+	}
+	viaAether := prof.isIkev2ViaAether()
+	mtu := 1200
+	if viaAether {
+		mtu = 1140
+	}
+	return ikev2ClientConfig{
+		Host:           host,
+		Port:           port,
+		ServerIdentity: srvID,
+		Username:       user,
+		Password:       pass,
+		ViaAether:      viaAether,
+		MTU:            mtu,
+	}, nil
+}
+
+func (e *Engine) startAetherUpstreamForIkev2(deadline time.Time) (*Engine, *netstack.Net, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, fmt.Errorf("aether local listener failed: %w", err)
+	}
+	ap, err := netip.ParseAddrPort(ln.Addr().String())
+	if err != nil {
+		_ = ln.Close()
+		return nil, nil, err
+	}
+
+	childTimeout := int(time.Until(deadline).Seconds())
+	if childTimeout < 20 {
+		childTimeout = 20
+	}
+	if childTimeout > 180 {
+		childTimeout = 180
+	}
+
+	childProf := e.profile
+	childProf.Mode = "aether"
+	childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	childProf.LocalSocksAddr = ap.String()
+	childProf.DomesticSuffixes = nil
+	if childProf.WarpJunkCount < 0 || childProf.WarpJunkCount > 12 {
+		childProf.WarpJunkCount = 4
+	}
+
+	child := &Engine{
+		profile:            childProf,
+		timeoutSec:         childTimeout,
+		aead:               e.aead,
+		httpClient:         e.httpClient,
+		listener:           ln,
+		isChildUpstream:    true,
+		stopCh:             make(chan struct{}),
+		mciDialTracker:     newMciDialGuard(),
+		psiphonDialTracker: newMciDialGuard(),
+		mciStallSig:        make(chan struct{}, 8),
+	}
+	child.tunFd.Store(-1)
+	child.activeWarpEP.Store("")
+	child.activeCountry.Store("")
+	child.lastError.Store("")
+	child.connectState.Store("connecting")
+	child.activeTransport.Store("در حال آماده‌سازی هسته Aether...")
+	child.running.Store(true)
+
+	e.mu.Lock()
+	if !e.running.Load() {
+		e.mu.Unlock()
+		child.Stop()
+		return nil, nil, errors.New("parent engine stopped")
+	}
+	oldUpstream := e.aetherUpstream
+	e.aetherUpstream = child
+	e.mu.Unlock()
+	if oldUpstream != nil {
+		oldUpstream.Stop()
+	}
+
+	e.activeTransport.Store("مرحله ۱/۲ (Aether ← IKEv2): در حال اتصال اولیه به هسته Aether...")
+	go child.serveSocksLoop()
+	go child.startWarpSession()
+
+	for e.running.Load() && time.Now().Before(deadline) {
+		cState, _ := child.connectState.Load().(string)
+		if cState == "connected" && child.warpReady.Load() {
+			wgN := child.getActiveMciWgNet()
+			if wgN == nil {
+				wgN = child.getWgNet()
+			}
+			if wgN != nil {
+				return child, wgN, nil
+			}
+		}
+		if cState == "failed" {
+			errTxt, _ := child.lastError.Load().(string)
+			if errTxt == "" {
+				errTxt = "Aether نتوانست به کلودفلر متصل شود"
+			}
+			e.mu.Lock()
+			if e.aetherUpstream == child {
+				e.aetherUpstream = nil
+			}
+			e.mu.Unlock()
+			child.Stop()
+			return nil, nil, errors.New(errTxt)
+		}
+		if tr, _ := child.activeTransport.Load().(string); strings.TrimSpace(tr) != "" {
+			e.activeTransport.Store("مرحله ۱/۲ (Aether): " + tr)
+		}
+		select {
+		case <-e.stopCh:
+			e.mu.Lock()
+			if e.aetherUpstream == child {
+				e.aetherUpstream = nil
+			}
+			e.mu.Unlock()
+			child.Stop()
+			return nil, nil, errors.New("اتصال توسط کاربر لغو شد")
+		case <-time.After(220 * time.Millisecond):
+		}
+	}
+
+	e.mu.Lock()
+	if e.aetherUpstream == child {
+		e.aetherUpstream = nil
+	}
+	e.mu.Unlock()
+	child.Stop()
+	return nil, nil, fmt.Errorf("تایم‌اوت مرحله اول Aether پس از %d ثانیه", childTimeout)
+}
+
+func (e *Engine) getIkev2Sess() *ikev2Session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ikev2Sess
+}
+
+func (e *Engine) startIkev2Session() {
+	defer func() { _ = recover() }()
+	cfg, cfgErr := parseIkev2ConfigFromProfile(e.profile)
+	if cfgErr != nil {
+		e.markFailed(cfgErr.Error(), "خطای پیکربندی IKEv2")
+		return
+	}
+	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
+
+	var aetherNet *netstack.Net
+	if cfg.ViaAether {
+		_, wgN, aErr := e.startAetherUpstreamForIkev2(deadline)
+		if aErr != nil {
+			if e.running.Load() {
+				e.markFailed(
+					"اتصال مرحله اول (Aether) برقرار نشد: "+aErr.Error()+" (می‌توانید در بخش کانفیگ IKEv2 گزینه Aether to IKEv2 را خاموش کنید)",
+					"خطای مرحله اول Aether",
+				)
+			}
+			return
+		}
+		aetherNet = wgN
+		e.activeTransport.Store("مرحله ۲/۲: Aether متصل شد · در حال برقراری تونل IKEv2...")
+	} else {
+		e.activeTransport.Store(fmt.Sprintf("IKEv2 EAP: در حال اتصال به %s:%d...", cfg.Host, cfg.Port))
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < 3 && e.running.Load() && time.Now().Before(deadline); attempt++ {
+		if cfg.ViaAether {
+			e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2: احراز هویت با سرور %s...", cfg.Host))
+		} else {
+			e.activeTransport.Store(fmt.Sprintf("IKEv2 EAP (%s:%d): احراز هویت و تبادل کلید...", cfg.Host, cfg.Port))
+		}
+		stepCtx, cancel := context.WithDeadline(context.Background(), deadline)
+		go func() {
+			select {
+			case <-e.stopCh:
+				cancel()
+			case <-stepCtx.Done():
+			}
+		}()
+		sess, err := dialAndHandshakeIkev2(stepCtx, cfg, aetherNet)
+		if err != nil {
+			cancel()
+			lastErr = err
+			select {
+			case <-e.stopCh:
+				return
+			case <-time.After(700 * time.Millisecond):
+			}
+			continue
+		}
+
+		if cfg.ViaAether {
+			e.activeTransport.Store("Aether ← IKEv2: تست واقعی تبادل داده...")
+		} else {
+			e.activeTransport.Store("IKEv2 EAP: تست واقعی تبادل داده از تونل ESP...")
+		}
+		probeCtx, probeCancel := context.WithTimeout(stepCtx, 7*time.Second)
+		ms, pErr := probeIkev2NetstackData(probeCtx, sess.tnet)
+		probeCancel()
+		cancel()
+
+		if pErr != nil {
+			sess.Close()
+			lastErr = fmt.Errorf("تونل IKEv2 برقرار شد اما دیتایی عبور نکرد: %w", pErr)
+			select {
+			case <-e.stopCh:
+				return
+			case <-time.After(700 * time.Millisecond):
+			}
+			continue
+		}
+
+		e.mu.Lock()
+		if !e.running.Load() {
+			e.mu.Unlock()
+			sess.Close()
+			return
+		}
+		old := e.ikev2Sess
+		e.ikev2Sess = sess
+		e.mu.Unlock()
+		if old != nil {
+			old.Close()
+		}
+
+		if cfg.ViaAether {
+			e.markConnected(fmt.Sprintf("Aether ← IKEv2 متصل (%dms)", ms), false)
+		} else {
+			e.markConnected(fmt.Sprintf("IKEv2 EAP متصل (%dms)", ms), false)
+		}
+		return
+	}
+
+	if e.running.Load() {
+		msg := "اتصال IKEv2 برقرار نشد."
+		if lastErr != nil {
+			msg = lastErr.Error()
+		}
+		e.markFailed(msg, "خطای اتصال IKEv2")
+	}
+}
+
+func (e *Engine) handleIkev2Stream(conn net.Conn, targetAddr string) {
+	sess := e.getIkev2Sess()
+	if sess == nil || sess.tnet == nil || sess.closed.Load() {
+		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	remote, err := sess.tnet.DialContext(ctx, "tcp", targetAddr)
+	cancel()
+	if err != nil {
+		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer remote.Close()
+	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	e.pipeBidirectional(conn, remote)
+}
+
+func (e *Engine) handleIkev2UDP(udpConn *net.UDPConn, clientAddr *net.UDPAddr, hdr, payload []byte, host string, port int) bool {
+	sess := e.getIkev2Sess()
+	if sess == nil || sess.tnet == nil || sess.closed.Load() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	wgUDP, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	cancel()
+	if err == nil {
+		_ = wgUDP.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+		_, wErr := wgUDP.Write(payload)
+		if wErr == nil {
+			rbuf := make([]byte, 4096)
+			rn, rErr := wgUDP.Read(rbuf)
+			_ = wgUDP.Close()
+			if rErr == nil && rn > 0 {
+				e.bytesDown.Add(int64(rn))
+				out := append(append([]byte(nil), hdr...), rbuf[:rn]...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+				return true
+			}
+		} else {
+			_ = wgUDP.Close()
+		}
+	}
+
+	// DNS-over-TCP fallback inside IKEv2 tunnel if UDP:53 times out or is blocked upstream
+	if port == 53 && len(payload) > 0 {
+		tcpTargets := []string{net.JoinHostPort(host, "53"), "1.1.1.1:53", "8.8.8.8:53"}
+		for _, tgt := range tcpTargets {
+			tCtx, tCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			tc, tErr := sess.tnet.DialContext(tCtx, "tcp", tgt)
+			tCancel()
+			if tErr != nil {
+				continue
+			}
+			_ = tc.SetDeadline(time.Now().Add(4 * time.Second))
+			var lenPrefix [2]byte
+			binary.BigEndian.PutUint16(lenPrefix[:], uint16(len(payload)))
+			pkt := make([]byte, 2+len(payload))
+			copy(pkt[:2], lenPrefix[:])
+			copy(pkt[2:], payload)
+			if _, wErr := tc.Write(pkt); wErr != nil {
+				_ = tc.Close()
+				continue
+			}
+			var respLenBuf [2]byte
+			if _, rErr := io.ReadFull(tc, respLenBuf[:]); rErr != nil {
+				_ = tc.Close()
+				continue
+			}
+			respLen := int(binary.BigEndian.Uint16(respLenBuf[:]))
+			if respLen <= 0 || respLen > 4096 {
+				_ = tc.Close()
+				continue
+			}
+			rbuf := make([]byte, respLen)
+			if _, rErr := io.ReadFull(tc, rbuf); rErr != nil {
+				_ = tc.Close()
+				continue
+			}
+			_ = tc.Close()
+			e.bytesDown.Add(int64(respLen))
+			out := append(append([]byte(nil), hdr...), rbuf...)
+			_, _ = udpConn.WriteToUDP(out, clientAddr)
+			return true
+		}
+	}
+	return false
+}
+
+// ---------- Shared Real Delay Tester for IKEv2 Multi-Server ----------
+
+var sharedIkev2DelayPool = struct {
+	mu      sync.Mutex
+	refs    int
+	eng     *Engine
+	wgNet   *netstack.Net
+	stopTmr *time.Timer
+}{}
+
+func acquireIkev2DelayAether(prof ClientProfile, ctx context.Context) (*netstack.Net, func(), error) {
+	sharedIkev2DelayPool.mu.Lock()
+	if sharedIkev2DelayPool.stopTmr != nil {
+		sharedIkev2DelayPool.stopTmr.Stop()
+		sharedIkev2DelayPool.stopTmr = nil
+	}
+	if sharedIkev2DelayPool.eng != nil && sharedIkev2DelayPool.wgNet != nil && sharedIkev2DelayPool.eng.running.Load() {
+		wgN := sharedIkev2DelayPool.wgNet
+		sharedIkev2DelayPool.refs++
+		sharedIkev2DelayPool.mu.Unlock()
+		return wgN, releaseIkev2DelayAether, nil
+	}
+	sharedIkev2DelayPool.mu.Unlock()
+
+	// Spin up one shared lightweight Aether upstream outside lock
+	deadline := time.Now().Add(25 * time.Second)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	parent := &Engine{
+		profile: prof,
+		stopCh:  make(chan struct{}),
+	}
+	parent.running.Store(true)
+	aead, _ := DeriveAEAD("ramer-delay-probe")
+	parent.aead = aead
+	parent.httpClient = newFragmentedHTTPClient(5)
+	child, wgN, err := parent.startAetherUpstreamForIkev2(deadline)
+	if err != nil {
+		return nil, func() {}, err
+	}
+
+	sharedIkev2DelayPool.mu.Lock()
+	if sharedIkev2DelayPool.eng != nil && sharedIkev2DelayPool.wgNet != nil && sharedIkev2DelayPool.eng.running.Load() {
+		sharedIkev2DelayPool.refs++
+		existing := sharedIkev2DelayPool.wgNet
+		sharedIkev2DelayPool.mu.Unlock()
+		child.Stop()
+		return existing, releaseIkev2DelayAether, nil
+	}
+	sharedIkev2DelayPool.eng = child
+	sharedIkev2DelayPool.wgNet = wgN
+	sharedIkev2DelayPool.refs = 1
+	sharedIkev2DelayPool.mu.Unlock()
+	return wgN, releaseIkev2DelayAether, nil
+}
+
+func releaseIkev2DelayAether() {
+	sharedIkev2DelayPool.mu.Lock()
+	if sharedIkev2DelayPool.refs > 0 {
+		sharedIkev2DelayPool.refs--
+	}
+	if sharedIkev2DelayPool.refs == 0 && sharedIkev2DelayPool.eng != nil {
+		if sharedIkev2DelayPool.stopTmr != nil {
+			sharedIkev2DelayPool.stopTmr.Stop()
+		}
+		sharedIkev2DelayPool.stopTmr = time.AfterFunc(4*time.Second, func() {
+			sharedIkev2DelayPool.mu.Lock()
+			defer sharedIkev2DelayPool.mu.Unlock()
+			if sharedIkev2DelayPool.refs == 0 && sharedIkev2DelayPool.eng != nil {
+				eng := sharedIkev2DelayPool.eng
+				sharedIkev2DelayPool.eng = nil
+				sharedIkev2DelayPool.wgNet = nil
+				go eng.Stop()
+			}
+		})
+	}
+	sharedIkev2DelayPool.mu.Unlock()
+}
+
+func testIkev2DelayJSON(profileJSON string) string {
+	type delayResp struct {
+		Ok      bool   \`json:"ok"\`
+		DelayMs int64  \`json:"delay_ms"\`
+		Error   string \`json:"error"\`
+	}
+	encodeResp := func(ok bool, ms int64, errStr string) string {
+		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, Error: errStr})
+		return string(b)
+	}
+
+	var prof ClientProfile
+	if err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+		return encodeResp(false, -1, "invalid ikev2 delay profile")
+	}
+	cfg, err := parseIkev2ConfigFromProfile(prof)
+	if err != nil {
+		return encodeResp(false, -1, err.Error())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	defer cancel()
+
+	var aetherNet *netstack.Net
+	release := func() {}
+	if cfg.ViaAether {
+		// Reuse active tunnel's Aether upstream if already running!
+		activeMu.Lock()
+		act := activeEngine
+		activeMu.Unlock()
+		if act != nil && act.running.Load() {
+			act.mu.Lock()
+			up := act.aetherUpstream
+			act.mu.Unlock()
+			if up != nil && up.running.Load() {
+				aetherNet = up.getActiveMciWgNet()
+				if aetherNet == nil {
+					aetherNet = up.getWgNet()
+				}
+			}
+			if aetherNet == nil && isAetherMode(act.profile.Mode) {
+				aetherNet = act.getActiveMciWgNet()
+				if aetherNet == nil {
+					aetherNet = act.getWgNet()
+				}
+			}
+		}
+		if aetherNet == nil {
+			wgN, rel, aErr := acquireIkev2DelayAether(prof, ctx)
+			if aErr != nil {
+				return encodeResp(false, -1, aErr.Error())
+			}
+			aetherNet = wgN
+			release = rel
+		}
+	}
+	defer release()
+
+	sess, err := dialAndHandshakeIkev2(ctx, cfg, aetherNet)
+	if err != nil {
+		return encodeResp(false, -1, err.Error())
+	}
+	defer sess.Close()
+
+	probeCtx, probeCancel := context.WithTimeout(ctx, 7*time.Second)
+	defer probeCancel()
+	ms, pErr := probeIkev2NetstackData(probeCtx, sess.tnet)
+	if pErr != nil {
+		return encodeResp(false, -1, pErr.Error())
+	}
+	return encodeResp(true, ms, "")
 }
 `;
 
@@ -12004,6 +15592,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/netip"
@@ -13241,6 +16831,152 @@ func TestPsiphonViaAetherChaining(t *testing.T) {
 		t.Fatalf("child Engine.Stop must not clear global activeSocksTarget, got %q", got)
 	}
 }
+
+func TestIkev2StrongSwanEngine(t *testing.T) {
+	// 1. Default ViaAether=true and profile parsing fallbacks
+	var defaultProf ClientProfile
+	if !defaultProf.isIkev2ViaAether() {
+		t.Fatalf("expected nil Ikev2ViaAether to default to true")
+	}
+	if !isIkev2Mode("ikev2") || !isIkev2Mode("relay") || !isIkev2Mode("ikev2-eap") || isIkev2Mode("aether") {
+		t.Fatalf("unexpected isIkev2Mode classification")
+	}
+	off := false
+	parsedCfg, pErr := parseIkev2ConfigFromProfile(ClientProfile{
+		Mode:                "ikev2",
+		Ikev2Host:           "198.51.100.10",
+		Ikev2Port:           500,
+		Ikev2ServerIdentity: "vpn.test.local",
+		Ikev2User:           "alice",
+		Ikev2Pass:           "secret#123",
+		Ikev2ViaAether:      &off,
+	})
+	if pErr != nil {
+		t.Fatalf("parseIkev2ConfigFromProfile failed: %v", pErr)
+	}
+	if parsedCfg.ViaAether || parsedCfg.MTU != 1200 || parsedCfg.Port != 500 || parsedCfg.ServerIdentity != "vpn.test.local" {
+		t.Fatalf("unexpected parsed IKEv2 config: %+v", parsedCfg)
+	}
+
+	// 2. MD4 RFC 1320 test vectors & MS-CHAPv2 NTResponse/AuthenticatorResponse deterministic vector
+	if got := hex.EncodeToString(md4Sum([]byte("abc"))); got != "a448017aaf21d8525fc10ae87aa6729d" {
+		t.Fatalf("MD4('abc') mismatch: got %s", got)
+	}
+	authChal := bytes.Repeat([]byte{0x11}, 16)
+	peerChal := bytes.Repeat([]byte{0x22}, 16)
+	ntResp, ntHashHash := mschapv2NtResponse(authChal, peerChal, "user", "pass")
+	msk := mschapv2MasterSessionKey(ntHashHash, ntResp)
+	if len(msk) != 16 {
+		t.Fatalf("unexpected MS-CHAPv2 MSK length: %d", len(msk))
+	}
+	if okResp := mschapv2AuthenticatorResponse(ntHashHash, ntResp, peerChal, authChal, "user"); len(okResp) != 42 || !strings.HasPrefix(okResp, "S=") {
+		t.Fatalf("invalid MS-CHAPv2 authenticator string: %q", okResp)
+	}
+
+	// 3. IKE SK encrypt/decrypt roundtrip (AEAD AES-GCM)
+	suiteGCM := ikeCipherSuite{
+		EncrID:      ikeEncrAESGCM16,
+		IsAEAD:      true,
+		EncrKeyLen:  32,
+		EncrSaltLen: 4,
+		PRFID:       ikePRFHMACSHA256,
+		PRFKeyLen:   32,
+		DHGroup:     ikeDHECP256,
+	}
+	dh1, err := generateIKEDHKeyPair(ikeDHECP256)
+	if err != nil {
+		t.Fatalf("ECP256 keygen failed: %v", err)
+	}
+	dh2, err := generateIKEDHKeyPair(ikeDHECP256)
+	if err != nil {
+		t.Fatalf("ECP256 keygen failed: %v", err)
+	}
+	sec1, err := dh1.Secret(dh2.Pub)
+	if err != nil {
+		t.Fatalf("ECP256 ECDH failed: %v", err)
+	}
+	spiI := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	spiR := [8]byte{9, 10, 11, 12, 13, 14, 15, 16}
+	ni := bytes.Repeat([]byte{0xaa}, 32)
+	nr := bytes.Repeat([]byte{0xbb}, 32)
+	ikeKeys, err := deriveIKESAKeys(suiteGCM, spiI, spiR, ni, nr, sec1)
+	if err != nil {
+		t.Fatalf("deriveIKESAKeys failed: %v", err)
+	}
+	msgPayloads := []ikePayload{{Type: ikePayloadNonce, Body: []byte("hello-strongswan")}}
+	wirePkt, err := encryptIKEMessage(ikeKeys, spiI, spiR, ikeExchangeInformational, ikeFlagInitiator, 42, msgPayloads)
+	if err != nil {
+		t.Fatalf("encryptIKEMessage failed: %v", err)
+	}
+	decPkt, err := decryptIKEMessage(ikeKeys, wirePkt, false)
+	if err != nil {
+		t.Fatalf("decryptIKEMessage failed: %v", err)
+	}
+	parsedInner, err := parseIKEPayloads(decPkt.FirstInnerType, decPkt.PlainBytes)
+	if err != nil || len(parsedInner) != 1 || string(parsedInner[0].Body) != "hello-strongswan" {
+		t.Fatalf("SK roundtrip payload mismatch: err=%v payloads=%+v", err, parsedInner)
+	}
+
+	// 4. ESP encrypt/decrypt (ChaCha20-Poly1305 & AES-CBC+HMAC) & anti-replay window
+	chachaKeyMat := bytes.Repeat([]byte{0x42}, 36)
+	txChaCha, err := newESPSA(0xdeadbeef, ikeEncrChaCha20Poly1305, chachaKeyMat, 0, nil)
+	if err != nil {
+		t.Fatalf("newESPSA ChaCha tx failed: %v", err)
+	}
+	rxChaCha, err := newESPSA(0xdeadbeef, ikeEncrChaCha20Poly1305, chachaKeyMat, 0, nil)
+	if err != nil {
+		t.Fatalf("newESPSA ChaCha rx failed: %v", err)
+	}
+	fakeIP := make([]byte, 28)
+	fakeIP[0] = 0x45
+	binary.BigEndian.PutUint16(fakeIP[2:4], uint16(len(fakeIP)))
+	espWire, err := txChaCha.encryptPacket(fakeIP)
+	if err != nil {
+		t.Fatalf("ESP ChaCha encrypt failed: %v", err)
+	}
+	decIP, nextProto, err := rxChaCha.decryptPacket(espWire)
+	if err != nil || nextProto != 4 || !bytes.Equal(decIP, fakeIP) {
+		t.Fatalf("ESP ChaCha decrypt failed: err=%v proto=%d", err, nextProto)
+	}
+	// Anti-replay must reject duplicate packet
+	if _, _, dupErr := rxChaCha.decryptPacket(espWire); dupErr == nil {
+		t.Fatalf("ESP anti-replay failed duplicate rejection")
+	}
+
+	// AES-CBC + HMAC-SHA256-128 roundtrip
+	cbcKey := bytes.Repeat([]byte{0x55}, 16)
+	cbcAuth := bytes.Repeat([]byte{0x77}, 32)
+	txCBC, err := newESPSA(0x11223344, ikeEncrAESCBC, cbcKey, ikeAuthHMACSHA256_128, cbcAuth)
+	if err != nil {
+		t.Fatalf("newESPSA CBC tx failed: %v", err)
+	}
+	rxCBC, err := newESPSA(0x11223344, ikeEncrAESCBC, cbcKey, ikeAuthHMACSHA256_128, cbcAuth)
+	if err != nil {
+		t.Fatalf("newESPSA CBC rx failed: %v", err)
+	}
+	cbcWire, err := txCBC.encryptPacket(fakeIP)
+	if err != nil {
+		t.Fatalf("ESP CBC encrypt failed: %v", err)
+	}
+	decCBC, protoCBC, err := rxCBC.decryptPacket(cbcWire)
+	if err != nil || protoCBC != 4 || !bytes.Equal(decCBC, fakeIP) {
+		t.Fatalf("ESP CBC decrypt failed: err=%v proto=%d", err, protoCBC)
+	}
+	if _, _, err := deriveESPKeymat(ikeKeys.SKd, ikeKeys.Suite.PRFID, ni, nr, ikeEncrAESGCM16, 16, 0, 111, 222); err != nil {
+		t.Fatalf("deriveESPKeymat failed: %v", err)
+	}
+
+	// 5. TestProxyDelayJSON validates missing fields cleanly without crash
+	delayErrJSON := TestProxyDelayJSON(\`{"mode":"ikev2","ikev2_host":"","ikev2_user":"u","ikev2_pass":"p","ikev2_via_aether":false}\`)
+	var delayOut struct {
+		Ok    bool   \`json:"ok"\`
+		Error string \`json:"error"\`
+	}
+	if uErr := json.Unmarshal([]byte(delayErrJSON), &delayOut); uErr != nil || delayOut.Ok || delayOut.Error == "" {
+		t.Fatalf("expected invalid IKEv2 delay test error, got %s", delayErrJSON)
+	}
+}
+
 
 `;
 
@@ -16845,7 +20581,7 @@ dependencies {
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Sub-panel C: Native IKEv2 EAP-MSCHAPv2 (Zero TLS Bridge / Zero Port 443 Bridge) -->
+                <!-- Sub-panel C: Native Go strongSwan-Compatible IKEv2 EAP-MSCHAPv2 (Direct or Aether to IKEv2) -->
                 <LinearLayout
                     android:id="@+id/panelConfigLegacy"
                     android:layout_width="match_parent"
@@ -16866,7 +20602,7 @@ dependencies {
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="اتصال IKEv2 EAP (بومی اندروید)"
+                            android:text="اتصال IKEv2 EAP (هسته اختصاصی strongSwan)"
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -16889,9 +20625,49 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="اتصال مستقیم با نام کاربری و رمز عبور EAP-MSCHAPv2 (بدون نیاز به دامنه یا پورت پل TLS)"
+                        android:text="مذاکره کامل IKEv2 + EAP-MSCHAPv2 + ترافیک رمزنگاری‌شده ESP با پشتیبانی از چند سرور و تست پینگ واقعی"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
+
+                    <!-- Aether to IKEv2 Chain Toggle (Default ON) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Aether to IKEv2 (عبور امن از طریق Aether)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="ابتدا به Aether متصل می‌شود و سپس تونل IKEv2 را از دل آن عبور می‌دهد (پیش‌فرض روشن)"
+                                android:textColor="#94A3B8"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+
+                        <androidx.appcompat.widget.SwitchCompat
+                            android:id="@+id/switchIkev2ViaAether"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -16907,7 +20683,7 @@ dependencies {
                             android:layout_weight="1.4"
                             android:background="@drawable/bg_input"
                             android:gravity="center"
-                            android:text="IKEv2 EAP-MSCHAPv2 · اندروید ۱۱+"
+                            android:text="IKEv2 EAP-MSCHAPv2 · strongSwan Go"
                             android:textColor="#38BDF8"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -16918,7 +20694,7 @@ dependencies {
                             android:layout_height="42dp"
                             android:layout_weight="0.8"
                             android:background="@drawable/bg_input"
-                            android:hint="پورت (500/4500)"
+                            android:hint="پورت (4500/500)"
                             android:inputType="number"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
@@ -16929,6 +20705,20 @@ dependencies {
                             android:textDirection="ltr"
                             android:textSize="13sp" />
                     </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/ikev2ServerNameInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="نام یا برچسب سرور (اختیاری - مثلاً Germany-01)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textSize="12.5sp" />
 
                     <EditText
                         android:id="@+id/legacyHostInput"
@@ -17008,18 +20798,106 @@ dependencies {
                         android:textSize="12sp"
                         android:visibility="gone" />
 
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnSaveIkev2Server"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1.3"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="ذخیره در لیست سرورها"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnClearIkev2Inputs"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="0.7"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="پاک کردن فرم"
+                            android:textAllCaps="false"
+                            android:textColor="#F87171"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
                     <Button
                         android:id="@+id/btnApplyLegacy"
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال IKEv2 EAP"
+                        android:text="انتخاب و اتصال IKEv2"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
+
+                    <!-- Multi-Server List + Real Delay Tester -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="سرورهای ذخیره‌شده IKEv2"
+                                android:textColor="#E2E8F0"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnTestAllIkev2Delay"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="تست پینگ همه (Real Delay)"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="روی هر سرور بزنید تا انتخاب و متصل شود یا پینگ واقعی عبور دیتا (Real Delay) را تست کنید"
+                            android:textColor="#94A3B8"
+                            android:textSize="10.5sp" />
+
+                        <LinearLayout
+                            android:id="@+id/savedIkev2ServersContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Sub-panel D: Blackout Multi-DNS Tunnel (Telegram Only!) -->
@@ -18827,10 +22705,18 @@ object RamerConfigEngine {
     fun validateIkev2EapInput(
         host: String,
         username: String,
-        password: String
+        password: String,
+        portStr: String = "4500"
     ): String? {
         if (host.trim().isEmpty()) {
             return "آدرس IP یا دامنه سرور IKEv2 را وارد کنید."
+        }
+        val cleanPort = portStr.trim()
+        if (cleanPort.isNotEmpty()) {
+            val p = cleanPort.toIntOrNull()
+            if (p == null || p !in 1..65535) {
+                return "پورت IKEv2 باید بین 1 تا 65535 باشد (مثلاً 4500 یا 500)."
+            }
         }
         if (username.trim().isEmpty() || password.trim().isEmpty()) {
             return "نام کاربری و رمز عبور EAP الزامی است."
@@ -18946,6 +22832,11 @@ object RamerConfigEngine {
         proxyPath: String = "/",
         proxySecurity: String = "tls",
         ikev2ServerIdentity: String = "",
+        ikev2Host: String = "",
+        ikev2Port: Int = 4500,
+        ikev2User: String = "",
+        ikev2Pass: String = "",
+        ikev2ViaAether: Boolean = true,
         psiphonMode: String = "auto",
         psiphonDirectProto: String = "auto",
         psiphonCdnProto: String = "auto",
@@ -19038,6 +22929,19 @@ object RamerConfigEngine {
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
                 }
+                "ikev2", "relay", "ikev2-eap" -> {
+                    val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }
+                    val effPort = ikev2Port.coerceIn(1, 65535)
+                    put("ikev2_host", effHost)
+                    put("ikev2_port", effPort)
+                    put("ikev2_server_identity", ikev2ServerIdentity.trim())
+                    put("ikev2_user", ikev2User.trim())
+                    put("ikev2_pass", ikev2Pass)
+                    put("ikev2_via_aether", ikev2ViaAether)
+                    if (ikev2ViaAether) {
+                        appendAetherOptions()
+                    }
+                }
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> {
                     if (xrayConfigJson.isNotEmpty()) {
                         put("xray_config_json", xrayConfigJson)
@@ -19074,12 +22978,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.net.ConnectivityManager
-import android.net.Ikev2VpnProfile
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.net.VpnManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -19140,6 +23038,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LEGACY_USER = "legacy_user"
         private const val KEY_LEGACY_PSK = "legacy_psk"
         private const val KEY_IKEV2_SERVER_IDENTITY = "ikev2_server_identity"
+        private const val KEY_IKEV2_SERVER_NAME = "ikev2_server_name"
+        private const val KEY_IKEV2_VIA_AETHER = "ikev2_via_aether"
+        private const val KEY_SAVED_IKEV2_LIST = "saved_ikev2_servers"
+        private const val KEY_SELECTED_IKEV2_ID = "selected_ikev2_id"
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
         private const val KEY_PSIPHON_TURBO_PROTO = "psiphon_turbo_proto"
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
@@ -19174,6 +23076,9 @@ class MainActivity : AppCompatActivity() {
     private var warpCreds: WarpCredentials? = null
     private var savedV2rayUris = mutableListOf<String>()
     private val v2rayDelayCache = mutableMapOf<String, String>()
+    private var savedIkev2Servers = mutableListOf<JSONObject>()
+    private var selectedIkev2Id = ""
+    private val ikev2DelayCache = mutableMapOf<String, String>()
     private val delayTestExecutor = Executors.newFixedThreadPool(3)
     private val statsExecutor = Executors.newSingleThreadExecutor()
     @Volatile
@@ -19195,14 +23100,9 @@ class MainActivity : AppCompatActivity() {
     private var psiphonCdnProto = "auto"
 
     @Volatile
-    private var ikev2VpnActive = false
-    @Volatile
     private var vpnConsentPending = false
     @Volatile
     private var warpRegistrationInFlight = false
-    private var ikev2StartedAtMs = 0L
-    private var pendingIkev2ProfileObj: Any? = null
-    private var ikev2NetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
@@ -19339,15 +23239,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
 
-    // Tab 1C: IKEv2 EAP (Native Android VpnManager)
+    // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnLoadSampleLegacy: Button
+    private lateinit var switchIkev2ViaAether: SwitchCompat
     private lateinit var legacyPortInput: EditText
+    private lateinit var ikev2ServerNameInput: EditText
     private lateinit var legacyHostInput: EditText
     private lateinit var ikev2ServerIdentityInput: EditText
     private lateinit var legacyUserInput: EditText
     private lateinit var legacyPskInput: EditText
     private lateinit var legacyErrorText: TextView
+    private lateinit var btnSaveIkev2Server: Button
+    private lateinit var btnClearIkev2Inputs: Button
     private lateinit var btnApplyLegacy: Button
+    private lateinit var btnTestAllIkev2Delay: Button
+    private lateinit var savedIkev2ServersContainer: LinearLayout
 
     // Tab 1D: Blackout DNS (Telegram Only)
     private lateinit var safetyScoreText: TextView
@@ -19432,53 +23338,19 @@ class MainActivity : AppCompatActivity() {
     private val statsTicker: Runnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || connectionState == "disconnected") return
-            if (ikev2VpnActive) {
-                if (isSystemVpnTransportActive()) {
-                    if (connectionState != "connected") {
-                        connectionState = "connected"
-                        if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                        hideHomeError()
-                        renderHeroState()
-                    }
-                    val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                    val hh = secTotal / 3600
-                    val mm = (secTotal % 3600) / 60
-                    val ss = secTotal % 60
-                    connectionTimerText.visibility = View.VISIBLE
-                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
-                    statsSubText.text = "IKEv2 EAP-MSCHAPv2 · متصل (بومی سیستم)"
-                    transportChipText.text = "متصل"
-                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
-                } else if (System.currentTimeMillis() - ikev2StartedAtMs > connectTimeoutSec * 1000L) {
-                    ikev2VpnActive = false
-                    connectionState = "disconnected"
-                    connectedSinceMs = 0L
-                    showHomeError("اتصال IKEv2 برقرار نشد؛ مشخصات سرور، نام کاربری و رمز عبور EAP را بررسی کنید.")
-                    renderHeroState()
-                    return
-                } else {
-                    statusText.text = "در حال اتصال به IKEv2 EAP..."
-                    connectionTimerText.visibility = View.GONE
-                    statsSubText.text = "در حال مذاکره IKEv2 EAP-MSCHAPv2 با سرور..."
-                    transportChipText.text = "در حال اتصال"
-                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
-                }
-                uiHandler.postDelayed(this, 1000)
-                return
-            }
 
             if (!statsExecutor.isShutdown) {
                 try {
                     statsExecutor.execute {
-                        if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@execute
+                        if (isFinishing || isDestroyed || connectionState == "disconnected") return@execute
                         val raw = try {
                             RamerNative.getStatsJson()
                         } catch (_: Throwable) {
                             return@execute
                         }
-                        if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@execute
+                        if (isFinishing || isDestroyed || connectionState == "disconnected") return@execute
                         runOnUiThread {
-                            if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@runOnUiThread
+                            if (isFinishing || isDestroyed || connectionState == "disconnected") return@runOnUiThread
                             try {
                                 val obj = JSONObject(raw)
                                 val bytesUp = obj.optLong("bytes_up", 0L)
@@ -19577,32 +23449,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    private val ikev2ConsentLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == Activity.RESULT_OK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val prof = pendingIkev2ProfileObj as? Ikev2VpnProfile
-                pendingIkev2ProfileObj = null
-                val vm = getSystemService(VpnManager::class.java)
-                if (prof != null && vm != null) {
-                    try {
-                        vm.provisionVpnProfile(prof)
-                    } catch (_: Throwable) {
-                    }
-                    startProvisionedIkev2(vm)
-                } else {
-                    ikev2VpnActive = false
-                    connectionState = "disconnected"
-                    renderHeroState()
-                }
-            } else {
-                pendingIkev2ProfileObj = null
-                ikev2VpnActive = false
-                connectionState = "disconnected"
-                renderHeroState()
-                Toast.makeText(this, "اجازه پروفایل IKEv2 سیستم داده نشد.", Toast.LENGTH_SHORT).show()
-            }
-        }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.parseColor("#050B18")
@@ -19635,6 +23481,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateSavedWarpBanner()
         renderSavedV2rayList()
+        renderSavedIkev2List()
         refreshDnsConfigSection()
         applyAppTheme(isDayTheme, persist = false)
         renderHeroState()
@@ -19660,8 +23507,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val serviceActiveOrPending = RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest
-        val liveRunning = serviceActiveOrPending || (ikev2VpnActive && isSystemVpnTransportActive())
-        if (!liveRunning && !ikev2VpnActive && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
+        if (!serviceActiveOrPending && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             uiHandler.removeCallbacks(statsTicker)
@@ -19671,11 +23517,6 @@ class MainActivity : AppCompatActivity() {
             if (connectionState == "connected" && connectedSinceMs == 0L) {
                 connectedSinceMs = System.currentTimeMillis()
             }
-            renderHeroState()
-            uiHandler.removeCallbacks(statsTicker)
-            uiHandler.post(statsTicker)
-        } else if (ikev2VpnActive) {
-            connectionState = if (isSystemVpnTransportActive()) "connected" else "connecting"
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
             uiHandler.post(statsTicker)
@@ -19695,7 +23536,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelOrbAnimations()
         uiHandler.removeCallbacks(statsTicker)
-        unregisterIkev2NetworkCallback()
         try {
             delayTestExecutor.shutdownNow()
         } catch (_: Throwable) {
@@ -19843,13 +23683,19 @@ class MainActivity : AppCompatActivity() {
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
 
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
+        switchIkev2ViaAether = findViewById(R.id.switchIkev2ViaAether)
         legacyPortInput = findViewById(R.id.legacyPortInput)
+        ikev2ServerNameInput = findViewById(R.id.ikev2ServerNameInput)
         legacyHostInput = findViewById(R.id.legacyHostInput)
         ikev2ServerIdentityInput = findViewById(R.id.ikev2ServerIdentityInput)
         legacyUserInput = findViewById(R.id.legacyUserInput)
         legacyPskInput = findViewById(R.id.legacyPskInput)
         legacyErrorText = findViewById(R.id.legacyErrorText)
+        btnSaveIkev2Server = findViewById(R.id.btnSaveIkev2Server)
+        btnClearIkev2Inputs = findViewById(R.id.btnClearIkev2Inputs)
         btnApplyLegacy = findViewById(R.id.btnApplyLegacy)
+        btnTestAllIkev2Delay = findViewById(R.id.btnTestAllIkev2Delay)
+        savedIkev2ServersContainer = findViewById(R.id.savedIkev2ServersContainer)
 
         safetyScoreText = findViewById(R.id.safetyScoreText)
         batteryImpactText = findViewById(R.id.batteryImpactText)
@@ -19983,11 +23829,41 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
 
+        ikev2ServerNameInput.setText(prefs.getString(KEY_IKEV2_SERVER_NAME, "") ?: "")
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
         legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
         ikev2ServerIdentityInput.setText(prefs.getString(KEY_IKEV2_SERVER_IDENTITY, "") ?: "")
         legacyUserInput.setText(prefs.getString(KEY_LEGACY_USER, "") ?: "")
         legacyPskInput.setText(prefs.getString(KEY_LEGACY_PSK, "") ?: "")
+        switchIkev2ViaAether.isChecked = prefs.getBoolean(KEY_IKEV2_VIA_AETHER, true)
+        selectedIkev2Id = prefs.getString(KEY_SELECTED_IKEV2_ID, "") ?: ""
+        try {
+            val arr = JSONArray(prefs.getString(KEY_SAVED_IKEV2_LIST, "[]") ?: "[]")
+            savedIkev2Servers.clear()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("host", "").isNotEmpty() && item.optString("user", "").isNotEmpty()) {
+                    savedIkev2Servers.add(item)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val legacyHost = legacyHostInput.text.toString().trim()
+        val legacyUser = legacyUserInput.text.toString().trim()
+        val legacyPass = legacyPskInput.text.toString()
+        if (savedIkev2Servers.isEmpty() && legacyHost.isNotEmpty() && legacyUser.isNotEmpty() && legacyPass.isNotEmpty()) {
+            val item = JSONObject().apply {
+                put("id", "ikev2_\${System.currentTimeMillis()}")
+                put("name", ikev2ServerNameInput.text.toString().trim().ifEmpty { legacyHost })
+                put("host", legacyHost)
+                put("port", legacyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 4500)
+                put("server_identity", ikev2ServerIdentityInput.text.toString().trim())
+                put("user", legacyUser)
+                put("pass", legacyPass)
+            }
+            savedIkev2Servers.add(item)
+            selectedIkev2Id = item.optString("id", "")
+        }
 
         currentNativeProfileJson = prefs.getString(KEY_ACTIVE_PROFILE, "") ?: ""
         if (currentNativeProfileJson.isNotEmpty()) {
@@ -20076,12 +23952,69 @@ class MainActivity : AppCompatActivity() {
     private fun saveLegacyInputs() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
+            .putString(KEY_IKEV2_SERVER_NAME, ikev2ServerNameInput.text.toString().trim())
             .putString(KEY_LEGACY_HOST, legacyHostInput.text.toString().trim())
             .putString(KEY_LEGACY_PORT, legacyPortInput.text.toString().trim())
             .putString(KEY_IKEV2_SERVER_IDENTITY, ikev2ServerIdentityInput.text.toString().trim())
             .putString(KEY_LEGACY_USER, legacyUserInput.text.toString().trim())
             .putString(KEY_LEGACY_PSK, legacyPskInput.text.toString().trim())
+            .putBoolean(KEY_IKEV2_VIA_AETHER, switchIkev2ViaAether.isChecked)
+            .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
             .apply()
+    }
+
+    private fun saveIkev2ServersToPrefs() {
+        val arr = JSONArray()
+        savedIkev2Servers.forEach { arr.put(it) }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SAVED_IKEV2_LIST, arr.toString())
+            .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
+            .apply()
+    }
+
+    private fun upsertCurrentIkev2Server(): JSONObject {
+        val host = legacyHostInput.text.toString().trim()
+        val port = legacyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 4500
+        val srvId = ikev2ServerIdentityInput.text.toString().trim()
+        val user = legacyUserInput.text.toString().trim()
+        val pass = legacyPskInput.text.toString()
+        val label = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
+
+        val existingIdx = savedIkev2Servers.indexOfFirst { item ->
+            item.optString("host") == host &&
+                item.optInt("port", 4500) == port &&
+                item.optString("user") == user &&
+                item.optString("server_identity") == srvId
+        }
+        if (existingIdx >= 0) {
+            val existing = savedIkev2Servers[existingIdx]
+            existing.put("name", label)
+            existing.put("pass", pass)
+            selectedIkev2Id = existing.optString("id", "")
+            saveIkev2ServersToPrefs()
+            saveLegacyInputs()
+            renderSavedIkev2List()
+            return existing
+        }
+
+        val id = "ikev2_\${System.currentTimeMillis()}_\${savedIkev2Servers.size}"
+        val fresh = JSONObject().apply {
+            put("id", id)
+            put("name", label)
+            put("host", host)
+            put("port", port)
+            put("server_identity", srvId)
+            put("user", user)
+            put("pass", pass)
+        }
+        savedIkev2Servers.add(0, fresh)
+        if (savedIkev2Servers.size > 20) savedIkev2Servers.removeAt(savedIkev2Servers.lastIndex)
+        selectedIkev2Id = id
+        saveIkev2ServersToPrefs()
+        saveLegacyInputs()
+        renderSavedIkev2List()
+        return fresh
     }
 
     private fun setupBottomNav() {
@@ -20679,8 +24612,14 @@ class MainActivity : AppCompatActivity() {
             connectSelectedProtocol()
         }
 
-        // IKEv2 EAP-MSCHAPv2 Manager (Native Android VpnManager, Zero TLS Bridge)
+        // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2)
+        switchIkev2ViaAether.setOnCheckedChangeListener { _, _ ->
+            saveLegacyInputs()
+            updateProtocolUI()
+        }
+
         btnLoadSampleLegacy.setOnClickListener {
+            ikev2ServerNameInput.setText("Sample-IKEv2")
             legacyPortInput.setText("4500")
             legacyHostInput.setText("vpn.example.com")
             ikev2ServerIdentityInput.setText("vpn.example.com")
@@ -20690,18 +24629,58 @@ class MainActivity : AppCompatActivity() {
             saveLegacyInputs()
         }
 
-        btnApplyLegacy.setOnClickListener {
+        btnClearIkev2Inputs.setOnClickListener {
+            ikev2ServerNameInput.setText("")
+            legacyHostInput.setText("")
+            legacyPortInput.setText("4500")
+            ikev2ServerIdentityInput.setText("")
+            legacyUserInput.setText("")
+            legacyPskInput.setText("")
+            legacyErrorText.visibility = View.GONE
+            selectedIkev2Id = ""
+            saveLegacyInputs()
+            renderSavedIkev2List()
+            updateProtocolUI()
+        }
+
+        btnSaveIkev2Server.setOnClickListener {
             val host = legacyHostInput.text.toString().trim()
+            val portStr = legacyPortInput.text.toString().trim()
             val user = legacyUserInput.text.toString().trim()
             val pass = legacyPskInput.text.toString()
-            val err = RamerConfigEngine.validateIkev2EapInput(host, user, pass)
+            val err = RamerConfigEngine.validateIkev2EapInput(host, user, pass, portStr)
             if (err != null) {
                 legacyErrorText.text = err
                 legacyErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
             legacyErrorText.visibility = View.GONE
-            saveLegacyInputs()
+            val saved = upsertCurrentIkev2Server()
+            updateProtocolUI()
+            Toast.makeText(this, "سرور IKEv2 «\${saved.optString("name", host)}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnTestAllIkev2Delay.setOnClickListener {
+            if (savedIkev2Servers.isEmpty()) {
+                Toast.makeText(this, "لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            savedIkev2Servers.forEach { item -> testSingleIkev2Delay(item) }
+        }
+
+        btnApplyLegacy.setOnClickListener {
+            val host = legacyHostInput.text.toString().trim()
+            val portStr = legacyPortInput.text.toString().trim()
+            val user = legacyUserInput.text.toString().trim()
+            val pass = legacyPskInput.text.toString()
+            val err = RamerConfigEngine.validateIkev2EapInput(host, user, pass, portStr)
+            if (err != null) {
+                legacyErrorText.text = err
+                legacyErrorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            legacyErrorText.visibility = View.GONE
+            upsertCurrentIkev2Server()
             selectedProtocol = "relay"
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
             saveSelectionPrefs()
@@ -20976,6 +24955,181 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun testSingleIkev2Delay(item: JSONObject) {
+        val id = item.optString("id", item.optString("host"))
+        val host = item.optString("host", "").trim()
+        val port = item.optInt("port", 4500).coerceIn(1, 65535)
+        val srvId = item.optString("server_identity", "").trim()
+        val user = item.optString("user", "").trim()
+        val pass = item.optString("pass", "")
+        if (host.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+            ikev2DelayCache[id] = "ناقص"
+            renderSavedIkev2List()
+            return
+        }
+        ikev2DelayCache[id] = "..."
+        renderSavedIkev2List()
+
+        val viaAether = switchIkev2ViaAether.isChecked
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
+        }
+        val junkCount = if (chkWarpJunk.isChecked) 4 else 0
+
+        val payload = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "ikev2",
+            regime = currentRegime,
+            endpoint = "$host:$port",
+            sni = srvId.ifEmpty { host },
+            sharedSecret = pass,
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = 20,
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            ikev2ServerIdentity = srvId,
+            ikev2Host = host,
+            ikev2Port = port,
+            ikev2User = user,
+            ikev2Pass = pass,
+            ikev2ViaAether = viaAether
+        )
+        if (delayTestExecutor.isShutdown) return
+        try {
+            delayTestExecutor.execute {
+                var label = "خطا"
+                try {
+                    val resRaw = RamerNative.testProxyDelay(payload)
+                    val obj = JSONObject(resRaw)
+                    val ok = obj.optBoolean("ok", false)
+                    val ms = obj.optLong("delay_ms", -1L)
+                    label = if (ok && ms > 0L) "$ms ms" else "خطا"
+                } catch (_: Throwable) {
+                    label = "خطا"
+                }
+                ikev2DelayCache[id] = label
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        renderSavedIkev2List()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun renderSavedIkev2List() {
+        savedIkev2ServersContainer.removeAllViews()
+        if (savedIkev2Servers.isEmpty()) {
+            val tv = TextView(this).apply {
+                text = "هنوز سرور IKEv2 ذخیره نشده است؛ مشخصات را وارد کرده و «ذخیره در لیست سرورها» را بزنید."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#64748B"))
+                setPadding(4, 6, 4, 6)
+            }
+            savedIkev2ServersContainer.addView(tv)
+            return
+        }
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        savedIkev2Servers.forEach { item ->
+            val id = item.optString("id", item.optString("host"))
+            val name = item.optString("name", "").ifEmpty { item.optString("host") }
+            val host = item.optString("host", "")
+            val port = item.optInt("port", 4500)
+            val srvId = item.optString("server_identity", "")
+            val user = item.optString("user", "")
+            val pass = item.optString("pass", "")
+            val isSelected = selectedIkev2Id == id && selectedIkev2Id.isNotEmpty()
+            val delayStr = ikev2DelayCache[id]
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
+                setPadding(12, 8, 8, 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 6 }
+            }
+            val tv = TextView(this).apply {
+                val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
+                text = "\${if (isSelected) "✓ " else ""}$name\\n$host:$port ($user)$idTag"
+                textSize = 11.5f
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    selectedIkev2Id = id
+                    ikev2ServerNameInput.setText(name)
+                    legacyHostInput.setText(host)
+                    legacyPortInput.setText(port.toString())
+                    ikev2ServerIdentityInput.setText(srvId)
+                    legacyUserInput.setText(user)
+                    legacyPskInput.setText(pass)
+                    legacyErrorText.visibility = View.GONE
+                    saveLegacyInputs()
+                    renderSavedIkev2List()
+
+                    selectedProtocol = "relay"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    connectSelectedProtocol()
+                }
+            }
+            val pingBtn = Button(this).apply {
+                text = delayStr ?: "تست"
+                textSize = 10.5f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                val pingColor = when {
+                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+                    else -> "#EF4444"
+                }
+                setTextColor(Color.parseColor(pingColor))
+                setOnClickListener { testSingleIkev2Delay(item) }
+            }
+            val del = Button(this).apply {
+                text = "✕"
+                textSize = 11f
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor("#EF4444"))
+                setOnClickListener {
+                    savedIkev2Servers.removeAll { it.optString("id") == id }
+                    ikev2DelayCache.remove(id)
+                    if (selectedIkev2Id == id) selectedIkev2Id = ""
+                    saveIkev2ServersToPrefs()
+                    renderSavedIkev2List()
+                }
+            }
+            row.addView(tv)
+            row.addView(pingBtn)
+            row.addView(del)
+            savedIkev2ServersContainer.addView(row)
+        }
+    }
+
     private fun refreshDnsConfigSection() {
         resolversContainer.removeAllViews()
         val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
@@ -21228,150 +25382,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun startIsolatedRelayConnection() {
         val host = legacyHostInput.text.toString().trim()
+        val portStr = legacyPortInput.text.toString().trim()
         val user = legacyUserInput.text.toString().trim()
         val pass = legacyPskInput.text.toString()
         val serverIdentity = ikev2ServerIdentityInput.text.toString().trim()
-        val validationErr = RamerConfigEngine.validateIkev2EapInput(host, user, pass)
+        val validationErr = RamerConfigEngine.validateIkev2EapInput(host, user, pass, portStr)
         if (validationErr != null) {
             showHomeError("ابتدا آدرس سرور، نام کاربری و رمز عبور IKEv2 EAP را در بخش «کانفیگ‌ها ← IKEv2» وارد کنید.")
             switchMainTab(1)
             switchConfigSubTab("relay")
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            showHomeError("اتصال بومی IKEv2 EAP نیازمند اندروید ۱۱ (API 30) یا بالاتر است.")
-            return
-        }
-        saveLegacyInputs()
+        val port = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: 4500
+        upsertCurrentIkev2Server()
 
-        // Ensure custom VpnService is stopped cleanly before starting system IKEv2 VPN
-        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
-            RamerVpnService.requestDisconnectFromUi(this)
+        val viaAether = switchIkev2ViaAether.isChecked
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
         }
+        val junkCount = if (chkWarpJunk.isChecked) 4 else 0
 
-        val effIdentity = serverIdentity.ifEmpty { host }
-        val profile = try {
-            Ikev2VpnProfile.Builder(host, effIdentity)
-                .setAuthUsernamePassword(user, pass, null)
-                .setBypassable(false)
-                .setMaxMtu(1280)
-                .build()
-        } catch (t: Throwable) {
-            showHomeError("خطا در ساخت پروفایل IKEv2 EAP: \${t.message}")
-            return
-        }
-
-        val vm = getSystemService(VpnManager::class.java)
-        if (vm == null) {
-            showHomeError("سرویس IKEv2 سیستم روی این دستگاه در دسترس نیست.")
-            return
-        }
-        val consentIntent = try {
-            vm.provisionVpnProfile(profile)
-        } catch (t: Throwable) {
-            showHomeError("خطا در آماده‌سازی IKEv2 EAP: \${t.message}")
-            return
-        }
-
-        if (consentIntent != null) {
-            pendingIkev2ProfileObj = profile
-            connectionState = "connecting"
-            renderHeroState()
-            ikev2ConsentLauncher.launch(consentIntent)
-        } else {
-            startProvisionedIkev2(vm)
-        }
-    }
-
-    private fun startProvisionedIkev2(vm: VpnManager) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        try {
-            ikev2VpnActive = true
-            ikev2StartedAtMs = System.currentTimeMillis()
-            connectedSinceMs = 0L
-            connectionState = "connecting"
-            registerIkev2NetworkCallback()
-            renderHeroState()
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                vm.startProvisionedVpnProfileSession()
-            } else {
-                @Suppress("DEPRECATION")
-                vm.startProvisionedVpnProfile()
-            }
-            uiHandler.removeCallbacks(statsTicker)
-            uiHandler.post(statsTicker)
-        } catch (t: Throwable) {
-            ikev2VpnActive = false
-            connectionState = "disconnected"
-            showHomeError("شروع IKEv2 EAP ناموفق بود: \${t.message}")
-            renderHeroState()
-        }
-    }
-
-    private fun isSystemVpnTransportActive(): Boolean {
-        return try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val net = cm.activeNetwork
-            val caps = cm.getNetworkCapabilities(net)
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                true
-            } else {
-                @Suppress("DEPRECATION")
-                cm.allNetworks.any { n ->
-                    cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-                }
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun registerIkev2NetworkCallback() {
-        unregisterIkev2NetworkCallback()
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val req = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    runOnUiThread {
-                        if (ikev2VpnActive && !isFinishing && !isDestroyed) {
-                            connectionState = "connected"
-                            if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                            hideHomeError()
-                            renderHeroState()
-                        }
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    runOnUiThread {
-                        if (ikev2VpnActive && !isSystemVpnTransportActive() && !isFinishing && !isDestroyed) {
-                            ikev2VpnActive = false
-                            connectionState = "disconnected"
-                            connectedSinceMs = 0L
-                            renderHeroState()
-                        }
-                    }
-                }
-            }
-            cm.registerNetworkCallback(req, cb)
-            ikev2NetworkCallback = cb
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun unregisterIkev2NetworkCallback() {
-        val cb = ikev2NetworkCallback ?: return
-        ikev2NetworkCallback = null
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            cm.unregisterNetworkCallback(cb)
-        } catch (_: Throwable) {
-        }
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "ikev2",
+            regime = currentRegime,
+            endpoint = "$host:$port",
+            sni = serverIdentity.ifEmpty { host },
+            sharedSecret = pass,
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = connectTimeoutSec,
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            ikev2ServerIdentity = serverIdentity,
+            ikev2Host = host,
+            ikev2Port = port,
+            ikev2User = user,
+            ikev2Pass = pass,
+            ikev2ViaAether = viaAether
+        )
+        startVpnWithProfile(nativeJson)
     }
 
     private fun startIsolatedDnsConnection() {
@@ -21393,14 +25454,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnWithProfile(nativeJson: String) {
-        if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
-            } catch (_: Throwable) {
-            }
-            ikev2VpnActive = false
-            unregisterIkev2NetworkCallback()
-        }
         currentNativeProfileJson = nativeJson
         profileInput.setText(nativeJson)
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -21456,14 +25509,6 @@ class MainActivity : AppCompatActivity() {
             connectedSinceMs = 0L
             lastCountryCode = ""
             uiHandler.removeCallbacks(statsTicker)
-            if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                try {
-                    getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
-                } catch (_: Throwable) {
-                }
-            }
-            ikev2VpnActive = false
-            unregisterIkev2NetworkCallback()
             try {
                 if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
                     RamerVpnService.requestDisconnectFromUi(this)
@@ -21935,14 +25980,17 @@ class MainActivity : AppCompatActivity() {
             }
             "relay" -> {
                 val host = legacyHostInput.text.toString().trim()
+                val port = legacyPortInput.text.toString().trim().ifEmpty { "4500" }
                 val user = legacyUserInput.text.toString().trim()
                 val idStr = ikev2ServerIdentityInput.text.toString().trim()
+                val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
+                val chainPrefix = if (switchIkev2ViaAether.isChecked) "Aether ← IKEv2" else "IKEv2 EAP"
                 if (host.isNotEmpty() && user.isNotEmpty()) {
                     val idSuffix = if (idStr.isNotEmpty()) " · ID: $idStr" else ""
-                    homeProtocolSummaryText.text = "IKEv2 EAP آماده: $host ($user)$idSuffix"
+                    homeProtocolSummaryText.text = "$chainPrefix آماده: $srvName ($host:$port · $user)$idSuffix"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "مشخصات سرور و نام کاربری IKEv2 EAP هنوز تنظیم نشده است"
+                    homeProtocolSummaryText.text = "مشخصات سرور IKEv2 ($chainPrefix) هنوز تنظیم نشده است (\${savedIkev2Servers.size} سرور ذخیره)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                 }
                 btnHomeQuickAction.text = "پیکربندی"
@@ -22492,23 +26540,24 @@ class MainActivity : AppCompatActivity() {
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
-                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnHomeQuickAction,
+                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction,
                     btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnDismissError -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnCopyRawProfile -> {
+                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnTestAllV2rayDelay, btnScanPsiphonCdn, btnHomeQuickAction -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
@@ -22542,6 +26591,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateV2rayParsedBanner(proxyUriInput.text.toString())
         renderSavedV2rayList()
+        renderSavedIkev2List()
         refreshDnsConfigSection()
         renderHeroState()
     }
@@ -22802,6 +26852,7 @@ class RamerVpnService : VpnService() {
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
         var psiphonViaAether = true
+        var ikev2ViaAether = true
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -22810,9 +26861,11 @@ class RamerVpnService : VpnService() {
             tunnelMode = obj.optString("mode", "aether")
             tunnelRegime = obj.optString("regime", "auto")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
+            ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
+                "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
             }
@@ -22848,6 +26901,8 @@ class RamerVpnService : VpnService() {
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
+            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
+            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1200
             else -> 1280
         }
 
@@ -23462,6 +27517,12 @@ class RamerVpnService : VpnService() {
       language: "go",
       description: "موتور واقعی Go: تونل WireGuard-Chaos با تست صبورانه ۱۵ ثانیه‌ای IP ذخیره، Xray VLESS/VMess/Trojan بهینه، Psiphon چندحالته و قطع امن بدون کرش",
       content: goTransportEngine,
+    },
+    {
+      path: "core/transport/ikev2_engine.go",
+      language: "go",
+      description: "موتور اختصاصی strongSwan-compatible IKEv2 (RFC 7296 + EAP-MSCHAPv2 + ESP + Netstack + زنجیره اختیاری Aether)",
+      content: goIkev2Engine,
     },
     {
       path: "core/transport/psiphon_engine.go",

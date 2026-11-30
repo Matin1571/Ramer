@@ -1979,7 +1979,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Sub-panel C: Native IKEv2 EAP-MSCHAPv2 (Zero TLS Bridge / Zero Port 443 Bridge) -->
+                <!-- Sub-panel C: Native Go strongSwan-Compatible IKEv2 EAP-MSCHAPv2 (Direct or Aether to IKEv2) -->
                 <LinearLayout
                     android:id="@+id/panelConfigLegacy"
                     android:layout_width="match_parent"
@@ -2000,7 +2000,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="اتصال IKEv2 EAP (بومی اندروید)"
+                            android:text="اتصال IKEv2 EAP (هسته اختصاصی strongSwan)"
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
@@ -2023,9 +2023,49 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:text="اتصال مستقیم با نام کاربری و رمز عبور EAP-MSCHAPv2 (بدون نیاز به دامنه یا پورت پل TLS)"
+                        android:text="مذاکره کامل IKEv2 + EAP-MSCHAPv2 + ترافیک رمزنگاری‌شده ESP با پشتیبانی از چند سرور و تست پینگ واقعی"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
+
+                    <!-- Aether to IKEv2 Chain Toggle (Default ON) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Aether to IKEv2 (عبور امن از طریق Aether)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="ابتدا به Aether متصل می‌شود و سپس تونل IKEv2 را از دل آن عبور می‌دهد (پیش‌فرض روشن)"
+                                android:textColor="#94A3B8"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+
+                        <androidx.appcompat.widget.SwitchCompat
+                            android:id="@+id/switchIkev2ViaAether"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:checked="true" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -2041,7 +2081,7 @@
                             android:layout_weight="1.4"
                             android:background="@drawable/bg_input"
                             android:gravity="center"
-                            android:text="IKEv2 EAP-MSCHAPv2 · اندروید ۱۱+"
+                            android:text="IKEv2 EAP-MSCHAPv2 · strongSwan Go"
                             android:textColor="#38BDF8"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -2052,7 +2092,7 @@
                             android:layout_height="42dp"
                             android:layout_weight="0.8"
                             android:background="@drawable/bg_input"
-                            android:hint="پورت (500/4500)"
+                            android:hint="پورت (4500/500)"
                             android:inputType="number"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
@@ -2063,6 +2103,20 @@
                             android:textDirection="ltr"
                             android:textSize="13sp" />
                     </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/ikev2ServerNameInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="42dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="نام یا برچسب سرور (اختیاری - مثلاً Germany-01)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textSize="12.5sp" />
 
                     <EditText
                         android:id="@+id/legacyHostInput"
@@ -2142,18 +2196,106 @@
                         android:textSize="12sp"
                         android:visibility="gone" />
 
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnSaveIkev2Server"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1.3"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="ذخیره در لیست سرورها"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnClearIkev2Inputs"
+                            android:layout_width="0dp"
+                            android:layout_height="40dp"
+                            android:layout_weight="0.7"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="پاک کردن فرم"
+                            android:textAllCaps="false"
+                            android:textColor="#F87171"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
                     <Button
                         android:id="@+id/btnApplyLegacy"
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال IKEv2 EAP"
+                        android:text="انتخاب و اتصال IKEv2"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
                         android:textStyle="bold" />
+
+                    <!-- Multi-Server List + Real Delay Tester -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="سرورهای ذخیره‌شده IKEv2"
+                                android:textColor="#E2E8F0"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnTestAllIkev2Delay"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="تست پینگ همه (Real Delay)"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="روی هر سرور بزنید تا انتخاب و متصل شود یا پینگ واقعی عبور دیتا (Real Delay) را تست کنید"
+                            android:textColor="#94A3B8"
+                            android:textSize="10.5sp" />
+
+                        <LinearLayout
+                            android:id="@+id/savedIkev2ServersContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Sub-panel D: Blackout Multi-DNS Tunnel (Telegram Only!) -->

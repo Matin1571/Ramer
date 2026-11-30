@@ -187,7 +187,7 @@ test('buildHardenedProxyConfig builds asymmetric split-plane transport with TLS 
   }
 });
 
-test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce bridge-free IKEv2 EAP config with serverIdentity and no L2TP', () => {
+test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwan Go IKEv2 EAP config with ikev2_via_aether default ON and toggle OFF', () => {
   const err = validateLegacyServerInput({
     protocol: 'ikev2',
     host: '',
@@ -200,6 +200,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce bridge-fr
 
   const validInput = {
     protocol: 'ikev2' as const,
+    name: 'DE Server',
     host: '203.0.113.5',
     port: 4500,
     serverIdentity: 'id.example.org',
@@ -208,11 +209,21 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce bridge-fr
   };
   assert.equal(validateLegacyServerInput(validInput), null);
   const profile = buildLegacyIkev2EapProfile(validInput);
-  assert.equal(profile.clientConfig.ramer_mode, 'ikev2-eap');
+  assert.equal(profile.clientConfig.mode, 'ikev2');
+  assert.equal(profile.clientConfig.ramer_mode, 'ikev2');
   assert.equal(profile.clientConfig.legacy_protocol, 'ikev2');
   assert.equal(profile.clientConfig.auth_method, 'EAP-MSCHAPv2');
-  assert.equal(profile.clientConfig.server_identity, 'id.example.org');
-  assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge/i);
+  assert.equal(profile.clientConfig.ikev2_server_identity, 'id.example.org');
+  assert.equal(profile.clientConfig.ikev2_via_aether, true);
+  assert.equal(profile.clientConfig.mtu, 1140);
+  assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge|VpnManager/i);
+
+  const directProfile = buildLegacyIkev2EapProfile({
+    ...validInput,
+    viaAether: false,
+  });
+  assert.equal(directProfile.clientConfig.ikev2_via_aether, false);
+  assert.equal(directProfile.clientConfig.mtu, 1200);
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
@@ -485,9 +496,23 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportGo.content, /clearActiveOnErr/);
   assert.match(transportGo.content, /PsiphonViaAether/);
   assert.match(transportGo.content, /startAetherUpstreamForPsiphon/);
+  assert.match(transportGo.content, /isIkev2Mode/);
+  assert.match(transportGo.content, /startIkev2Session/);
+  assert.match(transportGo.content, /handleIkev2Stream/);
+  assert.match(transportGo.content, /handleIkev2UDP/);
   assert.doesNotMatch(transportGo.content, /"speed_drop"|"slow_trickle"/);
   assert.doesNotMatch(transportGo.content, /tunEngine\.Stop\(\)/);
   assert.doesNotMatch(transportGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque|startMciSocks5Bridge/);
+
+  const ikev2EngineGo = files.find((f) => f.path === 'core/transport/ikev2_engine.go');
+  assert.ok(ikev2EngineGo);
+  assert.match(ikev2EngineGo.content, /dialAndHandshakeIkev2/);
+  assert.match(ikev2EngineGo.content, /probeIkev2NetstackData/);
+  assert.match(ikev2EngineGo.content, /testIkev2DelayJSON/);
+  assert.match(ikev2EngineGo.content, /mschapv2NtResponse/);
+  assert.match(ikev2EngineGo.content, /deriveESPKeymat/);
+  assert.match(ikev2EngineGo.content, /startIkev2Session/);
+  assert.doesNotMatch(ikev2EngineGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
   const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
   assert.ok(psiphonEngineGo);
@@ -527,9 +552,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestBeastModeDeepScanAndCountryDetection/);
   assert.match(transportTestGo.content, /TestDirectAetherMasqueCandidatePriorityAndPipe/);
   assert.match(transportTestGo.content, /TestPsiphonViaAetherChaining/);
+  assert.match(transportTestGo.content, /TestIkev2StrongSwanEngine/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 95);
+  assert.equal(files.length, 96);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
   assert.match(appBuildGradle.content, /versionCode 11/);
@@ -666,7 +692,12 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /KEY_PSIPHON_CDN_PROTO/);
   assert.match(mainActivityKt.content, /psiphonCdnProtoBtn/);
   assert.match(mainActivityKt.content, /regimeMasqueBtn/);
-  assert.match(mainActivityKt.content, /Ikev2VpnProfile/);
+  assert.doesNotMatch(mainActivityKt.content, /Ikev2VpnProfile|VpnManager/);
+  assert.match(mainActivityKt.content, /switchIkev2ViaAether/);
+  assert.match(mainActivityKt.content, /KEY_SAVED_IKEV2_LIST/);
+  assert.match(mainActivityKt.content, /btnTestAllIkev2Delay/);
+  assert.match(mainActivityKt.content, /testSingleIkev2Delay/);
+  assert.match(mainActivityKt.content, /savedIkev2ServersContainer/);
   assert.match(mainActivityKt.content, /testProxyDelay/);
   assert.match(mainActivityKt.content, /formatTrafficBytes/);
   assert.match(mainActivityKt.content, /KEY_TIMEOUT_DEFAULT_V108/);
@@ -742,6 +773,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/switchPsiphonBeastMode/);
   assert.match(layoutXml.content, /id\/switchPsiphonDeepScan/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
+  assert.match(layoutXml.content, /id\/switchIkev2ViaAether/);
+  assert.match(layoutXml.content, /id\/btnSaveIkev2Server/);
+  assert.match(layoutXml.content, /id\/btnTestAllIkev2Delay/);
+  assert.match(layoutXml.content, /id\/savedIkev2ServersContainer/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
   assert.match(layoutXml.content, /id\/timeout120Btn/);
   assert.match(layoutXml.content, /id\/timeout300Btn/);
@@ -784,6 +819,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.equal(jniGo.content, fs.readFileSync('core/ramer_jni.go', 'utf8'));
   assert.equal(aetherEngineGo.content, fs.readFileSync('core/transport/aether_engine.go', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));
+  assert.equal(ikev2EngineGo.content, fs.readFileSync('core/transport/ikev2_engine.go', 'utf8'));
   assert.equal(psiphonEngineGo.content, fs.readFileSync('core/transport/psiphon_engine.go', 'utf8'));
   assert.equal(psiphonEmbeddedGo.content, fs.readFileSync('core/transport/psiphon_embedded.go', 'utf8'));
   assert.equal(transportTestGo.content, fs.readFileSync('core/transport/engine_test.go', 'utf8'));

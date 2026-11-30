@@ -18,12 +18,6 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.net.ConnectivityManager
-import android.net.Ikev2VpnProfile
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.net.VpnManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -84,6 +78,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LEGACY_USER = "legacy_user"
         private const val KEY_LEGACY_PSK = "legacy_psk"
         private const val KEY_IKEV2_SERVER_IDENTITY = "ikev2_server_identity"
+        private const val KEY_IKEV2_SERVER_NAME = "ikev2_server_name"
+        private const val KEY_IKEV2_VIA_AETHER = "ikev2_via_aether"
+        private const val KEY_SAVED_IKEV2_LIST = "saved_ikev2_servers"
+        private const val KEY_SELECTED_IKEV2_ID = "selected_ikev2_id"
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
         private const val KEY_PSIPHON_TURBO_PROTO = "psiphon_turbo_proto"
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
@@ -118,6 +116,9 @@ class MainActivity : AppCompatActivity() {
     private var warpCreds: WarpCredentials? = null
     private var savedV2rayUris = mutableListOf<String>()
     private val v2rayDelayCache = mutableMapOf<String, String>()
+    private var savedIkev2Servers = mutableListOf<JSONObject>()
+    private var selectedIkev2Id = ""
+    private val ikev2DelayCache = mutableMapOf<String, String>()
     private val delayTestExecutor = Executors.newFixedThreadPool(3)
     private val statsExecutor = Executors.newSingleThreadExecutor()
     @Volatile
@@ -139,14 +140,9 @@ class MainActivity : AppCompatActivity() {
     private var psiphonCdnProto = "auto"
 
     @Volatile
-    private var ikev2VpnActive = false
-    @Volatile
     private var vpnConsentPending = false
     @Volatile
     private var warpRegistrationInFlight = false
-    private var ikev2StartedAtMs = 0L
-    private var pendingIkev2ProfileObj: Any? = null
-    private var ikev2NetworkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val uiHandler = Handler(Looper.getMainLooper())
 
@@ -283,15 +279,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
 
-    // Tab 1C: IKEv2 EAP (Native Android VpnManager)
+    // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnLoadSampleLegacy: Button
+    private lateinit var switchIkev2ViaAether: SwitchCompat
     private lateinit var legacyPortInput: EditText
+    private lateinit var ikev2ServerNameInput: EditText
     private lateinit var legacyHostInput: EditText
     private lateinit var ikev2ServerIdentityInput: EditText
     private lateinit var legacyUserInput: EditText
     private lateinit var legacyPskInput: EditText
     private lateinit var legacyErrorText: TextView
+    private lateinit var btnSaveIkev2Server: Button
+    private lateinit var btnClearIkev2Inputs: Button
     private lateinit var btnApplyLegacy: Button
+    private lateinit var btnTestAllIkev2Delay: Button
+    private lateinit var savedIkev2ServersContainer: LinearLayout
 
     // Tab 1D: Blackout DNS (Telegram Only)
     private lateinit var safetyScoreText: TextView
@@ -376,53 +378,19 @@ class MainActivity : AppCompatActivity() {
     private val statsTicker: Runnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || connectionState == "disconnected") return
-            if (ikev2VpnActive) {
-                if (isSystemVpnTransportActive()) {
-                    if (connectionState != "connected") {
-                        connectionState = "connected"
-                        if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                        hideHomeError()
-                        renderHeroState()
-                    }
-                    val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-                    val hh = secTotal / 3600
-                    val mm = (secTotal % 3600) / 60
-                    val ss = secTotal % 60
-                    connectionTimerText.visibility = View.VISIBLE
-                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
-                    statsSubText.text = "IKEv2 EAP-MSCHAPv2 · متصل (بومی سیستم)"
-                    transportChipText.text = "متصل"
-                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
-                } else if (System.currentTimeMillis() - ikev2StartedAtMs > connectTimeoutSec * 1000L) {
-                    ikev2VpnActive = false
-                    connectionState = "disconnected"
-                    connectedSinceMs = 0L
-                    showHomeError("اتصال IKEv2 برقرار نشد؛ مشخصات سرور، نام کاربری و رمز عبور EAP را بررسی کنید.")
-                    renderHeroState()
-                    return
-                } else {
-                    statusText.text = "در حال اتصال به IKEv2 EAP..."
-                    connectionTimerText.visibility = View.GONE
-                    statsSubText.text = "در حال مذاکره IKEv2 EAP-MSCHAPv2 با سرور..."
-                    transportChipText.text = "در حال اتصال"
-                    transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
-                }
-                uiHandler.postDelayed(this, 1000)
-                return
-            }
 
             if (!statsExecutor.isShutdown) {
                 try {
                     statsExecutor.execute {
-                        if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@execute
+                        if (isFinishing || isDestroyed || connectionState == "disconnected") return@execute
                         val raw = try {
                             RamerNative.getStatsJson()
                         } catch (_: Throwable) {
                             return@execute
                         }
-                        if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@execute
+                        if (isFinishing || isDestroyed || connectionState == "disconnected") return@execute
                         runOnUiThread {
-                            if (isFinishing || isDestroyed || connectionState == "disconnected" || ikev2VpnActive) return@runOnUiThread
+                            if (isFinishing || isDestroyed || connectionState == "disconnected") return@runOnUiThread
                             try {
                                 val obj = JSONObject(raw)
                                 val bytesUp = obj.optLong("bytes_up", 0L)
@@ -521,32 +489,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    private val ikev2ConsentLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == Activity.RESULT_OK && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val prof = pendingIkev2ProfileObj as? Ikev2VpnProfile
-                pendingIkev2ProfileObj = null
-                val vm = getSystemService(VpnManager::class.java)
-                if (prof != null && vm != null) {
-                    try {
-                        vm.provisionVpnProfile(prof)
-                    } catch (_: Throwable) {
-                    }
-                    startProvisionedIkev2(vm)
-                } else {
-                    ikev2VpnActive = false
-                    connectionState = "disconnected"
-                    renderHeroState()
-                }
-            } else {
-                pendingIkev2ProfileObj = null
-                ikev2VpnActive = false
-                connectionState = "disconnected"
-                renderHeroState()
-                Toast.makeText(this, "اجازه پروفایل IKEv2 سیستم داده نشد.", Toast.LENGTH_SHORT).show()
-            }
-        }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.parseColor("#050B18")
@@ -579,6 +521,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateSavedWarpBanner()
         renderSavedV2rayList()
+        renderSavedIkev2List()
         refreshDnsConfigSection()
         applyAppTheme(isDayTheme, persist = false)
         renderHeroState()
@@ -604,8 +547,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val serviceActiveOrPending = RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest
-        val liveRunning = serviceActiveOrPending || (ikev2VpnActive && isSystemVpnTransportActive())
-        if (!liveRunning && !ikev2VpnActive && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
+        if (!serviceActiveOrPending && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             uiHandler.removeCallbacks(statsTicker)
@@ -615,11 +557,6 @@ class MainActivity : AppCompatActivity() {
             if (connectionState == "connected" && connectedSinceMs == 0L) {
                 connectedSinceMs = System.currentTimeMillis()
             }
-            renderHeroState()
-            uiHandler.removeCallbacks(statsTicker)
-            uiHandler.post(statsTicker)
-        } else if (ikev2VpnActive) {
-            connectionState = if (isSystemVpnTransportActive()) "connected" else "connecting"
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
             uiHandler.post(statsTicker)
@@ -639,7 +576,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         cancelOrbAnimations()
         uiHandler.removeCallbacks(statsTicker)
-        unregisterIkev2NetworkCallback()
         try {
             delayTestExecutor.shutdownNow()
         } catch (_: Throwable) {
@@ -787,13 +723,19 @@ class MainActivity : AppCompatActivity() {
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
 
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
+        switchIkev2ViaAether = findViewById(R.id.switchIkev2ViaAether)
         legacyPortInput = findViewById(R.id.legacyPortInput)
+        ikev2ServerNameInput = findViewById(R.id.ikev2ServerNameInput)
         legacyHostInput = findViewById(R.id.legacyHostInput)
         ikev2ServerIdentityInput = findViewById(R.id.ikev2ServerIdentityInput)
         legacyUserInput = findViewById(R.id.legacyUserInput)
         legacyPskInput = findViewById(R.id.legacyPskInput)
         legacyErrorText = findViewById(R.id.legacyErrorText)
+        btnSaveIkev2Server = findViewById(R.id.btnSaveIkev2Server)
+        btnClearIkev2Inputs = findViewById(R.id.btnClearIkev2Inputs)
         btnApplyLegacy = findViewById(R.id.btnApplyLegacy)
+        btnTestAllIkev2Delay = findViewById(R.id.btnTestAllIkev2Delay)
+        savedIkev2ServersContainer = findViewById(R.id.savedIkev2ServersContainer)
 
         safetyScoreText = findViewById(R.id.safetyScoreText)
         batteryImpactText = findViewById(R.id.batteryImpactText)
@@ -927,11 +869,41 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
 
+        ikev2ServerNameInput.setText(prefs.getString(KEY_IKEV2_SERVER_NAME, "") ?: "")
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
         legacyPortInput.setText(prefs.getString(KEY_LEGACY_PORT, "4500") ?: "4500")
         ikev2ServerIdentityInput.setText(prefs.getString(KEY_IKEV2_SERVER_IDENTITY, "") ?: "")
         legacyUserInput.setText(prefs.getString(KEY_LEGACY_USER, "") ?: "")
         legacyPskInput.setText(prefs.getString(KEY_LEGACY_PSK, "") ?: "")
+        switchIkev2ViaAether.isChecked = prefs.getBoolean(KEY_IKEV2_VIA_AETHER, true)
+        selectedIkev2Id = prefs.getString(KEY_SELECTED_IKEV2_ID, "") ?: ""
+        try {
+            val arr = JSONArray(prefs.getString(KEY_SAVED_IKEV2_LIST, "[]") ?: "[]")
+            savedIkev2Servers.clear()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("host", "").isNotEmpty() && item.optString("user", "").isNotEmpty()) {
+                    savedIkev2Servers.add(item)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val legacyHost = legacyHostInput.text.toString().trim()
+        val legacyUser = legacyUserInput.text.toString().trim()
+        val legacyPass = legacyPskInput.text.toString()
+        if (savedIkev2Servers.isEmpty() && legacyHost.isNotEmpty() && legacyUser.isNotEmpty() && legacyPass.isNotEmpty()) {
+            val item = JSONObject().apply {
+                put("id", "ikev2_${System.currentTimeMillis()}")
+                put("name", ikev2ServerNameInput.text.toString().trim().ifEmpty { legacyHost })
+                put("host", legacyHost)
+                put("port", legacyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 4500)
+                put("server_identity", ikev2ServerIdentityInput.text.toString().trim())
+                put("user", legacyUser)
+                put("pass", legacyPass)
+            }
+            savedIkev2Servers.add(item)
+            selectedIkev2Id = item.optString("id", "")
+        }
 
         currentNativeProfileJson = prefs.getString(KEY_ACTIVE_PROFILE, "") ?: ""
         if (currentNativeProfileJson.isNotEmpty()) {
@@ -1020,12 +992,69 @@ class MainActivity : AppCompatActivity() {
     private fun saveLegacyInputs() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
+            .putString(KEY_IKEV2_SERVER_NAME, ikev2ServerNameInput.text.toString().trim())
             .putString(KEY_LEGACY_HOST, legacyHostInput.text.toString().trim())
             .putString(KEY_LEGACY_PORT, legacyPortInput.text.toString().trim())
             .putString(KEY_IKEV2_SERVER_IDENTITY, ikev2ServerIdentityInput.text.toString().trim())
             .putString(KEY_LEGACY_USER, legacyUserInput.text.toString().trim())
             .putString(KEY_LEGACY_PSK, legacyPskInput.text.toString().trim())
+            .putBoolean(KEY_IKEV2_VIA_AETHER, switchIkev2ViaAether.isChecked)
+            .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
             .apply()
+    }
+
+    private fun saveIkev2ServersToPrefs() {
+        val arr = JSONArray()
+        savedIkev2Servers.forEach { arr.put(it) }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SAVED_IKEV2_LIST, arr.toString())
+            .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
+            .apply()
+    }
+
+    private fun upsertCurrentIkev2Server(): JSONObject {
+        val host = legacyHostInput.text.toString().trim()
+        val port = legacyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 4500
+        val srvId = ikev2ServerIdentityInput.text.toString().trim()
+        val user = legacyUserInput.text.toString().trim()
+        val pass = legacyPskInput.text.toString()
+        val label = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
+
+        val existingIdx = savedIkev2Servers.indexOfFirst { item ->
+            item.optString("host") == host &&
+                item.optInt("port", 4500) == port &&
+                item.optString("user") == user &&
+                item.optString("server_identity") == srvId
+        }
+        if (existingIdx >= 0) {
+            val existing = savedIkev2Servers[existingIdx]
+            existing.put("name", label)
+            existing.put("pass", pass)
+            selectedIkev2Id = existing.optString("id", "")
+            saveIkev2ServersToPrefs()
+            saveLegacyInputs()
+            renderSavedIkev2List()
+            return existing
+        }
+
+        val id = "ikev2_${System.currentTimeMillis()}_${savedIkev2Servers.size}"
+        val fresh = JSONObject().apply {
+            put("id", id)
+            put("name", label)
+            put("host", host)
+            put("port", port)
+            put("server_identity", srvId)
+            put("user", user)
+            put("pass", pass)
+        }
+        savedIkev2Servers.add(0, fresh)
+        if (savedIkev2Servers.size > 20) savedIkev2Servers.removeAt(savedIkev2Servers.lastIndex)
+        selectedIkev2Id = id
+        saveIkev2ServersToPrefs()
+        saveLegacyInputs()
+        renderSavedIkev2List()
+        return fresh
     }
 
     private fun setupBottomNav() {
@@ -1623,8 +1652,14 @@ class MainActivity : AppCompatActivity() {
             connectSelectedProtocol()
         }
 
-        // IKEv2 EAP-MSCHAPv2 Manager (Native Android VpnManager, Zero TLS Bridge)
+        // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2)
+        switchIkev2ViaAether.setOnCheckedChangeListener { _, _ ->
+            saveLegacyInputs()
+            updateProtocolUI()
+        }
+
         btnLoadSampleLegacy.setOnClickListener {
+            ikev2ServerNameInput.setText("Sample-IKEv2")
             legacyPortInput.setText("4500")
             legacyHostInput.setText("vpn.example.com")
             ikev2ServerIdentityInput.setText("vpn.example.com")
@@ -1634,18 +1669,58 @@ class MainActivity : AppCompatActivity() {
             saveLegacyInputs()
         }
 
-        btnApplyLegacy.setOnClickListener {
+        btnClearIkev2Inputs.setOnClickListener {
+            ikev2ServerNameInput.setText("")
+            legacyHostInput.setText("")
+            legacyPortInput.setText("4500")
+            ikev2ServerIdentityInput.setText("")
+            legacyUserInput.setText("")
+            legacyPskInput.setText("")
+            legacyErrorText.visibility = View.GONE
+            selectedIkev2Id = ""
+            saveLegacyInputs()
+            renderSavedIkev2List()
+            updateProtocolUI()
+        }
+
+        btnSaveIkev2Server.setOnClickListener {
             val host = legacyHostInput.text.toString().trim()
+            val portStr = legacyPortInput.text.toString().trim()
             val user = legacyUserInput.text.toString().trim()
             val pass = legacyPskInput.text.toString()
-            val err = RamerConfigEngine.validateIkev2EapInput(host, user, pass)
+            val err = RamerConfigEngine.validateIkev2EapInput(host, user, pass, portStr)
             if (err != null) {
                 legacyErrorText.text = err
                 legacyErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
             legacyErrorText.visibility = View.GONE
-            saveLegacyInputs()
+            val saved = upsertCurrentIkev2Server()
+            updateProtocolUI()
+            Toast.makeText(this, "سرور IKEv2 «${saved.optString("name", host)}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnTestAllIkev2Delay.setOnClickListener {
+            if (savedIkev2Servers.isEmpty()) {
+                Toast.makeText(this, "لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            savedIkev2Servers.forEach { item -> testSingleIkev2Delay(item) }
+        }
+
+        btnApplyLegacy.setOnClickListener {
+            val host = legacyHostInput.text.toString().trim()
+            val portStr = legacyPortInput.text.toString().trim()
+            val user = legacyUserInput.text.toString().trim()
+            val pass = legacyPskInput.text.toString()
+            val err = RamerConfigEngine.validateIkev2EapInput(host, user, pass, portStr)
+            if (err != null) {
+                legacyErrorText.text = err
+                legacyErrorText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            legacyErrorText.visibility = View.GONE
+            upsertCurrentIkev2Server()
             selectedProtocol = "relay"
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
             saveSelectionPrefs()
@@ -1920,6 +1995,181 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun testSingleIkev2Delay(item: JSONObject) {
+        val id = item.optString("id", item.optString("host"))
+        val host = item.optString("host", "").trim()
+        val port = item.optInt("port", 4500).coerceIn(1, 65535)
+        val srvId = item.optString("server_identity", "").trim()
+        val user = item.optString("user", "").trim()
+        val pass = item.optString("pass", "")
+        if (host.isEmpty() || user.isEmpty() || pass.isEmpty()) {
+            ikev2DelayCache[id] = "ناقص"
+            renderSavedIkev2List()
+            return
+        }
+        ikev2DelayCache[id] = "..."
+        renderSavedIkev2List()
+
+        val viaAether = switchIkev2ViaAether.isChecked
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
+        }
+        val junkCount = if (chkWarpJunk.isChecked) 4 else 0
+
+        val payload = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "ikev2",
+            regime = currentRegime,
+            endpoint = "$host:$port",
+            sni = srvId.ifEmpty { host },
+            sharedSecret = pass,
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = 20,
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            ikev2ServerIdentity = srvId,
+            ikev2Host = host,
+            ikev2Port = port,
+            ikev2User = user,
+            ikev2Pass = pass,
+            ikev2ViaAether = viaAether
+        )
+        if (delayTestExecutor.isShutdown) return
+        try {
+            delayTestExecutor.execute {
+                var label = "خطا"
+                try {
+                    val resRaw = RamerNative.testProxyDelay(payload)
+                    val obj = JSONObject(resRaw)
+                    val ok = obj.optBoolean("ok", false)
+                    val ms = obj.optLong("delay_ms", -1L)
+                    label = if (ok && ms > 0L) "$ms ms" else "خطا"
+                } catch (_: Throwable) {
+                    label = "خطا"
+                }
+                ikev2DelayCache[id] = label
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        renderSavedIkev2List()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun renderSavedIkev2List() {
+        savedIkev2ServersContainer.removeAllViews()
+        if (savedIkev2Servers.isEmpty()) {
+            val tv = TextView(this).apply {
+                text = "هنوز سرور IKEv2 ذخیره نشده است؛ مشخصات را وارد کرده و «ذخیره در لیست سرورها» را بزنید."
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#64748B"))
+                setPadding(4, 6, 4, 6)
+            }
+            savedIkev2ServersContainer.addView(tv)
+            return
+        }
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        savedIkev2Servers.forEach { item ->
+            val id = item.optString("id", item.optString("host"))
+            val name = item.optString("name", "").ifEmpty { item.optString("host") }
+            val host = item.optString("host", "")
+            val port = item.optInt("port", 4500)
+            val srvId = item.optString("server_identity", "")
+            val user = item.optString("user", "")
+            val pass = item.optString("pass", "")
+            val isSelected = selectedIkev2Id == id && selectedIkev2Id.isNotEmpty()
+            val delayStr = ikev2DelayCache[id]
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
+                setPadding(12, 8, 8, 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 6 }
+            }
+            val tv = TextView(this).apply {
+                val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
+                text = "${if (isSelected) "✓ " else ""}$name\n$host:$port ($user)$idTag"
+                textSize = 11.5f
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    selectedIkev2Id = id
+                    ikev2ServerNameInput.setText(name)
+                    legacyHostInput.setText(host)
+                    legacyPortInput.setText(port.toString())
+                    ikev2ServerIdentityInput.setText(srvId)
+                    legacyUserInput.setText(user)
+                    legacyPskInput.setText(pass)
+                    legacyErrorText.visibility = View.GONE
+                    saveLegacyInputs()
+                    renderSavedIkev2List()
+
+                    selectedProtocol = "relay"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    connectSelectedProtocol()
+                }
+            }
+            val pingBtn = Button(this).apply {
+                text = delayStr ?: "تست"
+                textSize = 10.5f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                val pingColor = when {
+                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+                    else -> "#EF4444"
+                }
+                setTextColor(Color.parseColor(pingColor))
+                setOnClickListener { testSingleIkev2Delay(item) }
+            }
+            val del = Button(this).apply {
+                text = "✕"
+                textSize = 11f
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor("#EF4444"))
+                setOnClickListener {
+                    savedIkev2Servers.removeAll { it.optString("id") == id }
+                    ikev2DelayCache.remove(id)
+                    if (selectedIkev2Id == id) selectedIkev2Id = ""
+                    saveIkev2ServersToPrefs()
+                    renderSavedIkev2List()
+                }
+            }
+            row.addView(tv)
+            row.addView(pingBtn)
+            row.addView(del)
+            savedIkev2ServersContainer.addView(row)
+        }
+    }
+
     private fun refreshDnsConfigSection() {
         resolversContainer.removeAllViews()
         val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
@@ -2172,150 +2422,57 @@ class MainActivity : AppCompatActivity() {
 
     private fun startIsolatedRelayConnection() {
         val host = legacyHostInput.text.toString().trim()
+        val portStr = legacyPortInput.text.toString().trim()
         val user = legacyUserInput.text.toString().trim()
         val pass = legacyPskInput.text.toString()
         val serverIdentity = ikev2ServerIdentityInput.text.toString().trim()
-        val validationErr = RamerConfigEngine.validateIkev2EapInput(host, user, pass)
+        val validationErr = RamerConfigEngine.validateIkev2EapInput(host, user, pass, portStr)
         if (validationErr != null) {
             showHomeError("ابتدا آدرس سرور، نام کاربری و رمز عبور IKEv2 EAP را در بخش «کانفیگ‌ها ← IKEv2» وارد کنید.")
             switchMainTab(1)
             switchConfigSubTab("relay")
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            showHomeError("اتصال بومی IKEv2 EAP نیازمند اندروید ۱۱ (API 30) یا بالاتر است.")
-            return
-        }
-        saveLegacyInputs()
+        val port = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: 4500
+        upsertCurrentIkev2Server()
 
-        // Ensure custom VpnService is stopped cleanly before starting system IKEv2 VPN
-        if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest) {
-            RamerVpnService.requestDisconnectFromUi(this)
+        val viaAether = switchIkev2ViaAether.isChecked
+        val manualIp = warpIpInput.text.toString().trim()
+        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        val manualEp = when {
+            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
+            manualIp.isNotEmpty() -> manualIp
+            else -> ""
         }
+        val junkCount = if (chkWarpJunk.isChecked) 4 else 0
 
-        val effIdentity = serverIdentity.ifEmpty { host }
-        val profile = try {
-            Ikev2VpnProfile.Builder(host, effIdentity)
-                .setAuthUsernamePassword(user, pass, null)
-                .setBypassable(false)
-                .setMaxMtu(1280)
-                .build()
-        } catch (t: Throwable) {
-            showHomeError("خطا در ساخت پروفایل IKEv2 EAP: ${t.message}")
-            return
-        }
-
-        val vm = getSystemService(VpnManager::class.java)
-        if (vm == null) {
-            showHomeError("سرویس IKEv2 سیستم روی این دستگاه در دسترس نیست.")
-            return
-        }
-        val consentIntent = try {
-            vm.provisionVpnProfile(profile)
-        } catch (t: Throwable) {
-            showHomeError("خطا در آماده‌سازی IKEv2 EAP: ${t.message}")
-            return
-        }
-
-        if (consentIntent != null) {
-            pendingIkev2ProfileObj = profile
-            connectionState = "connecting"
-            renderHeroState()
-            ikev2ConsentLauncher.launch(consentIntent)
-        } else {
-            startProvisionedIkev2(vm)
-        }
-    }
-
-    private fun startProvisionedIkev2(vm: VpnManager) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        try {
-            ikev2VpnActive = true
-            ikev2StartedAtMs = System.currentTimeMillis()
-            connectedSinceMs = 0L
-            connectionState = "connecting"
-            registerIkev2NetworkCallback()
-            renderHeroState()
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                vm.startProvisionedVpnProfileSession()
-            } else {
-                @Suppress("DEPRECATION")
-                vm.startProvisionedVpnProfile()
-            }
-            uiHandler.removeCallbacks(statsTicker)
-            uiHandler.post(statsTicker)
-        } catch (t: Throwable) {
-            ikev2VpnActive = false
-            connectionState = "disconnected"
-            showHomeError("شروع IKEv2 EAP ناموفق بود: ${t.message}")
-            renderHeroState()
-        }
-    }
-
-    private fun isSystemVpnTransportActive(): Boolean {
-        return try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val net = cm.activeNetwork
-            val caps = cm.getNetworkCapabilities(net)
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                true
-            } else {
-                @Suppress("DEPRECATION")
-                cm.allNetworks.any { n ->
-                    cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-                }
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun registerIkev2NetworkCallback() {
-        unregisterIkev2NetworkCallback()
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val req = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                .build()
-            val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    runOnUiThread {
-                        if (ikev2VpnActive && !isFinishing && !isDestroyed) {
-                            connectionState = "connected"
-                            if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                            hideHomeError()
-                            renderHeroState()
-                        }
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    runOnUiThread {
-                        if (ikev2VpnActive && !isSystemVpnTransportActive() && !isFinishing && !isDestroyed) {
-                            ikev2VpnActive = false
-                            connectionState = "disconnected"
-                            connectedSinceMs = 0L
-                            renderHeroState()
-                        }
-                    }
-                }
-            }
-            cm.registerNetworkCallback(req, cb)
-            ikev2NetworkCallback = cb
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun unregisterIkev2NetworkCallback() {
-        val cb = ikev2NetworkCallback ?: return
-        ikev2NetworkCallback = null
-        try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            cm.unregisterNetworkCallback(cb)
-        } catch (_: Throwable) {
-        }
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "ikev2",
+            regime = currentRegime,
+            endpoint = "$host:$port",
+            sni = serverIdentity.ifEmpty { host },
+            sharedSecret = pass,
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = resolversList,
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = connectTimeoutSec,
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            ikev2ServerIdentity = serverIdentity,
+            ikev2Host = host,
+            ikev2Port = port,
+            ikev2User = user,
+            ikev2Pass = pass,
+            ikev2ViaAether = viaAether
+        )
+        startVpnWithProfile(nativeJson)
     }
 
     private fun startIsolatedDnsConnection() {
@@ -2337,14 +2494,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startVpnWithProfile(nativeJson: String) {
-        if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
-            } catch (_: Throwable) {
-            }
-            ikev2VpnActive = false
-            unregisterIkev2NetworkCallback()
-        }
         currentNativeProfileJson = nativeJson
         profileInput.setText(nativeJson)
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -2400,14 +2549,6 @@ class MainActivity : AppCompatActivity() {
             connectedSinceMs = 0L
             lastCountryCode = ""
             uiHandler.removeCallbacks(statsTicker)
-            if (ikev2VpnActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                try {
-                    getSystemService(VpnManager::class.java)?.stopProvisionedVpnProfile()
-                } catch (_: Throwable) {
-                }
-            }
-            ikev2VpnActive = false
-            unregisterIkev2NetworkCallback()
             try {
                 if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
                     RamerVpnService.requestDisconnectFromUi(this)
@@ -2879,14 +3020,17 @@ class MainActivity : AppCompatActivity() {
             }
             "relay" -> {
                 val host = legacyHostInput.text.toString().trim()
+                val port = legacyPortInput.text.toString().trim().ifEmpty { "4500" }
                 val user = legacyUserInput.text.toString().trim()
                 val idStr = ikev2ServerIdentityInput.text.toString().trim()
+                val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
+                val chainPrefix = if (switchIkev2ViaAether.isChecked) "Aether ← IKEv2" else "IKEv2 EAP"
                 if (host.isNotEmpty() && user.isNotEmpty()) {
                     val idSuffix = if (idStr.isNotEmpty()) " · ID: $idStr" else ""
-                    homeProtocolSummaryText.text = "IKEv2 EAP آماده: $host ($user)$idSuffix"
+                    homeProtocolSummaryText.text = "$chainPrefix آماده: $srvName ($host:$port · $user)$idSuffix"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "مشخصات سرور و نام کاربری IKEv2 EAP هنوز تنظیم نشده است"
+                    homeProtocolSummaryText.text = "مشخصات سرور IKEv2 ($chainPrefix) هنوز تنظیم نشده است (${savedIkev2Servers.size} سرور ذخیره)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                 }
                 btnHomeQuickAction.text = "پیکربندی"
@@ -3436,23 +3580,24 @@ class MainActivity : AppCompatActivity() {
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
-                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnHomeQuickAction,
+                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction,
                     btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnDismissError -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnCopyRawProfile -> {
+                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnTestAllV2rayDelay, btnScanPsiphonCdn, btnHomeQuickAction -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
@@ -3486,6 +3631,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateV2rayParsedBanner(proxyUriInput.text.toString())
         renderSavedV2rayList()
+        renderSavedIkev2List()
         refreshDnsConfigSection()
         renderHeroState()
     }

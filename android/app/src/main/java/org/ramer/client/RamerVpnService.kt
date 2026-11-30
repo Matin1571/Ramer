@@ -215,6 +215,7 @@ class RamerVpnService : VpnService() {
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
         var psiphonViaAether = true
+        var ikev2ViaAether = true
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -223,9 +224,11 @@ class RamerVpnService : VpnService() {
             tunnelMode = obj.optString("mode", "aether")
             tunnelRegime = obj.optString("regime", "auto")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
+            ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
+                "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns" -> "تونل DNS (فقط تلگرام)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
             }
@@ -261,6 +264,8 @@ class RamerVpnService : VpnService() {
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
+            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
+            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1200
             else -> 1280
         }
 

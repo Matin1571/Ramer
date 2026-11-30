@@ -5,6 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/netip"
@@ -1242,4 +1244,150 @@ func TestPsiphonViaAetherChaining(t *testing.T) {
 		t.Fatalf("child Engine.Stop must not clear global activeSocksTarget, got %q", got)
 	}
 }
+
+func TestIkev2StrongSwanEngine(t *testing.T) {
+	// 1. Default ViaAether=true and profile parsing fallbacks
+	var defaultProf ClientProfile
+	if !defaultProf.isIkev2ViaAether() {
+		t.Fatalf("expected nil Ikev2ViaAether to default to true")
+	}
+	if !isIkev2Mode("ikev2") || !isIkev2Mode("relay") || !isIkev2Mode("ikev2-eap") || isIkev2Mode("aether") {
+		t.Fatalf("unexpected isIkev2Mode classification")
+	}
+	off := false
+	parsedCfg, pErr := parseIkev2ConfigFromProfile(ClientProfile{
+		Mode:                "ikev2",
+		Ikev2Host:           "198.51.100.10",
+		Ikev2Port:           500,
+		Ikev2ServerIdentity: "vpn.test.local",
+		Ikev2User:           "alice",
+		Ikev2Pass:           "secret#123",
+		Ikev2ViaAether:      &off,
+	})
+	if pErr != nil {
+		t.Fatalf("parseIkev2ConfigFromProfile failed: %v", pErr)
+	}
+	if parsedCfg.ViaAether || parsedCfg.MTU != 1200 || parsedCfg.Port != 500 || parsedCfg.ServerIdentity != "vpn.test.local" {
+		t.Fatalf("unexpected parsed IKEv2 config: %+v", parsedCfg)
+	}
+
+	// 2. MD4 RFC 1320 test vectors & MS-CHAPv2 NTResponse/AuthenticatorResponse deterministic vector
+	if got := hex.EncodeToString(md4Sum([]byte("abc"))); got != "a448017aaf21d8525fc10ae87aa6729d" {
+		t.Fatalf("MD4('abc') mismatch: got %s", got)
+	}
+	authChal := bytes.Repeat([]byte{0x11}, 16)
+	peerChal := bytes.Repeat([]byte{0x22}, 16)
+	ntResp, ntHashHash := mschapv2NtResponse(authChal, peerChal, "user", "pass")
+	msk := mschapv2MasterSessionKey(ntHashHash, ntResp)
+	if len(msk) != 16 {
+		t.Fatalf("unexpected MS-CHAPv2 MSK length: %d", len(msk))
+	}
+	if okResp := mschapv2AuthenticatorResponse(ntHashHash, ntResp, peerChal, authChal, "user"); len(okResp) != 42 || !strings.HasPrefix(okResp, "S=") {
+		t.Fatalf("invalid MS-CHAPv2 authenticator string: %q", okResp)
+	}
+
+	// 3. IKE SK encrypt/decrypt roundtrip (AEAD AES-GCM)
+	suiteGCM := ikeCipherSuite{
+		EncrID:      ikeEncrAESGCM16,
+		IsAEAD:      true,
+		EncrKeyLen:  32,
+		EncrSaltLen: 4,
+		PRFID:       ikePRFHMACSHA256,
+		PRFKeyLen:   32,
+		DHGroup:     ikeDHECP256,
+	}
+	dh1, err := generateIKEDHKeyPair(ikeDHECP256)
+	if err != nil {
+		t.Fatalf("ECP256 keygen failed: %v", err)
+	}
+	dh2, err := generateIKEDHKeyPair(ikeDHECP256)
+	if err != nil {
+		t.Fatalf("ECP256 keygen failed: %v", err)
+	}
+	sec1, err := dh1.Secret(dh2.Pub)
+	if err != nil {
+		t.Fatalf("ECP256 ECDH failed: %v", err)
+	}
+	spiI := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	spiR := [8]byte{9, 10, 11, 12, 13, 14, 15, 16}
+	ni := bytes.Repeat([]byte{0xaa}, 32)
+	nr := bytes.Repeat([]byte{0xbb}, 32)
+	ikeKeys, err := deriveIKESAKeys(suiteGCM, spiI, spiR, ni, nr, sec1)
+	if err != nil {
+		t.Fatalf("deriveIKESAKeys failed: %v", err)
+	}
+	msgPayloads := []ikePayload{{Type: ikePayloadNonce, Body: []byte("hello-strongswan")}}
+	wirePkt, err := encryptIKEMessage(ikeKeys, spiI, spiR, ikeExchangeInformational, ikeFlagInitiator, 42, msgPayloads)
+	if err != nil {
+		t.Fatalf("encryptIKEMessage failed: %v", err)
+	}
+	decPkt, err := decryptIKEMessage(ikeKeys, wirePkt, false)
+	if err != nil {
+		t.Fatalf("decryptIKEMessage failed: %v", err)
+	}
+	parsedInner, err := parseIKEPayloads(decPkt.FirstInnerType, decPkt.PlainBytes)
+	if err != nil || len(parsedInner) != 1 || string(parsedInner[0].Body) != "hello-strongswan" {
+		t.Fatalf("SK roundtrip payload mismatch: err=%v payloads=%+v", err, parsedInner)
+	}
+
+	// 4. ESP encrypt/decrypt (ChaCha20-Poly1305 & AES-CBC+HMAC) & anti-replay window
+	chachaKeyMat := bytes.Repeat([]byte{0x42}, 36)
+	txChaCha, err := newESPSA(0xdeadbeef, ikeEncrChaCha20Poly1305, chachaKeyMat, 0, nil)
+	if err != nil {
+		t.Fatalf("newESPSA ChaCha tx failed: %v", err)
+	}
+	rxChaCha, err := newESPSA(0xdeadbeef, ikeEncrChaCha20Poly1305, chachaKeyMat, 0, nil)
+	if err != nil {
+		t.Fatalf("newESPSA ChaCha rx failed: %v", err)
+	}
+	fakeIP := make([]byte, 28)
+	fakeIP[0] = 0x45
+	binary.BigEndian.PutUint16(fakeIP[2:4], uint16(len(fakeIP)))
+	espWire, err := txChaCha.encryptPacket(fakeIP)
+	if err != nil {
+		t.Fatalf("ESP ChaCha encrypt failed: %v", err)
+	}
+	decIP, nextProto, err := rxChaCha.decryptPacket(espWire)
+	if err != nil || nextProto != 4 || !bytes.Equal(decIP, fakeIP) {
+		t.Fatalf("ESP ChaCha decrypt failed: err=%v proto=%d", err, nextProto)
+	}
+	// Anti-replay must reject duplicate packet
+	if _, _, dupErr := rxChaCha.decryptPacket(espWire); dupErr == nil {
+		t.Fatalf("ESP anti-replay failed duplicate rejection")
+	}
+
+	// AES-CBC + HMAC-SHA256-128 roundtrip
+	cbcKey := bytes.Repeat([]byte{0x55}, 16)
+	cbcAuth := bytes.Repeat([]byte{0x77}, 32)
+	txCBC, err := newESPSA(0x11223344, ikeEncrAESCBC, cbcKey, ikeAuthHMACSHA256_128, cbcAuth)
+	if err != nil {
+		t.Fatalf("newESPSA CBC tx failed: %v", err)
+	}
+	rxCBC, err := newESPSA(0x11223344, ikeEncrAESCBC, cbcKey, ikeAuthHMACSHA256_128, cbcAuth)
+	if err != nil {
+		t.Fatalf("newESPSA CBC rx failed: %v", err)
+	}
+	cbcWire, err := txCBC.encryptPacket(fakeIP)
+	if err != nil {
+		t.Fatalf("ESP CBC encrypt failed: %v", err)
+	}
+	decCBC, protoCBC, err := rxCBC.decryptPacket(cbcWire)
+	if err != nil || protoCBC != 4 || !bytes.Equal(decCBC, fakeIP) {
+		t.Fatalf("ESP CBC decrypt failed: err=%v proto=%d", err, protoCBC)
+	}
+	if _, _, err := deriveESPKeymat(ikeKeys.SKd, ikeKeys.Suite.PRFID, ni, nr, ikeEncrAESGCM16, 16, 0, 111, 222); err != nil {
+		t.Fatalf("deriveESPKeymat failed: %v", err)
+	}
+
+	// 5. TestProxyDelayJSON validates missing fields cleanly without crash
+	delayErrJSON := TestProxyDelayJSON(`{"mode":"ikev2","ikev2_host":"","ikev2_user":"u","ikev2_pass":"p","ikev2_via_aether":false}`)
+	var delayOut struct {
+		Ok    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if uErr := json.Unmarshal([]byte(delayErrJSON), &delayOut); uErr != nil || delayOut.Ok || delayOut.Error == "" {
+		t.Fatalf("expected invalid IKEv2 delay test error, got %s", delayErrJSON)
+	}
+}
+
 

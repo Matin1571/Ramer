@@ -100,11 +100,24 @@ export interface ParsedProxyUri {
 
 export interface LegacyServerInput {
   protocol: 'ikev2';
+  name?: string;
   host: string;
   port: number;
   serverIdentity: string;
   username: string;
   psk: string;
+  viaAether?: boolean;
+}
+
+export interface SavedIkev2ServerItem {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  serverIdentity: string;
+  username: string;
+  psk: string;
+  delayLabel?: string;
 }
 
 export interface HardenerOptions {
