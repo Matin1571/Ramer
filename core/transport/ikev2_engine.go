@@ -2274,6 +2274,7 @@ type ikev2ClientConfig struct {
 	AutoCA         bool
 	CaHashes       [][]byte
 	MTU            int
+	MaxWireIKE     int
 }
 
 type ikev2Session struct {
@@ -2755,6 +2756,9 @@ initLoop:
 	maxWireIKE := 1160
 	if cfg.ViaAether {
 		maxWireIKE = 1080
+	}
+	if cfg.MaxWireIKE >= 600 && cfg.MaxWireIKE <= 1280 {
+		maxWireIKE = cfg.MaxWireIKE
 	}
 	msgID := sess.nextID.Add(1) // 1
 	auth1Pkts, err := encryptIKEMessageMaybeFragmented(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, auth1Payloads, maxWireIKE, peerSupportsFrag)
@@ -3450,7 +3454,43 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}, nil
 }
 
+func selectAutoIkev2NetworkPlan(edgeReachable bool, viaAether bool, deepScan bool) (aetherSubRegime string, altPorts []int, fragLimits []int) {
+	if deepScan {
+		aetherSubRegime = "severe"
+	} else if edgeReachable {
+		aetherSubRegime = "normal"
+	} else {
+		aetherSubRegime = "auto"
+	}
+	altPorts = []int{4500, 500}
+	if viaAether {
+		fragLimits = []int{1080, 920, 780}
+	} else if edgeReachable {
+		fragLimits = []int{1160, 980, 820}
+	} else {
+		fragLimits = []int{960, 820, 720}
+	}
+	return aetherSubRegime, altPorts, fragLimits
+}
+
+func probeIkev2AutoEdgeQuick(timeout time.Duration) bool {
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.Dial("tcp", "162.159.198.111:443")
+	if err != nil {
+		conn, err = dialer.Dial("tcp", "1.1.1.1:443")
+		if err != nil {
+			return false
+		}
+	}
+	_ = conn.Close()
+	return true
+}
+
 func (e *Engine) startAetherUpstreamForIkev2(deadline time.Time) (*Engine, *netstack.Net, error) {
+	return e.startAetherUpstreamForIkev2WithRegime(deadline, "")
+}
+
+func (e *Engine) startAetherUpstreamForIkev2WithRegime(deadline time.Time, overrideAetherRegime string) (*Engine, *netstack.Net, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, fmt.Errorf("aether local listener failed: %w", err)
@@ -3471,7 +3511,11 @@ func (e *Engine) startAetherUpstreamForIkev2(deadline time.Time) (*Engine, *nets
 
 	childProf := e.profile
 	childProf.Mode = "aether"
-	childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	if strings.TrimSpace(overrideAetherRegime) != "" {
+		childProf.Regime = strings.TrimSpace(overrideAetherRegime)
+	} else {
+		childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	}
 	childProf.LocalSocksAddr = ap.String()
 	childProf.DomesticSuffixes = nil
 	if childProf.WarpJunkCount < 0 || childProf.WarpJunkCount > 12 {
@@ -3579,9 +3623,19 @@ func (e *Engine) startIkev2Session() {
 	}
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 
+	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	aetherOverride := ""
+	var autoFragLimits []int
+	var autoAltPorts []int
+	if isAutoRegime {
+		e.activeTransport.Store("خودکار IKEv2: تشخیص وضعیت شبکه و انتخاب بهترین مسیر...")
+		edgeOk := probeIkev2AutoEdgeQuick(1500 * time.Millisecond)
+		aetherOverride, autoAltPorts, autoFragLimits = selectAutoIkev2NetworkPlan(edgeOk, cfg.ViaAether, e.profile.WarpDeepScan)
+	}
+
 	var aetherNet *netstack.Net
 	if cfg.ViaAether {
-		_, wgN, aErr := e.startAetherUpstreamForIkev2(deadline)
+		_, wgN, aErr := e.startAetherUpstreamForIkev2WithRegime(deadline, aetherOverride)
 		if aErr != nil {
 			if e.running.Load() {
 				e.markFailed(
@@ -3599,10 +3653,25 @@ func (e *Engine) startIkev2Session() {
 
 	var lastErr error
 	for attempt := 0; attempt < 3 && e.running.Load() && time.Now().Before(deadline); attempt++ {
-		if cfg.ViaAether {
-			e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2: احراز هویت با سرور %s...", cfg.Host))
+		attemptCfg := cfg
+		if isAutoRegime {
+			if attempt < len(autoFragLimits) {
+				attemptCfg.MaxWireIKE = autoFragLimits[attempt]
+			}
+			if attempt == 2 && len(autoAltPorts) > 0 {
+				for _, p := range autoAltPorts {
+					if p != cfg.Port {
+						attemptCfg.Port = p
+						break
+					}
+				}
+			}
+		}
+
+		if attemptCfg.ViaAether {
+			e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2: احراز هویت با سرور %s:%d...", attemptCfg.Host, attemptCfg.Port))
 		} else {
-			e.activeTransport.Store(fmt.Sprintf("IKEv2 EAP (%s:%d): احراز هویت و تبادل کلید...", cfg.Host, cfg.Port))
+			e.activeTransport.Store(fmt.Sprintf("IKEv2 EAP (%s:%d): احراز هویت و تبادل کلید...", attemptCfg.Host, attemptCfg.Port))
 		}
 		stepCtx, cancel := context.WithDeadline(context.Background(), deadline)
 		go func() {
@@ -3612,7 +3681,7 @@ func (e *Engine) startIkev2Session() {
 			case <-stepCtx.Done():
 			}
 		}()
-		sess, err := dialAndHandshakeIkev2(stepCtx, cfg, aetherNet)
+		sess, err := dialAndHandshakeIkev2(stepCtx, attemptCfg, aetherNet)
 		if err != nil {
 			cancel()
 			lastErr = err
@@ -3624,7 +3693,7 @@ func (e *Engine) startIkev2Session() {
 			continue
 		}
 
-		if cfg.ViaAether {
+		if attemptCfg.ViaAether {
 			e.activeTransport.Store("Aether ← IKEv2: تست واقعی تبادل داده...")
 		} else {
 			e.activeTransport.Store("IKEv2 EAP: تست واقعی تبادل داده از تونل ESP...")
@@ -3658,10 +3727,18 @@ func (e *Engine) startIkev2Session() {
 			old.Close()
 		}
 
-		if cfg.ViaAether {
-			e.markConnected(fmt.Sprintf("Aether ← IKEv2 متصل (%dms)", ms), false)
+		if attemptCfg.ViaAether {
+			if isAutoRegime {
+				e.markConnected(fmt.Sprintf("Aether ← IKEv2 خودکار متصل (%dms)", ms), false)
+			} else {
+				e.markConnected(fmt.Sprintf("Aether ← IKEv2 متصل (%dms)", ms), false)
+			}
 		} else {
-			e.markConnected(fmt.Sprintf("IKEv2 EAP متصل (%dms)", ms), false)
+			if isAutoRegime {
+				e.markConnected(fmt.Sprintf("IKEv2 خودکار متصل (%dms)", ms), false)
+			} else {
+				e.markConnected(fmt.Sprintf("IKEv2 EAP متصل (%dms)", ms), false)
+			}
 		}
 		return
 	}

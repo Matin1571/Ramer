@@ -982,23 +982,109 @@ func (e *Engine) verifyXrayConnectivity() {
 		{"8.8.8.8", 443, "dns.google"},
 	}
 
+	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	primaryProbesLimit := 2
+	var candidates []xrayCandidateSpec
+	if isAutoRegime {
+		candidates = buildXrayAdaptiveCandidateConfigs(e.profile.XrayConfigJSON, e.profile.Regime, 0)
+	}
+
 	attempt := 0
 	for e.running.Load() && time.Now().Before(deadline) {
 		tgt := targets[attempt%len(targets)]
 		attempt++
 		start := time.Now()
 		stepTimeout := time.Until(deadline)
-		if stepTimeout > 6500*time.Millisecond {
-			stepTimeout = 6500 * time.Millisecond
+		maxStep := 6500 * time.Millisecond
+		if isAutoRegime && len(candidates) > 1 && attempt <= primaryProbesLimit {
+			maxStep = 3500 * time.Millisecond
+		}
+		if stepTimeout > maxStep {
+			stepTimeout = maxStep
 		}
 		if dialErr := probeSocks5Target(e.profile.LocalSocksAddr, tgt.host, tgt.port, tgt.sni, stepTimeout); dialErr == nil {
 			ms := time.Since(start).Milliseconds()
 			if ms < 1 {
 				ms = 1
 			}
-			e.markConnected(fmt.Sprintf("V2Ray متصل (%dms)", ms), false)
+			label := "V2Ray متصل"
+			if isAutoRegime {
+				label = "V2Ray خودکار/مستقیم متصل"
+			}
+			e.markConnected(fmt.Sprintf("%s (%dms)", label, ms), false)
 			return
 		}
+
+		// When regime is auto and primary direct probes failed, probe adaptive anti-DPI variants cleanly on an ephemeral port
+		// and seamlessly hot-swap the active Xray instance on LocalSocksAddr.
+		if isAutoRegime && len(candidates) > 1 && attempt == primaryProbesLimit && e.running.Load() && time.Now().Before(deadline) {
+			sockHost, sockPortStr, spErr := net.SplitHostPort(e.profile.LocalSocksAddr)
+			sockPort, _ := strconv.Atoi(sockPortStr)
+			if spErr == nil && sockHost != "" && sockPort > 0 {
+				for _, cand := range candidates[1:] {
+					if !e.running.Load() || !time.Now().Before(deadline) {
+						break
+					}
+					e.activeTransport.Store("خودکار V2Ray: آزمایش مسیر " + cand.Label + "...")
+					ap, apErr := allocateFreeLoopbackAddrPort()
+					if apErr != nil {
+						continue
+					}
+					probeCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, int(ap.Port()))
+					xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
+					if loadErr != nil {
+						continue
+					}
+					probeSrv, newErr := xraycore.New(xcfg)
+					if newErr != nil {
+						continue
+					}
+					if sErr := probeSrv.Start(); sErr != nil {
+						_ = probeSrv.Close()
+						continue
+					}
+					pStart := time.Now()
+					pErr := probeSocks5Target(ap.String(), "cp.cloudflare.com", 80, "", 4500*time.Millisecond)
+					if pErr != nil && e.running.Load() {
+						pErr = probeSocks5Target(ap.String(), "1.1.1.1", 443, "cloudflare-dns.com", 4500*time.Millisecond)
+					}
+					_ = probeSrv.Close()
+					if pErr == nil && e.running.Load() {
+						ms := time.Since(pStart).Milliseconds()
+						if ms < 1 {
+							ms = 1
+						}
+						// Hot-swap active Xray listener on original LocalSocksAddr port
+						e.mu.Lock()
+						oldSrv := e.xrayServer
+						e.xrayServer = nil
+						e.mu.Unlock()
+						if oldSrv != nil {
+							_ = oldSrv.Close()
+						}
+						finalCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, sockPort)
+						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
+							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
+								if fStartErr := fSrv.Start(); fStartErr == nil {
+									e.mu.Lock()
+									if e.running.Load() {
+										e.xrayServer = fSrv
+										e.mu.Unlock()
+										e.markConnected(fmt.Sprintf("V2Ray خودکار/%s (%dms)", cand.Label, ms), false)
+										return
+									}
+									e.mu.Unlock()
+									_ = fSrv.Close()
+								} else {
+									_ = fSrv.Close()
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		select {
 		case <-e.stopCh:
 			return
@@ -1232,6 +1318,128 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 		return rawJSON
 	}
 	return string(outBytes)
+}
+
+type xrayCandidateSpec struct {
+	Label      string
+	ConfigJSON string
+}
+
+func injectXrayFragmentVariant(baseJSON, packets, length, interval string) (string, bool) {
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(baseJSON), &cfg); err != nil {
+		return "", false
+	}
+	outbounds, ok := cfg["outbounds"].([]any)
+	if !ok || len(outbounds) == 0 {
+		return "", false
+	}
+
+	modified := false
+	hasFragmentTag := false
+	for _, obRaw := range outbounds {
+		if m, ok := obRaw.(map[string]any); ok {
+			if tag, _ := m["tag"].(string); tag == "fragment" {
+				hasFragmentTag = true
+			}
+		}
+	}
+
+	for _, obRaw := range outbounds {
+		ob, ok := obRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		proto, _ := ob["protocol"].(string)
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "wireguard" {
+			continue
+		}
+		stream, _ := ob["streamSettings"].(map[string]any)
+		if stream == nil {
+			continue
+		}
+		sec, _ := stream["security"].(string)
+		if !strings.EqualFold(sec, "tls") {
+			continue
+		}
+		sockopt, _ := stream["sockopt"].(map[string]any)
+		if sockopt == nil {
+			sockopt = map[string]any{}
+		}
+		sockopt["dialerProxy"] = "fragment"
+		sockopt["tcpNoDelay"] = true
+		stream["sockopt"] = sockopt
+		modified = true
+		break
+	}
+
+	if !modified {
+		return "", false
+	}
+
+	fragOutbound := map[string]any{
+		"tag":      "fragment",
+		"protocol": "freedom",
+		"settings": map[string]any{
+			"fragment": map[string]any{
+				"packets":  packets,
+				"length":   length,
+				"interval": interval,
+			},
+		},
+		"streamSettings": map[string]any{
+			"sockopt": map[string]any{
+				"tcpNoDelay": true,
+			},
+		},
+	}
+
+	if hasFragmentTag {
+		for idx, obRaw := range outbounds {
+			if m, ok := obRaw.(map[string]any); ok {
+				if tag, _ := m["tag"].(string); tag == "fragment" {
+					outbounds[idx] = fragOutbound
+					break
+				}
+			}
+		}
+	} else {
+		newOut := make([]any, 0, len(outbounds)+1)
+		newOut = append(newOut, outbounds[0], fragOutbound)
+		newOut = append(newOut, outbounds[1:]...)
+		outbounds = newOut
+	}
+	cfg["outbounds"] = outbounds
+
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// buildXrayAdaptiveCandidateConfigs generates primary + anti-DPI fragment fallbacks when regime == "auto".
+func buildXrayAdaptiveCandidateConfigs(rawJSON string, regime string, overridePort int) []xrayCandidateSpec {
+	basePrepared := prepareXrayConfigForEngine(rawJSON, overridePort)
+	candidates := []xrayCandidateSpec{
+		{Label: "مستقیم", ConfigJSON: basePrepared},
+	}
+	if !strings.EqualFold(strings.TrimSpace(regime), "auto") {
+		return candidates
+	}
+	if fragTls, ok := injectXrayFragmentVariant(basePrepared, "tlshello", "20-40", "5-15"); ok {
+		candidates = append(candidates, xrayCandidateSpec{
+			Label:      "ضد-DPI (تقطیع tlshello)",
+			ConfigJSON: fragTls,
+		})
+	}
+	if fragDeep, ok := injectXrayFragmentVariant(basePrepared, "1-3", "8-18", "5-15"); ok {
+		candidates = append(candidates, xrayCandidateSpec{
+			Label:      "ضد-DPI شدید (تقطیع 1-3)",
+			ConfigJSON: fragDeep,
+		})
+	}
+	return candidates
 }
 
 func resolveHostnameIPv4WithFallback(host string) string {

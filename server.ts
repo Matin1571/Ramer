@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +11,7 @@ import type {
   WarpAccountCredentials,
 } from './src/types/ramer';
 import { generateGithubRepoFiles } from './src/utils/githubTemplates';
+import { parseV2raySubscriptionPayload } from './src/utils/protocolEngine';
 import { buildZipArchive } from './src/utils/zipBuilder';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -206,6 +209,119 @@ async function fetchGithubActionsStatus(owner: string, repo: string): Promise<Gi
   }
 }
 
+function isDisallowedIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (net.isIPv4(clean)) {
+    const parts = clean.split('.').map((p) => Number(p));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    if (clean === '::' || clean === '::1') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
+    if (clean.startsWith('::ffff:')) {
+      return isDisallowedIpAddress(clean.slice('::ffff:'.length));
+    }
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('فرمت آدرس لینک اشتراک معتبر نیست.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('لینک اشتراک باید با http:// یا https:// شروع شود.');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('آدرس‌های داخلی یا لوکال برای لینک اشتراک مجاز نیستند.');
+  }
+  if (net.isIP(host)) {
+    if (isDisallowedIpAddress(host)) {
+      throw new Error('آی‌پی خصوصی یا محلی برای دریافت اشتراک مجاز نیست.');
+    }
+    return parsed;
+  }
+  const resolved = await dns.lookup(host, { all: true });
+  if (!resolved || resolved.length === 0) {
+    throw new Error('دامنه لینک اشتراک قابل شناسایی نیست.');
+  }
+  for (const rec of resolved) {
+    if (isDisallowedIpAddress(rec.address)) {
+      throw new Error('دامنه اشتراک به آی‌پی داخلی اشاره دارد.');
+    }
+  }
+  return parsed;
+}
+
+async function fetchSafeSubscriptionUrl(initialUrl: string) {
+  let currentUrl = await validatePublicHttpUrl(initialUrl);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 11000);
+  try {
+    let response: Response | null = null;
+    for (let hop = 0; hop <= 3; hop++) {
+      response = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'v2rayNG/1.9.16',
+          Accept: 'text/plain, */*',
+        },
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const loc = response.headers.get('location');
+        if (!loc) break;
+        currentUrl = await validatePublicHttpUrl(new URL(loc, currentUrl).toString());
+        continue;
+      }
+      break;
+    }
+    if (!response || !response.ok) {
+      throw new Error(`سرور اشتراک خطای HTTP ${response?.status || 'نامشخص'} برگرداند.`);
+    }
+    const contentLen = Number(response.headers.get('content-length') || '0');
+    if (Number.isFinite(contentLen) && contentLen > 2 * 1024 * 1024) {
+      throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز (۲ مگابایت) است.');
+    }
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
+      throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز است.');
+    }
+    const parsed = parseV2raySubscriptionPayload({
+      url: initialUrl,
+      body: text,
+      userinfoHeader: response.headers.get('subscription-userinfo'),
+      profileTitleHeader: response.headers.get('profile-title'),
+      updateIntervalHeader: response.headers.get('profile-update-interval'),
+      contentDispositionHeader: response.headers.get('content-disposition'),
+    });
+    if (!parsed.ok) {
+      throw new Error(parsed.error);
+    }
+    return {
+      ok: true,
+      skippedCount: parsed.skippedCount,
+      subscription: parsed.subscription,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -236,6 +352,21 @@ async function startServer() {
     }
     const status = await fetchGithubActionsStatus(owner, repo);
     res.json(status);
+  });
+
+  app.post('/api/subscription/fetch', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2048) {
+      res.status(400).json({ error: 'لینک اشتراک (Subscription URL) معتبر نیست.' });
+      return;
+    }
+    try {
+      const payload = await fetchSafeSubscriptionUrl(rawUrl);
+      res.json(payload);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در دریافت لینک اشتراک';
+      res.status(400).json({ error: msg });
+    }
   });
 
   app.post('/api/export-repo', (req, res) => {

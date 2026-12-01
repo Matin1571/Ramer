@@ -131,6 +131,44 @@ export interface HardenerOptions {
   customSni: string;
 }
 
+export type SubscriptionStatus = 'active' | 'warning' | 'depleted' | 'expired' | 'unlimited';
+
+export interface V2raySubscriptionUserInfo {
+  uploadBytes: number;
+  downloadBytes: number;
+  totalBytes: number;
+  expireUnixSec: number;
+}
+
+export interface V2raySubscriptionMetrics {
+  usedBytes: number;
+  remainingBytes: number | null;
+  totalBytes: number | null;
+  usagePercent: number | null;
+  hasVolumeLimit: boolean;
+  hasExpiry: boolean;
+  remainingSeconds: number | null;
+  status: SubscriptionStatus;
+  volumeSummaryLabel: string;
+  remainingVolumeLabel: string;
+  expiryLabel: string;
+  statusLabel: string;
+}
+
+export interface V2raySubscriptionItem {
+  id: string;
+  title: string;
+  url: string;
+  uploadBytes: number;
+  downloadBytes: number;
+  totalBytes: number;
+  expireUnixSec: number;
+  updateIntervalHours?: number;
+  updatedAtMs: number;
+  uris: string[];
+  rawText?: string;
+}
+
 export interface SafetyGuardrails {
   domesticSplitTunnel: boolean;
   batterySafeQpsCap: number;

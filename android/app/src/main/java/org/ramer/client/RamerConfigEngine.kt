@@ -4,7 +4,10 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.URL
 import java.net.URLDecoder
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -18,7 +21,10 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class CleanEndpoint(
     val ip: String,
@@ -101,6 +107,34 @@ data class SafetyAuditSummary(
     val riskLevel: String,
     val batteryImpactLabel: String,
     val checks: List<SafetyCheckItem>
+)
+
+data class V2raySubscriptionData(
+    val id: String,
+    val title: String,
+    val url: String,
+    val uploadBytes: Long,
+    val downloadBytes: Long,
+    val totalBytes: Long,
+    val expireUnixSec: Long,
+    val updateIntervalHours: Int,
+    val updatedAtMs: Long,
+    val uris: List<String>
+)
+
+data class V2raySubscriptionMetrics(
+    val usedBytes: Long,
+    val remainingBytes: Long?,
+    val totalBytes: Long?,
+    val usagePercent: Int?,
+    val hasVolumeLimit: Boolean,
+    val hasExpiry: Boolean,
+    val remainingSeconds: Long?,
+    val status: String, // "active" | "warning" | "depleted" | "expired" | "unlimited"
+    val statusLabel: String,
+    val volumeSummaryLabel: String,
+    val remainingVolumeLabel: String,
+    val expiryLabel: String
 )
 
 object RamerConfigEngine {
@@ -275,7 +309,7 @@ object RamerConfigEngine {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
-        else -> listOf("standard", "normal", "severe", "blackout")
+        else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
 
     fun normalizeRegimeForProtocol(proto: String, currentRegime: String): String {
@@ -285,17 +319,29 @@ object RamerConfigEngine {
             "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
             "dns" -> "severe"
-            else -> "standard"
+            else -> "auto"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "auto" -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
+        "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
         else -> "قطعی ۱۸-۱۹ دی (Multi-DNS + Chaos)"
+    }
+
+    fun regimeTitleForProtocol(proto: String, regime: String): String {
+        if (regime == "auto") {
+            return when (proto) {
+                "v2ray" -> "خودکار V2Ray (انتخاب هوشمند مسیر شبکه)"
+                "relay", "ikev2", "ikev2-eap" -> "خودکار IKEv2 (انتخاب هوشمند مسیر شبکه)"
+                "psiphon" -> "خودکار هوشمند Psiphon (Auto)"
+                else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
+            }
+        }
+        return regimeTitle(regime)
     }
 
     fun protocolTitle(proto: String): String = when (proto) {
@@ -832,8 +878,8 @@ object RamerConfigEngine {
 
         val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
         val effWsHost = (parsed.wsHost.ifEmpty { effSni }).substringBefore(",").trim()
-        // Never touch REALITY or standard-mode configs with forced packet fragmentation
-        val useFragment = regime != "standard" && enableFragment && parsed.security == "tls"
+        // Never touch REALITY, auto initial baseline, or standard-mode configs with forced packet fragmentation
+        val useFragment = regime != "standard" && regime != "auto" && enableFragment && parsed.security == "tls"
 
         val normNet = when (parsed.network.lowercase(Locale.US)) {
             "raw", "" -> "tcp"
@@ -1450,5 +1496,379 @@ object RamerConfigEngine {
                 }
             }
         }.toString(2)
+    }
+
+    fun decodeSubscriptionTitle(rawHeader: String?): String {
+        val raw = (rawHeader ?: "").trim()
+        if (raw.isEmpty()) return ""
+        if (raw.lowercase(Locale.US).startsWith("base64:")) {
+            return try {
+                val b64 = raw.substring("base64:".length).trim().replace('-', '+').replace('_', '/')
+                val padded = b64 + "=".repeat((4 - b64.length % 4) % 4)
+                String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8).trim()
+            } catch (_: Throwable) {
+                raw
+            }
+        }
+        return try {
+            URLDecoder.decode(raw, "UTF-8").trim()
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
+    fun extractFilenameFromDisposition(header: String?): String {
+        val raw = (header ?: "").trim()
+        if (raw.isEmpty()) return ""
+        val utf8Match = Regex("filename\\*\\s*=\\s*(?:utf-8|UTF-8)''([^;]+)").find(raw)
+        if (utf8Match != null) {
+            val v = utf8Match.groupValues[1].trim().trim('"', '\'')
+            return try {
+                URLDecoder.decode(v, "UTF-8")
+            } catch (_: Throwable) {
+                v
+            }
+        }
+        val plainMatch = Regex("filename\\s*=\\s*\"([^\"]+)\"|filename\\s*=\\s*([^;\\s]+)", RegexOption.IGNORE_CASE).find(raw)
+        return (plainMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
+            ?: plainMatch?.groupValues?.getOrNull(2) ?: "")
+            .trim()
+            .trim('"', '\'')
+    }
+
+    fun parseSubscriptionUserinfo(rawHeader: String?): LongArray {
+        var upload = 0L
+        var download = 0L
+        var total = 0L
+        var expire = 0L
+        val raw = (rawHeader ?: "").trim()
+        if (raw.isEmpty()) return longArrayOf(0L, 0L, 0L, 0L)
+        for (part in raw.split(Regex("[;\\s,]+"))) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val k = part.substring(0, eq).trim().lowercase(Locale.US)
+            val vDouble = part.substring(eq + 1).trim().toDoubleOrNull() ?: continue
+            if (!vDouble.isFinite() || vDouble < 0.0) continue
+            val v = vDouble.toLong()
+            when (k) {
+                "upload" -> upload = v
+                "download" -> download = v
+                "total" -> total = v
+                "expire" -> expire = if (v > 1_000_000_000_000L) v / 1000L else v
+            }
+        }
+        return longArrayOf(upload, download, total, expire)
+    }
+
+    fun formatSubscriptionBytes(bytes: Long): String {
+        val safe = max(0L, bytes)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            safe < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+            safe < 1024L * 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f TB", safe / (1024.0 * 1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    fun computeSubscriptionMetrics(
+        sub: V2raySubscriptionData,
+        nowMs: Long = System.currentTimeMillis()
+    ): V2raySubscriptionMetrics {
+        val usedBytes = max(0L, sub.uploadBytes + sub.downloadBytes)
+        val hasVolumeLimit = sub.totalBytes > 0L
+        val totalBytes = if (hasVolumeLimit) sub.totalBytes else null
+        val remainingBytes = if (hasVolumeLimit) max(0L, sub.totalBytes - usedBytes) else null
+        val usagePercent = if (hasVolumeLimit && sub.totalBytes > 0L) {
+            ((usedBytes.toDouble() / sub.totalBytes.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+
+        val hasExpiry = sub.expireUnixSec > 0L
+        val nowSec = nowMs / 1000L
+        val remainingSeconds = if (hasExpiry) sub.expireUnixSec - nowSec else null
+
+        val expiryLabel = if (hasExpiry && remainingSeconds != null) {
+            when {
+                remainingSeconds <= 0L -> "منقضی شده"
+                remainingSeconds < 3600L -> "${max(1L, ceil(remainingSeconds / 60.0).toLong())} دقیقه مانده"
+                remainingSeconds < 86400L -> "${ceil(remainingSeconds / 3600.0).toLong()} ساعت مانده"
+                else -> {
+                    val days = remainingSeconds / 86400L
+                    val hours = (remainingSeconds % 86400L) / 3600L
+                    if (hours > 0L && days < 7L) "$days روز و $hours ساعت مانده" else "$days روز مانده"
+                }
+            }
+        } else {
+            "نامحدود"
+        }
+
+        val isExpired = hasExpiry && remainingSeconds != null && remainingSeconds <= 0L
+        val isDepleted = hasVolumeLimit && remainingBytes != null && remainingBytes <= 0L
+        val isNearVolume = hasVolumeLimit && usagePercent != null && usagePercent >= 80
+        val isNearExpiry = hasExpiry && remainingSeconds != null && remainingSeconds in 1L..(3L * 86400L)
+
+        val status = when {
+            isExpired -> "expired"
+            isDepleted -> "depleted"
+            isNearVolume || isNearExpiry -> "warning"
+            !hasVolumeLimit && !hasExpiry -> "unlimited"
+            else -> "active"
+        }
+
+        val statusLabel = when (status) {
+            "expired" -> "منقضی شده"
+            "depleted" -> "اتمام حجم"
+            "warning" -> "رو به اتمام"
+            "unlimited" -> "نامحدود"
+            else -> "فعال"
+        }
+
+        val volumeSummaryLabel = if (hasVolumeLimit && totalBytes != null) {
+            "${formatSubscriptionBytes(usedBytes)} مصرف از ${formatSubscriptionBytes(totalBytes)}"
+        } else if (usedBytes > 0L) {
+            "${formatSubscriptionBytes(usedBytes)} مصرف (حجم نامحدود)"
+        } else {
+            "حجم نامحدود"
+        }
+
+        val remainingVolumeLabel = if (hasVolumeLimit && remainingBytes != null) {
+            "${formatSubscriptionBytes(remainingBytes)} باقیمانده"
+        } else {
+            "نامحدود"
+        }
+
+        return V2raySubscriptionMetrics(
+            usedBytes = usedBytes,
+            remainingBytes = remainingBytes,
+            totalBytes = totalBytes,
+            usagePercent = usagePercent,
+            hasVolumeLimit = hasVolumeLimit,
+            hasExpiry = hasExpiry,
+            remainingSeconds = remainingSeconds,
+            status = status,
+            statusLabel = statusLabel,
+            volumeSummaryLabel = volumeSummaryLabel,
+            remainingVolumeLabel = remainingVolumeLabel,
+            expiryLabel = expiryLabel
+        )
+    }
+
+    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https)://", RegexOption.IGNORE_CASE)
+
+    fun parseV2raySubscriptionBody(
+        url: String,
+        body: String,
+        userinfoHeader: String? = null,
+        profileTitleHeader: String? = null,
+        dispositionHeader: String? = null,
+        updateIntervalHeader: String? = null
+    ): Pair<V2raySubscriptionData?, String?> {
+        val rawBody = body.trim()
+        if (rawBody.isEmpty()) {
+            return Pair(null, "پاسخ لینک اشتراک خالی است.")
+        }
+
+        var decodedText = rawBody
+        val hasDirectProxyLines = rawBody.lineSequence().any { subSchemeRegex.containsMatchIn(it.trim()) }
+        if (!hasDirectProxyLines && !rawBody.contains("#profile-title") && !rawBody.contains("#subscription-userinfo")) {
+            try {
+                val compact = rawBody.replace(Regex("\\s+"), "").replace('-', '+').replace('_', '/')
+                val padded = compact + "=".repeat((4 - compact.length % 4) % 4)
+                val candidate = String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+                if (subSchemeRegex.containsMatchIn(candidate.trim()) || candidate.contains("://") || candidate.contains("#profile-title")) {
+                    decodedText = candidate
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        var bodyTitle = ""
+        var bodyUserinfo = ""
+        var bodyUpdateHrs = 0
+        val validUris = mutableListOf<String>()
+        val seen = HashSet<String>()
+
+        for (rawLine in decodedText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#")) {
+                val lower = line.lowercase(Locale.US)
+                when {
+                    lower.startsWith("#profile-title:") -> bodyTitle = decodeSubscriptionTitle(line.substring("#profile-title:".length))
+                    lower.startsWith("#subscription-userinfo:") -> bodyUserinfo = line.substring("#subscription-userinfo:".length).trim()
+                    lower.startsWith("#profile-update-interval:") -> {
+                        bodyUpdateHrs = line.substring("#profile-update-interval:".length).trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    }
+                }
+                continue
+            }
+            if (!subSchemeRegex.containsMatchIn(line)) continue
+            val (parsed, err) = parseProxyUri(line)
+            if (err == null && parsed != null && seen.add(line)) {
+                validUris.add(line)
+            }
+        }
+
+        if (validUris.isEmpty()) {
+            return Pair(null, "هیچ کانفیگ معتبر V2Ray در لینک اشتراک پیدا نشد.")
+        }
+
+        val infoArr = parseSubscriptionUserinfo(userinfoHeader?.trim()?.ifEmpty { null } ?: bodyUserinfo)
+        val hdrTitle = decodeSubscriptionTitle(profileTitleHeader)
+        val dispTitle = extractFilenameFromDisposition(dispositionHeader)
+        val fallbackHost = try {
+            if (url.trim().isNotEmpty()) URL(url.trim()).host.ifEmpty { "اشتراک V2Ray" } else "اشتراک V2Ray"
+        } catch (_: Throwable) {
+            "اشتراک V2Ray"
+        }
+        val title = hdrTitle.ifEmpty { bodyTitle.ifEmpty { dispTitle.ifEmpty { fallbackHost } } }
+        val hdrHrs = updateIntervalHeader?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val updateHrs = if (hdrHrs > 0) hdrHrs else bodyUpdateHrs
+
+        val sub = V2raySubscriptionData(
+            id = "sub_${System.currentTimeMillis()}_${absHashShort(url.ifEmpty { title })}",
+            title = title,
+            url = url.trim(),
+            uploadBytes = infoArr[0],
+            downloadBytes = infoArr[1],
+            totalBytes = infoArr[2],
+            expireUnixSec = infoArr[3],
+            updateIntervalHours = updateHrs,
+            updatedAtMs = System.currentTimeMillis(),
+            uris = validUris
+        )
+        return Pair(sub, null)
+    }
+
+    private fun absHashShort(s: String): String {
+        var h = 2166136261L
+        for (ch in s) {
+            h = h xor ch.code.toLong()
+            h *= 16777619L
+        }
+        return (h and 0x7FFFFFFFL).toString(36)
+    }
+
+    fun fetchV2raySubscription(rawUrl: String): Pair<V2raySubscriptionData?, String?> {
+        val cleanUrl = rawUrl.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return Pair(null, "آدرس لینک اشتراک باید با https:// یا http:// شروع شود.")
+        }
+
+        var currentUrl = cleanUrl
+        var redirects = 0
+        while (redirects <= 3) {
+            var conn: HttpURLConnection? = null
+            try {
+                val urlObj = URL(currentUrl)
+                conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    setRequestProperty("User-Agent", "v2rayNG/1.9.16")
+                    setRequestProperty("Accept", "text/plain, application/json, */*")
+                }
+                val status = conn.responseCode
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location")?.trim() ?: ""
+                    if (loc.isEmpty()) {
+                        return Pair(null, "ریدایرکت نامعتبر از سرور اشتراک.")
+                    }
+                    val resolved = URL(urlObj, loc).toString()
+                    if (!resolved.startsWith("http://", ignoreCase = true) && !resolved.startsWith("https://", ignoreCase = true)) {
+                        return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک.")
+                    }
+                    currentUrl = resolved
+                    redirects++
+                    continue
+                }
+                if (status < 200 || status >= 300) {
+                    return Pair(null, "سرور اشتراک کد خطای HTTP $status برگرداند.")
+                }
+
+                val maxBytes = 2 * 1024 * 1024
+                val baos = ByteArrayOutputStream()
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(8192)
+                    var totalRead = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        totalRead += n
+                        if (totalRead > maxBytes) {
+                            return Pair(null, "حجم پاسخ اشتراک بیش از حد مجاز (۲ مگابایت) است.")
+                        }
+                        baos.write(buf, 0, n)
+                    }
+                }
+
+                val bodyStr = baos.toString("UTF-8")
+                fun headerIgnoreCase(name: String): String? {
+                    conn.headerFields?.forEach { (k, vals) ->
+                        if (k != null && k.equals(name, ignoreCase = true) && !vals.isNullOrEmpty()) {
+                            return vals.firstOrNull()
+                        }
+                    }
+                    return conn.getHeaderField(name)
+                }
+
+                return parseV2raySubscriptionBody(
+                    url = cleanUrl,
+                    body = bodyStr,
+                    userinfoHeader = headerIgnoreCase("Subscription-Userinfo"),
+                    profileTitleHeader = headerIgnoreCase("Profile-Title"),
+                    dispositionHeader = headerIgnoreCase("Content-Disposition"),
+                    updateIntervalHeader = headerIgnoreCase("Profile-Update-Interval")
+                )
+            } catch (t: Throwable) {
+                return Pair(null, "دریافت لینک اشتراک ناموفق بود: ${t.message ?: "خطای شبکه"}")
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return Pair(null, "تعداد ریدایرکت‌های لینک اشتراک بیش از حد مجاز است.")
+    }
+
+    fun subscriptionToJson(sub: V2raySubscriptionData): JSONObject = JSONObject().apply {
+        put("id", sub.id)
+        put("title", sub.title)
+        put("url", sub.url)
+        put("upload_bytes", sub.uploadBytes)
+        put("download_bytes", sub.downloadBytes)
+        put("total_bytes", sub.totalBytes)
+        put("expire_unix_sec", sub.expireUnixSec)
+        put("update_interval_hours", sub.updateIntervalHours)
+        put("updated_at_ms", sub.updatedAtMs)
+        val arr = JSONArray()
+        sub.uris.forEach { arr.put(it) }
+        put("uris", arr)
+    }
+
+    fun subscriptionFromJson(obj: JSONObject): V2raySubscriptionData? {
+        val urisArr = obj.optJSONArray("uris") ?: return null
+        val uris = mutableListOf<String>()
+        for (i in 0 until urisArr.length()) {
+            val u = urisArr.optString(i, "").trim()
+            if (u.isNotEmpty()) uris.add(u)
+        }
+        if (uris.isEmpty()) return null
+        return V2raySubscriptionData(
+            id = obj.optString("id", "sub_${System.currentTimeMillis()}"),
+            title = obj.optString("title", "اشتراک V2Ray"),
+            url = obj.optString("url", ""),
+            uploadBytes = obj.optLong("upload_bytes", 0L),
+            downloadBytes = obj.optLong("download_bytes", 0L),
+            totalBytes = obj.optLong("total_bytes", 0L),
+            expireUnixSec = obj.optLong("expire_unix_sec", 0L),
+            updateIntervalHours = obj.optInt("update_interval_hours", 0),
+            updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
+            uris = uris
+        )
     }
 }

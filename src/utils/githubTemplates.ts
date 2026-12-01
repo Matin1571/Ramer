@@ -5899,23 +5899,109 @@ func (e *Engine) verifyXrayConnectivity() {
 		{"8.8.8.8", 443, "dns.google"},
 	}
 
+	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	primaryProbesLimit := 2
+	var candidates []xrayCandidateSpec
+	if isAutoRegime {
+		candidates = buildXrayAdaptiveCandidateConfigs(e.profile.XrayConfigJSON, e.profile.Regime, 0)
+	}
+
 	attempt := 0
 	for e.running.Load() && time.Now().Before(deadline) {
 		tgt := targets[attempt%len(targets)]
 		attempt++
 		start := time.Now()
 		stepTimeout := time.Until(deadline)
-		if stepTimeout > 6500*time.Millisecond {
-			stepTimeout = 6500 * time.Millisecond
+		maxStep := 6500 * time.Millisecond
+		if isAutoRegime && len(candidates) > 1 && attempt <= primaryProbesLimit {
+			maxStep = 3500 * time.Millisecond
+		}
+		if stepTimeout > maxStep {
+			stepTimeout = maxStep
 		}
 		if dialErr := probeSocks5Target(e.profile.LocalSocksAddr, tgt.host, tgt.port, tgt.sni, stepTimeout); dialErr == nil {
 			ms := time.Since(start).Milliseconds()
 			if ms < 1 {
 				ms = 1
 			}
-			e.markConnected(fmt.Sprintf("V2Ray متصل (%dms)", ms), false)
+			label := "V2Ray متصل"
+			if isAutoRegime {
+				label = "V2Ray خودکار/مستقیم متصل"
+			}
+			e.markConnected(fmt.Sprintf("%s (%dms)", label, ms), false)
 			return
 		}
+
+		// When regime is auto and primary direct probes failed, probe adaptive anti-DPI variants cleanly on an ephemeral port
+		// and seamlessly hot-swap the active Xray instance on LocalSocksAddr.
+		if isAutoRegime && len(candidates) > 1 && attempt == primaryProbesLimit && e.running.Load() && time.Now().Before(deadline) {
+			sockHost, sockPortStr, spErr := net.SplitHostPort(e.profile.LocalSocksAddr)
+			sockPort, _ := strconv.Atoi(sockPortStr)
+			if spErr == nil && sockHost != "" && sockPort > 0 {
+				for _, cand := range candidates[1:] {
+					if !e.running.Load() || !time.Now().Before(deadline) {
+						break
+					}
+					e.activeTransport.Store("خودکار V2Ray: آزمایش مسیر " + cand.Label + "...")
+					ap, apErr := allocateFreeLoopbackAddrPort()
+					if apErr != nil {
+						continue
+					}
+					probeCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, int(ap.Port()))
+					xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
+					if loadErr != nil {
+						continue
+					}
+					probeSrv, newErr := xraycore.New(xcfg)
+					if newErr != nil {
+						continue
+					}
+					if sErr := probeSrv.Start(); sErr != nil {
+						_ = probeSrv.Close()
+						continue
+					}
+					pStart := time.Now()
+					pErr := probeSocks5Target(ap.String(), "cp.cloudflare.com", 80, "", 4500*time.Millisecond)
+					if pErr != nil && e.running.Load() {
+						pErr = probeSocks5Target(ap.String(), "1.1.1.1", 443, "cloudflare-dns.com", 4500*time.Millisecond)
+					}
+					_ = probeSrv.Close()
+					if pErr == nil && e.running.Load() {
+						ms := time.Since(pStart).Milliseconds()
+						if ms < 1 {
+							ms = 1
+						}
+						// Hot-swap active Xray listener on original LocalSocksAddr port
+						e.mu.Lock()
+						oldSrv := e.xrayServer
+						e.xrayServer = nil
+						e.mu.Unlock()
+						if oldSrv != nil {
+							_ = oldSrv.Close()
+						}
+						finalCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, sockPort)
+						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
+							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
+								if fStartErr := fSrv.Start(); fStartErr == nil {
+									e.mu.Lock()
+									if e.running.Load() {
+										e.xrayServer = fSrv
+										e.mu.Unlock()
+										e.markConnected(fmt.Sprintf("V2Ray خودکار/%s (%dms)", cand.Label, ms), false)
+										return
+									}
+									e.mu.Unlock()
+									_ = fSrv.Close()
+								} else {
+									_ = fSrv.Close()
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		select {
 		case <-e.stopCh:
 			return
@@ -6149,6 +6235,128 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 		return rawJSON
 	}
 	return string(outBytes)
+}
+
+type xrayCandidateSpec struct {
+	Label      string
+	ConfigJSON string
+}
+
+func injectXrayFragmentVariant(baseJSON, packets, length, interval string) (string, bool) {
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(baseJSON), &cfg); err != nil {
+		return "", false
+	}
+	outbounds, ok := cfg["outbounds"].([]any)
+	if !ok || len(outbounds) == 0 {
+		return "", false
+	}
+
+	modified := false
+	hasFragmentTag := false
+	for _, obRaw := range outbounds {
+		if m, ok := obRaw.(map[string]any); ok {
+			if tag, _ := m["tag"].(string); tag == "fragment" {
+				hasFragmentTag = true
+			}
+		}
+	}
+
+	for _, obRaw := range outbounds {
+		ob, ok := obRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		proto, _ := ob["protocol"].(string)
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "wireguard" {
+			continue
+		}
+		stream, _ := ob["streamSettings"].(map[string]any)
+		if stream == nil {
+			continue
+		}
+		sec, _ := stream["security"].(string)
+		if !strings.EqualFold(sec, "tls") {
+			continue
+		}
+		sockopt, _ := stream["sockopt"].(map[string]any)
+		if sockopt == nil {
+			sockopt = map[string]any{}
+		}
+		sockopt["dialerProxy"] = "fragment"
+		sockopt["tcpNoDelay"] = true
+		stream["sockopt"] = sockopt
+		modified = true
+		break
+	}
+
+	if !modified {
+		return "", false
+	}
+
+	fragOutbound := map[string]any{
+		"tag":      "fragment",
+		"protocol": "freedom",
+		"settings": map[string]any{
+			"fragment": map[string]any{
+				"packets":  packets,
+				"length":   length,
+				"interval": interval,
+			},
+		},
+		"streamSettings": map[string]any{
+			"sockopt": map[string]any{
+				"tcpNoDelay": true,
+			},
+		},
+	}
+
+	if hasFragmentTag {
+		for idx, obRaw := range outbounds {
+			if m, ok := obRaw.(map[string]any); ok {
+				if tag, _ := m["tag"].(string); tag == "fragment" {
+					outbounds[idx] = fragOutbound
+					break
+				}
+			}
+		}
+	} else {
+		newOut := make([]any, 0, len(outbounds)+1)
+		newOut = append(newOut, outbounds[0], fragOutbound)
+		newOut = append(newOut, outbounds[1:]...)
+		outbounds = newOut
+	}
+	cfg["outbounds"] = outbounds
+
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
+}
+
+// buildXrayAdaptiveCandidateConfigs generates primary + anti-DPI fragment fallbacks when regime == "auto".
+func buildXrayAdaptiveCandidateConfigs(rawJSON string, regime string, overridePort int) []xrayCandidateSpec {
+	basePrepared := prepareXrayConfigForEngine(rawJSON, overridePort)
+	candidates := []xrayCandidateSpec{
+		{Label: "مستقیم", ConfigJSON: basePrepared},
+	}
+	if !strings.EqualFold(strings.TrimSpace(regime), "auto") {
+		return candidates
+	}
+	if fragTls, ok := injectXrayFragmentVariant(basePrepared, "tlshello", "20-40", "5-15"); ok {
+		candidates = append(candidates, xrayCandidateSpec{
+			Label:      "ضد-DPI (تقطیع tlshello)",
+			ConfigJSON: fragTls,
+		})
+	}
+	if fragDeep, ok := injectXrayFragmentVariant(basePrepared, "1-3", "8-18", "5-15"); ok {
+		candidates = append(candidates, xrayCandidateSpec{
+			Label:      "ضد-DPI شدید (تقطیع 1-3)",
+			ConfigJSON: fragDeep,
+		})
+	}
+	return candidates
 }
 
 func resolveHostnameIPv4WithFallback(host string) string {
@@ -12863,6 +13071,7 @@ type ikev2ClientConfig struct {
 	AutoCA         bool
 	CaHashes       [][]byte
 	MTU            int
+	MaxWireIKE     int
 }
 
 type ikev2Session struct {
@@ -13344,6 +13553,9 @@ initLoop:
 	maxWireIKE := 1160
 	if cfg.ViaAether {
 		maxWireIKE = 1080
+	}
+	if cfg.MaxWireIKE >= 600 && cfg.MaxWireIKE <= 1280 {
+		maxWireIKE = cfg.MaxWireIKE
 	}
 	msgID := sess.nextID.Add(1) // 1
 	auth1Pkts, err := encryptIKEMessageMaybeFragmented(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, auth1Payloads, maxWireIKE, peerSupportsFrag)
@@ -14039,7 +14251,43 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}, nil
 }
 
+func selectAutoIkev2NetworkPlan(edgeReachable bool, viaAether bool, deepScan bool) (aetherSubRegime string, altPorts []int, fragLimits []int) {
+	if deepScan {
+		aetherSubRegime = "severe"
+	} else if edgeReachable {
+		aetherSubRegime = "normal"
+	} else {
+		aetherSubRegime = "auto"
+	}
+	altPorts = []int{4500, 500}
+	if viaAether {
+		fragLimits = []int{1080, 920, 780}
+	} else if edgeReachable {
+		fragLimits = []int{1160, 980, 820}
+	} else {
+		fragLimits = []int{960, 820, 720}
+	}
+	return aetherSubRegime, altPorts, fragLimits
+}
+
+func probeIkev2AutoEdgeQuick(timeout time.Duration) bool {
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.Dial("tcp", "162.159.198.111:443")
+	if err != nil {
+		conn, err = dialer.Dial("tcp", "1.1.1.1:443")
+		if err != nil {
+			return false
+		}
+	}
+	_ = conn.Close()
+	return true
+}
+
 func (e *Engine) startAetherUpstreamForIkev2(deadline time.Time) (*Engine, *netstack.Net, error) {
+	return e.startAetherUpstreamForIkev2WithRegime(deadline, "")
+}
+
+func (e *Engine) startAetherUpstreamForIkev2WithRegime(deadline time.Time, overrideAetherRegime string) (*Engine, *netstack.Net, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, fmt.Errorf("aether local listener failed: %w", err)
@@ -14060,7 +14308,11 @@ func (e *Engine) startAetherUpstreamForIkev2(deadline time.Time) (*Engine, *nets
 
 	childProf := e.profile
 	childProf.Mode = "aether"
-	childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	if strings.TrimSpace(overrideAetherRegime) != "" {
+		childProf.Regime = strings.TrimSpace(overrideAetherRegime)
+	} else {
+		childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
+	}
 	childProf.LocalSocksAddr = ap.String()
 	childProf.DomesticSuffixes = nil
 	if childProf.WarpJunkCount < 0 || childProf.WarpJunkCount > 12 {
@@ -14168,9 +14420,19 @@ func (e *Engine) startIkev2Session() {
 	}
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 
+	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	aetherOverride := ""
+	var autoFragLimits []int
+	var autoAltPorts []int
+	if isAutoRegime {
+		e.activeTransport.Store("خودکار IKEv2: تشخیص وضعیت شبکه و انتخاب بهترین مسیر...")
+		edgeOk := probeIkev2AutoEdgeQuick(1500 * time.Millisecond)
+		aetherOverride, autoAltPorts, autoFragLimits = selectAutoIkev2NetworkPlan(edgeOk, cfg.ViaAether, e.profile.WarpDeepScan)
+	}
+
 	var aetherNet *netstack.Net
 	if cfg.ViaAether {
-		_, wgN, aErr := e.startAetherUpstreamForIkev2(deadline)
+		_, wgN, aErr := e.startAetherUpstreamForIkev2WithRegime(deadline, aetherOverride)
 		if aErr != nil {
 			if e.running.Load() {
 				e.markFailed(
@@ -14188,10 +14450,25 @@ func (e *Engine) startIkev2Session() {
 
 	var lastErr error
 	for attempt := 0; attempt < 3 && e.running.Load() && time.Now().Before(deadline); attempt++ {
-		if cfg.ViaAether {
-			e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2: احراز هویت با سرور %s...", cfg.Host))
+		attemptCfg := cfg
+		if isAutoRegime {
+			if attempt < len(autoFragLimits) {
+				attemptCfg.MaxWireIKE = autoFragLimits[attempt]
+			}
+			if attempt == 2 && len(autoAltPorts) > 0 {
+				for _, p := range autoAltPorts {
+					if p != cfg.Port {
+						attemptCfg.Port = p
+						break
+					}
+				}
+			}
+		}
+
+		if attemptCfg.ViaAether {
+			e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2: احراز هویت با سرور %s:%d...", attemptCfg.Host, attemptCfg.Port))
 		} else {
-			e.activeTransport.Store(fmt.Sprintf("IKEv2 EAP (%s:%d): احراز هویت و تبادل کلید...", cfg.Host, cfg.Port))
+			e.activeTransport.Store(fmt.Sprintf("IKEv2 EAP (%s:%d): احراز هویت و تبادل کلید...", attemptCfg.Host, attemptCfg.Port))
 		}
 		stepCtx, cancel := context.WithDeadline(context.Background(), deadline)
 		go func() {
@@ -14201,7 +14478,7 @@ func (e *Engine) startIkev2Session() {
 			case <-stepCtx.Done():
 			}
 		}()
-		sess, err := dialAndHandshakeIkev2(stepCtx, cfg, aetherNet)
+		sess, err := dialAndHandshakeIkev2(stepCtx, attemptCfg, aetherNet)
 		if err != nil {
 			cancel()
 			lastErr = err
@@ -14213,7 +14490,7 @@ func (e *Engine) startIkev2Session() {
 			continue
 		}
 
-		if cfg.ViaAether {
+		if attemptCfg.ViaAether {
 			e.activeTransport.Store("Aether ← IKEv2: تست واقعی تبادل داده...")
 		} else {
 			e.activeTransport.Store("IKEv2 EAP: تست واقعی تبادل داده از تونل ESP...")
@@ -14247,10 +14524,18 @@ func (e *Engine) startIkev2Session() {
 			old.Close()
 		}
 
-		if cfg.ViaAether {
-			e.markConnected(fmt.Sprintf("Aether ← IKEv2 متصل (%dms)", ms), false)
+		if attemptCfg.ViaAether {
+			if isAutoRegime {
+				e.markConnected(fmt.Sprintf("Aether ← IKEv2 خودکار متصل (%dms)", ms), false)
+			} else {
+				e.markConnected(fmt.Sprintf("Aether ← IKEv2 متصل (%dms)", ms), false)
+			}
 		} else {
-			e.markConnected(fmt.Sprintf("IKEv2 EAP متصل (%dms)", ms), false)
+			if isAutoRegime {
+				e.markConnected(fmt.Sprintf("IKEv2 خودکار متصل (%dms)", ms), false)
+			} else {
+				e.markConnected(fmt.Sprintf("IKEv2 EAP متصل (%dms)", ms), false)
+			}
 		}
 		return
 	}
@@ -17492,6 +17777,48 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	}
 }
 
+func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
+	// 1. V2Ray auto regime generates primary + tlshello + 1-3 fragment candidates for TLS outbounds
+	rawTLS := \`{"inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks"}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"188.114.97.3","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"cdn.example.org"}}},{"tag":"direct","protocol":"freedom"}]}\`
+	autoCands := buildXrayAdaptiveCandidateConfigs(rawTLS, "auto", 10999)
+	if len(autoCands) != 3 {
+		t.Fatalf("expected 3 adaptive candidates for auto TLS V2Ray, got %d", len(autoCands))
+	}
+	if !strings.Contains(autoCands[1].ConfigJSON, \`"dialerProxy":"fragment"\`) || !strings.Contains(autoCands[1].ConfigJSON, \`"tlshello"\`) {
+		t.Fatalf("expected tlshello fragment candidate, got %s", autoCands[1].ConfigJSON)
+	}
+	if !strings.Contains(autoCands[2].ConfigJSON, \`"1-3"\`) {
+		t.Fatalf("expected severe 1-3 fragment candidate, got %s", autoCands[2].ConfigJSON)
+	}
+
+	// Non-auto regime stays single config
+	stdCands := buildXrayAdaptiveCandidateConfigs(rawTLS, "standard", 10999)
+	if len(stdCands) != 1 {
+		t.Fatalf("expected 1 candidate for standard V2Ray, got %d", len(stdCands))
+	}
+
+	// REALITY outbound should never be modified by fragment injection even under auto
+	rawReality := \`{"inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks"}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"188.114.97.3","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"www.cloudflare.com","publicKey":"abc"}}}]} \`
+	realityCands := buildXrayAdaptiveCandidateConfigs(rawReality, "auto", 10999)
+	if len(realityCands) != 1 {
+		t.Fatalf("expected REALITY outbound to stay unfragmented (1 candidate), got %d", len(realityCands))
+	}
+
+	// 2. IKEv2 auto network plan resolves Aether sub-regime, alternate ports, and progressive SKF limits
+	subNormal, ports1, frags1 := selectAutoIkev2NetworkPlan(true, true, false)
+	if subNormal != "normal" || len(ports1) < 2 || frags1[0] != 1080 || frags1[1] >= frags1[0] {
+		t.Fatalf("unexpected auto plan (edgeReachable=true, viaAether=true): %s %v %v", subNormal, ports1, frags1)
+	}
+	subBlocked, ports2, frags2 := selectAutoIkev2NetworkPlan(false, false, false)
+	if subBlocked != "auto" || len(ports2) < 2 || frags2[0] != 960 || frags2[2] >= frags2[1] {
+		t.Fatalf("unexpected auto plan (edgeReachable=false, direct): %s %v %v", subBlocked, ports2, frags2)
+	}
+	subDeep, _, _ := selectAutoIkev2NetworkPlan(true, true, true)
+	if subDeep != "severe" {
+		t.Fatalf("expected deepScan=true to select severe Aether sub-regime, got %s", subDeep)
+	}
+}
+
 
 
 `;
@@ -19657,6 +19984,174 @@ dependencies {
                     </LinearLayout>
                 </LinearLayout>
 
+                <!-- Active V2Ray Subscription Quota and Expiry Card (Home) -->
+                <LinearLayout
+                    android:id="@+id/homeV2raySubCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:elevation="4dp"
+                    android:orientation="vertical"
+                    android:padding="15dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:id="@+id/homeV2raySubTitleText"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="اشتراک فعال V2Ray"
+                                android:textColor="#F8FAFC"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/homeV2raySubSubtitleText"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="حجم و اعتبار اشتراک"
+                                android:textColor="#94A3B8"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/homeV2raySubStatusText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_pill_badge"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:text="فعال"
+                            android:textColor="#34D399"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <ProgressBar
+                        android:id="@+id/homeV2raySubProgress"
+                        style="@android:style/Widget.ProgressBar.Horizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="8dp"
+                        android:layout_marginTop="10dp"
+                        android:max="100"
+                        android:progress="0" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="9dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/homeV2raySubVolumeText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="حجم نامحدود"
+                                android:textColor="#E2E8F0"
+                                android:textSize="11sp" />
+
+                            <TextView
+                                android:id="@+id/homeV2raySubRemainText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="نامحدود"
+                                android:textColor="#34D399"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/homeV2raySubExpireText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="اعتبار: نامحدود"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp" />
+
+                            <TextView
+                                android:id="@+id/homeV2raySubNodesText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="۰ سرور"
+                                android:textColor="#38BDF8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnHomeV2raySubRefresh"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="بروزرسانی اشتراک"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnHomeV2raySubManage"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="نودها و مدیریت"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- Dynamic Network Mode Switcher (Per-Protocol Rules) -->
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -19964,9 +20459,273 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="3dp"
-                        android:text="پشتیبانی کامل از VLESS، REALITY، VMess، Trojan، SS، WireGuard، SOCKS/HTTP و JSON"
+                        android:text="پشتیبانی کامل از VLESS، REALITY، VMess، Trojan، SS، WireGuard، SOCKS/HTTP، JSON و لینک اشتراک"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
+
+                    <!-- V2Ray Subscription Manager (URL + Multi-Sub + Quota and Expiry Card) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="لینک اشتراک (Subscription) + نمایش حجم و اعتبار"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <EditText
+                            android:id="@+id/v2raySubUrlInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_input"
+                            android:hint="https://example.com/sub/..."
+                            android:inputType="textUri|textNoSuggestions"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="12sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnPasteV2raySub"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="چسباندن لینک"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnAddV2raySub"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1.35"
+                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:stateListAnimator="@null"
+                                android:text="دریافت و افزودن اشتراک"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/v2raySubFeedbackText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text=""
+                            android:textColor="#F87171"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <HorizontalScrollView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:scrollbars="none">
+
+                            <LinearLayout
+                                android:id="@+id/v2raySubChipsContainer"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal" />
+                        </HorizontalScrollView>
+
+                        <LinearLayout
+                            android:id="@+id/v2raySubSummaryCard"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_card_accent"
+                            android:orientation="vertical"
+                            android:padding="12dp"
+                            android:visibility="gone">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/v2raySubConfigTitleText"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="اشتراک V2Ray"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/v2raySubConfigStatusText"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:background="@drawable/bg_pill_badge"
+                                    android:paddingStart="9dp"
+                                    android:paddingTop="3dp"
+                                    android:paddingEnd="9dp"
+                                    android:paddingBottom="3dp"
+                                    android:text="فعال"
+                                    android:textColor="#34D399"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <ProgressBar
+                                android:id="@+id/v2raySubConfigProgress"
+                                style="@android:style/Widget.ProgressBar.Horizontal"
+                                android:layout_width="match_parent"
+                                android:layout_height="8dp"
+                                android:layout_marginTop="8dp"
+                                android:max="100"
+                                android:progress="0" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/v2raySubConfigVolumeText"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="حجم نامحدود"
+                                    android:textColor="#E2E8F0"
+                                    android:textSize="11sp" />
+
+                                <TextView
+                                    android:id="@+id/v2raySubConfigRemainText"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:text="نامحدود"
+                                    android:textColor="#34D399"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/v2raySubConfigExpireText"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="اعتبار: نامحدود"
+                                    android:textColor="#CBD5E1"
+                                    android:textSize="11sp" />
+
+                                <TextView
+                                    android:id="@+id/v2raySubConfigUpdatedText"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:text=""
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="9dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnRefreshActiveV2raySub"
+                                    android:layout_width="0dp"
+                                    android:layout_height="34dp"
+                                    android:layout_marginEnd="3dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="بروزرسانی"
+                                    android:textAllCaps="false"
+                                    android:textColor="#38BDF8"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnTestSubNodesDelay"
+                                    android:layout_width="0dp"
+                                    android:layout_height="34dp"
+                                    android:layout_marginStart="3dp"
+                                    android:layout_marginEnd="3dp"
+                                    android:layout_weight="1.1"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="تست پینگ نودها"
+                                    android:textAllCaps="false"
+                                    android:textColor="#34D399"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnDeleteActiveV2raySub"
+                                    android:layout_width="0dp"
+                                    android:layout_height="34dp"
+                                    android:layout_marginStart="3dp"
+                                    android:layout_weight="0.65"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="حذف"
+                                    android:textAllCaps="false"
+                                    android:textColor="#F87171"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/v2raySubNodesLabel"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="10dp"
+                                android:text="سرورهای اشتراک (ضربه = انتخاب و اتصال):"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:id="@+id/v2raySubNodesContainer"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:orientation="vertical" />
+                        </LinearLayout>
+                    </LinearLayout>
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -20108,28 +20867,41 @@ dependencies {
                         android:orientation="vertical"
                         android:padding="12dp">
 
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="کانفیگ‌های ذخیره‌شده (ضربه = اتصال):"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
+                            android:layout_marginTop="8dp"
                             android:orientation="horizontal">
 
-                            <TextView
+                            <Button
+                                android:id="@+id/btnSelectFastestV2ray"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
-                                android:text="کانفیگ‌های ذخیره‌شده (ضربه = اتصال):"
-                                android:textColor="#CBD5E1"
-                                android:textSize="12sp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="انتخاب سریع‌ترین نود"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="11sp"
                                 android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnTestAllV2rayDelay"
-                                android:layout_width="wrap_content"
+                                android:layout_width="0dp"
                                 android:layout_height="34dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1.15"
                                 android:background="@drawable/bg_btn_tile_idle"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
                                 android:text="تست پینگ همه (Real Delay)"
                                 android:textAllCaps="false"
@@ -22104,7 +22876,10 @@ import android.net.Uri
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.URL
 import java.net.URLDecoder
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -22118,7 +22893,10 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class CleanEndpoint(
     val ip: String,
@@ -22201,6 +22979,34 @@ data class SafetyAuditSummary(
     val riskLevel: String,
     val batteryImpactLabel: String,
     val checks: List<SafetyCheckItem>
+)
+
+data class V2raySubscriptionData(
+    val id: String,
+    val title: String,
+    val url: String,
+    val uploadBytes: Long,
+    val downloadBytes: Long,
+    val totalBytes: Long,
+    val expireUnixSec: Long,
+    val updateIntervalHours: Int,
+    val updatedAtMs: Long,
+    val uris: List<String>
+)
+
+data class V2raySubscriptionMetrics(
+    val usedBytes: Long,
+    val remainingBytes: Long?,
+    val totalBytes: Long?,
+    val usagePercent: Int?,
+    val hasVolumeLimit: Boolean,
+    val hasExpiry: Boolean,
+    val remainingSeconds: Long?,
+    val status: String, // "active" | "warning" | "depleted" | "expired" | "unlimited"
+    val statusLabel: String,
+    val volumeSummaryLabel: String,
+    val remainingVolumeLabel: String,
+    val expiryLabel: String
 )
 
 object RamerConfigEngine {
@@ -22375,7 +23181,7 @@ object RamerConfigEngine {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
-        else -> listOf("standard", "normal", "severe", "blackout")
+        else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
 
     fun normalizeRegimeForProtocol(proto: String, currentRegime: String): String {
@@ -22385,17 +23191,29 @@ object RamerConfigEngine {
             "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
             "dns" -> "severe"
-            else -> "standard"
+            else -> "auto"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
-        "auto" -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
+        "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
         "severe" -> "اختلال شدید (چرخش پورت + Fragment)"
         else -> "قطعی ۱۸-۱۹ دی (Multi-DNS + Chaos)"
+    }
+
+    fun regimeTitleForProtocol(proto: String, regime: String): String {
+        if (regime == "auto") {
+            return when (proto) {
+                "v2ray" -> "خودکار V2Ray (انتخاب هوشمند مسیر شبکه)"
+                "relay", "ikev2", "ikev2-eap" -> "خودکار IKEv2 (انتخاب هوشمند مسیر شبکه)"
+                "psiphon" -> "خودکار هوشمند Psiphon (Auto)"
+                else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
+            }
+        }
+        return regimeTitle(regime)
     }
 
     fun protocolTitle(proto: String): String = when (proto) {
@@ -22932,8 +23750,8 @@ object RamerConfigEngine {
 
         val effSni = customSni.trim().ifEmpty { parsed.sni.ifEmpty { parsed.host } }
         val effWsHost = (parsed.wsHost.ifEmpty { effSni }).substringBefore(",").trim()
-        // Never touch REALITY or standard-mode configs with forced packet fragmentation
-        val useFragment = regime != "standard" && enableFragment && parsed.security == "tls"
+        // Never touch REALITY, auto initial baseline, or standard-mode configs with forced packet fragmentation
+        val useFragment = regime != "standard" && regime != "auto" && enableFragment && parsed.security == "tls"
 
         val normNet = when (parsed.network.lowercase(Locale.US)) {
             "raw", "" -> "tcp"
@@ -23551,6 +24369,380 @@ object RamerConfigEngine {
             }
         }.toString(2)
     }
+
+    fun decodeSubscriptionTitle(rawHeader: String?): String {
+        val raw = (rawHeader ?: "").trim()
+        if (raw.isEmpty()) return ""
+        if (raw.lowercase(Locale.US).startsWith("base64:")) {
+            return try {
+                val b64 = raw.substring("base64:".length).trim().replace('-', '+').replace('_', '/')
+                val padded = b64 + "=".repeat((4 - b64.length % 4) % 4)
+                String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8).trim()
+            } catch (_: Throwable) {
+                raw
+            }
+        }
+        return try {
+            URLDecoder.decode(raw, "UTF-8").trim()
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
+    fun extractFilenameFromDisposition(header: String?): String {
+        val raw = (header ?: "").trim()
+        if (raw.isEmpty()) return ""
+        val utf8Match = Regex("filename\\\\*\\\\s*=\\\\s*(?:utf-8|UTF-8)''([^;]+)").find(raw)
+        if (utf8Match != null) {
+            val v = utf8Match.groupValues[1].trim().trim('"', '\\'')
+            return try {
+                URLDecoder.decode(v, "UTF-8")
+            } catch (_: Throwable) {
+                v
+            }
+        }
+        val plainMatch = Regex("filename\\\\s*=\\\\s*\\"([^\\"]+)\\"|filename\\\\s*=\\\\s*([^;\\\\s]+)", RegexOption.IGNORE_CASE).find(raw)
+        return (plainMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
+            ?: plainMatch?.groupValues?.getOrNull(2) ?: "")
+            .trim()
+            .trim('"', '\\'')
+    }
+
+    fun parseSubscriptionUserinfo(rawHeader: String?): LongArray {
+        var upload = 0L
+        var download = 0L
+        var total = 0L
+        var expire = 0L
+        val raw = (rawHeader ?: "").trim()
+        if (raw.isEmpty()) return longArrayOf(0L, 0L, 0L, 0L)
+        for (part in raw.split(Regex("[;\\\\s,]+"))) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val k = part.substring(0, eq).trim().lowercase(Locale.US)
+            val vDouble = part.substring(eq + 1).trim().toDoubleOrNull() ?: continue
+            if (!vDouble.isFinite() || vDouble < 0.0) continue
+            val v = vDouble.toLong()
+            when (k) {
+                "upload" -> upload = v
+                "download" -> download = v
+                "total" -> total = v
+                "expire" -> expire = if (v > 1_000_000_000_000L) v / 1000L else v
+            }
+        }
+        return longArrayOf(upload, download, total, expire)
+    }
+
+    fun formatSubscriptionBytes(bytes: Long): String {
+        val safe = max(0L, bytes)
+        return when {
+            safe < 1024L -> "$safe B"
+            safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+            safe < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+            safe < 1024L * 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f TB", safe / (1024.0 * 1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    fun computeSubscriptionMetrics(
+        sub: V2raySubscriptionData,
+        nowMs: Long = System.currentTimeMillis()
+    ): V2raySubscriptionMetrics {
+        val usedBytes = max(0L, sub.uploadBytes + sub.downloadBytes)
+        val hasVolumeLimit = sub.totalBytes > 0L
+        val totalBytes = if (hasVolumeLimit) sub.totalBytes else null
+        val remainingBytes = if (hasVolumeLimit) max(0L, sub.totalBytes - usedBytes) else null
+        val usagePercent = if (hasVolumeLimit && sub.totalBytes > 0L) {
+            ((usedBytes.toDouble() / sub.totalBytes.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+
+        val hasExpiry = sub.expireUnixSec > 0L
+        val nowSec = nowMs / 1000L
+        val remainingSeconds = if (hasExpiry) sub.expireUnixSec - nowSec else null
+
+        val expiryLabel = if (hasExpiry && remainingSeconds != null) {
+            when {
+                remainingSeconds <= 0L -> "منقضی شده"
+                remainingSeconds < 3600L -> "\${max(1L, ceil(remainingSeconds / 60.0).toLong())} دقیقه مانده"
+                remainingSeconds < 86400L -> "\${ceil(remainingSeconds / 3600.0).toLong()} ساعت مانده"
+                else -> {
+                    val days = remainingSeconds / 86400L
+                    val hours = (remainingSeconds % 86400L) / 3600L
+                    if (hours > 0L && days < 7L) "$days روز و $hours ساعت مانده" else "$days روز مانده"
+                }
+            }
+        } else {
+            "نامحدود"
+        }
+
+        val isExpired = hasExpiry && remainingSeconds != null && remainingSeconds <= 0L
+        val isDepleted = hasVolumeLimit && remainingBytes != null && remainingBytes <= 0L
+        val isNearVolume = hasVolumeLimit && usagePercent != null && usagePercent >= 80
+        val isNearExpiry = hasExpiry && remainingSeconds != null && remainingSeconds in 1L..(3L * 86400L)
+
+        val status = when {
+            isExpired -> "expired"
+            isDepleted -> "depleted"
+            isNearVolume || isNearExpiry -> "warning"
+            !hasVolumeLimit && !hasExpiry -> "unlimited"
+            else -> "active"
+        }
+
+        val statusLabel = when (status) {
+            "expired" -> "منقضی شده"
+            "depleted" -> "اتمام حجم"
+            "warning" -> "رو به اتمام"
+            "unlimited" -> "نامحدود"
+            else -> "فعال"
+        }
+
+        val volumeSummaryLabel = if (hasVolumeLimit && totalBytes != null) {
+            "\${formatSubscriptionBytes(usedBytes)} مصرف از \${formatSubscriptionBytes(totalBytes)}"
+        } else if (usedBytes > 0L) {
+            "\${formatSubscriptionBytes(usedBytes)} مصرف (حجم نامحدود)"
+        } else {
+            "حجم نامحدود"
+        }
+
+        val remainingVolumeLabel = if (hasVolumeLimit && remainingBytes != null) {
+            "\${formatSubscriptionBytes(remainingBytes)} باقیمانده"
+        } else {
+            "نامحدود"
+        }
+
+        return V2raySubscriptionMetrics(
+            usedBytes = usedBytes,
+            remainingBytes = remainingBytes,
+            totalBytes = totalBytes,
+            usagePercent = usagePercent,
+            hasVolumeLimit = hasVolumeLimit,
+            hasExpiry = hasExpiry,
+            remainingSeconds = remainingSeconds,
+            status = status,
+            statusLabel = statusLabel,
+            volumeSummaryLabel = volumeSummaryLabel,
+            remainingVolumeLabel = remainingVolumeLabel,
+            expiryLabel = expiryLabel
+        )
+    }
+
+    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https)://", RegexOption.IGNORE_CASE)
+
+    fun parseV2raySubscriptionBody(
+        url: String,
+        body: String,
+        userinfoHeader: String? = null,
+        profileTitleHeader: String? = null,
+        dispositionHeader: String? = null,
+        updateIntervalHeader: String? = null
+    ): Pair<V2raySubscriptionData?, String?> {
+        val rawBody = body.trim()
+        if (rawBody.isEmpty()) {
+            return Pair(null, "پاسخ لینک اشتراک خالی است.")
+        }
+
+        var decodedText = rawBody
+        val hasDirectProxyLines = rawBody.lineSequence().any { subSchemeRegex.containsMatchIn(it.trim()) }
+        if (!hasDirectProxyLines && !rawBody.contains("#profile-title") && !rawBody.contains("#subscription-userinfo")) {
+            try {
+                val compact = rawBody.replace(Regex("\\\\s+"), "").replace('-', '+').replace('_', '/')
+                val padded = compact + "=".repeat((4 - compact.length % 4) % 4)
+                val candidate = String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+                if (subSchemeRegex.containsMatchIn(candidate.trim()) || candidate.contains("://") || candidate.contains("#profile-title")) {
+                    decodedText = candidate
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        var bodyTitle = ""
+        var bodyUserinfo = ""
+        var bodyUpdateHrs = 0
+        val validUris = mutableListOf<String>()
+        val seen = HashSet<String>()
+
+        for (rawLine in decodedText.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#")) {
+                val lower = line.lowercase(Locale.US)
+                when {
+                    lower.startsWith("#profile-title:") -> bodyTitle = decodeSubscriptionTitle(line.substring("#profile-title:".length))
+                    lower.startsWith("#subscription-userinfo:") -> bodyUserinfo = line.substring("#subscription-userinfo:".length).trim()
+                    lower.startsWith("#profile-update-interval:") -> {
+                        bodyUpdateHrs = line.substring("#profile-update-interval:".length).trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    }
+                }
+                continue
+            }
+            if (!subSchemeRegex.containsMatchIn(line)) continue
+            val (parsed, err) = parseProxyUri(line)
+            if (err == null && parsed != null && seen.add(line)) {
+                validUris.add(line)
+            }
+        }
+
+        if (validUris.isEmpty()) {
+            return Pair(null, "هیچ کانفیگ معتبر V2Ray در لینک اشتراک پیدا نشد.")
+        }
+
+        val infoArr = parseSubscriptionUserinfo(userinfoHeader?.trim()?.ifEmpty { null } ?: bodyUserinfo)
+        val hdrTitle = decodeSubscriptionTitle(profileTitleHeader)
+        val dispTitle = extractFilenameFromDisposition(dispositionHeader)
+        val fallbackHost = try {
+            if (url.trim().isNotEmpty()) URL(url.trim()).host.ifEmpty { "اشتراک V2Ray" } else "اشتراک V2Ray"
+        } catch (_: Throwable) {
+            "اشتراک V2Ray"
+        }
+        val title = hdrTitle.ifEmpty { bodyTitle.ifEmpty { dispTitle.ifEmpty { fallbackHost } } }
+        val hdrHrs = updateIntervalHeader?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val updateHrs = if (hdrHrs > 0) hdrHrs else bodyUpdateHrs
+
+        val sub = V2raySubscriptionData(
+            id = "sub_\${System.currentTimeMillis()}_\${absHashShort(url.ifEmpty { title })}",
+            title = title,
+            url = url.trim(),
+            uploadBytes = infoArr[0],
+            downloadBytes = infoArr[1],
+            totalBytes = infoArr[2],
+            expireUnixSec = infoArr[3],
+            updateIntervalHours = updateHrs,
+            updatedAtMs = System.currentTimeMillis(),
+            uris = validUris
+        )
+        return Pair(sub, null)
+    }
+
+    private fun absHashShort(s: String): String {
+        var h = 2166136261L
+        for (ch in s) {
+            h = h xor ch.code.toLong()
+            h *= 16777619L
+        }
+        return (h and 0x7FFFFFFFL).toString(36)
+    }
+
+    fun fetchV2raySubscription(rawUrl: String): Pair<V2raySubscriptionData?, String?> {
+        val cleanUrl = rawUrl.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return Pair(null, "آدرس لینک اشتراک باید با https:// یا http:// شروع شود.")
+        }
+
+        var currentUrl = cleanUrl
+        var redirects = 0
+        while (redirects <= 3) {
+            var conn: HttpURLConnection? = null
+            try {
+                val urlObj = URL(currentUrl)
+                conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 12000
+                    readTimeout = 12000
+                    setRequestProperty("User-Agent", "v2rayNG/1.9.16")
+                    setRequestProperty("Accept", "text/plain, application/json, */*")
+                }
+                val status = conn.responseCode
+                if (status in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location")?.trim() ?: ""
+                    if (loc.isEmpty()) {
+                        return Pair(null, "ریدایرکت نامعتبر از سرور اشتراک.")
+                    }
+                    val resolved = URL(urlObj, loc).toString()
+                    if (!resolved.startsWith("http://", ignoreCase = true) && !resolved.startsWith("https://", ignoreCase = true)) {
+                        return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک.")
+                    }
+                    currentUrl = resolved
+                    redirects++
+                    continue
+                }
+                if (status < 200 || status >= 300) {
+                    return Pair(null, "سرور اشتراک کد خطای HTTP $status برگرداند.")
+                }
+
+                val maxBytes = 2 * 1024 * 1024
+                val baos = ByteArrayOutputStream()
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(8192)
+                    var totalRead = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        totalRead += n
+                        if (totalRead > maxBytes) {
+                            return Pair(null, "حجم پاسخ اشتراک بیش از حد مجاز (۲ مگابایت) است.")
+                        }
+                        baos.write(buf, 0, n)
+                    }
+                }
+
+                val bodyStr = baos.toString("UTF-8")
+                fun headerIgnoreCase(name: String): String? {
+                    conn.headerFields?.forEach { (k, vals) ->
+                        if (k != null && k.equals(name, ignoreCase = true) && !vals.isNullOrEmpty()) {
+                            return vals.firstOrNull()
+                        }
+                    }
+                    return conn.getHeaderField(name)
+                }
+
+                return parseV2raySubscriptionBody(
+                    url = cleanUrl,
+                    body = bodyStr,
+                    userinfoHeader = headerIgnoreCase("Subscription-Userinfo"),
+                    profileTitleHeader = headerIgnoreCase("Profile-Title"),
+                    dispositionHeader = headerIgnoreCase("Content-Disposition"),
+                    updateIntervalHeader = headerIgnoreCase("Profile-Update-Interval")
+                )
+            } catch (t: Throwable) {
+                return Pair(null, "دریافت لینک اشتراک ناموفق بود: \${t.message ?: "خطای شبکه"}")
+            } finally {
+                try {
+                    conn?.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        return Pair(null, "تعداد ریدایرکت‌های لینک اشتراک بیش از حد مجاز است.")
+    }
+
+    fun subscriptionToJson(sub: V2raySubscriptionData): JSONObject = JSONObject().apply {
+        put("id", sub.id)
+        put("title", sub.title)
+        put("url", sub.url)
+        put("upload_bytes", sub.uploadBytes)
+        put("download_bytes", sub.downloadBytes)
+        put("total_bytes", sub.totalBytes)
+        put("expire_unix_sec", sub.expireUnixSec)
+        put("update_interval_hours", sub.updateIntervalHours)
+        put("updated_at_ms", sub.updatedAtMs)
+        val arr = JSONArray()
+        sub.uris.forEach { arr.put(it) }
+        put("uris", arr)
+    }
+
+    fun subscriptionFromJson(obj: JSONObject): V2raySubscriptionData? {
+        val urisArr = obj.optJSONArray("uris") ?: return null
+        val uris = mutableListOf<String>()
+        for (i in 0 until urisArr.length()) {
+            val u = urisArr.optString(i, "").trim()
+            if (u.isNotEmpty()) uris.add(u)
+        }
+        if (uris.isEmpty()) return null
+        return V2raySubscriptionData(
+            id = obj.optString("id", "sub_\${System.currentTimeMillis()}"),
+            title = obj.optString("title", "اشتراک V2Ray"),
+            url = obj.optString("url", ""),
+            uploadBytes = obj.optLong("upload_bytes", 0L),
+            downloadBytes = obj.optLong("download_bytes", 0L),
+            totalBytes = obj.optLong("total_bytes", 0L),
+            expireUnixSec = obj.optLong("expire_unix_sec", 0L),
+            updateIntervalHours = obj.optInt("update_interval_hours", 0),
+            updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
+            uris = uris
+        )
+    }
 }
 `;
 
@@ -23574,6 +24766,9 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -23593,6 +24788,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -23622,6 +24818,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_WARP_CREDS_JSON = "verified_warp_creds_json"
         private const val KEY_SAVED_V2RAY_LIST = "saved_v2ray_uris"
         private const val KEY_LAST_V2RAY_URI = "last_v2ray_uri"
+        private const val KEY_V2RAY_SUBSCRIPTIONS = "v2ray_subscriptions_json"
+        private const val KEY_ACTIVE_V2RAY_SUB_ID = "active_v2ray_sub_id"
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
@@ -23672,6 +24870,10 @@ class MainActivity : AppCompatActivity() {
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
     private var savedV2rayUris = mutableListOf<String>()
+    private var savedV2raySubscriptions = mutableListOf<V2raySubscriptionData>()
+    private var activeV2raySubId = ""
+    @Volatile
+    private var v2raySubFetchInFlight = false
     private val v2rayDelayCache = mutableMapOf<String, String>()
     private var savedIkev2Servers = mutableListOf<JSONObject>()
     private var selectedIkev2Id = ""
@@ -23776,7 +24978,38 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelConfigLegacy: LinearLayout
     private lateinit var panelConfigDns: LinearLayout
 
-    // Tab 1A: V2Ray
+    // Tab 0: V2Ray Subscription Card (Home)
+    private lateinit var homeV2raySubCard: LinearLayout
+    private lateinit var homeV2raySubTitleText: TextView
+    private lateinit var homeV2raySubSubtitleText: TextView
+    private lateinit var homeV2raySubStatusText: TextView
+    private lateinit var homeV2raySubProgress: ProgressBar
+    private lateinit var homeV2raySubVolumeText: TextView
+    private lateinit var homeV2raySubRemainText: TextView
+    private lateinit var homeV2raySubExpireText: TextView
+    private lateinit var homeV2raySubNodesText: TextView
+    private lateinit var btnHomeV2raySubRefresh: Button
+    private lateinit var btnHomeV2raySubManage: Button
+
+    // Tab 1A: V2Ray & Subscriptions
+    private lateinit var v2raySubUrlInput: EditText
+    private lateinit var btnPasteV2raySub: Button
+    private lateinit var btnAddV2raySub: Button
+    private lateinit var v2raySubFeedbackText: TextView
+    private lateinit var v2raySubChipsContainer: LinearLayout
+    private lateinit var v2raySubSummaryCard: LinearLayout
+    private lateinit var v2raySubConfigTitleText: TextView
+    private lateinit var v2raySubConfigStatusText: TextView
+    private lateinit var v2raySubConfigProgress: ProgressBar
+    private lateinit var v2raySubConfigVolumeText: TextView
+    private lateinit var v2raySubConfigRemainText: TextView
+    private lateinit var v2raySubConfigExpireText: TextView
+    private lateinit var v2raySubConfigUpdatedText: TextView
+    private lateinit var btnRefreshActiveV2raySub: Button
+    private lateinit var btnTestSubNodesDelay: Button
+    private lateinit var btnDeleteActiveV2raySub: Button
+    private lateinit var v2raySubNodesLabel: TextView
+    private lateinit var v2raySubNodesContainer: LinearLayout
     private lateinit var btnPasteV2rayUri: Button
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
@@ -23785,6 +25018,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var customSniInput: EditText
     private lateinit var btnSaveV2rayConfig: Button
     private lateinit var btnApplyV2ray: Button
+    private lateinit var btnSelectFastestV2ray: Button
     private lateinit var btnTestAllV2rayDelay: Button
     private lateinit var savedConfigsContainer: LinearLayout
 
@@ -24079,6 +25313,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateSavedWarpBanner()
         renderSavedV2rayList()
+        renderV2raySubscriptionsUI()
         renderSavedIkev2List()
         refreshDnsConfigSection()
         applyAppTheme(isDayTheme, persist = false)
@@ -24223,6 +25458,37 @@ class MainActivity : AppCompatActivity() {
         panelConfigLegacy = findViewById(R.id.panelConfigLegacy)
         panelConfigDns = findViewById(R.id.panelConfigDns)
 
+        homeV2raySubCard = findViewById(R.id.homeV2raySubCard)
+        homeV2raySubTitleText = findViewById(R.id.homeV2raySubTitleText)
+        homeV2raySubSubtitleText = findViewById(R.id.homeV2raySubSubtitleText)
+        homeV2raySubStatusText = findViewById(R.id.homeV2raySubStatusText)
+        homeV2raySubProgress = findViewById(R.id.homeV2raySubProgress)
+        homeV2raySubVolumeText = findViewById(R.id.homeV2raySubVolumeText)
+        homeV2raySubRemainText = findViewById(R.id.homeV2raySubRemainText)
+        homeV2raySubExpireText = findViewById(R.id.homeV2raySubExpireText)
+        homeV2raySubNodesText = findViewById(R.id.homeV2raySubNodesText)
+        btnHomeV2raySubRefresh = findViewById(R.id.btnHomeV2raySubRefresh)
+        btnHomeV2raySubManage = findViewById(R.id.btnHomeV2raySubManage)
+
+        v2raySubUrlInput = findViewById(R.id.v2raySubUrlInput)
+        btnPasteV2raySub = findViewById(R.id.btnPasteV2raySub)
+        btnAddV2raySub = findViewById(R.id.btnAddV2raySub)
+        v2raySubFeedbackText = findViewById(R.id.v2raySubFeedbackText)
+        v2raySubChipsContainer = findViewById(R.id.v2raySubChipsContainer)
+        v2raySubSummaryCard = findViewById(R.id.v2raySubSummaryCard)
+        v2raySubConfigTitleText = findViewById(R.id.v2raySubConfigTitleText)
+        v2raySubConfigStatusText = findViewById(R.id.v2raySubConfigStatusText)
+        v2raySubConfigProgress = findViewById(R.id.v2raySubConfigProgress)
+        v2raySubConfigVolumeText = findViewById(R.id.v2raySubConfigVolumeText)
+        v2raySubConfigRemainText = findViewById(R.id.v2raySubConfigRemainText)
+        v2raySubConfigExpireText = findViewById(R.id.v2raySubConfigExpireText)
+        v2raySubConfigUpdatedText = findViewById(R.id.v2raySubConfigUpdatedText)
+        btnRefreshActiveV2raySub = findViewById(R.id.btnRefreshActiveV2raySub)
+        btnTestSubNodesDelay = findViewById(R.id.btnTestSubNodesDelay)
+        btnDeleteActiveV2raySub = findViewById(R.id.btnDeleteActiveV2raySub)
+        v2raySubNodesLabel = findViewById(R.id.v2raySubNodesLabel)
+        v2raySubNodesContainer = findViewById(R.id.v2raySubNodesContainer)
+
         btnPasteV2rayUri = findViewById(R.id.btnPasteV2rayUri)
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
@@ -24231,6 +25497,7 @@ class MainActivity : AppCompatActivity() {
         customSniInput = findViewById(R.id.customSniInput)
         btnSaveV2rayConfig = findViewById(R.id.btnSaveV2rayConfig)
         btnApplyV2ray = findViewById(R.id.btnApplyV2ray)
+        btnSelectFastestV2ray = findViewById(R.id.btnSelectFastestV2ray)
         btnTestAllV2rayDelay = findViewById(R.id.btnTestAllV2rayDelay)
         savedConfigsContainer = findViewById(R.id.savedConfigsContainer)
 
@@ -24365,6 +25632,21 @@ class MainActivity : AppCompatActivity() {
             for (i in 0 until arr.length()) {
                 val u = arr.optString(i, "").trim()
                 if (u.isNotEmpty()) savedV2rayUris.add(u)
+            }
+        } catch (_: Throwable) {
+        }
+
+        activeV2raySubId = prefs.getString(KEY_ACTIVE_V2RAY_SUB_ID, "") ?: ""
+        try {
+            val subArr = JSONArray(prefs.getString(KEY_V2RAY_SUBSCRIPTIONS, "[]") ?: "[]")
+            savedV2raySubscriptions.clear()
+            for (i in 0 until subArr.length()) {
+                val obj = subArr.optJSONObject(i) ?: continue
+                val sub = RamerConfigEngine.subscriptionFromJson(obj) ?: continue
+                savedV2raySubscriptions.add(sub)
+            }
+            if (activeV2raySubId.isEmpty() || savedV2raySubscriptions.none { it.id == activeV2raySubId }) {
+                activeV2raySubId = savedV2raySubscriptions.firstOrNull()?.id ?: ""
             }
         } catch (_: Throwable) {
         }
@@ -24547,6 +25829,16 @@ class MainActivity : AppCompatActivity() {
             .edit()
             .putString(KEY_SAVED_V2RAY_LIST, arr.toString())
             .putString(KEY_LAST_V2RAY_URI, proxyUriInput.text.toString().trim())
+            .apply()
+    }
+
+    private fun saveV2raySubscriptionsToPrefs() {
+        val arr = JSONArray()
+        savedV2raySubscriptions.forEach { arr.put(RamerConfigEngine.subscriptionToJson(it)) }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_V2RAY_SUBSCRIPTIONS, arr.toString())
+            .putString(KEY_ACTIVE_V2RAY_SUB_ID, activeV2raySubId)
             .apply()
     }
 
@@ -24815,6 +26107,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        btnHomeV2raySubRefresh.setOnClickListener {
+            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+                ?: savedV2raySubscriptions.firstOrNull()
+            if (activeSub != null && activeSub.url.isNotEmpty()) {
+                addOrRefreshV2raySubscription(activeSub.url, fromHome = true)
+            } else {
+                switchMainTab(1)
+                switchConfigSubTab("v2ray")
+            }
+        }
+
+        btnHomeV2raySubManage.setOnClickListener {
+            switchMainTab(1)
+            switchConfigSubTab("v2ray")
+        }
+
         val pickRegime = { key: String ->
             val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
             if (key in allowed) {
@@ -24894,12 +26202,78 @@ class MainActivity : AppCompatActivity() {
             connectSelectedProtocol()
         }
 
-        btnTestAllV2rayDelay.setOnClickListener {
-            if (savedV2rayUris.isEmpty()) {
-                Toast.makeText(this, "لیست کانفیگ‌های ذخیره‌شده خالی است.", Toast.LENGTH_SHORT).show()
+        btnPasteV2raySub.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = try {
+                cm?.primaryClip
+            } catch (_: Throwable) {
+                null
+            }
+            val clipText = if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            } else {
+                ""
+            }
+            if (clipText.isEmpty()) {
+                Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            savedV2rayUris.forEach { uri -> testSingleV2rayDelay(uri) }
+            v2raySubUrlInput.setText(clipText)
+            v2raySubFeedbackText.visibility = View.GONE
+            if (clipText.startsWith("http://", ignoreCase = true) || clipText.startsWith("https://", ignoreCase = true)) {
+                addOrRefreshV2raySubscription(clipText)
+            }
+        }
+
+        btnAddV2raySub.setOnClickListener {
+            addOrRefreshV2raySubscription(v2raySubUrlInput.text.toString())
+        }
+
+        btnRefreshActiveV2raySub.setOnClickListener {
+            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+                ?: savedV2raySubscriptions.firstOrNull()
+            if (activeSub == null || activeSub.url.isEmpty()) {
+                Toast.makeText(this, "این اشتراک آدرس بروزرسانی ندارد.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            addOrRefreshV2raySubscription(activeSub.url)
+        }
+
+        btnTestSubNodesDelay.setOnClickListener {
+            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+                ?: savedV2raySubscriptions.firstOrNull()
+            if (activeSub == null || activeSub.uris.isEmpty()) {
+                Toast.makeText(this, "نودی در اشتراک فعال وجود ندارد.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            activeSub.uris.forEach { uri -> testSingleV2rayDelay(uri) }
+        }
+
+        btnDeleteActiveV2raySub.setOnClickListener {
+            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+                ?: return@setOnClickListener
+            savedV2raySubscriptions.removeAll { it.id == activeSub.id }
+            activeV2raySubId = savedV2raySubscriptions.firstOrNull()?.id ?: ""
+            saveV2raySubscriptionsToPrefs()
+            renderV2raySubscriptionsUI()
+            Toast.makeText(this, "اشتراک «\${activeSub.title}» حذف شد.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnSelectFastestV2ray.setOnClickListener {
+            selectFastestV2rayNode()
+        }
+
+        btnTestAllV2rayDelay.setOnClickListener {
+            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+            val allTargets = LinkedHashSet<String>().apply {
+                addAll(savedV2rayUris)
+                activeSub?.uris?.let { addAll(it) }
+            }
+            if (allTargets.isEmpty()) {
+                Toast.makeText(this, "لیست کانفیگ‌ها و اشتراک خالی است.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            allTargets.forEach { uri -> testSingleV2rayDelay(uri) }
         }
 
         // Aether Config Manager (Custom Modal Picker replacing native Spinner)
@@ -25440,10 +26814,12 @@ class MainActivity : AppCompatActivity() {
         if (parsed == null) {
             v2rayDelayCache[uriStr] = "نامعتبر"
             renderSavedV2rayList()
+            renderV2raySubNodesOnly()
             return
         }
         v2rayDelayCache[uriStr] = "..."
         renderSavedV2rayList()
+        renderV2raySubNodesOnly()
 
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
@@ -25471,10 +26847,336 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
                         renderSavedV2rayList()
+                        renderV2raySubNodesOnly()
                     }
                 }
             }
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun parseDelayMsValue(label: String?): Long? {
+        if (label == null || !label.endsWith("ms")) return null
+        return label.removeSuffix("ms").trim().toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    private fun selectFastestV2rayNode() {
+        val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+        val pool = LinkedHashSet<String>().apply {
+            activeSub?.uris?.let { addAll(it) }
+            addAll(savedV2rayUris)
+        }.toList()
+        if (pool.isEmpty()) {
+            Toast.makeText(this, "ابتدا کانفیگ یا لینک اشتراک اضافه کنید.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val best = pool
+            .mapNotNull { u -> parseDelayMsValue(v2rayDelayCache[u])?.let { ms -> u to ms } }
+            .minByOrNull { it.second }
+        if (best == null) {
+            pool.forEach { testSingleV2rayDelay(it) }
+            Toast.makeText(this, "در حال تست پینگ نودها؛ پس از اتمام دوباره بزنید یا نود سبز را لمس کنید.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val (bestUri, bestMs) = best
+        val (parsed, _) = RamerConfigEngine.parseProxyUri(bestUri)
+        proxyUriInput.setText(bestUri)
+        updateV2rayParsedBanner(bestUri)
+        saveV2rayUrisToPrefs()
+        selectedProtocol = "v2ray"
+        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+        saveSelectionPrefs()
+        updateProtocolUI()
+        updateRegimeUI()
+        renderSavedV2rayList()
+        renderV2raySubNodesOnly()
+        Toast.makeText(this, "سریع‌ترین نود انتخاب شد (\${parsed?.tag ?: "V2Ray"} · $bestMs ms)", Toast.LENGTH_SHORT).show()
+        switchMainTab(0)
+        connectSelectedProtocol()
+    }
+
+    private fun addOrRefreshV2raySubscription(rawUrl: String, fromHome: Boolean = false) {
+        val cleanUrl = rawUrl.trim()
+        if (cleanUrl.isEmpty()) {
+            v2raySubFeedbackText.text = "لطفاً آدرس لینک اشتراک را وارد کنید."
+            v2raySubFeedbackText.setTextColor(Color.parseColor("#F87171"))
+            v2raySubFeedbackText.visibility = View.VISIBLE
+            return
+        }
+        if (v2raySubFetchInFlight) return
+        v2raySubFetchInFlight = true
+        btnAddV2raySub.isEnabled = false
+        btnRefreshActiveV2raySub.isEnabled = false
+        btnHomeV2raySubRefresh.isEnabled = false
+        btnAddV2raySub.text = "در حال دریافت..."
+        btnHomeV2raySubRefresh.text = "در حال بروزرسانی..."
+        if (!fromHome) {
+            v2raySubFeedbackText.text = "در حال دریافت اطلاعات حجم، اعتبار و نودها..."
+            v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+            v2raySubFeedbackText.visibility = View.VISIBLE
+        }
+
+        Thread({
+            val (fetched, err) = RamerConfigEngine.fetchV2raySubscription(cleanUrl)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                v2raySubFetchInFlight = false
+                btnAddV2raySub.isEnabled = true
+                btnRefreshActiveV2raySub.isEnabled = true
+                btnHomeV2raySubRefresh.isEnabled = true
+                btnAddV2raySub.text = "دریافت و افزودن اشتراک"
+                btnHomeV2raySubRefresh.text = "بروزرسانی اشتراک"
+
+                if (err != null || fetched == null) {
+                    val msg = err ?: "خطا در دریافت اشتراک."
+                    v2raySubFeedbackText.text = msg
+                    v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+                    v2raySubFeedbackText.visibility = View.VISIBLE
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+
+                val existingIdx = savedV2raySubscriptions.indexOfFirst { it.url.equals(cleanUrl, ignoreCase = true) }
+                val finalSub = if (existingIdx >= 0) {
+                    val keepId = savedV2raySubscriptions[existingIdx].id
+                    val merged = fetched.copy(id = keepId)
+                    savedV2raySubscriptions[existingIdx] = merged
+                    merged
+                } else {
+                    savedV2raySubscriptions.add(0, fetched)
+                    if (savedV2raySubscriptions.size > 12) {
+                        savedV2raySubscriptions.removeAt(savedV2raySubscriptions.lastIndex)
+                    }
+                    fetched
+                }
+                activeV2raySubId = finalSub.id
+                saveV2raySubscriptionsToPrefs()
+
+                if (proxyUriInput.text.toString().trim().isEmpty() && finalSub.uris.isNotEmpty()) {
+                    val firstUri = finalSub.uris.first()
+                    proxyUriInput.setText(firstUri)
+                    updateV2rayParsedBanner(firstUri)
+                    saveV2rayUrisToPrefs()
+                }
+
+                v2raySubUrlInput.setText(cleanUrl)
+                v2raySubFeedbackText.text = "✓ اشتراک «\${finalSub.title}» با \${finalSub.uris.size} نود بروزرسانی شد."
+                v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                v2raySubFeedbackText.visibility = View.VISIBLE
+                renderV2raySubscriptionsUI()
+                updateProtocolUI()
+                Toast.makeText(this, "اشتراک «\${finalSub.title}» ذخیره شد (\${finalSub.uris.size} نود).", Toast.LENGTH_SHORT).show()
+            }
+        }, "ramvpn-v2ray-sub-fetch").start()
+    }
+
+    private fun styleSubscriptionProgressBar(bar: ProgressBar, percent: Int?, status: String) {
+        val fillHex = when (status) {
+            "expired", "depleted" -> if (isDayTheme) "#DC2626" else "#EF4444"
+            "warning" -> if (isDayTheme) "#D97706" else "#F59E0B"
+            "unlimited" -> if (isDayTheme) "#0284C7" else "#38BDF8"
+            else -> if (isDayTheme) "#059669" else "#10B981"
+        }
+        val trackHex = if (isDayTheme) "#E2E8F0" else "#1E293B"
+        val radius = 12f
+        val bgDrawable = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(Color.parseColor(trackHex))
+        }
+        val fillDrawable = GradientDrawable().apply {
+            cornerRadius = radius
+            setColor(Color.parseColor(fillHex))
+        }
+        val clip = ClipDrawable(fillDrawable, Gravity.START, ClipDrawable.HORIZONTAL)
+        val layer = LayerDrawable(arrayOf(bgDrawable, clip)).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+        bar.progressDrawable = layer
+        bar.max = 100
+        bar.progress = (percent ?: 100).coerceIn(0, 100)
+    }
+
+    private fun statusBadgeColors(status: String): String = when (status) {
+        "expired", "depleted" -> if (isDayTheme) "#DC2626" else "#F87171"
+        "warning" -> if (isDayTheme) "#D97706" else "#FBBF24"
+        "unlimited" -> if (isDayTheme) "#0369A1" else "#38BDF8"
+        else -> if (isDayTheme) "#059669" else "#34D399"
+    }
+
+    private fun renderV2raySubscriptionsUI() {
+        if (!::homeV2raySubCard.isInitialized) return
+        val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+            ?: savedV2raySubscriptions.firstOrNull()
+
+        if (activeSub == null) {
+            homeV2raySubCard.visibility = View.GONE
+            v2raySubSummaryCard.visibility = View.GONE
+            v2raySubChipsContainer.removeAllViews()
+            v2raySubNodesContainer.removeAllViews()
+            return
+        }
+        activeV2raySubId = activeSub.id
+        val metrics = RamerConfigEngine.computeSubscriptionMetrics(activeSub)
+        val statusColorHex = statusBadgeColors(metrics.status)
+
+        // 1. Update Home Subscription Quota & Expiry Card
+        homeV2raySubCard.visibility = View.VISIBLE
+        homeV2raySubTitleText.text = activeSub.title
+        homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
+            "لینک اشتراک فعال · بروزرسانی هوشمند"
+        } else {
+            "اشتراک ذخیره شده V2Ray"
+        }
+        homeV2raySubStatusText.text = metrics.statusLabel
+        homeV2raySubStatusText.setTextColor(Color.parseColor(statusColorHex))
+        styleSubscriptionProgressBar(homeV2raySubProgress, metrics.usagePercent, metrics.status)
+        homeV2raySubVolumeText.text = metrics.volumeSummaryLabel
+        homeV2raySubRemainText.text = if (metrics.usagePercent != null) {
+            "\${metrics.remainingVolumeLabel} (\${100 - metrics.usagePercent}%)"
+        } else {
+            metrics.remainingVolumeLabel
+        }
+        homeV2raySubRemainText.setTextColor(Color.parseColor(statusColorHex))
+        homeV2raySubExpireText.text = "اعتبار: \${metrics.expiryLabel}"
+        homeV2raySubExpireText.setTextColor(
+            Color.parseColor(
+                when (metrics.status) {
+                    "expired" -> if (isDayTheme) "#DC2626" else "#F87171"
+                    "warning" -> if (isDayTheme) "#D97706" else "#FBBF24"
+                    else -> if (isDayTheme) "#1E293B" else "#CBD5E1"
+                }
+            )
+        )
+        homeV2raySubNodesText.text = "\${activeSub.uris.size} سرور"
+        btnHomeV2raySubRefresh.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
+
+        // 2. Render Multi-Subscription Chips inside V2Ray Configs
+        v2raySubChipsContainer.removeAllViews()
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        savedV2raySubscriptions.forEach { item ->
+            val isActive = item.id == activeSub.id
+            val chipBtn = Button(this).apply {
+                text = "\${item.title} (\${item.uris.size})"
+                textSize = 11f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setBackgroundResource(if (isActive) R.drawable.bg_btn_tile_active_teal else idleTileBgRes())
+                setTextColor(Color.parseColor(if (isActive) "#FFFFFF" else idleTileTextHex()))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(34)
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    activeV2raySubId = item.id
+                    if (item.url.isNotEmpty()) {
+                        v2raySubUrlInput.setText(item.url)
+                    }
+                    saveV2raySubscriptionsToPrefs()
+                    renderV2raySubscriptionsUI()
+                }
+            }
+            v2raySubChipsContainer.addView(chipBtn)
+        }
+
+        // 3. Update Configs Subscription Quota & Expiry Card
+        v2raySubSummaryCard.visibility = View.VISIBLE
+        v2raySubConfigTitleText.text = activeSub.title
+        v2raySubConfigStatusText.text = metrics.statusLabel
+        v2raySubConfigStatusText.setTextColor(Color.parseColor(statusColorHex))
+        styleSubscriptionProgressBar(v2raySubConfigProgress, metrics.usagePercent, metrics.status)
+        v2raySubConfigVolumeText.text = metrics.volumeSummaryLabel
+        v2raySubConfigRemainText.text = if (metrics.usagePercent != null) {
+            "\${metrics.remainingVolumeLabel} (\${100 - metrics.usagePercent}%)"
+        } else {
+            metrics.remainingVolumeLabel
+        }
+        v2raySubConfigRemainText.setTextColor(Color.parseColor(statusColorHex))
+        v2raySubConfigExpireText.text = "اعتبار: \${metrics.expiryLabel}"
+        val agoMin = ((System.currentTimeMillis() - activeSub.updatedAtMs) / 60000L).coerceAtLeast(0L)
+        v2raySubConfigUpdatedText.text = when {
+            agoMin < 1L -> "بروزرسانی: همین الان"
+            agoMin < 60L -> "بروزرسانی: $agoMin دقیقه پیش"
+            else -> "بروزرسانی: \${agoMin / 60L} ساعت پیش"
+        }
+        btnRefreshActiveV2raySub.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
+        v2raySubNodesLabel.text = "سرورهای اشتراک (\${activeSub.uris.size} نود · ضربه = انتخاب و اتصال):"
+
+        renderV2raySubNodesOnly(activeSub)
+    }
+
+    private fun renderV2raySubNodesOnly(subOverride: V2raySubscriptionData? = null) {
+        if (!::v2raySubNodesContainer.isInitialized) return
+        val activeSub = subOverride
+            ?: savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+            ?: savedV2raySubscriptions.firstOrNull()
+        v2raySubNodesContainer.removeAllViews()
+        if (activeSub == null) return
+
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val currentRawUri = proxyUriInput.text.toString().trim()
+
+        activeSub.uris.forEach { uriStr ->
+            val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val isSelected = currentRawUri == uriStr
+            val label = if (parsed != null) {
+                "\${if (isSelected) "✓ " else ""}\${parsed.tag}  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
+            } else {
+                uriStr.take(40)
+            }
+            val delayStr = v2rayDelayCache[uriStr]
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
+                setPadding(12, 8, 8, 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 6 }
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    proxyUriInput.setText(uriStr)
+                    updateV2rayParsedBanner(uriStr)
+                    saveV2rayUrisToPrefs()
+                    selectedProtocol = "v2ray"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    renderV2raySubNodesOnly(activeSub)
+                    switchMainTab(0)
+                    connectSelectedProtocol()
+                }
+            }
+            val pingBtn = Button(this).apply {
+                text = delayStr ?: "تست"
+                textSize = 10.5f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                val pingColor = when {
+                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+                    else -> "#EF4444"
+                }
+                setTextColor(Color.parseColor(pingColor))
+                setOnClickListener { testSingleV2rayDelay(uriStr) }
+            }
+            row.addView(tv)
+            row.addView(pingBtn)
+            v2raySubNodesContainer.addView(row)
         }
     }
 
@@ -26500,7 +28202,7 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "آماده اتصال ($protoTitle)"
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
-                statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
+                statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
                 transportChipText.text = "آماده"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
                 downTrafficText.text = "0 B"
@@ -26666,6 +28368,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateRegimeUI() {
         val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
+        regimeAutoBtn.text = when (selectedProtocol) {
+            "v2ray", "relay" -> "خودکار (Auto)"
+            "psiphon" -> "خودکار هوشمند (Auto)"
+            else -> "خودکار مستقیم (Auto)"
+        }
         val btns = listOf(
             "auto" to regimeAutoBtn,
             "masque" to regimeMasqueBtn,
@@ -26710,7 +28417,15 @@ class MainActivity : AppCompatActivity() {
                 "severe" -> "Psiphon اختلال شدید: اسکن خودکار Fastly/Akamai/CloudFront + تقطیع پیشرفته رکورد TLS."
                 else -> "Psiphon قطعی ۱۸-۱۹ دی: حداکثر تقطیع رکورد TLS (3-7B) + Happy-Eyeballs Multi-CDN مستقل."
             }
+            "relay" -> when (currentRegime) {
+                "auto" -> "خودکار IKEv2 (Auto): انتخاب هوشمند مسیر مستقیم یا Aether + بهینه‌سازی خودکار تقطیع SKF و پورت‌های ۴۵۰۰/۵۰۰ متناسب با کیفیت شبکه."
+                "standard" -> "عادی / مستقیم: اتصال استاندارد IKEv2 EAP با تنظیمات پایه بدون تقطیع اضافه."
+                "normal" -> "DPI عادی: تست و تطبیق بسته‌های IKEv2 با تقطیع متعادل در صورت وجود اختلال."
+                "severe" -> "اختلال شدید: تقطیع SKF قوی‌تر + چرخش پورت و مسیر Aether برای عبور از DPI سنگین."
+                else -> "قطعی ۱۸-۱۹ دی: حداکثر تقطیع بسته‌های IKEv2 و چندمسیره‌سازی روی Aether."
+            }
             else -> when (currentRegime) {
+                "auto" -> "خودکار V2Ray (Auto): ابتدا مسیر اصلی بدون دستکاری بررسی و در صورت فیلترینگ، بهترین حالت Fragment یا عبور از DPI خودکار انتخاب می‌شود."
                 "standard" -> "عادی / مستقیم: کانفیگ‌ها بدون دستکاری و بدون تقطیع اجرا می‌شوند."
                 "normal" -> "DPI عادی: پکت گمراه‌کننده + تقطیع ملایم در صورت نیاز."
                 "severe" -> "اختلال شدید: تست ترکیبی پورت‌ها و Fragment برای عبور از DPI سنگین."
@@ -26718,7 +28433,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (connectionState == "disconnected") {
-            statsSubText.text = RamerConfigEngine.regimeTitle(currentRegime)
+            statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
         }
     }
 
@@ -27154,6 +28869,8 @@ class MainActivity : AppCompatActivity() {
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
+                    btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub,
+                    btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction,
                     btnToggleRawProfile, btnCopyRawProfile, btnDismissError
@@ -27162,16 +28879,19 @@ class MainActivity : AppCompatActivity() {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile -> {
+                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction -> {
+                        btnSelectFastestV2ray, btnTestSubNodesDelay -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
+                        }
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
@@ -27205,6 +28925,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateV2rayParsedBanner(proxyUriInput.text.toString())
         renderSavedV2rayList()
+        renderV2raySubscriptionsUI()
         renderSavedIkev2List()
         refreshDnsConfigSection()
         renderHeroState()

@@ -5,10 +5,12 @@ import { PsiphonStudio } from './components/PsiphonStudio';
 import { ProtocolHardener } from './components/ProtocolHardener';
 import { BlackoutSafety } from './components/BlackoutSafety';
 import { GithubBuilder } from './components/GithubBuilder';
+import { SubscriptionQuotaCard } from './components/SubscriptionQuotaCard';
 import type {
   GithubBuildConfig,
   SafetyGuardrails,
   ThreatRegime,
+  V2raySubscriptionItem,
   WarpAccountCredentials,
   WorkspaceTab,
 } from './types/ramer';
@@ -20,6 +22,8 @@ interface PersistedState {
   credentials: WarpAccountCredentials | null;
   guardrails: SafetyGuardrails;
   buildConfig: GithubBuildConfig;
+  v2raySubscriptions?: V2raySubscriptionItem[];
+  activeV2raySubId?: string | null;
 }
 
 const DEFAULT_GUARDRAILS: SafetyGuardrails = {
@@ -50,6 +54,9 @@ export default function App() {
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
   const [buildConfig, setBuildConfig] = useState<GithubBuildConfig>(DEFAULT_BUILD_CONFIG);
+  const [v2raySubscriptions, setV2raySubscriptions] = useState<V2raySubscriptionItem[]>([]);
+  const [activeV2raySubId, setActiveV2raySubId] = useState<string | null>(null);
+  const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
 
   const [isGeneratingWarp, setIsGeneratingWarp] = useState<boolean>(false);
   const [warpError, setWarpError] = useState<string | null>(null);
@@ -66,6 +73,13 @@ export default function App() {
       }
       if (parsed.credentials) setCredentials(parsed.credentials);
       if (parsed.guardrails) setGuardrails(parsed.guardrails);
+      if (Array.isArray(parsed.v2raySubscriptions)) {
+        setV2raySubscriptions(parsed.v2raySubscriptions);
+        const foundActive = parsed.activeV2raySubId
+          ? parsed.v2raySubscriptions.find((s) => s.id === parsed.activeV2raySubId)
+          : parsed.v2raySubscriptions[0];
+        setActiveV2raySubId(foundActive ? foundActive.id : null);
+      }
       if (parsed.buildConfig) {
         const nextVersion =
           !parsed.buildConfig.version ||
@@ -105,12 +119,69 @@ export default function App() {
         credentials,
         guardrails,
         buildConfig,
+        v2raySubscriptions,
+        activeV2raySubId,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // Ignore storage quota issues
     }
-  }, [regime, credentials, guardrails, buildConfig]);
+  }, [regime, credentials, guardrails, buildConfig, v2raySubscriptions, activeV2raySubId]);
+
+  const handleSaveSubscription = (item: V2raySubscriptionItem) => {
+    setV2raySubscriptions((prev) => {
+      const match = item.url
+        ? prev.find((s) => s.url === item.url)
+        : prev.find((s) => s.id === item.id);
+      if (match) {
+        const updated: V2raySubscriptionItem = { ...item, id: match.id };
+        setActiveV2raySubId(match.id);
+        return prev.map((s) => (s.id === match.id ? updated : s));
+      }
+      setActiveV2raySubId(item.id);
+      return [item, ...prev];
+    });
+  };
+
+  const handleDeleteSubscription = (id: string) => {
+    setV2raySubscriptions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (activeV2raySubId === id) {
+        setActiveV2raySubId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+  };
+
+  const handleRefreshSubscription = async (sub: V2raySubscriptionItem) => {
+    if (!sub.url) return;
+    setRefreshingSubId(sub.id);
+    setSourceNotice(null);
+    try {
+      const res = await fetch('/api/subscription/fetch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: sub.url }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        subscription?: V2raySubscriptionItem;
+      };
+      if (!res.ok || !data.subscription) {
+        throw new Error(data.error || 'خطا در به‌روزرسانی لینک اشتراک V2Ray');
+      }
+      const merged: V2raySubscriptionItem = { ...data.subscription, id: sub.id };
+      setV2raySubscriptions((prev) => prev.map((s) => (s.id === sub.id ? merged : s)));
+      setActiveV2raySubId(sub.id);
+    } catch (err) {
+      setSourceNotice(err instanceof Error ? err.message : 'خطا در به‌روزرسانی اشتراک');
+    } finally {
+      setRefreshingSubId(null);
+    }
+  };
+
+  const activeSubscription =
+    v2raySubscriptions.find((s) => s.id === activeV2raySubId) ?? v2raySubscriptions[0] ?? null;
 
   const handleGenerateWarp = async () => {
     setIsGeneratingWarp(true);
@@ -184,6 +255,39 @@ export default function App() {
           </div>
         )}
 
+        {activeTab === 'warp' && activeSubscription && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span className="font-semibold text-slate-800">وضعیت اشتراک فعال V2Ray</span>
+              {v2raySubscriptions.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {v2raySubscriptions.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setActiveV2raySubId(sub.id)}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        sub.id === activeSubscription.id
+                          ? 'border-teal-600 bg-teal-50 text-teal-800'
+                          : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {sub.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <SubscriptionQuotaCard
+              subscription={activeSubscription}
+              variant="home"
+              isRefreshing={refreshingSubId === activeSubscription.id}
+              onRefresh={handleRefreshSubscription}
+              onOpenConfigs={() => setActiveTab('hardener')}
+            />
+          </div>
+        )}
+
         {activeTab === 'warp' && (
           <WarpStudio
             regime={regime}
@@ -199,7 +303,19 @@ export default function App() {
           <PsiphonStudio regime={regime} onChangeRegime={setRegime} />
         )}
 
-        {activeTab === 'hardener' && <ProtocolHardener regime={regime} />}
+        {activeTab === 'hardener' && (
+          <ProtocolHardener
+            regime={regime}
+            onChangeRegime={setRegime}
+            subscriptions={v2raySubscriptions}
+            activeSubscriptionId={activeSubscription?.id ?? null}
+            refreshingSubId={refreshingSubId}
+            onSaveSubscription={handleSaveSubscription}
+            onSelectSubscription={setActiveV2raySubId}
+            onRefreshSubscription={handleRefreshSubscription}
+            onDeleteSubscription={handleDeleteSubscription}
+          />
+        )}
 
         {activeTab === 'blackout' && (
           <BlackoutSafety guardrails={guardrails} onChangeGuardrails={setGuardrails} />

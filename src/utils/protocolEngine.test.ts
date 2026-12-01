@@ -8,10 +8,15 @@ import {
   buildLegacyIkev2EapProfile,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
+  computeSubscriptionMetrics,
+  decodeSubscriptionHeaderTitle,
   defaultSniForPsiphonCdnProvider,
   evaluateSafetyGuardrails,
+  formatBytesCompact,
   normalizeRegimeForProtocol,
   parseProxyUri,
+  parseSubscriptionUserinfo,
+  parseV2raySubscriptionPayload,
   validateLegacyServerInput,
 } from './protocolEngine';
 import { generateGithubRepoFiles } from './githubTemplates';
@@ -236,8 +241,8 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.deepEqual(allowedRegimesForProtocol('warp'), ['auto', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['auto', 'hyper', 'normal', 'severe', 'blackout']);
-  assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['standard', 'normal', 'severe', 'blackout']);
-  assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['standard', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['auto', 'standard', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['auto', 'standard', 'normal', 'severe', 'blackout']);
 
   assert.equal(normalizeRegimeForProtocol('aether', 'standard'), 'auto');
   assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'auto');
@@ -247,6 +252,10 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(normalizeRegimeForProtocol('psiphon', 'mci'), 'auto');
   assert.equal(normalizeRegimeForProtocol('psiphon', 'hyper'), 'hyper');
   assert.equal(normalizeRegimeForProtocol('v2ray', 'standard'), 'standard');
+  assert.equal(normalizeRegimeForProtocol('v2ray', 'auto'), 'auto');
+  assert.equal(normalizeRegimeForProtocol('v2ray', 'mci'), 'auto');
+  assert.equal(normalizeRegimeForProtocol('ikev2', 'auto'), 'auto');
+  assert.equal(normalizeRegimeForProtocol('ikev2', 'mci'), 'auto');
 
   const psi = buildPsiphonProfile(
     {
@@ -508,6 +517,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportGo.content, /Ikev2AutoCA/);
   assert.match(transportGo.content, /Ikev2CaHashesHex/);
   assert.match(transportGo.content, /isIkev2AutoCA/);
+  assert.match(transportGo.content, /buildXrayAdaptiveCandidateConfigs/);
+  assert.match(transportGo.content, /injectXrayFragmentVariant/);
   assert.doesNotMatch(transportGo.content, /"speed_drop"|"slow_trickle"/);
   assert.doesNotMatch(transportGo.content, /tunEngine\.Stop\(\)/);
   assert.doesNotMatch(transportGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque|startMciSocks5Bridge/);
@@ -524,6 +535,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(ikev2EngineGo.content, /verifyIkev2ServerCertificateChain/);
   assert.match(ikev2EngineGo.content, /deriveESPKeymat/);
   assert.match(ikev2EngineGo.content, /startIkev2Session/);
+  assert.match(ikev2EngineGo.content, /selectAutoIkev2NetworkPlan/);
+  assert.match(ikev2EngineGo.content, /probeIkev2AutoEdgeQuick/);
+  assert.match(ikev2EngineGo.content, /startAetherUpstreamForIkev2WithRegime/);
   assert.doesNotMatch(ikev2EngineGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
   const psiphonEngineGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go');
@@ -565,6 +579,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestDirectAetherMasqueCandidatePriorityAndPipe/);
   assert.match(transportTestGo.content, /TestPsiphonViaAetherChaining/);
   assert.match(transportTestGo.content, /TestIkev2StrongSwanEngine/);
+  assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
   assert.equal(files.length, 96);
@@ -740,6 +755,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /serviceActiveOrPending/);
   assert.match(mainActivityKt.content, /syncConnectedNotificationFromUi/);
   assert.match(mainActivityKt.content, /در حال آماده‌سازی هسته اتصال/);
+  assert.match(mainActivityKt.content, /KEY_V2RAY_SUBSCRIPTIONS/);
+  assert.match(mainActivityKt.content, /renderV2raySubscriptionsUI/);
+  assert.match(mainActivityKt.content, /selectFastestV2rayNode/);
+  assert.match(mainActivityKt.content, /addOrRefreshV2raySubscription/);
   assert.doesNotMatch(mainActivityKt.content, /اتصال VPN قطع شد/);
 
   const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml');
@@ -793,6 +812,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/btnTestAllIkev2Delay/);
   assert.match(layoutXml.content, /id\/savedIkev2ServersContainer/);
   assert.match(layoutXml.content, /id\/btnTestAllV2rayDelay/);
+  assert.match(layoutXml.content, /id\/btnSelectFastestV2ray/);
+  assert.match(layoutXml.content, /id\/homeV2raySubCard/);
+  assert.match(layoutXml.content, /id\/v2raySubSummaryCard/);
+  assert.match(layoutXml.content, /id\/v2raySubUrlInput/);
   assert.match(layoutXml.content, /id\/timeout120Btn/);
   assert.match(layoutXml.content, /id\/timeout300Btn/);
   assert.match(layoutXml.content, /id\/themeNightBtn/);
@@ -827,6 +850,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(ramerConfigKt.content, /AETHER_TRANSPORTS/);
   assert.match(ramerConfigKt.content, /"psiphon" -> listOf\("auto", "hyper", "normal", "severe", "blackout"\)/);
   assert.match(ramerConfigKt.content, /"aether", "warp" -> listOf\("auto", "normal", "severe", "blackout"\)/);
+  assert.match(ramerConfigKt.content, /listOf\("auto", "standard", "normal", "severe", "blackout"\)/);
+  assert.match(ramerConfigKt.content, /fetchV2raySubscription/);
+  assert.match(ramerConfigKt.content, /parseSubscriptionUserinfo/);
+  assert.match(ramerConfigKt.content, /computeSubscriptionMetrics/);
   for (const countryCode of ['"fr"', '"ca"', '"ch"', '"at"', '"se"', '"no"', '"fi"', '"dk"', '"be"', '"es"', '"it"', '"ie"', '"pl"', '"cz"', '"ro"', '"rs"', '"lt"', '"id"', '"au"']) {
     assert.ok(ramerConfigKt.content.includes(countryCode), `Missing expanded country ${countryCode} in RamerConfigEngine.kt`);
   }
@@ -874,4 +901,107 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.ok(Buffer.from(zipBytes).includes(pngMagic));
 
   assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+});
+
+test('parseSubscriptionUserinfo, computeSubscriptionMetrics, and parseV2raySubscriptionPayload handle quotas, expiry, Base64, and headers accurately', () => {
+  const info = parseSubscriptionUserinfo('upload=2147483648; download=10737418240; total=53687091200; expire=1900000000');
+  assert.equal(info.uploadBytes, 2147483648);
+  assert.equal(info.downloadBytes, 10737418240);
+  assert.equal(info.totalBytes, 53687091200);
+  assert.equal(info.expireUnixSec, 1900000000);
+
+  const msExpireInfo = parseSubscriptionUserinfo('total=10737418240; expire=1900000000000');
+  assert.equal(msExpireInfo.expireUnixSec, 1900000000);
+
+  const nowMs = 1750000000 * 1000;
+  const activeMetrics = computeSubscriptionMetrics(
+    {
+      uploadBytes: 2 * 1024 ** 3,
+      downloadBytes: 10 * 1024 ** 3,
+      totalBytes: 50 * 1024 ** 3,
+      expireUnixSec: 1750000000 + 12 * 86400,
+    },
+    nowMs
+  );
+  assert.equal(activeMetrics.status, 'active');
+  assert.equal(activeMetrics.statusLabel, 'فعال');
+  assert.equal(activeMetrics.usagePercent, 24);
+  assert.equal(activeMetrics.hasVolumeLimit, true);
+  assert.equal(activeMetrics.hasExpiry, true);
+  assert.match(activeMetrics.expiryLabel, /12 روز مانده/);
+  assert.equal(formatBytesCompact(50 * 1024 ** 3), '50.00 GB');
+
+  const warnQuota = computeSubscriptionMetrics(
+    {
+      uploadBytes: 5 * 1024 ** 3,
+      downloadBytes: 40 * 1024 ** 3,
+      totalBytes: 50 * 1024 ** 3,
+      expireUnixSec: 1750000000 + 20 * 86400,
+    },
+    nowMs
+  );
+  assert.equal(warnQuota.status, 'warning');
+  assert.equal(warnQuota.statusLabel, 'رو به اتمام');
+
+  const depleted = computeSubscriptionMetrics(
+    {
+      uploadBytes: 30 * 1024 ** 3,
+      downloadBytes: 25 * 1024 ** 3,
+      totalBytes: 50 * 1024 ** 3,
+      expireUnixSec: 1750000000 + 20 * 86400,
+    },
+    nowMs
+  );
+  assert.equal(depleted.status, 'depleted');
+  assert.equal(depleted.statusLabel, 'اتمام حجم');
+
+  const expired = computeSubscriptionMetrics(
+    {
+      uploadBytes: 1024 ** 3,
+      downloadBytes: 1024 ** 3,
+      totalBytes: 50 * 1024 ** 3,
+      expireUnixSec: 1750000000 - 3600,
+    },
+    nowMs
+  );
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.statusLabel, 'منقضی شده');
+
+  const unlimited = computeSubscriptionMetrics(
+    {
+      uploadBytes: 0,
+      downloadBytes: 0,
+      totalBytes: 0,
+      expireUnixSec: 0,
+    },
+    nowMs
+  );
+  assert.equal(unlimited.status, 'unlimited');
+  assert.equal(unlimited.statusLabel, 'نامحدود');
+
+  assert.equal(
+    decodeSubscriptionHeaderTitle('base64:' + Buffer.from('اشتراک تست آلمان', 'utf8').toString('base64')),
+    'اشتراک تست آلمان'
+  );
+
+  const subPlain = [
+    '#profile-title: German-Pro',
+    '#subscription-userinfo: upload=1073741824; download=2147483648; total=21474836480; expire=1900000000',
+    'vless://11111111-2222-3333-4444-555555555555@de1.example.com:443?security=tls&type=ws&path=%2Fws#DE-01',
+    'trojan://secretpass@nl1.example.com:443?sni=nl1.example.com#NL-01',
+    'not-a-valid-line',
+  ].join('\n');
+
+  const b64Body = Buffer.from(subPlain, 'utf8').toString('base64');
+  const parsedSub = parseV2raySubscriptionPayload({
+    url: 'https://panel.example.com/sub/token123',
+    body: b64Body,
+  });
+  assert.equal(parsedSub.ok, true);
+  if (parsedSub.ok) {
+    assert.equal(parsedSub.subscription.title, 'German-Pro');
+    assert.equal(parsedSub.subscription.uris.length, 2);
+    assert.equal(parsedSub.subscription.totalBytes, 21474836480);
+    assert.equal(parsedSub.skippedCount, 1);
+  }
 });

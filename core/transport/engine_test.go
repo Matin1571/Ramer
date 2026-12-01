@@ -1513,5 +1513,47 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	}
 }
 
+func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
+	// 1. V2Ray auto regime generates primary + tlshello + 1-3 fragment candidates for TLS outbounds
+	rawTLS := `{"inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks"}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"188.114.97.3","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"cdn.example.org"}}},{"tag":"direct","protocol":"freedom"}]}`
+	autoCands := buildXrayAdaptiveCandidateConfigs(rawTLS, "auto", 10999)
+	if len(autoCands) != 3 {
+		t.Fatalf("expected 3 adaptive candidates for auto TLS V2Ray, got %d", len(autoCands))
+	}
+	if !strings.Contains(autoCands[1].ConfigJSON, `"dialerProxy":"fragment"`) || !strings.Contains(autoCands[1].ConfigJSON, `"tlshello"`) {
+		t.Fatalf("expected tlshello fragment candidate, got %s", autoCands[1].ConfigJSON)
+	}
+	if !strings.Contains(autoCands[2].ConfigJSON, `"1-3"`) {
+		t.Fatalf("expected severe 1-3 fragment candidate, got %s", autoCands[2].ConfigJSON)
+	}
+
+	// Non-auto regime stays single config
+	stdCands := buildXrayAdaptiveCandidateConfigs(rawTLS, "standard", 10999)
+	if len(stdCands) != 1 {
+		t.Fatalf("expected 1 candidate for standard V2Ray, got %d", len(stdCands))
+	}
+
+	// REALITY outbound should never be modified by fragment injection even under auto
+	rawReality := `{"inbounds":[{"listen":"127.0.0.1","port":10808,"protocol":"socks"}],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"188.114.97.3","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"www.cloudflare.com","publicKey":"abc"}}}]} `
+	realityCands := buildXrayAdaptiveCandidateConfigs(rawReality, "auto", 10999)
+	if len(realityCands) != 1 {
+		t.Fatalf("expected REALITY outbound to stay unfragmented (1 candidate), got %d", len(realityCands))
+	}
+
+	// 2. IKEv2 auto network plan resolves Aether sub-regime, alternate ports, and progressive SKF limits
+	subNormal, ports1, frags1 := selectAutoIkev2NetworkPlan(true, true, false)
+	if subNormal != "normal" || len(ports1) < 2 || frags1[0] != 1080 || frags1[1] >= frags1[0] {
+		t.Fatalf("unexpected auto plan (edgeReachable=true, viaAether=true): %s %v %v", subNormal, ports1, frags1)
+	}
+	subBlocked, ports2, frags2 := selectAutoIkev2NetworkPlan(false, false, false)
+	if subBlocked != "auto" || len(ports2) < 2 || frags2[0] != 960 || frags2[2] >= frags2[1] {
+		t.Fatalf("unexpected auto plan (edgeReachable=false, direct): %s %v %v", subBlocked, ports2, frags2)
+	}
+	subDeep, _, _ := selectAutoIkev2NetworkPlan(true, true, true)
+	if subDeep != "severe" {
+		t.Fatalf("expected deepScan=true to select severe Aether sub-regime, got %s", subDeep)
+	}
+}
+
 
 

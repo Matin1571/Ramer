@@ -6,7 +6,11 @@ import type {
   PsiphonConfig,
   SafetyAuditResult,
   SafetyGuardrails,
+  SubscriptionStatus,
   ThreatRegime,
+  V2raySubscriptionItem,
+  V2raySubscriptionMetrics,
+  V2raySubscriptionUserInfo,
   WarpAccountCredentials,
   WarpProfileRequest,
 } from '../types/ramer';
@@ -127,7 +131,7 @@ export function allowedRegimesForProtocol(
   if (protocol === 'dns') {
     return ['severe', 'blackout'];
   }
-  return ['standard', 'normal', 'severe', 'blackout'];
+  return ['auto', 'standard', 'normal', 'severe', 'blackout'];
 }
 
 export function normalizeRegimeForProtocol(
@@ -139,7 +143,19 @@ export function normalizeRegimeForProtocol(
   if (protocol === 'aether' || protocol === 'warp') return 'auto';
   if (protocol === 'psiphon') return current === 'standard' ? 'hyper' : 'auto';
   if (protocol === 'dns') return 'severe';
-  return 'standard';
+  return 'auto';
+}
+
+export function regimeTitleForProtocol(
+  protocol: 'aether' | 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns',
+  regime: ThreatRegime
+): string {
+  if (regime === 'auto') {
+    if (protocol === 'v2ray') return 'خودکار V2Ray (انتخاب هوشمند بهترین مسیر شبکه)';
+    if (protocol === 'ikev2') return 'خودکار IKEv2 (انتخاب هوشمند بهترین مسیر شبکه)';
+    if (protocol === 'psiphon') return 'خودکار هوشمند Psiphon (Auto)';
+  }
+  return REGIME_PROFILES[regime]?.title || REGIME_PROFILES.auto.title;
 }
 
 export function generateDeterministicPath(seedText: string): string {
@@ -758,6 +774,272 @@ export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, u
       domestic_split_tunnel_ir: cfg.guardrails.domesticSplitTunnel,
       kill_switch: cfg.guardrails.killSwitch,
       dns_leak_guard: cfg.guardrails.dnsLeakProtection,
+    },
+  };
+}
+
+function decodeBase64Utf8(raw: string): string {
+  const clean = raw.trim().replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (clean.length % 4)) % 4;
+  const padded = clean + '='.repeat(padLen);
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(padded, 'base64').toString('utf8');
+  }
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export function decodeSubscriptionHeaderTitle(rawHeader?: string | null): string {
+  const val = (rawHeader || '').trim();
+  if (!val) return '';
+  if (val.toLowerCase().startsWith('base64:')) {
+    try {
+      return decodeBase64Utf8(val.slice('base64:'.length)).trim();
+    } catch {
+      return val;
+    }
+  }
+  try {
+    return decodeURIComponent(val).trim();
+  } catch {
+    return val;
+  }
+}
+
+export function extractFilenameFromContentDisposition(header?: string | null): string {
+  const raw = (header || '').trim();
+  if (!raw) return '';
+  const utf8Match = raw.match(/filename\*\s*=\s*(?:utf-8|UTF-8)''([^;]+)/);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const plainMatch = raw.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i);
+  const picked = (plainMatch?.[1] || plainMatch?.[2] || '').trim();
+  return picked.replace(/^["']|["']$/g, '');
+}
+
+export function parseSubscriptionUserinfo(rawHeader?: string | null): V2raySubscriptionUserInfo {
+  const out: V2raySubscriptionUserInfo = {
+    uploadBytes: 0,
+    downloadBytes: 0,
+    totalBytes: 0,
+    expireUnixSec: 0,
+  };
+  const raw = (rawHeader || '').trim();
+  if (!raw) return out;
+  for (const part of raw.split(/[;\s,]+/)) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim().toLowerCase();
+    const numVal = Number(part.slice(eqIdx + 1).trim());
+    if (!Number.isFinite(numVal) || numVal < 0) continue;
+    if (key === 'upload') out.uploadBytes = Math.round(numVal);
+    else if (key === 'download') out.downloadBytes = Math.round(numVal);
+    else if (key === 'total') out.totalBytes = Math.round(numVal);
+    else if (key === 'expire') {
+      out.expireUnixSec = numVal > 1e12 ? Math.round(numVal / 1000) : Math.round(numVal);
+    }
+  }
+  return out;
+}
+
+export function formatBytesCompact(bytes: number): string {
+  const safe = Math.max(0, bytes);
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+  if (safe < 1024 * 1024 * 1024 * 1024) return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${(safe / (1024 * 1024 * 1024 * 1024)).toFixed(2)} TB`;
+}
+
+export function computeSubscriptionMetrics(
+  info: Pick<V2raySubscriptionItem, 'uploadBytes' | 'downloadBytes' | 'totalBytes' | 'expireUnixSec'>,
+  nowMs: number = Date.now()
+): V2raySubscriptionMetrics {
+  const usedBytes = Math.max(0, (info.uploadBytes || 0) + (info.downloadBytes || 0));
+  const hasVolumeLimit = (info.totalBytes || 0) > 0;
+  const totalBytes = hasVolumeLimit ? info.totalBytes : null;
+  const remainingBytes = hasVolumeLimit ? Math.max(0, info.totalBytes - usedBytes) : null;
+  const usagePercent = hasVolumeLimit
+    ? Math.min(100, Math.max(0, Math.round((usedBytes / info.totalBytes) * 100)))
+    : null;
+
+  const hasExpiry = (info.expireUnixSec || 0) > 0;
+  const nowSec = Math.floor(nowMs / 1000);
+  const remainingSeconds = hasExpiry ? info.expireUnixSec - nowSec : null;
+
+  let expiryLabel = 'نامحدود';
+  if (hasExpiry && remainingSeconds !== null) {
+    if (remainingSeconds <= 0) {
+      expiryLabel = 'منقضی شده';
+    } else if (remainingSeconds < 3600) {
+      expiryLabel = `${Math.max(1, Math.ceil(remainingSeconds / 60))} دقیقه مانده`;
+    } else if (remainingSeconds < 86400) {
+      expiryLabel = `${Math.ceil(remainingSeconds / 3600)} ساعت مانده`;
+    } else {
+      const days = Math.floor(remainingSeconds / 86400);
+      const hours = Math.floor((remainingSeconds % 86400) / 3600);
+      expiryLabel = hours > 0 && days < 7 ? `${days} روز و ${hours} ساعت مانده` : `${days} روز مانده`;
+    }
+  }
+
+  const isExpired = hasExpiry && remainingSeconds !== null && remainingSeconds <= 0;
+  const isDepleted = hasVolumeLimit && remainingBytes !== null && remainingBytes <= 0;
+  const isNearVolume = hasVolumeLimit && usagePercent !== null && usagePercent >= 80;
+  const isNearExpiry = hasExpiry && remainingSeconds !== null && remainingSeconds > 0 && remainingSeconds <= 3 * 86400;
+
+  let status: SubscriptionStatus = 'active';
+  if (isExpired) status = 'expired';
+  else if (isDepleted) status = 'depleted';
+  else if (isNearVolume || isNearExpiry) status = 'warning';
+  else if (!hasVolumeLimit && !hasExpiry) status = 'unlimited';
+
+  const statusLabel =
+    status === 'expired'
+      ? 'منقضی شده'
+      : status === 'depleted'
+        ? 'اتمام حجم'
+        : status === 'warning'
+          ? 'رو به اتمام'
+          : status === 'unlimited'
+            ? 'نامحدود'
+            : 'فعال';
+
+  const volumeSummaryLabel = hasVolumeLimit && totalBytes !== null
+    ? `${formatBytesCompact(usedBytes)} مصرف از ${formatBytesCompact(totalBytes)}`
+    : usedBytes > 0
+      ? `${formatBytesCompact(usedBytes)} مصرف (حجم نامحدود)`
+      : 'حجم نامحدود';
+
+  const remainingVolumeLabel = hasVolumeLimit && remainingBytes !== null
+    ? `${formatBytesCompact(remainingBytes)} باقیمانده`
+    : 'نامحدود';
+
+  return {
+    usedBytes,
+    remainingBytes,
+    totalBytes,
+    usagePercent,
+    hasVolumeLimit,
+    hasExpiry,
+    remainingSeconds,
+    status,
+    volumeSummaryLabel,
+    remainingVolumeLabel,
+    expiryLabel,
+    statusLabel,
+  };
+}
+
+const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https):\/\//i;
+
+export function parseV2raySubscriptionPayload(params: {
+  url: string;
+  body: string;
+  userinfoHeader?: string | null;
+  profileTitleHeader?: string | null;
+  updateIntervalHeader?: string | null;
+  contentDispositionHeader?: string | null;
+}): { ok: true; subscription: V2raySubscriptionItem; skippedCount: number } | { ok: false; error: string } {
+  const rawBody = (params.body || '').trim();
+  if (!rawBody) {
+    return { ok: false, error: 'پاسخ لینک اشتراک خالی است.' };
+  }
+
+  let decodedText = rawBody;
+  const hasDirectProxyLines = rawBody
+    .split(/\r?\n/)
+    .some((line) => SUB_URI_LINE_RE.test(line.trim()));
+
+  if (!hasDirectProxyLines && !rawBody.includes('#profile-title') && !rawBody.includes('#subscription-userinfo')) {
+    try {
+      const candidate = decodeBase64Utf8(rawBody.replace(/\s+/g, ''));
+      if (candidate && (SUB_URI_LINE_RE.test(candidate.trim()) || candidate.includes('://') || candidate.includes('#profile-title'))) {
+        decodedText = candidate;
+      }
+    } catch {
+      // Keep raw text as fallback
+    }
+  }
+
+  let bodyTitle = '';
+  let bodyUserInfo = '';
+  let bodyUpdateHours = 0;
+  const validUris: string[] = [];
+  const seen = new Set<string>();
+  let skippedCount = 0;
+
+  for (const rawLine of decodedText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#')) {
+      const lower = line.toLowerCase();
+      if (lower.startsWith('#profile-title:')) {
+        bodyTitle = decodeSubscriptionHeaderTitle(line.slice('#profile-title:'.length));
+      } else if (lower.startsWith('#subscription-userinfo:')) {
+        bodyUserInfo = line.slice('#subscription-userinfo:'.length).trim();
+      } else if (lower.startsWith('#profile-update-interval:')) {
+        const hrs = Number(line.slice('#profile-update-interval:'.length).trim());
+        if (Number.isFinite(hrs) && hrs > 0) bodyUpdateHours = Math.round(hrs);
+      }
+      continue;
+    }
+    if (!SUB_URI_LINE_RE.test(line)) {
+      skippedCount++;
+      continue;
+    }
+    const parsed = parseProxyUri(line);
+    if (!parsed.ok) {
+      skippedCount++;
+      continue;
+    }
+    if (!seen.has(line)) {
+      seen.add(line);
+      validUris.push(line);
+    }
+  }
+
+  if (validUris.length === 0) {
+    return { ok: false, error: 'هیچ کانفیگ معتبر V2Ray در لینک اشتراک پیدا نشد.' };
+  }
+
+  const userinfo = parseSubscriptionUserinfo(params.userinfoHeader || bodyUserInfo);
+  const headerTitle = decodeSubscriptionHeaderTitle(params.profileTitleHeader);
+  const fileTitle = extractFilenameFromContentDisposition(params.contentDispositionHeader);
+  let fallbackHostTitle = 'اشتراک V2Ray';
+  try {
+    if (params.url.trim()) {
+      fallbackHostTitle = new URL(params.url.trim()).hostname || fallbackHostTitle;
+    }
+  } catch {
+    // Keep fallback title
+  }
+  const title = headerTitle || bodyTitle || fileTitle || fallbackHostTitle;
+  const headerHours = Number((params.updateIntervalHeader || '').trim());
+  const updateIntervalHours = Number.isFinite(headerHours) && headerHours > 0 ? Math.round(headerHours) : bodyUpdateHours || undefined;
+
+  return {
+    ok: true,
+    skippedCount,
+    subscription: {
+      id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      title,
+      url: params.url.trim(),
+      uploadBytes: userinfo.uploadBytes,
+      downloadBytes: userinfo.downloadBytes,
+      totalBytes: userinfo.totalBytes,
+      expireUnixSec: userinfo.expireUnixSec,
+      updateIntervalHours,
+      updatedAtMs: Date.now(),
+      uris: validUris,
     },
   };
 }
