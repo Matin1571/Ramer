@@ -1290,7 +1290,7 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	if got := hex.EncodeToString(ntHashRFC[:]); got != "44ebba8d5312b8d611474411f56989ae" {
 		t.Fatalf("RFC 2759 NtPasswordHash mismatch: got %s", got)
 	}
-	authChalRFC, _ := hex.DecodeString("5ba9c2046f0e4960d74a150b53028019")
+	authChalRFC, _ := hex.DecodeString("5b5d7c7d7b3f2f3e3c2c602132262628")
 	peerChalRFC, _ := hex.DecodeString("21402324255e262a28295f2b3a337c7e")
 	chalHashRFC := mschapv2ChallengeHash(peerChalRFC, authChalRFC, "User")
 	if got := hex.EncodeToString(chalHashRFC[:]); got != "d02e4386bce91226" {
