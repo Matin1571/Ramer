@@ -89,7 +89,8 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `        run: |`,
       `          set -o pipefail`,
       `          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null`,
-      `          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
+      `          rm -rf app/build/outputs/apk/debug`,
+      `          gradle assembleDebug -PunsignedBuild --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
       `            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="`,
       `            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log`,
       `            exit 1`,
@@ -100,37 +101,48 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          set -euo pipefail`,
       `          APK_SRC=$(ls -1 android/app/build/outputs/apk/debug/*.apk | head -n 1)`,
       `          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)`,
-      `          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/zipalign" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then`,
-      `            echo "Using Android build-tools: $BUILD_TOOLS"`,
-      `            cp "$APK_SRC" "${safeName}-Android-Debug-unsigned.apk"`,
-      `            zip -qd "${safeName}-Android-Debug-unsigned.apk" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 2>/dev/null || true`,
-      `            if "$BUILD_TOOLS/zipalign" -P 16 -f 4 "${safeName}-Android-Debug-unsigned.apk" "${safeName}-Android-Debug-aligned.apk" 2>/dev/null; then`,
-      `              echo "16KB zipalign succeeded."`,
-      `            else`,
-      `              "$BUILD_TOOLS/zipalign" -p -f 4 "${safeName}-Android-Debug-unsigned.apk" "${safeName}-Android-Debug-aligned.apk"`,
-      `            fi`,
-      `            "$BUILD_TOOLS/apksigner" sign \\`,
-      `              --ks android/app/ramer-debug.p12 \\`,
-      `              --ks-type PKCS12 \\`,
-      `              --ks-key-alias androiddebugkey \\`,
-      `              --ks-pass pass:android \\`,
-      `              --key-pass pass:android \\`,
-      `              --min-sdk-version 24 \\`,
-      `              --v1-signing-enabled true \\`,
-      `              --v2-signing-enabled true \\`,
-      `              --v3-signing-enabled true \\`,
-      `              --out "${safeName}-Android-Debug.apk" \\`,
-      `              "${safeName}-Android-Debug-aligned.apk"`,
-      `            rm -f "${safeName}-Android-Debug-unsigned.apk" "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk.idsig"`,
-      `            "$BUILD_TOOLS/zipalign" -c -P 16 4 "${safeName}-Android-Debug.apk" 2>/dev/null || "$BUILD_TOOLS/zipalign" -c 4 "${safeName}-Android-Debug.apk"`,
-      `            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"`,
-      `            if [ -x "$BUILD_TOOLS/aapt2" ]; then`,
-      `              "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" | head -n 25`,
-      `            fi`,
-      `          else`,
-      `            cp "$APK_SRC" "${safeName}-Android-Debug.apk"`,
+      `          if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then`,
+      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true`,
+      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"`,
+      `            BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"`,
       `          fi`,
-      `          unzip -t "${safeName}-Android-Debug.apk" >/dev/null`,
+      `          echo "Using Android build-tools: $BUILD_TOOLS"`,
+      `          rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"`,
+      `          if "$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk" >/tmp/zipalign.log 2>&1; then`,
+      `            echo "16KB zipalign succeeded."`,
+      `          else`,
+      `            cat /tmp/zipalign.log || true`,
+      `            "$BUILD_TOOLS/zipalign" -p -f -v 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk"`,
+      `          fi`,
+      `          "$BUILD_TOOLS/apksigner" sign \\`,
+      `            --ks android/app/ramer-debug.p12 \\`,
+      `            --ks-type PKCS12 \\`,
+      `            --ks-key-alias androiddebugkey \\`,
+      `            --ks-pass pass:android \\`,
+      `            --key-pass pass:android \\`,
+      `            --min-sdk-version 24 \\`,
+      `            --v1-signing-enabled true \\`,
+      `            --v2-signing-enabled true \\`,
+      `            --v3-signing-enabled true \\`,
+      `            --out "${safeName}-Android-Debug.apk" \\`,
+      `            "${safeName}-Android-Debug-aligned.apk"`,
+      `          rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk.idsig"`,
+      `          "$BUILD_TOOLS/zipalign" -c -P 16 4 "${safeName}-Android-Debug.apk" 2>/dev/null || "$BUILD_TOOLS/zipalign" -c 4 "${safeName}-Android-Debug.apk"`,
+      `          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"`,
+      `          if [ -x "$BUILD_TOOLS/aapt2" ]; then`,
+      `            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" | head -n 25`,
+      `          fi`,
+      `          python3 -c '`,
+      `          import zipfile`,
+      `          with zipfile.ZipFile("${safeName}-Android-Debug.apk", "r") as zf:`,
+      `              bad = zf.testzip()`,
+      `              assert bad is None, f"Corrupt zip entry: {bad}"`,
+      `              so = [i for i in zf.infolist() if i.filename.endswith(".so")]`,
+      `              assert so, "Missing native .so in APK"`,
+      `              for i in so:`,
+      `                  assert i.compress_type == zipfile.ZIP_STORED, f"{i.filename} must be STORED, got {i.compress_type}"`,
+      `                  print(f"Verified STORED .so: {i.filename} ({i.file_size} bytes)")`,
+      `          '`,
       `          sha256sum "${safeName}-Android-Debug.apk" | tee ramer-android.sha256`,
       ``,
       `      - name: Upload Android APK Artifact`,
@@ -17851,6 +17863,7 @@ include ':app'
 android.useAndroidX=true
 kotlin.code.style=official
 android.nonTransitiveRClass=true
+android.injected.testOnly=false
 `;
 
   const androidGradle = `plugins {
@@ -17866,7 +17879,8 @@ android {
         applicationId '${safePkg}'
         minSdk 24
         targetSdk 34
-        versionCode 11
+        def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
+        versionCode Math.max(12, ciRunNumber + 12)
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'
@@ -17888,11 +17902,15 @@ android {
 
     buildTypes {
         debug {
-            signingConfig signingConfigs.debug
+            if (!project.hasProperty('unsignedBuild')) {
+                signingConfig signingConfigs.debug
+            }
             minifyEnabled false
         }
         release {
-            signingConfig signingConfigs.debug
+            if (!project.hasProperty('unsignedBuild')) {
+                signingConfig signingConfigs.debug
+            }
             minifyEnabled false
         }
     }

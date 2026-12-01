@@ -413,15 +413,16 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /max-page-size=16384/);
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
-  assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
+  assert.match(workflow.content, /gradle assembleDebug -PunsignedBuild --no-daemon/);
   assert.match(workflow.content, /apksigner/);
   assert.match(workflow.content, /--min-sdk-version 24/);
-  assert.match(workflow.content, /zip -qd/);
+  assert.doesNotMatch(workflow.content, /zip -qd/);
+  assert.match(workflow.content, /ZIP_STORED/);
   assert.match(workflow.content, /aapt2.*dump badging/);
   assert.match(workflow.content, /ramer-debug\.p12/);
   assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
   assert.match(workflow.content, /archive: false/);
-  assert.match(workflow.content, /unzip -t "Ramer-Android-Debug\.apk"/);
+  assert.match(workflow.content, /testzip\(\)/);
   assert.match(workflow.content, /name: Ramer-Android-Debug\.apk/);
   assert.match(workflow.content, /path: Ramer-Android-Debug\.apk/);
   assert.doesNotMatch(workflow.content, /publish-github-release/);
@@ -583,9 +584,13 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
   assert.equal(files.length, 96);
+  const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
+  assert.ok(gradlePropsEntry);
+  assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /versionCode 11/);
+  assert.match(appBuildGradle.content, /Math\.max\(12, ciRunNumber \+ 12\)/);
+  assert.match(appBuildGradle.content, /unsignedBuild/);
   assert.match(appBuildGradle.content, /versionName '1\.1\.0'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
