@@ -1280,8 +1280,11 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	peerChal := bytes.Repeat([]byte{0x22}, 16)
 	ntResp, ntHashHash := mschapv2NtResponse(authChal, peerChal, "user", "pass")
 	msk := mschapv2MasterSessionKey(ntHashHash, ntResp)
-	if len(msk) != 16 {
+	if len(msk) != 64 {
 		t.Fatalf("unexpected MS-CHAPv2 MSK length: %d", len(msk))
+	}
+	if bytes.Equal(msk[:32], make([]byte, 32)) || !bytes.Equal(msk[32:], make([]byte, 32)) {
+		t.Fatalf("unexpected MS-CHAPv2 MSK structure")
 	}
 	if okResp := mschapv2AuthenticatorResponse(ntHashHash, ntResp, peerChal, authChal, "user"); len(okResp) != 42 || !strings.HasPrefix(okResp, "S=") {
 		t.Fatalf("invalid MS-CHAPv2 authenticator string: %q", okResp)
