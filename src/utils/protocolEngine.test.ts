@@ -215,14 +215,19 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
   assert.equal(profile.clientConfig.auth_method, 'EAP-MSCHAPv2');
   assert.equal(profile.clientConfig.ikev2_server_identity, 'id.example.org');
   assert.equal(profile.clientConfig.ikev2_via_aether, true);
+  assert.equal(profile.clientConfig.ikev2_auto_ca, true);
   assert.equal(profile.clientConfig.mtu, 1140);
   assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge|VpnManager/i);
 
   const directProfile = buildLegacyIkev2EapProfile({
     ...validInput,
+    serverIdentity: '',
     viaAether: false,
+    autoCa: false,
   });
+  assert.equal(directProfile.clientConfig.ikev2_server_identity, '');
   assert.equal(directProfile.clientConfig.ikev2_via_aether, false);
+  assert.equal(directProfile.clientConfig.ikev2_auto_ca, false);
   assert.equal(directProfile.clientConfig.mtu, 1200);
 });
 
@@ -500,6 +505,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportGo.content, /startIkev2Session/);
   assert.match(transportGo.content, /handleIkev2Stream/);
   assert.match(transportGo.content, /handleIkev2UDP/);
+  assert.match(transportGo.content, /Ikev2AutoCA/);
+  assert.match(transportGo.content, /Ikev2CaHashesHex/);
+  assert.match(transportGo.content, /isIkev2AutoCA/);
   assert.doesNotMatch(transportGo.content, /"speed_drop"|"slow_trickle"/);
   assert.doesNotMatch(transportGo.content, /tunEngine\.Stop\(\)/);
   assert.doesNotMatch(transportGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque|startMciSocks5Bridge/);
@@ -510,6 +518,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(ikev2EngineGo.content, /probeIkev2NetstackData/);
   assert.match(ikev2EngineGo.content, /testIkev2DelayJSON/);
   assert.match(ikev2EngineGo.content, /mschapv2NtResponse/);
+  assert.match(ikev2EngineGo.content, /mschapv2MasterSessionKey/);
+  assert.match(ikev2EngineGo.content, /buildCERTREQPayload/);
+  assert.match(ikev2EngineGo.content, /encryptIKEMessageMaybeFragmented/);
+  assert.match(ikev2EngineGo.content, /verifyIkev2ServerCertificateChain/);
   assert.match(ikev2EngineGo.content, /deriveESPKeymat/);
   assert.match(ikev2EngineGo.content, /startIkev2Session/);
   assert.doesNotMatch(ikev2EngineGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
@@ -694,6 +706,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /regimeMasqueBtn/);
   assert.doesNotMatch(mainActivityKt.content, /Ikev2VpnProfile|VpnManager/);
   assert.match(mainActivityKt.content, /switchIkev2ViaAether/);
+  assert.match(mainActivityKt.content, /switchIkev2AutoCa/);
+  assert.match(mainActivityKt.content, /KEY_IKEV2_AUTO_CA/);
   assert.match(mainActivityKt.content, /KEY_SAVED_IKEV2_LIST/);
   assert.match(mainActivityKt.content, /btnTestAllIkev2Delay/);
   assert.match(mainActivityKt.content, /testSingleIkev2Delay/);
@@ -774,6 +788,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/switchPsiphonDeepScan/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
   assert.match(layoutXml.content, /id\/switchIkev2ViaAether/);
+  assert.match(layoutXml.content, /id\/switchIkev2AutoCa/);
   assert.match(layoutXml.content, /id\/btnSaveIkev2Server/);
   assert.match(layoutXml.content, /id\/btnTestAllIkev2Delay/);
   assert.match(layoutXml.content, /id\/savedIkev2ServersContainer/);
@@ -802,6 +817,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
 
   const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt');
   assert.ok(ramerConfigKt);
+  assert.match(ramerConfigKt.content, /collectTrustedCaSpkiHashesHex/);
+  assert.match(ramerConfigKt.content, /ikev2_auto_ca/);
+  assert.match(ramerConfigKt.content, /ikev2_ca_hashes_hex/);
   assert.match(ramerConfigKt.content, /PSIPHON_TURBO_PROFILES/);
   assert.match(ramerConfigKt.content, /PSIPHON_DIRECT_PROTOS/);
   assert.match(ramerConfigKt.content, /PSIPHON_CDN_PROTOS/);

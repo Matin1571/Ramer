@@ -107,6 +107,7 @@ export interface LegacyServerInput {
   username: string;
   psk: string;
   viaAether?: boolean;
+  autoCa?: boolean;
 }
 
 export interface SavedIkev2ServerItem {
@@ -117,6 +118,7 @@ export interface SavedIkev2ServerItem {
   serverIdentity: string;
   username: string;
   psk: string;
+  autoCa?: boolean;
   delayLabel?: string;
 }
 

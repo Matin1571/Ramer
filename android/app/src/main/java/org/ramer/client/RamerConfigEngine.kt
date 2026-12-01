@@ -6,6 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
@@ -14,6 +16,7 @@ import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
+import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.math.max
 
@@ -1158,6 +1161,37 @@ object RamerConfigEngine {
         })
     }
 
+    @Volatile
+    private var cachedCaSpkiHashesHex: String? = null
+
+    fun collectTrustedCaSpkiHashesHex(): String {
+        cachedCaSpkiHashesHex?.let { return it }
+        val hashes = LinkedHashSet<String>()
+        try {
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            tmf.init(null as KeyStore?)
+            val digest = MessageDigest.getInstance("SHA-1")
+            for (tm in tmf.trustManagers) {
+                if (tm is X509TrustManager) {
+                    for (issuer in tm.acceptedIssuers ?: emptyArray()) {
+                        val spki = issuer.publicKey?.encoded ?: continue
+                        val sha1 = digest.digest(spki)
+                        val hex = sha1.joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xff) }
+                        if (hex.length == 40) hashes.add(hex)
+                        if (hashes.size >= 256) break
+                    }
+                }
+                if (hashes.size >= 256) break
+            }
+        } catch (_: Throwable) {
+        }
+        val joined = hashes.joinToString(",")
+        if (joined.isNotEmpty()) {
+            cachedCaSpkiHashesHex = joined
+        }
+        return joined
+    }
+
     fun validateIkev2EapInput(
         host: String,
         username: String,
@@ -1293,6 +1327,7 @@ object RamerConfigEngine {
         ikev2User: String = "",
         ikev2Pass: String = "",
         ikev2ViaAether: Boolean = true,
+        ikev2AutoCa: Boolean = true,
         psiphonMode: String = "auto",
         psiphonDirectProto: String = "auto",
         psiphonCdnProto: String = "auto",
@@ -1394,6 +1429,11 @@ object RamerConfigEngine {
                     put("ikev2_user", ikev2User.trim())
                     put("ikev2_pass", ikev2Pass)
                     put("ikev2_via_aether", ikev2ViaAether)
+                    put("ikev2_auto_ca", ikev2AutoCa)
+                    if (ikev2AutoCa) {
+                        val caHashesHex = collectTrustedCaSpkiHashesHex()
+                        if (caHashesHex.isNotEmpty()) put("ikev2_ca_hashes_hex", caHashesHex)
+                    }
                     if (ikev2ViaAether) {
                         appendAetherOptions()
                     }

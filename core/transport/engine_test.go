@@ -3,11 +3,16 @@ package transport
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha1"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"math/big"
 	"net"
 	"net/netip"
 	"strings"
@@ -1246,10 +1251,10 @@ func TestPsiphonViaAetherChaining(t *testing.T) {
 }
 
 func TestIkev2StrongSwanEngine(t *testing.T) {
-	// 1. Default ViaAether=true and profile parsing fallbacks
+	// 1. Default ViaAether=true, AutoCA=true, and profile parsing (no unintended Sni -> ServerIdentity overwrite when Ikev2Host is set)
 	var defaultProf ClientProfile
-	if !defaultProf.isIkev2ViaAether() {
-		t.Fatalf("expected nil Ikev2ViaAether to default to true")
+	if !defaultProf.isIkev2ViaAether() || !defaultProf.isIkev2AutoCA() {
+		t.Fatalf("expected nil Ikev2ViaAether and Ikev2AutoCA to default to true")
 	}
 	if !isIkev2Mode("ikev2") || !isIkev2Mode("relay") || !isIkev2Mode("ikev2-eap") || isIkev2Mode("aether") {
 		t.Fatalf("unexpected isIkev2Mode classification")
@@ -1259,38 +1264,69 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 		Mode:                "ikev2",
 		Ikev2Host:           "198.51.100.10",
 		Ikev2Port:           500,
-		Ikev2ServerIdentity: "vpn.test.local",
+		Sni:                 "198.51.100.10",
+		Ikev2ServerIdentity: "",
 		Ikev2User:           "alice",
 		Ikev2Pass:           "secret#123",
 		Ikev2ViaAether:      &off,
+		Ikev2AutoCA:         &off,
+		Ikev2CaHashesHex:    "00112233445566778899aabbccddeeff00112233,aabbccddeeff00112233445566778899aabbccdd",
 	})
 	if pErr != nil {
 		t.Fatalf("parseIkev2ConfigFromProfile failed: %v", pErr)
 	}
-	if parsedCfg.ViaAether || parsedCfg.MTU != 1200 || parsedCfg.Port != 500 || parsedCfg.ServerIdentity != "vpn.test.local" {
+	if parsedCfg.ViaAether || parsedCfg.AutoCA || parsedCfg.MTU != 1200 || parsedCfg.Port != 500 || parsedCfg.ServerIdentity != "" || len(parsedCfg.CaHashes) != 2 {
 		t.Fatalf("unexpected parsed IKEv2 config: %+v", parsedCfg)
 	}
 
-	// 2. MD4 RFC 1320 test vectors & MS-CHAPv2 NTResponse/AuthenticatorResponse deterministic vector
+	// 2. RFC 1320 MD4 & RFC 2759 §9.2 MS-CHAPv2 test vectors + EAP-MSCHAPv2 MSK SendKey|RecvKey order
 	md4ABC := md4Sum([]byte("abc"))
 	if got := hex.EncodeToString(md4ABC[:]); got != "a448017aaf21d8525fc10ae87aa6729d" {
 		t.Fatalf("MD4('abc') mismatch: got %s", got)
 	}
-	authChal := bytes.Repeat([]byte{0x11}, 16)
-	peerChal := bytes.Repeat([]byte{0x22}, 16)
-	ntResp, ntHashHash := mschapv2NtResponse(authChal, peerChal, "user", "pass")
-	msk := mschapv2MasterSessionKey(ntHashHash, ntResp)
-	if len(msk) != 64 {
-		t.Fatalf("unexpected MS-CHAPv2 MSK length: %d", len(msk))
+	// RFC 2759 §9.2 exact vector
+	ntHashRFC := ntPasswordHash("clientPass")
+	if got := hex.EncodeToString(ntHashRFC[:]); got != "44ebba8d5312b8d611474411f56989ae" {
+		t.Fatalf("RFC 2759 NtPasswordHash mismatch: got %s", got)
 	}
-	if bytes.Equal(msk[:32], make([]byte, 32)) || !bytes.Equal(msk[32:], make([]byte, 32)) {
+	authChalRFC, _ := hex.DecodeString("5ba9c2046f0e4960d74a150b53028019")
+	peerChalRFC, _ := hex.DecodeString("21402324255e262a28295f2b3a337c7e")
+	chalHashRFC := mschapv2ChallengeHash(peerChalRFC, authChalRFC, "User")
+	if got := hex.EncodeToString(chalHashRFC[:]); got != "d02e4386bce91226" {
+		t.Fatalf("RFC 2759 ChallengeHash mismatch: got %s", got)
+	}
+	ntRespRFC, ntHashHashRFC := mschapv2NtResponse(authChalRFC, peerChalRFC, "User", "clientPass")
+	if got := hex.EncodeToString(ntRespRFC[:]); got != "82309ecd8d708b5ea08faa3981cd83544233114a3d85d6df" {
+		t.Fatalf("RFC 2759 NtResponse mismatch: got %s", got)
+	}
+	msk := mschapv2MasterSessionKey(ntHashHashRFC, ntRespRFC)
+	if len(msk) != 64 || bytes.Equal(msk[:32], make([]byte, 32)) || !bytes.Equal(msk[32:], make([]byte, 32)) {
 		t.Fatalf("unexpected MS-CHAPv2 MSK structure")
 	}
-	if okResp := mschapv2AuthenticatorResponse(ntHashHash, ntResp, peerChal, authChal, "user"); len(okResp) != 42 || !strings.HasPrefix(okResp, "S=") {
-		t.Fatalf("invalid MS-CHAPv2 authenticator string: %q", okResp)
+	// Verify peer SendKey is in msk[0:16] and peer RecvKey is in msk[16:32] per RFC 3079 + wpa_supplicant/strongSwan
+	mskSHA := sha1.New()
+	mskSHA.Write(ntHashHashRFC[:])
+	mskSHA.Write(ntRespRFC[:])
+	mskSHA.Write([]byte("This is the MPPE Master Key"))
+	mppeMaster := mskSHA.Sum(nil)[:16]
+	var pad1, pad2 [40]byte
+	for i := range pad2 {
+		pad2[i] = 0xF2
+	}
+	sendSHA := sha1.New()
+	sendSHA.Write(mppeMaster)
+	sendSHA.Write(pad1[:])
+	sendSHA.Write([]byte("On the client side, this is the send key; on the server side, it is the receive key."))
+	sendSHA.Write(pad2[:])
+	expectedSendKey := sendSHA.Sum(nil)[:16]
+	if !bytes.Equal(msk[0:16], expectedSendKey) {
+		t.Fatalf("EAP-MSCHAPv2 MSK[0:16] must be client SendKey (got %x, want %x)", msk[0:16], expectedSendKey)
+	}
+	if okResp := mschapv2AuthenticatorResponse(ntHashHashRFC, ntRespRFC, peerChalRFC, authChalRFC, "User"); okResp != "S=407A5589115FD0D6209F510FE9C04566932CDA56" {
+		t.Fatalf("RFC 2759 AuthenticatorResponse mismatch: got %q", okResp)
 	}
 
-	// 3. IKE SK encrypt/decrypt roundtrip (AEAD AES-GCM)
+	// 3. IKE SK encrypt/decrypt roundtrip + RFC 7383 SKF outbound fragmentation + reassembly
 	suiteGCM := ikeCipherSuite{
 		EncrID:      ikeEncrAESGCM16,
 		IsAEAD:      true,
@@ -1334,7 +1370,90 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 		t.Fatalf("SK roundtrip payload mismatch: err=%v payloads=%+v", err, parsedInner)
 	}
 
-	// 4. ESP encrypt/decrypt (ChaCha20-Poly1305 & AES-CBC+HMAC) & anti-replay window
+	// Build a large CERTREQ payload (~160 CA SPKI hashes = 3201 bytes) and verify RFC 7383 SKF fragmentation
+	var fakeHashes [][]byte
+	for i := 0; i < 160; i++ {
+		h := sha1.Sum([]byte{byte(i), byte(i >> 4), 'c', 'a'})
+		fakeHashes = append(fakeHashes, h[:])
+	}
+	certReqBytes := buildCERTREQPayload(fakeHashes, 200)
+	if len(certReqBytes) != 1+160*20 || certReqBytes[0] != 4 {
+		t.Fatalf("unexpected CERTREQ payload length/type: len=%d type=%d", len(certReqBytes), certReqBytes[0])
+	}
+	fragPayloads := []ikePayload{
+		{Type: ikePayloadIDi, Body: buildIDBody("purevpn0s12838962", false)},
+		{Type: ikePayloadCERTREQ, Body: certReqBytes},
+	}
+	fragPkts, fErr := encryptIKEMessageMaybeFragmented(ikeKeys, spiI, spiR, ikeExchangeAuth, ikeFlagInitiator, 1, fragPayloads, 1080, true)
+	if fErr != nil || len(fragPkts) < 3 {
+		t.Fatalf("expected >=3 SKF fragments under 1080B limit, got %d err=%v", len(fragPkts), fErr)
+	}
+	var reassembled bytes.Buffer
+	var firstInnerType uint8
+	for idx, pkt := range fragPkts {
+		if len(pkt) > 1080 {
+			t.Fatalf("SKF fragment %d exceeded maxOuterLen: %d", idx+1, len(pkt))
+		}
+		dp, dErr := decryptIKEMessage(ikeKeys, pkt, false)
+		if dErr != nil || !dp.IsFragment || int(dp.FragNum) != idx+1 || int(dp.TotalFrags) != len(fragPkts) {
+			t.Fatalf("SKF fragment %d decrypt mismatch: err=%v dp=%+v", idx+1, dErr, dp)
+		}
+		if dp.FragNum == 1 {
+			firstInnerType = dp.FirstInnerType
+		}
+		reassembled.Write(dp.PlainBytes)
+	}
+	decodedFragPayloads, pFragErr := parseIKEPayloads(firstInnerType, reassembled.Bytes())
+	if pFragErr != nil || len(decodedFragPayloads) != 2 || decodedFragPayloads[1].Type != ikePayloadCERTREQ || !bytes.Equal(decodedFragPayloads[1].Body, certReqBytes) {
+		t.Fatalf("SKF reassembled CERTREQ mismatch: err=%v count=%d", pFragErr, len(decodedFragPayloads))
+	}
+
+	// 4. Auto-CA server certificate verification (root chain + ExtKeyUsageAny + ServerIdentity match)
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test-Root-CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, _ := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	caCert, _ := x509.ParseCertificate(caDER)
+
+	srvKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	srvTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "pointtoserver.com"},
+		DNSNames:              []string{"pointtoserver.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageIPsecEndSystem},
+		BasicConstraintsValid: true,
+	}
+	srvDER, _ := x509.CreateCertificate(rand.Reader, srvTmpl, caCert, &srvKey.PublicKey, caKey)
+	srvCert, _ := x509.ParseCertificate(srvDER)
+	testPool := x509.NewCertPool()
+	testPool.AddCert(caCert)
+	if err := verifyIkev2ServerCertificateChain(srvCert, []*x509.Certificate{srvCert}, ikev2ClientConfig{
+		Host: "149.88.19.9", ServerIdentity: "pointtoserver.com", AutoCA: true,
+	}, testPool); err != nil {
+		t.Fatalf("expected valid IKEv2 cert chain verification to pass, got: %v", err)
+	}
+	if err := verifyIkev2ServerCertificateChain(srvCert, []*x509.Certificate{srvCert}, ikev2ClientConfig{
+		Host: "149.88.19.9", ServerIdentity: "wrong.example.com", AutoCA: true,
+	}, testPool); err == nil {
+		t.Fatalf("expected ServerIdentity mismatch to fail under AutoCA=true")
+	}
+	if err := verifyIkev2ServerCertificateChain(srvCert, []*x509.Certificate{srvCert}, ikev2ClientConfig{
+		Host: "149.88.19.9", ServerIdentity: "wrong.example.com", AutoCA: false,
+	}, x509.NewCertPool()); err != nil {
+		t.Fatalf("expected AutoCA=false to skip CA chain/identity check, got: %v", err)
+	}
+
+	// 5. ESP encrypt/decrypt (ChaCha20-Poly1305 & AES-CBC+HMAC) & anti-replay window
 	chachaKeyMat := bytes.Repeat([]byte{0x42}, 36)
 	txChaCha, err := newESPSA(0xdeadbeef, ikeEncrChaCha20Poly1305, chachaKeyMat, 0, nil)
 	if err != nil {
@@ -1355,12 +1474,10 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	if err != nil || nextProto != 4 || !bytes.Equal(decIP, fakeIP) {
 		t.Fatalf("ESP ChaCha decrypt failed: err=%v proto=%d", err, nextProto)
 	}
-	// Anti-replay must reject duplicate packet
 	if _, _, dupErr := rxChaCha.decryptPacket(espWire); dupErr == nil {
 		t.Fatalf("ESP anti-replay failed duplicate rejection")
 	}
 
-	// AES-CBC + HMAC-SHA256-128 roundtrip
 	cbcKey := bytes.Repeat([]byte{0x55}, 16)
 	cbcAuth := bytes.Repeat([]byte{0x77}, 32)
 	txCBC, err := newESPSA(0x11223344, ikeEncrAESCBC, cbcKey, ikeAuthHMACSHA256_128, cbcAuth)
@@ -1383,7 +1500,7 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 		t.Fatalf("deriveESPKeymat failed: %v", err)
 	}
 
-	// 5. TestProxyDelayJSON validates missing fields cleanly without crash
+	// 6. TestProxyDelayJSON validates missing fields cleanly without crash
 	delayErrJSON := TestProxyDelayJSON(`{"mode":"ikev2","ikev2_host":"","ikev2_user":"u","ikev2_pass":"p","ikev2_via_aether":false}`)
 	var delayOut struct {
 		Ok    bool   `json:"ok"`
@@ -1393,5 +1510,6 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 		t.Fatalf("expected invalid IKEv2 delay test error, got %s", delayErrJSON)
 	}
 }
+
 
 

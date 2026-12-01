@@ -631,8 +631,9 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
   clientConfig: Record<string, unknown>;
 } {
   const primaryPort = input.port || 4500;
-  const effIdentity = (input.serverIdentity || '').trim() || input.host.trim();
+  const effIdentity = (input.serverIdentity || '').trim();
   const viaAether = input.viaAether ?? true;
+  const autoCa = input.autoCa ?? true;
 
   return {
     androidApiTarget: 'هسته اختصاصی strongSwan Go (IKEv2 + ESP + Netstack)',
@@ -646,6 +647,7 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
       ikev2_server_identity: effIdentity,
       ikev2_user: input.username.trim(),
       ikev2_via_aether: viaAether,
+      ikev2_auto_ca: autoCa,
       aether_chain_enabled: viaAether,
       password_protected: true,
       mtu: viaAether ? 1140 : 1200,

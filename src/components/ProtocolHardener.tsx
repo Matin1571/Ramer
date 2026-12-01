@@ -38,6 +38,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
     username: '',
     psk: '',
     viaAether: true,
+    autoCa: true,
   });
   const [savedIkev2Servers, setSavedIkev2Servers] = useState<SavedIkev2ServerItem[]>([]);
   const [selectedIkev2Id, setSelectedIkev2Id] = useState<string | null>(null);
@@ -108,7 +109,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
     setLegacyError(null);
     const cleanHost = legacyInput.host.trim();
     const cleanPort = legacyInput.port || 4500;
-    const cleanId = (legacyInput.serverIdentity || '').trim() || cleanHost;
+    const cleanId = (legacyInput.serverIdentity || '').trim();
     const cleanName = (legacyInput.name || '').trim() || `${cleanHost}:${cleanPort}`;
     const existing = savedIkev2Servers.find(
       (s) => s.host === cleanHost && s.port === cleanPort && s.username === legacyInput.username.trim()
@@ -122,6 +123,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       serverIdentity: cleanId,
       username: legacyInput.username.trim(),
       psk: legacyInput.psk,
+      autoCa: legacyInput.autoCa ?? true,
       delayLabel: existing?.delayLabel,
     };
     setSavedIkev2Servers((prev) =>
@@ -140,6 +142,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       username: item.username,
       psk: item.psk,
       viaAether: legacyInput.viaAether ?? true,
+      autoCa: item.autoCa ?? legacyInput.autoCa ?? true,
     };
     setLegacyInput(nextInput);
     setSelectedIkev2Id(item.id);
@@ -174,6 +177,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
       username: 'ramer_user',
       psk: 'RamerStrongEAP#2026',
       viaAether: legacyInput.viaAether ?? true,
+      autoCa: legacyInput.autoCa ?? true,
     };
     setLegacyInput(sample);
     setLegacyError(null);
@@ -398,6 +402,30 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
               </label>
             </div>
 
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <label htmlFor="ikev2-auto-ca" className="flex items-center justify-between gap-3 cursor-pointer">
+                <div>
+                  <span className="block text-xs font-semibold text-slate-900">
+                    گواهی CA: انتخاب خودکار (Select automatically)
+                  </span>
+                  <span className="block text-[11px] text-slate-600 mt-0.5">
+                    ارسال CERTREQ و اعتبارسنجی خودکار گواهی سرور با گواهی‌های سیستم (پیش‌فرض روشن)
+                  </span>
+                </div>
+                <input
+                  id="ikev2-auto-ca"
+                  type="checkbox"
+                  checked={legacyInput.autoCa ?? true}
+                  onChange={(e) => {
+                    const next = { ...legacyInput, autoCa: e.target.checked };
+                    setLegacyInput(next);
+                    regenerateOutputIfVisible(next);
+                  }}
+                  className="h-4 w-4 accent-teal-700 rounded shrink-0"
+                />
+              </label>
+            </div>
+
             <div>
               <label htmlFor="ikev2-name" className="block text-xs font-medium text-slate-700 mb-1">
                 نام دلخواه سرور (اختیاری)
@@ -564,7 +592,7 @@ export function ProtocolHardener({ regime }: ProtocolHardenerProps) {
                             )}
                           </div>
                           <p dir="ltr" className="text-[11px] font-mono text-slate-600 truncate">
-                            {item.host}:{item.port} • ID: {item.serverIdentity} • User: {item.username}
+                            {item.host}:{item.port} • ID: {item.serverIdentity || 'auto'} • User: {item.username}
                           </p>
                           {item.delayLabel && (
                             <p className="text-[11px] font-medium text-teal-800">{item.delayLabel}</p>

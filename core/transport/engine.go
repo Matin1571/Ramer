@@ -89,6 +89,8 @@ type ClientProfile struct {
 	Ikev2User           string   `json:"ikev2_user"`
 	Ikev2Pass           string   `json:"ikev2_pass"`
 	Ikev2ViaAether      *bool    `json:"ikev2_via_aether"`
+	Ikev2AutoCA         *bool    `json:"ikev2_auto_ca"`
+	Ikev2CaHashesHex    string   `json:"ikev2_ca_hashes_hex"`
 }
 
 func isAetherMode(mode string) bool {
@@ -119,6 +121,13 @@ func (p ClientProfile) isIkev2ViaAether() bool {
 		return true
 	}
 	return *p.Ikev2ViaAether
+}
+
+func (p ClientProfile) isIkev2AutoCA() bool {
+	if p.Ikev2AutoCA == nil {
+		return true
+	}
+	return *p.Ikev2AutoCA
 }
 
 var defaultCdnFrontingIps = []string{

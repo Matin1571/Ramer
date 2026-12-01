@@ -30,6 +30,8 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -376,7 +378,8 @@ func mschapv2AuthenticatorResponse(ntHashHash [16]byte, ntResp [24]byte, peerCha
 	return "S=" + strings.ToUpper(hex.EncodeToString(h2.Sum(nil)))
 }
 
-// RFC 3079 §3.3 + draft-kamath-pppext-eap-mschapv2-02 MSK derivation (64 bytes: RecvKey[16] | SendKey[16] | zero[32])
+// RFC 3079 §3.3 + EAP-MSCHAPv2 (draft-kamath-pppext-eap-mschapv2-02) MSK derivation
+// Peer/Client MSK = peer SendKey[16] | peer RecvKey[16] | zero[32] (matches wpa_supplicant eap_mschapv2_getKey & strongSwan).
 func mschapv2MasterSessionKey(ntHashHash [16]byte, ntResp [24]byte) []byte {
 	magicMaster := []byte("This is the MPPE Master Key")
 	magicSend := []byte("On the client side, this is the send key; on the server side, it is the receive key.")
@@ -401,11 +404,11 @@ func mschapv2MasterSessionKey(ntHashHash [16]byte, ntResp [24]byte) []byte {
 		sh.Write(shsPad2[:])
 		return sh.Sum(nil)[:16]
 	}
-	recvKey := derive(magicRecv)
 	sendKey := derive(magicSend)
+	recvKey := derive(magicRecv)
 	msk := make([]byte, 64)
-	copy(msk[0:16], recvKey)
-	copy(msk[16:32], sendKey)
+	copy(msk[0:16], sendKey)
+	copy(msk[16:32], recvKey)
 	return msk
 }
 
@@ -1039,8 +1042,13 @@ func newIKEAEAD(encrID uint16, keyMat []byte) (cipher.AEAD, []byte, error) {
 	return aead, salt, err
 }
 
-func encryptIKEMessage(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint8, msgID uint32, innerPayloads []ikePayload) ([]byte, error) {
-	firstInner, innerBytes := marshalIKEPayloads(innerPayloads)
+func encryptIKEPlainChunk(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint8, msgID uint32, isFrag bool, fragNum, totalFrags uint16, firstInner uint8, plainChunk []byte) ([]byte, error) {
+	outerType := ikePayloadSK
+	hdrLen := 4
+	if isFrag {
+		outerType = ikePayloadSKF
+		hdrLen = 8
+	}
 
 	if keys.Suite.IsAEAD {
 		aead, salt, err := newIKEAEAD(keys.Suite.EncrID, keys.SKei)
@@ -1056,16 +1064,23 @@ func encryptIKEMessage(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint
 		copy(nonce[4:12], iv)
 
 		// Minimal 1-byte pad length = 0
-		plain := make([]byte, len(innerBytes)+1)
-		copy(plain, innerBytes)
+		plain := make([]byte, len(plainChunk)+1)
+		copy(plain, plainChunk)
 		plain[len(plain)-1] = 0
 
 		skBodyLen := len(iv) + len(plain) + aead.Overhead()
-		skHdr := [4]byte{firstInner, 0, 0, 0}
-		binary.BigEndian.PutUint16(skHdr[2:4], uint16(4+skBodyLen))
+		skHdr := make([]byte, hdrLen)
+		skHdr[0] = firstInner
+		binary.BigEndian.PutUint16(skHdr[2:4], uint16(hdrLen+skBodyLen))
+		if isFrag {
+			binary.BigEndian.PutUint16(skHdr[4:6], fragNum)
+			binary.BigEndian.PutUint16(skHdr[6:8], totalFrags)
+		}
 
-		ikeHdr := buildIKEHeader(spiI, spiR, ikePayloadSK, exchange, flags, msgID, 4+skBodyLen)
-		aad := append(append([]byte(nil), ikeHdr...), skHdr[:]...)
+		ikeHdr := buildIKEHeader(spiI, spiR, outerType, exchange, flags, msgID, hdrLen+skBodyLen)
+		aad := make([]byte, len(ikeHdr)+hdrLen)
+		copy(aad, ikeHdr)
+		copy(aad[len(ikeHdr):], skHdr)
 		ct := aead.Seal(nil, nonce, plain, aad)
 
 		out := make([]byte, len(aad)+len(iv)+len(ct))
@@ -1084,13 +1099,13 @@ func encryptIKEMessage(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint
 	if _, err := rand.Read(iv); err != nil {
 		return nil, err
 	}
-	rem := (len(innerBytes) + 1) % aes.BlockSize
+	rem := (len(plainChunk) + 1) % aes.BlockSize
 	padLen := 0
 	if rem != 0 {
 		padLen = aes.BlockSize - rem
 	}
-	plain := make([]byte, len(innerBytes)+padLen+1)
-	copy(plain, innerBytes)
+	plain := make([]byte, len(plainChunk)+padLen+1)
+	copy(plain, plainChunk)
 	plain[len(plain)-1] = byte(padLen)
 
 	ct := make([]byte, len(plain))
@@ -1098,25 +1113,82 @@ func encryptIKEMessage(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint
 
 	icvLen := keys.Suite.IntegICVLen
 	skBodyLen := len(iv) + len(ct) + icvLen
-	skHdr := [4]byte{firstInner, 0, 0, 0}
-	binary.BigEndian.PutUint16(skHdr[2:4], uint16(4+skBodyLen))
-	ikeHdr := buildIKEHeader(spiI, spiR, ikePayloadSK, exchange, flags, msgID, 4+skBodyLen)
+	skHdr := make([]byte, hdrLen)
+	skHdr[0] = firstInner
+	binary.BigEndian.PutUint16(skHdr[2:4], uint16(hdrLen+skBodyLen))
+	if isFrag {
+		binary.BigEndian.PutUint16(skHdr[4:6], fragNum)
+		binary.BigEndian.PutUint16(skHdr[6:8], totalFrags)
+	}
+	ikeHdr := buildIKEHeader(spiI, spiR, outerType, exchange, flags, msgID, hdrLen+skBodyLen)
 
 	authHashFn, _, _ := ikeIntegHashFunc(keys.Suite.IntegID)
 	mac := hmac.New(authHashFn, keys.SKai)
 	mac.Write(ikeHdr)
-	mac.Write(skHdr[:])
+	mac.Write(skHdr)
 	mac.Write(iv)
 	mac.Write(ct)
 	icv := mac.Sum(nil)[:icvLen]
 
-	out := make([]byte, 0, len(ikeHdr)+4+skBodyLen)
+	out := make([]byte, 0, len(ikeHdr)+hdrLen+skBodyLen)
 	out = append(out, ikeHdr...)
-	out = append(out, skHdr[:]...)
+	out = append(out, skHdr...)
 	out = append(out, iv...)
 	out = append(out, ct...)
 	out = append(out, icv...)
 	return out, nil
+}
+
+func encryptIKEMessage(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint8, msgID uint32, innerPayloads []ikePayload) ([]byte, error) {
+	firstInner, innerBytes := marshalIKEPayloads(innerPayloads)
+	return encryptIKEPlainChunk(keys, spiI, spiR, exchange, flags, msgID, false, 0, 0, firstInner, innerBytes)
+}
+
+func encryptIKEMessageMaybeFragmented(keys *ikeSAKeys, spiI, spiR [8]byte, exchange, flags uint8, msgID uint32, innerPayloads []ikePayload, maxOuterLen int, allowFrag bool) ([][]byte, error) {
+	firstInner, innerBytes := marshalIKEPayloads(innerPayloads)
+	single, err := encryptIKEPlainChunk(keys, spiI, spiR, exchange, flags, msgID, false, 0, 0, firstInner, innerBytes)
+	if err != nil {
+		return nil, err
+	}
+	if !allowFrag || maxOuterLen <= 0 || len(single) <= maxOuterLen || len(innerBytes) == 0 {
+		return [][]byte{single}, nil
+	}
+
+	// RFC 7383 SKF fragmentation: reserve IKEHdr(28) + SKFHdr(8) + IV(8/16) + Pad(1..16) + ICV(16..32) + NAT-T(4)
+	overhead := ikeHeaderLen + 8 + 4
+	if keys.Suite.IsAEAD {
+		overhead += 8 + 1 + 16
+	} else {
+		overhead += aes.BlockSize + aes.BlockSize + keys.Suite.IntegICVLen
+	}
+	maxPlain := maxOuterLen - overhead
+	if maxPlain < 256 {
+		maxPlain = 256
+	}
+
+	totalFrags := (len(innerBytes) + maxPlain - 1) / maxPlain
+	if totalFrags <= 1 || totalFrags > 65535 {
+		return [][]byte{single}, nil
+	}
+
+	pkts := make([][]byte, 0, totalFrags)
+	for i := 0; i < totalFrags; i++ {
+		start := i * maxPlain
+		end := start + maxPlain
+		if end > len(innerBytes) {
+			end = len(innerBytes)
+		}
+		fragNext := uint8(ikePayloadNone)
+		if i == 0 {
+			fragNext = firstInner
+		}
+		pkt, fErr := encryptIKEPlainChunk(keys, spiI, spiR, exchange, flags, msgID, true, uint16(i+1), uint16(totalFrags), fragNext, innerBytes[start:end])
+		if fErr != nil {
+			return nil, fErr
+		}
+		pkts = append(pkts, pkt)
+	}
+	return pkts, nil
 }
 
 type ikeDecryptedPacket struct {
@@ -1243,20 +1315,270 @@ func decryptIKEMessage(keys *ikeSAKeys, rawMsg []byte, fromResponder bool) (*ike
 	}, nil
 }
 
-// ---------- Responder Signature Verification (RFC 7296 + RFC 7427) ----------
+// ---------- Responder Signature Verification, System Auto-CA & CERTREQ (RFC 7296 / RFC 7427) ----------
 
-func verifyIKEPeerAuth(authBody []byte, certs []*x509.Certificate, signedOctets []byte) error {
+var (
+	ikev2RootsOnce   sync.Once
+	ikev2SystemPool  *x509.CertPool
+	ikev2SystemHashes [][]byte
+)
+
+func loadIkev2SystemRoots() (*x509.CertPool, [][]byte) {
+	ikev2RootsOnce.Do(func() {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		seenHash := make(map[string]struct{})
+		var hashes [][]byte
+
+		addCert := func(c *x509.Certificate) {
+			if c == nil || len(c.RawSubjectPublicKeyInfo) == 0 {
+				return
+			}
+			pool.AddCert(c)
+			sum := sha1.Sum(c.RawSubjectPublicKeyInfo)
+			key := string(sum[:])
+			if _, ok := seenHash[key]; !ok {
+				seenHash[key] = struct{}{}
+				h := make([]byte, 20)
+				copy(h, sum[:])
+				hashes = append(hashes, h)
+			}
+		}
+
+		certDirs := []string{
+			"/apex/com.android.conscrypt/cacerts",
+			"/system/etc/security/cacerts",
+			"/system/etc/security/cacerts_google",
+			"/etc/ssl/certs",
+		}
+		for _, dir := range certDirs {
+			entries, rErr := os.ReadDir(dir)
+			if rErr != nil {
+				continue
+			}
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				fullPath := filepath.Join(dir, ent.Name())
+				data, fErr := os.ReadFile(fullPath)
+				if fErr != nil || len(data) == 0 {
+					continue
+				}
+				if c, pErr := x509.ParseCertificate(data); pErr == nil {
+					addCert(c)
+				} else if certs, psErr := parseCertificatesFromPEMBytes(data); psErr == nil {
+					for _, c := range certs {
+						addCert(c)
+					}
+				}
+			}
+		}
+		ikev2SystemPool = pool
+		ikev2SystemHashes = hashes
+	})
+	return ikev2SystemPool, ikev2SystemHashes
+}
+
+func parseCertificatesFromPEMBytes(data []byte) ([]*x509.Certificate, error) {
+	const begin = "-----BEGIN CERTIFICATE-----"
+	const end = "-----END CERTIFICATE-----"
+	var out []*x509.Certificate
+	s := string(data)
+	for {
+		i := strings.Index(s, begin)
+		if i < 0 {
+			break
+		}
+		s = s[i+len(begin):]
+		j := strings.Index(s, end)
+		if j < 0 {
+			break
+		}
+		b64 := strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\r' || r == '\n' || r == '\t' {
+				return -1
+			}
+			return r
+		}, s[:j])
+		if der, err := decodeBase64Flexible(b64); err == nil {
+			if certs, cErr := x509.ParseCertificates(der); cErr == nil {
+				out = append(out, certs...)
+			}
+		}
+		s = s[j+len(end):]
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no PEM certificates found")
+	}
+	return out, nil
+}
+
+func decodeBase64Flexible(s string) ([]byte, error) {
+	// Standard base64 alphabet decoding without needing extra package import
+	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var decMap [256]int8
+	for i := range decMap {
+		decMap[i] = -1
+	}
+	for i := 0; i < len(alpha); i++ {
+		decMap[alpha[i]] = int8(i)
+	}
+	var out []byte
+	var val, valb uint32
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '=' {
+			break
+		}
+		d := decMap[ch]
+		if d < 0 {
+			continue
+		}
+		val = (val << 6) | uint32(d)
+		valb += 6
+		if valb >= 8 {
+			valb -= 8
+			out = append(out, byte((val>>valb)&0xFF))
+		}
+	}
+	return out, nil
+}
+
+func parseIkev2CaHashesHex(raw string) [][]byte {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == '|' || r == ';' || r == ' ' || r == '\n'
+	})
+	var out [][]byte
+	seen := make(map[string]struct{})
+	for _, p := range parts {
+		b, err := hex.DecodeString(strings.TrimSpace(p))
+		if err == nil && len(b) == 20 {
+			key := string(b)
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				out = append(out, b)
+			}
+		}
+	}
+	return out
+}
+
+func mergeIkev2CaHashes(primary, secondary [][]byte) [][]byte {
+	seen := make(map[string]struct{}, len(primary)+len(secondary))
+	out := make([][]byte, 0, len(primary)+len(secondary))
+	for _, list := range [][][]byte{primary, secondary} {
+		for _, h := range list {
+			if len(h) != 20 {
+				continue
+			}
+			key := string(h)
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				out = append(out, h)
+			}
+		}
+	}
+	return out
+}
+
+func buildCERTREQPayload(hashes [][]byte, maxCount int) []byte {
+	if len(hashes) == 0 {
+		return nil
+	}
+	limit := len(hashes)
+	if maxCount > 0 && limit > maxCount {
+		limit = maxCount
+	}
+	out := make([]byte, 1, 1+limit*20)
+	out[0] = 4 // X.509 Certificate - Signature (RFC 7296 §3.7)
+	count := 0
+	for _, h := range hashes {
+		if len(h) == 20 {
+			out = append(out, h...)
+			count++
+			if maxCount > 0 && count >= maxCount {
+				break
+			}
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return out
+}
+
+func verifyIkev2CertIdentity(leaf *x509.Certificate, expectedID string) error {
+	cleanID := strings.TrimSpace(expectedID)
+	if cleanID == "" || leaf == nil {
+		return nil
+	}
+	if err := leaf.VerifyHostname(cleanID); err == nil {
+		return nil
+	} else if len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 {
+		if strings.EqualFold(strings.TrimSpace(leaf.Subject.CommonName), cleanID) {
+			return nil
+		}
+		return err
+	} else {
+		return err
+	}
+}
+
+func verifyIkev2ServerCertificateChain(leaf *x509.Certificate, allCerts []*x509.Certificate, cfg ikev2ClientConfig, rootPool *x509.CertPool) error {
+	if !cfg.AutoCA {
+		return nil
+	}
+	if leaf == nil {
+		return errors.New("سرور IKEv2 گواهی X.509 ارسال نکرد (در صورت استفاده از احراز بدون گواهی، «گواهی CA: انتخاب خودکار» را خاموش کنید)")
+	}
+	if rootPool != nil {
+		interPool := x509.NewCertPool()
+		for _, c := range allCerts {
+			if c != nil && !bytes.Equal(c.Raw, leaf.Raw) {
+				interPool.AddCert(c)
+			}
+		}
+		opts := x509.VerifyOptions{
+			Roots:         rootPool,
+			Intermediates: interPool,
+			// IPsec/strongSwan server certs often use iKEIntermediate EKU (1.3.6.1.5.5.8.2.2) instead of serverAuth
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		}
+		if _, err := leaf.Verify(opts); err != nil {
+			return fmt.Errorf("گواهی سرور IKEv2 توسط گواهی‌های سیستم (Auto-CA) تایید نشد (%v) — برای گواهی‌های خصوصی «گواهی CA: انتخاب خودکار» را خاموش کنید", err)
+		}
+	}
+	expectedID := strings.TrimSpace(cfg.ServerIdentity)
+	if expectedID == "" && net.ParseIP(cfg.Host) == nil {
+		expectedID = cfg.Host
+	}
+	if expectedID != "" {
+		if err := verifyIkev2CertIdentity(leaf, expectedID); err != nil {
+			return fmt.Errorf("هویت سرور (%s) با گواهی سرور تطابق ندارد: %w", expectedID, err)
+		}
+	}
+	return nil
+}
+
+func verifyIKEPeerAuth(authBody []byte, certs []*x509.Certificate, signedOctets []byte) (*x509.Certificate, error) {
 	if len(authBody) < 4 {
-		return errors.New("truncated AUTH payload")
+		return nil, errors.New("truncated AUTH payload")
 	}
 	authMethod := authBody[0]
 	sigData := authBody[4:]
 
 	if len(certs) == 0 {
 		if authMethod == ikeAuthPSK {
-			return nil
+			return nil, nil
 		}
-		return errors.New("server did not send CERT payload for signature verification")
+		return nil, errors.New("server did not send CERT payload for signature verification")
 	}
 
 	verifyECDSA := func(ecPub *ecdsa.PublicKey, digest []byte, sig []byte) error {
@@ -1411,7 +1733,7 @@ func verifyIKEPeerAuth(authBody []byte, certs []*x509.Certificate, signedOctets 
 	for _, c := range certs {
 		if c != nil && !c.IsCA {
 			if err := verifyWithCert(c); err == nil {
-				return nil
+				return c, nil
 			} else if firstErr == nil {
 				firstErr = err
 			}
@@ -1420,16 +1742,16 @@ func verifyIKEPeerAuth(authBody []byte, certs []*x509.Certificate, signedOctets 
 	for _, c := range certs {
 		if c != nil && c.IsCA {
 			if err := verifyWithCert(c); err == nil {
-				return nil
+				return c, nil
 			} else if firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
 	if firstErr != nil {
-		return firstErr
+		return nil, firstErr
 	}
-	return errors.New("server signature verification failed")
+	return nil, errors.New("server signature verification failed")
 }
 
 // ---------- ESP Data Plane Cipher & Anti-Replay ----------
@@ -1949,6 +2271,8 @@ type ikev2ClientConfig struct {
 	Username       string
 	Password       string
 	ViaAether      bool
+	AutoCA         bool
+	CaHashes       [][]byte
 	MTU            int
 }
 
@@ -2028,7 +2352,19 @@ func (s *ikev2Session) waitIKEMsg(ctx context.Context, expectExchange uint8, exp
 	}
 }
 
-func (s *ikev2Session) waitDecryptedResponse(ctx context.Context, expectExchange uint8, expectMsgID uint32, retransmitPkt []byte) (*ikeDecryptedPacket, []ikePayload, error) {
+func (s *ikev2Session) sendIKEPkts(pkts [][]byte) error {
+	for _, pkt := range pkts {
+		if len(pkt) == 0 {
+			continue
+		}
+		if err := s.sock.sendIKE(pkt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *ikev2Session) waitDecryptedResponse(ctx context.Context, expectExchange uint8, expectMsgID uint32, retransmitPkts [][]byte) (*ikeDecryptedPacket, []ikePayload, error) {
 	rtxTicker := time.NewTicker(1200 * time.Millisecond)
 	defer rtxTicker.Stop()
 	for {
@@ -2052,8 +2388,8 @@ func (s *ikev2Session) waitDecryptedResponse(ctx context.Context, expectExchange
 				acc := s.fragBuf[dec.MsgID]
 				if acc == nil || acc.total != dec.TotalFrags {
 					acc = &ikeFragAccumulator{
-						total:     dec.TotalFrags,
-						parts:     make(map[uint16][]byte),
+						total: dec.TotalFrags,
+						parts: make(map[uint16][]byte),
 					}
 					s.fragBuf[dec.MsgID] = acc
 				}
@@ -2087,8 +2423,8 @@ func (s *ikev2Session) waitDecryptedResponse(ctx context.Context, expectExchange
 			}
 			return dec, payloads, nil
 		case <-rtxTicker.C:
-			if len(retransmitPkt) > 0 {
-				_ = s.sock.sendIKE(retransmitPkt)
+			if len(retransmitPkts) > 0 {
+				_ = s.sendIKEPkts(retransmitPkts)
 			}
 		}
 	}
@@ -2232,6 +2568,7 @@ func dialAndHandshakeIkev2(ctx context.Context, cfg ikev2ClientConfig, aetherNet
 	var dhKP *ikeDHKeyPair
 	var chosenSuite ikeCipherSuite
 	var natDetected bool
+	var peerSupportsFrag bool
 	triedAltPort := false
 
 initLoop:
@@ -2314,6 +2651,8 @@ initLoop:
 				case ikeNotifyNoProposalChosen:
 					sess.Close()
 					return nil, errors.New("سرور IKEv2 هیچ‌یک از پیشنهادهای رمزنگاری SA را نپذیرفت")
+				case ikeNotifyFragmentationSupported:
+					peerSupportsFrag = true
 				case ikeNotifyNatDetectionSourceIP:
 					expected := natDetectionHash(sess.spiI, sess.spiR, sock.localIP, sock.localPort)
 					if !bytes.Equal(nData, expected) {
@@ -2386,6 +2725,24 @@ initLoop:
 			Body: buildIDBody(cfg.ServerIdentity, false),
 		})
 	}
+
+	var rootPool *x509.CertPool
+	if cfg.AutoCA {
+		var sysHashes [][]byte
+		rootPool, sysHashes = loadIkev2SystemRoots()
+		allHashes := mergeIkev2CaHashes(cfg.CaHashes, sysHashes)
+		maxCertReqHashes := 256
+		if !peerSupportsFrag {
+			maxCertReqHashes = 32
+		}
+		if certReqBody := buildCERTREQPayload(allHashes, maxCertReqHashes); len(certReqBody) > 0 {
+			auth1Payloads = append(auth1Payloads, ikePayload{
+				Type: ikePayloadCERTREQ,
+				Body: certReqBody,
+			})
+		}
+	}
+
 	auth1Payloads = append(auth1Payloads,
 		ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyInitialContact, nil)},
 		ikePayload{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyMobikeSupported, nil)},
@@ -2395,13 +2752,17 @@ initLoop:
 		ikePayload{Type: ikePayloadTSr, Body: buildTSAllIPv4Payload()},
 	)
 
+	maxWireIKE := 1160
+	if cfg.ViaAether {
+		maxWireIKE = 1080
+	}
 	msgID := sess.nextID.Add(1) // 1
-	encAuth1, err := encryptIKEMessage(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, auth1Payloads)
+	auth1Pkts, err := encryptIKEMessageMaybeFragmented(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, auth1Payloads, maxWireIKE, peerSupportsFrag)
 	if err != nil {
 		sess.Close()
 		return nil, err
 	}
-	if err := sock.sendIKE(encAuth1); err != nil {
+	if err := sess.sendIKEPkts(auth1Pkts); err != nil {
 		sess.Close()
 		return nil, err
 	}
@@ -2415,14 +2776,15 @@ initLoop:
 	var espSelectedEncrLen int
 	var espPeerSPI uint32
 	var gotServerAuth bool
-	var lastAuthTx = encAuth1
+	var lastAuthPkts = auth1Pkts
 	var ntHashHashSaved [16]byte
 	var ntRespSaved [24]byte
 	var authChallengeSaved, peerChallengeSaved []byte
+	authStage := "initial"
 
 	for round := 0; round < 10; round++ {
 		waitCtx, waitCancel := context.WithTimeout(ctx, 8*time.Second)
-		_, resPayloads, err := sess.waitDecryptedResponse(waitCtx, ikeExchangeAuth, msgID, lastAuthTx)
+		_, resPayloads, err := sess.waitDecryptedResponse(waitCtx, ikeExchangeAuth, msgID, lastAuthPkts)
 		waitCancel()
 		if err != nil {
 			sess.Close()
@@ -2464,7 +2826,16 @@ initLoop:
 					switch nType {
 					case ikeNotifyAuthenticationFailed:
 						sess.Close()
-						return nil, errors.New("نام کاربری یا رمز عبور IKEv2 (EAP-MSCHAPv2) اشتباه است یا احراز هویت رد شد")
+						switch authStage {
+						case "eap-success-msk":
+							return nil, errors.New("تایید کلید نشست EAP-MSCHAPv2 (AUTH-MSK) توسط سرور رد شد")
+						case "eap-mschapv2-challenge":
+							return nil, errors.New("نام کاربری یا رمز عبور IKEv2 (EAP-MSCHAPv2) اشتباه است")
+						case "initial":
+							return nil, errors.New("سرور IKEv2 شناسه (IDi/Server Identity) یا درخواست اولیه IKE_AUTH را نپذیرفت")
+						default:
+							return nil, errors.New("نام کاربری یا رمز عبور IKEv2 (EAP-MSCHAPv2) اشتباه است یا احراز هویت رد شد")
+						}
 					case ikeNotifyNoProposalChosen:
 						sess.Close()
 						return nil, errors.New("پیشنهاد ESP توسط سرور IKEv2 پذیرفته نشد")
@@ -2479,15 +2850,22 @@ initLoop:
 			}
 		}
 
-		// Verify server's first signature if received in this packet
+		// Verify server's first signature (+ Auto-CA trust chain & Server Identity) if received in this packet
 		if !gotServerAuth && len(serverAuthBody) > 0 && len(serverIDrBody) > 0 {
 			var signed bytes.Buffer
 			signed.Write(realMsg2)
 			signed.Write(ni)
 			signed.Write(ikePRF(chosenSuite.PRFID, keys.SKpr, serverIDrBody))
-			if vErr := verifyIKEPeerAuth(serverAuthBody, serverCerts, signed.Bytes()); vErr != nil {
+			leafCert, vErr := verifyIKEPeerAuth(serverAuthBody, serverCerts, signed.Bytes())
+			if vErr != nil {
 				sess.Close()
 				return nil, fmt.Errorf("امضای سرور IKEv2 معتبر نیست: %w", vErr)
+			}
+			if cfg.AutoCA {
+				if caErr := verifyIkev2ServerCertificateChain(leafCert, serverCerts, cfg, rootPool); caErr != nil {
+					sess.Close()
+					return nil, caErr
+				}
 			}
 			gotServerAuth = true
 		}
@@ -2511,6 +2889,7 @@ initLoop:
 
 		var nextPayloads []ikePayload
 		if eapCode == eapCodeSuccess {
+			authStage = "eap-success-msk"
 			// Final IKE_AUTH request carrying AUTH(MSK) per RFC 7296 §2.16
 			authKey := keys.SKpi
 			if len(eapMSK) > 0 {
@@ -2531,6 +2910,7 @@ initLoop:
 			eapType := eapBody[4]
 			switch eapType {
 			case eapTypeIdentity:
+				authStage = "eap-identity"
 				resp := make([]byte, 5+len(cfg.Username))
 				resp[0] = eapCodeResponse
 				resp[1] = eapID
@@ -2540,6 +2920,7 @@ initLoop:
 				nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
 
 			case eapTypeMD5:
+				authStage = "eap-md5"
 				if len(eapBody) < 6 {
 					sess.Close()
 					return nil, errors.New("پاسخ EAP-MD5 ناقص")
@@ -2565,6 +2946,7 @@ initLoop:
 				nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
 
 			case eapTypeGTC:
+				authStage = "eap-gtc"
 				resp := make([]byte, 5+len(cfg.Password))
 				resp[0] = eapCodeResponse
 				resp[1] = eapID
@@ -2581,6 +2963,7 @@ initLoop:
 				op := eapBody[5]
 				switch op {
 				case mschapOpChallenge:
+					authStage = "eap-mschapv2-challenge"
 					// eapCode(1) + eapID(1) + eapLen(2) + type=26(1) + op=1(1) + msID(1) + msLen(2) + valSize=16(1) + challenge(16) + name...
 					if len(eapBody) < 26 {
 						sess.Close()
@@ -2618,6 +3001,7 @@ initLoop:
 					nextPayloads = []ikePayload{{Type: ikePayloadEAP, Body: resp}}
 
 				case mschapOpSuccess:
+					authStage = "eap-mschapv2-success"
 					// Verify server S=... authenticator response if present
 					if len(eapBody) > 9 && len(authChallengeSaved) == 16 {
 						msg := string(eapBody[9:])
@@ -2633,6 +3017,13 @@ initLoop:
 
 				case mschapOpFailure:
 					sess.Close()
+					failDetail := ""
+					if len(eapBody) > 9 {
+						failDetail = strings.TrimSpace(strings.TrimRight(string(eapBody[9:]), "\x00"))
+					}
+					if failDetail != "" {
+						return nil, fmt.Errorf("نام کاربری یا رمز عبور EAP-MSCHAPv2 اشتباه است (%s)", failDetail)
+					}
 					return nil, errors.New("نام کاربری یا رمز عبور EAP-MSCHAPv2 اشتباه است")
 
 				default:
@@ -2651,13 +3042,13 @@ initLoop:
 		}
 
 		msgID = sess.nextID.Add(1)
-		encNext, err := encryptIKEMessage(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, nextPayloads)
+		nextPkts, err := encryptIKEMessageMaybeFragmented(keys, sess.spiI, sess.spiR, ikeExchangeAuth, ikeFlagInitiator, msgID, nextPayloads, maxWireIKE, peerSupportsFrag)
 		if err != nil {
 			sess.Close()
 			return nil, err
 		}
-		lastAuthTx = encNext
-		if err := sock.sendIKE(encNext); err != nil {
+		lastAuthPkts = nextPkts
+		if err := sess.sendIKEPkts(nextPkts); err != nil {
 			sess.Close()
 			return nil, err
 		}
@@ -3034,13 +3425,14 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		pass = prof.SharedSecret
 	}
 	srvID := strings.TrimSpace(prof.Ikev2ServerIdentity)
-	if srvID == "" {
+	if srvID == "" && strings.TrimSpace(prof.Ikev2Host) == "" {
 		srvID = strings.TrimSpace(prof.Sni)
 	}
 	if host == "" || user == "" || pass == "" {
 		return ikev2ClientConfig{}, errors.New("مشخصات سرور، نام کاربری یا رمز عبور IKEv2 ناقص است")
 	}
 	viaAether := prof.isIkev2ViaAether()
+	autoCA := prof.isIkev2AutoCA()
 	mtu := 1200
 	if viaAether {
 		mtu = 1140
@@ -3052,6 +3444,8 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		Username:       user,
 		Password:       pass,
 		ViaAether:      viaAether,
+		AutoCA:         autoCA,
+		CaHashes:       parseIkev2CaHashesHex(prof.Ikev2CaHashesHex),
 		MTU:            mtu,
 	}, nil
 }

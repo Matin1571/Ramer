@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_IKEV2_SERVER_IDENTITY = "ikev2_server_identity"
         private const val KEY_IKEV2_SERVER_NAME = "ikev2_server_name"
         private const val KEY_IKEV2_VIA_AETHER = "ikev2_via_aether"
+        private const val KEY_IKEV2_AUTO_CA = "ikev2_auto_ca"
         private const val KEY_SAVED_IKEV2_LIST = "saved_ikev2_servers"
         private const val KEY_SELECTED_IKEV2_ID = "selected_ikev2_id"
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
@@ -282,6 +283,7 @@ class MainActivity : AppCompatActivity() {
     // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnLoadSampleLegacy: Button
     private lateinit var switchIkev2ViaAether: SwitchCompat
+    private lateinit var switchIkev2AutoCa: SwitchCompat
     private lateinit var legacyPortInput: EditText
     private lateinit var ikev2ServerNameInput: EditText
     private lateinit var legacyHostInput: EditText
@@ -724,6 +726,7 @@ class MainActivity : AppCompatActivity() {
 
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
         switchIkev2ViaAether = findViewById(R.id.switchIkev2ViaAether)
+        switchIkev2AutoCa = findViewById(R.id.switchIkev2AutoCa)
         legacyPortInput = findViewById(R.id.legacyPortInput)
         ikev2ServerNameInput = findViewById(R.id.ikev2ServerNameInput)
         legacyHostInput = findViewById(R.id.legacyHostInput)
@@ -876,6 +879,7 @@ class MainActivity : AppCompatActivity() {
         legacyUserInput.setText(prefs.getString(KEY_LEGACY_USER, "") ?: "")
         legacyPskInput.setText(prefs.getString(KEY_LEGACY_PSK, "") ?: "")
         switchIkev2ViaAether.isChecked = prefs.getBoolean(KEY_IKEV2_VIA_AETHER, true)
+        switchIkev2AutoCa.isChecked = prefs.getBoolean(KEY_IKEV2_AUTO_CA, true)
         selectedIkev2Id = prefs.getString(KEY_SELECTED_IKEV2_ID, "") ?: ""
         try {
             val arr = JSONArray(prefs.getString(KEY_SAVED_IKEV2_LIST, "[]") ?: "[]")
@@ -900,6 +904,7 @@ class MainActivity : AppCompatActivity() {
                 put("server_identity", ikev2ServerIdentityInput.text.toString().trim())
                 put("user", legacyUser)
                 put("pass", legacyPass)
+                put("auto_ca", switchIkev2AutoCa.isChecked)
             }
             savedIkev2Servers.add(item)
             selectedIkev2Id = item.optString("id", "")
@@ -999,6 +1004,7 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_LEGACY_USER, legacyUserInput.text.toString().trim())
             .putString(KEY_LEGACY_PSK, legacyPskInput.text.toString().trim())
             .putBoolean(KEY_IKEV2_VIA_AETHER, switchIkev2ViaAether.isChecked)
+            .putBoolean(KEY_IKEV2_AUTO_CA, switchIkev2AutoCa.isChecked)
             .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
             .apply()
     }
@@ -1031,6 +1037,7 @@ class MainActivity : AppCompatActivity() {
             val existing = savedIkev2Servers[existingIdx]
             existing.put("name", label)
             existing.put("pass", pass)
+            existing.put("auto_ca", switchIkev2AutoCa.isChecked)
             selectedIkev2Id = existing.optString("id", "")
             saveIkev2ServersToPrefs()
             saveLegacyInputs()
@@ -1047,6 +1054,7 @@ class MainActivity : AppCompatActivity() {
             put("server_identity", srvId)
             put("user", user)
             put("pass", pass)
+            put("auto_ca", switchIkev2AutoCa.isChecked)
         }
         savedIkev2Servers.add(0, fresh)
         if (savedIkev2Servers.size > 20) savedIkev2Servers.removeAt(savedIkev2Servers.lastIndex)
@@ -1652,8 +1660,12 @@ class MainActivity : AppCompatActivity() {
             connectSelectedProtocol()
         }
 
-        // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2)
+        // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2 + Auto CA)
         switchIkev2ViaAether.setOnCheckedChangeListener { _, _ ->
+            saveLegacyInputs()
+            updateProtocolUI()
+        }
+        switchIkev2AutoCa.setOnCheckedChangeListener { _, _ ->
             saveLegacyInputs()
             updateProtocolUI()
         }
@@ -1676,6 +1688,7 @@ class MainActivity : AppCompatActivity() {
             ikev2ServerIdentityInput.setText("")
             legacyUserInput.setText("")
             legacyPskInput.setText("")
+            switchIkev2AutoCa.isChecked = true
             legacyErrorText.visibility = View.GONE
             selectedIkev2Id = ""
             saveLegacyInputs()
@@ -2011,6 +2024,7 @@ class MainActivity : AppCompatActivity() {
         renderSavedIkev2List()
 
         val viaAether = switchIkev2ViaAether.isChecked
+        val autoCa = if (item.has("auto_ca")) item.optBoolean("auto_ca", true) else switchIkev2AutoCa.isChecked
         val manualIp = warpIpInput.text.toString().trim()
         val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
         val manualEp = when {
@@ -2044,7 +2058,8 @@ class MainActivity : AppCompatActivity() {
             ikev2Port = port,
             ikev2User = user,
             ikev2Pass = pass,
-            ikev2ViaAether = viaAether
+            ikev2ViaAether = viaAether,
+            ikev2AutoCa = autoCa
         )
         if (delayTestExecutor.isShutdown) return
         try {
@@ -2093,6 +2108,7 @@ class MainActivity : AppCompatActivity() {
             val srvId = item.optString("server_identity", "")
             val user = item.optString("user", "")
             val pass = item.optString("pass", "")
+            val autoCa = item.optBoolean("auto_ca", true)
             val isSelected = selectedIkev2Id == id && selectedIkev2Id.isNotEmpty()
             val delayStr = ikev2DelayCache[id]
 
@@ -2120,6 +2136,7 @@ class MainActivity : AppCompatActivity() {
                     ikev2ServerIdentityInput.setText(srvId)
                     legacyUserInput.setText(user)
                     legacyPskInput.setText(pass)
+                    switchIkev2AutoCa.isChecked = autoCa
                     legacyErrorText.visibility = View.GONE
                     saveLegacyInputs()
                     renderSavedIkev2List()
@@ -2470,7 +2487,8 @@ class MainActivity : AppCompatActivity() {
             ikev2Port = port,
             ikev2User = user,
             ikev2Pass = pass,
-            ikev2ViaAether = viaAether
+            ikev2ViaAether = viaAether,
+            ikev2AutoCa = switchIkev2AutoCa.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
