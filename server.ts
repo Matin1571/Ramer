@@ -369,6 +369,58 @@ async function startServer() {
     }
   });
 
+  app.post('/api/proxy/tcping', async (req, res) => {
+    const rawHost = typeof req.body?.host === 'string' ? req.body.host.trim() : '';
+    const host = rawHost.replace(/^\[|\]$/g, '');
+    const port = Math.trunc(Number(req.body?.port || 0));
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      res.json({ ok: false, delayMs: -1, error: 'آدرس نامعتبر' });
+      return;
+    }
+    const lower = host.toLowerCase();
+    if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local') || lower.endsWith('.internal')) {
+      res.json({ ok: false, delayMs: -1, error: 'آدرس داخلی' });
+      return;
+    }
+    let connectIp = host;
+    if (net.isIP(host)) {
+      if (isDisallowedIpAddress(host)) {
+        res.json({ ok: false, delayMs: -1, error: 'آی‌پی خصوصی' });
+        return;
+      }
+    } else {
+      try {
+        const resolved = await dns.lookup(host, { all: true });
+        const allowed = resolved.find((r) => !isDisallowedIpAddress(r.address));
+        if (!allowed) {
+          res.json({ ok: false, delayMs: -1, error: 'مسدود' });
+          return;
+        }
+        connectIp = allowed.address;
+      } catch {
+        res.json({ ok: false, delayMs: -1, error: 'خطای DNS' });
+        return;
+      }
+    }
+
+    await new Promise<void>((resolve) => {
+      const startedAt = Date.now();
+      const socket = net.createConnection({ host: connectIp, port });
+      let finished = false;
+      const done = (ok: boolean, error?: string) => {
+        if (finished) return;
+        finished = true;
+        socket.destroy();
+        res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, error });
+        resolve();
+      };
+      socket.setTimeout(3200);
+      socket.once('connect', () => done(true));
+      socket.once('timeout', () => done(false, 'تایم‌اوت'));
+      socket.once('error', () => done(false, 'خطا'));
+    });
+  });
+
   app.post('/api/export-repo', (req, res) => {
     const body = (req.body || {}) as Partial<GithubBuildConfig>;
     const config: GithubBuildConfig = {

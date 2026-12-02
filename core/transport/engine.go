@@ -705,7 +705,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		activeMu.Unlock()
 	}
 
-	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http"
+	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && prof.Mode != "blackout-dns")
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			clearActiveOnErr()
@@ -914,7 +914,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 							code = fetchCloudflareTraceCountry(c)
 						}
 					}
-				case "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http":
+				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "wireguard", "socks", "http", "custom", "json":
 					if c, err := dialViaSocks5(e.profile.LocalSocksAddr, "1.1.1.1:443", 4*time.Second); err == nil {
 						code = fetchCloudflareTraceCountry(c)
 					}
@@ -1120,13 +1120,14 @@ func TestProxyDelayJSON(profileJSON string) string {
 	}
 
 	var rawXray string
+	cleanInput := sanitizeXrayJSONText(profileJSON)
 	var wrapper struct {
 		XrayConfigJSON string `json:"xray_config_json"`
 	}
-	if err := json.Unmarshal([]byte(profileJSON), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
+	if err := json.Unmarshal([]byte(cleanInput), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
 		rawXray = wrapper.XrayConfigJSON
 	} else {
-		rawXray = profileJSON
+		rawXray = cleanInput
 	}
 	if strings.TrimSpace(rawXray) == "" {
 		return encodeResp(false, -1, "empty xray config")
@@ -1175,22 +1176,216 @@ func TestProxyDelayJSON(profileJSON string) string {
 	}
 }
 
+// sanitizeXrayJSONText strips UTF-8 BOM, JSONC comments (// and /* */), and trailing commas outside string literals.
+func sanitizeXrayJSONText(raw string) string {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "\uFEFF")
+	if s == "" {
+		return ""
+	}
+	var noComments strings.Builder
+	noComments.Grow(len(s))
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			noComments.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			noComments.WriteByte(c)
+			continue
+		}
+		if c == '/' && i+1 < len(s) {
+			if s[i+1] == '/' {
+				i += 2
+				for i < len(s) && s[i] != '\n' {
+					i++
+				}
+				if i < len(s) && s[i] == '\n' {
+					noComments.WriteByte('\n')
+				}
+				continue
+			}
+			if s[i+1] == '*' {
+				i += 2
+				for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		noComments.WriteByte(c)
+	}
+
+	cleaned := noComments.String()
+	var out strings.Builder
+	out.Grow(len(cleaned))
+	inString = false
+	escaped = false
+	for i := 0; i < len(cleaned); i++ {
+		c := cleaned[i]
+		if inString {
+			out.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			out.WriteByte(c)
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(cleaned) && (cleaned[j] == ' ' || cleaned[j] == '\t' || cleaned[j] == '\r' || cleaned[j] == '\n') {
+				j++
+			}
+			if j < len(cleaned) && (cleaned[j] == '}' || cleaned[j] == ']') {
+				continue
+			}
+		}
+		out.WriteByte(c)
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
+	cleaned := sanitizeXrayJSONText(rawJSON)
+	if cleaned == "" {
+		return nil, false
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(cleaned), &decoded); err != nil {
+		return nil, false
+	}
+
+	var normalizeNode func(v any, depth int) (map[string]any, bool)
+	normalizeNode = func(v any, depth int) (map[string]any, bool) {
+		if depth > 4 || v == nil {
+			return nil, false
+		}
+		switch typed := v.(type) {
+		case []any:
+			if len(typed) == 0 {
+				return nil, false
+			}
+			if first, ok := typed[0].(map[string]any); ok {
+				if _, hasOut := first["outbounds"]; hasOut {
+					return first, true
+				}
+				if _, hasProto := first["protocol"]; hasProto {
+					return map[string]any{"outbounds": typed}, true
+				}
+				return normalizeNode(first, depth+1)
+			}
+		case map[string]any:
+			if _, hasOut := typed["outbounds"]; hasOut {
+				return typed, true
+			}
+			if _, hasProto := typed["protocol"]; hasProto {
+				return map[string]any{"outbounds": []any{typed}}, true
+			}
+			for _, key := range []string{"fullConfig", "config", "xray_config_json"} {
+				if subVal, exists := typed[key]; exists && subVal != nil {
+					if strVal, ok := subVal.(string); ok {
+						if inner, ok2 := unwrapCustomXrayConfigMap(strVal); ok2 {
+							return inner, true
+						}
+					} else if inner, ok2 := normalizeNode(subVal, depth+1); ok2 {
+						return inner, true
+					}
+				}
+			}
+		}
+		return nil, false
+	}
+
+	return normalizeNode(decoded, 0)
+}
+
 func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
-	var cfg map[string]any
-	if err := json.Unmarshal([]byte(rawJSON), &cfg); err != nil {
+	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
+	if !ok || cfg == nil {
 		return rawJSON
 	}
 
-	if overridePort > 0 {
-		if inbounds, ok := cfg["inbounds"].([]any); ok && len(inbounds) > 0 {
-			if firstIn, ok := inbounds[0].(map[string]any); ok {
-				firstIn["listen"] = "127.0.0.1"
-				firstIn["port"] = overridePort
-			}
+	// Remove log file paths (e.g. /var/log/xray/access.log) that crash on Android read-only filesystems.
+	if logMap, hasLog := cfg["log"].(map[string]any); hasLog && logMap != nil {
+		delete(logMap, "access")
+		delete(logMap, "error")
+		if _, hasLvl := logMap["loglevel"]; !hasLvl {
+			logMap["loglevel"] = "error"
 		}
 	}
 
-	primaryTag := "proxy"
+	targetPort := 10808
+	if overridePort > 0 {
+		targetPort = overridePort
+	}
+	defaultSocksIn := func(portVal int) map[string]any {
+		return map[string]any{
+			"tag":      "socks-in",
+			"listen":   "127.0.0.1",
+			"port":     portVal,
+			"protocol": "socks",
+			"settings": map[string]any{
+				"auth": "noauth",
+				"udp":  true,
+				"ip":   "127.0.0.1",
+			},
+			"sniffing": map[string]any{
+				"enabled":      true,
+				"destOverride": []any{"http", "tls", "quic"},
+				"routeOnly":    true,
+			},
+		}
+	}
+
+	inbounds, hasIn := cfg["inbounds"].([]any)
+	if !hasIn || len(inbounds) == 0 {
+		cfg["inbounds"] = []any{defaultSocksIn(targetPort)}
+	} else {
+		firstIn, ok := inbounds[0].(map[string]any)
+		protoIn, _ := firstIn["protocol"].(string)
+		if !ok || !strings.EqualFold(protoIn, "socks") {
+			cfg["inbounds"] = []any{defaultSocksIn(targetPort)}
+		} else {
+			firstIn["listen"] = "127.0.0.1"
+			if overridePort > 0 {
+				firstIn["port"] = overridePort
+			} else if _, hasPort := firstIn["port"]; !hasPort {
+				firstIn["port"] = targetPort
+			}
+			if _, hasTag := firstIn["tag"]; !hasTag {
+				firstIn["tag"] = "socks-in"
+			}
+			settingsIn, _ := firstIn["settings"].(map[string]any)
+			if settingsIn == nil {
+				settingsIn = map[string]any{}
+			}
+			settingsIn["auth"] = "noauth"
+			settingsIn["udp"] = true
+			settingsIn["ip"] = "127.0.0.1"
+			firstIn["settings"] = settingsIn
+		}
+	}
+
+	primaryTag := ""
 	serverHosts := make([]string, 0, 2)
 	if outbounds, ok := cfg["outbounds"].([]any); ok {
 		for _, obRaw := range outbounds {
@@ -1200,11 +1395,13 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 			}
 			tag, _ := ob["tag"].(string)
 			proto, _ := ob["protocol"].(string)
-			if proto != "freedom" && proto != "blackhole" && proto != "dns" && tag != "" {
-				if primaryTag == "proxy" && tag != "proxy" {
+			if proto != "freedom" && proto != "blackhole" && proto != "dns" {
+				if strings.TrimSpace(tag) == "" {
+					tag = "proxy"
+					ob["tag"] = tag
+				}
+				if primaryTag == "" || tag == "proxy" {
 					primaryTag = tag
-				} else if tag == "proxy" {
-					primaryTag = "proxy"
 				}
 			}
 			settings, _ := ob["settings"].(map[string]any)
@@ -1224,6 +1421,9 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 					}
 				}
 			}
+			if addrTop, ok := settings["address"].(string); ok && addrTop != "" {
+				serverHosts = append(serverHosts, addrTop)
+			}
 			if vnext, ok := settings["vnext"].([]any); ok {
 				for _, item := range vnext {
 					extractAddr(item)
@@ -1240,6 +1440,9 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 				}
 			}
 		}
+	}
+	if primaryTag == "" {
+		primaryTag = "proxy"
 	}
 
 	// Pre-resolve outbound server hostnames into dns.hosts so Xray never deadlocks on ISP DNS blocks.

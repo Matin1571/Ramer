@@ -359,13 +359,317 @@ function parseRawQueryPreservePlus(rawQuery: string): Record<string, string> {
   return out;
 }
 
+export function stripJsonCommentsAndTrailingCommas(raw: string): string {
+  const s = raw.trim().replace(/^\uFEFF/, '');
+  if (!s) return '';
+  let noComments = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      noComments += c;
+      if (escaped) {
+        escaped = false;
+      } else if (c === '\\') {
+        escaped = true;
+      } else if (c === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      noComments += c;
+      continue;
+    }
+    if (c === '/' && i + 1 < s.length) {
+      if (s[i + 1] === '/') {
+        i += 2;
+        while (i < s.length && s[i] !== '\n') i++;
+        if (i < s.length && s[i] === '\n') noComments += '\n';
+        continue;
+      }
+      if (s[i + 1] === '*') {
+        i += 2;
+        while (i + 1 < s.length && !(s[i] === '*' && s[i + 1] === '/')) i++;
+        i++;
+        continue;
+      }
+    }
+    noComments += c;
+  }
+
+  let out = '';
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const c = noComments[i];
+    if (inString) {
+      out += c;
+      if (escaped) {
+        escaped = false;
+      } else if (c === '\\') {
+        escaped = true;
+      } else if (c === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      out += c;
+      continue;
+    }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j])) j++;
+      if (j < noComments.length && (noComments[j] === '}' || noComments[j] === ']')) {
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out.trim();
+}
+
+function extractRemarkFromJsonObj(obj: Record<string, unknown> | null | undefined): string {
+  if (!obj) return '';
+  for (const key of ['remarks', 'ps', 'name', 'title', 'remark']) {
+    const v = obj[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return '';
+}
+
+function parseCustomXrayJson(
+  rawInput: string
+): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
+  let candidate = rawInput.trim().replace(/^\uFEFF/, '');
+  let fallbackRemark = '';
+  if (candidate.toLowerCase().startsWith('json://')) {
+    const after = candidate.slice('json://'.length);
+    const hashIdx = after.indexOf('#');
+    if (hashIdx >= 0) {
+      try {
+        fallbackRemark = decodeURIComponent(after.slice(hashIdx + 1));
+      } catch {
+        fallbackRemark = after.slice(hashIdx + 1);
+      }
+    }
+    const payload = (hashIdx >= 0 ? after.slice(0, hashIdx) : after).trim();
+    if (payload.startsWith('{') || payload.startsWith('[')) {
+      candidate = payload;
+    } else {
+      let decodedUri = '';
+      try {
+        decodedUri = decodeURIComponent(payload).trim();
+      } catch {
+        decodedUri = '';
+      }
+      if (decodedUri.startsWith('{') || decodedUri.startsWith('[')) {
+        candidate = decodedUri;
+      } else {
+        try {
+          candidate = decodeBase64Utf8(payload).trim();
+        } catch {
+          candidate = payload;
+        }
+      }
+    }
+  } else if (!candidate.startsWith('{') && !candidate.startsWith('[') && !candidate.includes('://')) {
+    try {
+      const b64Decoded = decodeBase64Utf8(candidate).trim();
+      if (b64Decoded.startsWith('{') || b64Decoded.startsWith('[')) {
+        candidate = b64Decoded;
+      } else {
+        return { ok: false, error: 'فرمت JSON یا لینک کانفیگ معتبر نیست.' };
+      }
+    } catch {
+      return { ok: false, error: 'فرمت JSON یا لینک کانفیگ معتبر نیست.' };
+    }
+  }
+
+  const cleaned = stripJsonCommentsAndTrailingCommas(candidate);
+  if (!cleaned.startsWith('{') && !cleaned.startsWith('[')) {
+    return { ok: false, error: 'فرمت JSON واردشده معتبر نیست.' };
+  }
+
+  try {
+    const parsedUnknown = JSON.parse(cleaned) as unknown;
+    let outerRemark = fallbackRemark;
+
+    const resolveObj = (node: unknown, depth: number): Record<string, unknown> | null => {
+      if (depth > 4 || !node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        if (node.length === 0) return null;
+        const first = node[0];
+        if (first && typeof first === 'object' && !Array.isArray(first)) {
+          const rec = first as Record<string, unknown>;
+          if (Array.isArray(rec.outbounds)) return rec;
+          if (typeof rec.protocol === 'string') return { outbounds: node };
+          return resolveObj(rec, depth + 1);
+        }
+        return null;
+      }
+      const rec = node as Record<string, unknown>;
+      if (!outerRemark) outerRemark = extractRemarkFromJsonObj(rec);
+      if (Array.isArray(rec.outbounds)) return rec;
+      if (typeof rec.protocol === 'string') return { outbounds: [rec] };
+      for (const key of ['fullConfig', 'config', 'xray_config_json']) {
+        const sub = rec[key];
+        if (!sub) continue;
+        if (typeof sub === 'string') {
+          const subClean = stripJsonCommentsAndTrailingCommas(sub);
+          if (subClean.startsWith('{') || subClean.startsWith('[')) {
+            const inner = resolveObj(JSON.parse(subClean), depth + 1);
+            if (inner) return inner;
+          }
+        } else {
+          const inner = resolveObj(sub, depth + 1);
+          if (inner) return inner;
+        }
+      }
+      return null;
+    };
+
+    const root = resolveObj(parsedUnknown, 0);
+    if (!root || !Array.isArray(root.outbounds) || root.outbounds.length === 0) {
+      return { ok: false, error: 'فایل JSON فاقد بخش outbounds یا protocol معتبر Xray است.' };
+    }
+
+    const outbounds = root.outbounds.filter(
+      (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+    );
+    const primaryOut =
+      outbounds.find((ob) => {
+        const p = String(ob.protocol || '').trim().toLowerCase();
+        return p !== '' && p !== 'freedom' && p !== 'blackhole' && p !== 'dns';
+      }) || outbounds[0];
+
+    if (!primaryOut) {
+      return { ok: false, error: 'خروجی معتبر در outbounds پیدا نشد.' };
+    }
+
+    const protoRaw = String(primaryOut.protocol || 'xray').trim().toLowerCase() || 'xray';
+    if (!String(primaryOut.tag || '').trim()) {
+      primaryOut.tag = 'proxy';
+    }
+    const obTag = String(primaryOut.tag || 'proxy').trim();
+
+    let host = 'custom-xray';
+    let port = 443;
+    const settings =
+      primaryOut.settings && typeof primaryOut.settings === 'object'
+        ? (primaryOut.settings as Record<string, unknown>)
+        : null;
+    if (settings) {
+      const vnext = Array.isArray(settings.vnext) ? (settings.vnext[0] as Record<string, unknown> | undefined) : undefined;
+      const servers = Array.isArray(settings.servers) ? (settings.servers[0] as Record<string, unknown> | undefined) : undefined;
+      const peers = Array.isArray(settings.peers) ? (settings.peers[0] as Record<string, unknown> | undefined) : undefined;
+      if (vnext) {
+        host = String(vnext.address || host).trim() || host;
+        const pNum = Number(vnext.port);
+        if (Number.isFinite(pNum) && pNum >= 1 && pNum <= 65535) port = pNum;
+      } else if (servers) {
+        host = String(servers.address || host).trim() || host;
+        const pNum = Number(servers.port);
+        if (Number.isFinite(pNum) && pNum >= 1 && pNum <= 65535) port = pNum;
+      } else if (peers && typeof peers.endpoint === 'string') {
+        const ep = peers.endpoint.trim();
+        const colonIdx = ep.lastIndexOf(':');
+        if (colonIdx > 0) {
+          host = ep.slice(0, colonIdx).replace(/^\[|\]$/g, '');
+          const pNum = Number(ep.slice(colonIdx + 1));
+          if (Number.isFinite(pNum) && pNum >= 1 && pNum <= 65535) port = pNum;
+        }
+      } else if (typeof settings.address === 'string' && settings.address.trim()) {
+        host = settings.address.trim();
+        const pNum = Number(settings.port);
+        if (Number.isFinite(pNum) && pNum >= 1 && pNum <= 65535) port = pNum;
+      }
+    }
+
+    const stream =
+      primaryOut.streamSettings && typeof primaryOut.streamSettings === 'object'
+        ? (primaryOut.streamSettings as Record<string, unknown>)
+        : null;
+    const netType = String(stream?.network || 'tcp').trim() || 'tcp';
+    const secType = String(stream?.security || 'none').trim() || 'none';
+    const tlsObj = stream?.tlsSettings as Record<string, unknown> | undefined;
+    const realityObj = stream?.realitySettings as Record<string, unknown> | undefined;
+    const sni =
+      String(tlsObj?.serverName || realityObj?.serverName || '').trim() || '';
+
+    if (root.log && typeof root.log === 'object' && !Array.isArray(root.log)) {
+      const logObj = root.log as Record<string, unknown>;
+      delete logObj.access;
+      delete logObj.error;
+      if (!logObj.loglevel) logObj.loglevel = 'error';
+    }
+
+    const displayTag =
+      outerRemark ||
+      extractRemarkFromJsonObj(root) ||
+      extractRemarkFromJsonObj(primaryOut) ||
+      (obTag && obTag !== 'proxy'
+        ? obTag
+        : host !== 'custom-xray'
+          ? `Xray-${protoRaw.toUpperCase()} (${host})`
+          : `Xray-JSON (${protoRaw})`);
+
+    const normalizedScheme: ParsedProxyUri['scheme'] =
+      protoRaw === 'vless' ||
+      protoRaw === 'vmess' ||
+      protoRaw === 'trojan' ||
+      protoRaw === 'wireguard' ||
+      protoRaw === 'socks' ||
+      protoRaw === 'http'
+        ? protoRaw
+        : protoRaw === 'shadowsocks' || protoRaw === 'ss'
+          ? 'ss'
+          : 'xray';
+
+    return {
+      ok: true,
+      parsed: {
+        scheme: normalizedScheme,
+        tag: displayTag,
+        host,
+        port,
+        idOrPassword: 'json',
+        sni,
+        network: netType,
+        security: secType,
+        path: '/',
+        rawXrayJson: JSON.stringify(root),
+      },
+    };
+  } catch {
+    return { ok: false, error: 'فرمت JSON واردشده معتبر نیست.' };
+  }
+}
+
 export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
-  const trimmed = rawUri.trim();
+  const trimmed = rawUri.trim().replace(/^\uFEFF/, '');
   if (!trimmed) {
     return {
       ok: false,
-      error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard یا SOCKS/HTTP وارد کنید.',
+      error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، SOCKS/HTTP یا JSON وارد کنید.',
     };
+  }
+
+  if (
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('[') ||
+    trimmed.toLowerCase().startsWith('json://') ||
+    !trimmed.includes('://')
+  ) {
+    const jsonTry = parseCustomXrayJson(trimmed);
+    if (jsonTry.ok) return jsonTry;
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.toLowerCase().startsWith('json://')) {
+      return jsonTry;
+    }
   }
 
   if (trimmed.startsWith('vmess://')) {
@@ -424,7 +728,7 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
   if (!matchedPrefix) {
     return {
       ok: false,
-      error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،socks:// یا http:// شروع شود.',
+      error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،socks:// ،http:// یا {JSON} شروع شود.',
     };
   }
 
@@ -533,6 +837,71 @@ export function buildHardenedProxyConfig(
   parsed: ParsedProxyUri,
   options: HardenerOptions
 ): Record<string, unknown> {
+  if (parsed.rawXrayJson) {
+    try {
+      const root = JSON.parse(parsed.rawXrayJson) as Record<string, unknown>;
+      root.log = { level: 'error', loglevel: 'error' };
+      root.inbounds = [
+        {
+          tag: 'socks-in',
+          listen: '127.0.0.1',
+          port: 10808,
+          protocol: 'socks',
+          settings: { auth: 'noauth', udp: true, ip: '127.0.0.1' },
+          sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true },
+        },
+      ];
+      const cleanSni = options.customSni.trim();
+      const outs = Array.isArray(root.outbounds)
+        ? (root.outbounds as Array<Record<string, unknown>>)
+        : [];
+      const primaryOut = outs.find((ob) => {
+        const p = String(ob.protocol || '').toLowerCase();
+        return p !== '' && p !== 'freedom' && p !== 'blackhole' && p !== 'dns';
+      });
+      if (primaryOut && cleanSni) {
+        const stream = primaryOut.streamSettings as Record<string, unknown> | undefined;
+        if (stream) {
+          if (stream.tlsSettings && typeof stream.tlsSettings === 'object') {
+            (stream.tlsSettings as Record<string, unknown>).serverName = cleanSni;
+          }
+          if (stream.realitySettings && typeof stream.realitySettings === 'object') {
+            (stream.realitySettings as Record<string, unknown>).serverName = cleanSni;
+          }
+        }
+      }
+      if (
+        primaryOut &&
+        options.fragmentPackets &&
+        options.regime !== 'standard' &&
+        String((primaryOut.streamSettings as Record<string, unknown> | undefined)?.security || '').toLowerCase() === 'tls'
+      ) {
+        const stream = primaryOut.streamSettings as Record<string, unknown>;
+        const sockopt = (stream.sockopt as Record<string, unknown> | undefined) || {};
+        sockopt.dialerProxy = 'fragment';
+        sockopt.tcpNoDelay = true;
+        stream.sockopt = sockopt;
+        if (!outs.some((o) => o.tag === 'fragment')) {
+          outs.push({
+            tag: 'fragment',
+            protocol: 'freedom',
+            settings: {
+              fragment: {
+                packets: options.regime === 'severe' || options.regime === 'blackout' ? '1-3' : 'tlshello',
+                length: options.regime === 'severe' || options.regime === 'blackout' ? '10-30' : '40-80',
+                interval: options.regime === 'severe' || options.regime === 'blackout' ? '5-15' : '2-8',
+              },
+            },
+          });
+          root.outbounds = outs;
+        }
+      }
+      return root;
+    } catch {
+      // Fallback to standard synthesis
+    }
+  }
+
   const effectiveSni = options.customSni.trim() || parsed.sni || parsed.host;
   const sessionPath = options.randomizeSessionPath
     ? generateDeterministicPath(`${parsed.host}:${parsed.port}:${effectiveSni}`)
@@ -939,7 +1308,7 @@ export function computeSubscriptionMetrics(
   };
 }
 
-const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https):\/\//i;
+const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https|json):\/\//i;
 
 export function parseV2raySubscriptionPayload(params: {
   url: string;
@@ -949,7 +1318,7 @@ export function parseV2raySubscriptionPayload(params: {
   updateIntervalHeader?: string | null;
   contentDispositionHeader?: string | null;
 }): { ok: true; subscription: V2raySubscriptionItem; skippedCount: number } | { ok: false; error: string } {
-  const rawBody = (params.body || '').trim();
+  const rawBody = (params.body || '').trim().replace(/^\uFEFF/, '');
   if (!rawBody) {
     return { ok: false, error: 'پاسخ لینک اشتراک خالی است.' };
   }
@@ -957,12 +1326,22 @@ export function parseV2raySubscriptionPayload(params: {
   let decodedText = rawBody;
   const hasDirectProxyLines = rawBody
     .split(/\r?\n/)
-    .some((line) => SUB_URI_LINE_RE.test(line.trim()));
+    .some((line) => {
+      const t = line.trim();
+      return SUB_URI_LINE_RE.test(t) || t.startsWith('{') || t.startsWith('[');
+    });
 
   if (!hasDirectProxyLines && !rawBody.includes('#profile-title') && !rawBody.includes('#subscription-userinfo')) {
     try {
-      const candidate = decodeBase64Utf8(rawBody.replace(/\s+/g, ''));
-      if (candidate && (SUB_URI_LINE_RE.test(candidate.trim()) || candidate.includes('://') || candidate.includes('#profile-title'))) {
+      const candidate = decodeBase64Utf8(rawBody.replace(/\s+/g, '')).trim().replace(/^\uFEFF/, '');
+      if (
+        candidate &&
+        (SUB_URI_LINE_RE.test(candidate) ||
+          candidate.includes('://') ||
+          candidate.includes('#profile-title') ||
+          candidate.startsWith('{') ||
+          candidate.startsWith('['))
+      ) {
         decodedText = candidate;
       }
     } catch {
@@ -977,33 +1356,73 @@ export function parseV2raySubscriptionPayload(params: {
   const seen = new Set<string>();
   let skippedCount = 0;
 
-  for (const rawLine of decodedText.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith('#')) {
-      const lower = line.toLowerCase();
-      if (lower.startsWith('#profile-title:')) {
-        bodyTitle = decodeSubscriptionHeaderTitle(line.slice('#profile-title:'.length));
-      } else if (lower.startsWith('#subscription-userinfo:')) {
-        bodyUserInfo = line.slice('#subscription-userinfo:'.length).trim();
-      } else if (lower.startsWith('#profile-update-interval:')) {
-        const hrs = Number(line.slice('#profile-update-interval:'.length).trim());
-        if (Number.isFinite(hrs) && hrs > 0) bodyUpdateHours = Math.round(hrs);
+  const cleanedWholeJson = stripJsonCommentsAndTrailingCommas(decodedText);
+  if (cleanedWholeJson.startsWith('[') || cleanedWholeJson.startsWith('{')) {
+    try {
+      const wholeParsed = JSON.parse(cleanedWholeJson) as unknown;
+      if (Array.isArray(wholeParsed)) {
+        for (const item of wholeParsed) {
+          if (!item || typeof item !== 'object') {
+            skippedCount++;
+            continue;
+          }
+          const itemStr = JSON.stringify(item);
+          const p = parseProxyUri(itemStr);
+          if (p.ok) {
+            const canon = p.parsed.rawXrayJson || itemStr;
+            if (!seen.has(canon)) {
+              seen.add(canon);
+              validUris.push(canon);
+            }
+          } else {
+            skippedCount++;
+          }
+        }
+      } else {
+        const p = parseProxyUri(cleanedWholeJson);
+        if (p.ok) {
+          const canon = p.parsed.rawXrayJson || cleanedWholeJson;
+          if (!seen.has(canon)) {
+            seen.add(canon);
+            validUris.push(canon);
+          }
+        }
       }
-      continue;
+    } catch {
+      // Fall back to line-by-line parsing
     }
-    if (!SUB_URI_LINE_RE.test(line)) {
-      skippedCount++;
-      continue;
-    }
-    const parsed = parseProxyUri(line);
-    if (!parsed.ok) {
-      skippedCount++;
-      continue;
-    }
-    if (!seen.has(line)) {
-      seen.add(line);
-      validUris.push(line);
+  }
+
+  if (validUris.length === 0) {
+    for (const rawLine of decodedText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith('#')) {
+        const lower = line.toLowerCase();
+        if (lower.startsWith('#profile-title:')) {
+          bodyTitle = decodeSubscriptionHeaderTitle(line.slice('#profile-title:'.length));
+        } else if (lower.startsWith('#subscription-userinfo:')) {
+          bodyUserInfo = line.slice('#subscription-userinfo:'.length).trim();
+        } else if (lower.startsWith('#profile-update-interval:')) {
+          const hrs = Number(line.slice('#profile-update-interval:'.length).trim());
+          if (Number.isFinite(hrs) && hrs > 0) bodyUpdateHours = Math.round(hrs);
+        }
+        continue;
+      }
+      if (!SUB_URI_LINE_RE.test(line) && !line.startsWith('{') && !line.startsWith('[')) {
+        skippedCount++;
+        continue;
+      }
+      const parsed = parseProxyUri(line);
+      if (!parsed.ok) {
+        skippedCount++;
+        continue;
+      }
+      const stored = parsed.parsed.rawXrayJson || line;
+      if (!seen.has(stored)) {
+        seen.add(stored);
+        validUris.push(stored);
+      }
     }
   }
 

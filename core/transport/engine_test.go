@@ -1555,5 +1555,49 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 	}
 }
 
+func TestCustomJsonXrayConfigNormalization(t *testing.T) {
+	// Single-outbound JSONC with comments, trailing commas, and string literal URL containing '//'
+	singleJSONC := `{
+		// Comment line before protocol
+		"protocol": "vless",
+		"settings": {
+			"vnext": [{
+				"address": "188.114.97.3",
+				"port": 443,
+				"users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none",}],
+			}],
+		},
+		"streamSettings": {
+			"network": "ws",
+			"wsSettings": {"path": "/ws://keep-me"},
+			"security": "tls",
+			"tlsSettings": {"serverName": "cdn.example.org"},
+		},
+	}`
+	prepared := prepareXrayConfigForEngine(singleJSONC, 12345)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(prepared), &parsed); err != nil {
+		t.Fatalf("expected prepared custom JSONC to be valid JSON: %v\n%s", err, prepared)
+	}
+	inbounds, _ := parsed["inbounds"].([]any)
+	if len(inbounds) == 0 {
+		t.Fatalf("expected synthesized socks inbound")
+	}
+	firstIn := inbounds[0].(map[string]any)
+	if int(firstIn["port"].(float64)) != 12345 || firstIn["listen"] != "127.0.0.1" {
+		t.Fatalf("expected port 12345 and 127.0.0.1 listen, got %v", firstIn)
+	}
+	if !strings.Contains(prepared, `"/ws://keep-me"`) {
+		t.Fatalf("expected // inside JSON string to be preserved, got %s", prepared)
+	}
 
-
+	// Full config with unsafe /var/log paths + wrapper object
+	fullWithLog := `{"remarks":"VIP-Custom","fullConfig":{"log":{"access":"/var/log/xray/access.log","error":"/var/log/xray/error.log"},"outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"188.114.97.3","port":443,"password":"secret"}]}}]}}`
+	preparedLog := prepareXrayConfigForEngine(fullWithLog, 10888)
+	if strings.Contains(preparedLog, "/var/log/xray/") {
+		t.Fatalf("expected unsafe log paths removed, got %s", preparedLog)
+	}
+	if !strings.Contains(preparedLog, `"tag":"proxy"`) {
+		t.Fatalf("expected missing primary outbound tag assigned to proxy, got %s", preparedLog)
+	}
+}

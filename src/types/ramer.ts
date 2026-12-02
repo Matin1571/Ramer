@@ -80,7 +80,7 @@ export interface PsiphonConfig {
 }
 
 export interface ParsedProxyUri {
-  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'wireguard' | 'socks' | 'http';
+  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'wireguard' | 'socks' | 'http' | 'xray';
   tag: string;
   host: string;
   port: number;
@@ -96,6 +96,7 @@ export interface ParsedProxyUri {
   ech?: string;
   fp?: string;
   alpn?: string;
+  rawXrayJson?: string;
 }
 
 export interface LegacyServerInput {

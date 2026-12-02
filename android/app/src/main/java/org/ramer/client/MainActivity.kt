@@ -124,6 +124,8 @@ class MainActivity : AppCompatActivity() {
     private var savedV2rayUris = mutableListOf<String>()
     private var savedV2raySubscriptions = mutableListOf<V2raySubscriptionData>()
     private var activeV2raySubId = ""
+    private var activeV2rayGroup = "manual" // "manual" | subscription id
+    private var v2rayManualEditorOpen = false
     @Volatile
     private var v2raySubFetchInFlight = false
     private val v2rayDelayCache = mutableMapOf<String, String>()
@@ -259,10 +261,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var v2raySubConfigUpdatedText: TextView
     private lateinit var btnRefreshActiveV2raySub: Button
     private lateinit var btnTestSubNodesDelay: Button
+    private lateinit var btnSelectFastestSubV2ray: Button
     private lateinit var btnDeleteActiveV2raySub: Button
     private lateinit var v2raySubNodesLabel: TextView
     private lateinit var v2raySubNodesContainer: LinearLayout
     private lateinit var btnPasteV2rayUri: Button
+    private lateinit var btnToggleV2rayManualEditor: Button
+    private lateinit var v2rayManualEditorBox: LinearLayout
+    private lateinit var v2rayManualListCard: LinearLayout
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
     private lateinit var proxyUriInput: EditText
@@ -737,11 +743,15 @@ class MainActivity : AppCompatActivity() {
         v2raySubConfigUpdatedText = findViewById(R.id.v2raySubConfigUpdatedText)
         btnRefreshActiveV2raySub = findViewById(R.id.btnRefreshActiveV2raySub)
         btnTestSubNodesDelay = findViewById(R.id.btnTestSubNodesDelay)
+        btnSelectFastestSubV2ray = findViewById(R.id.btnSelectFastestSubV2ray)
         btnDeleteActiveV2raySub = findViewById(R.id.btnDeleteActiveV2raySub)
         v2raySubNodesLabel = findViewById(R.id.v2raySubNodesLabel)
         v2raySubNodesContainer = findViewById(R.id.v2raySubNodesContainer)
 
         btnPasteV2rayUri = findViewById(R.id.btnPasteV2rayUri)
+        btnToggleV2rayManualEditor = findViewById(R.id.btnToggleV2rayManualEditor)
+        v2rayManualEditorBox = findViewById(R.id.v2rayManualEditorBox)
+        v2rayManualListCard = findViewById(R.id.v2rayManualListCard)
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
         proxyUriInput = findViewById(R.id.proxyUriInput)
@@ -899,6 +909,11 @@ class MainActivity : AppCompatActivity() {
             }
             if (activeV2raySubId.isEmpty() || savedV2raySubscriptions.none { it.id == activeV2raySubId }) {
                 activeV2raySubId = savedV2raySubscriptions.firstOrNull()?.id ?: ""
+            }
+            activeV2rayGroup = if (savedV2rayUris.isNotEmpty() || activeV2raySubId.isEmpty()) {
+                "manual"
+            } else {
+                activeV2raySubId
             }
         } catch (_: Throwable) {
         }
@@ -1415,7 +1430,16 @@ class MainActivity : AppCompatActivity() {
 
         btnPasteV2rayUri.setOnClickListener { pasteV2rayFromClipboard(autoSelect = true) }
 
+        btnToggleV2rayManualEditor.setOnClickListener {
+            v2rayManualEditorOpen = !v2rayManualEditorOpen
+            v2rayManualEditorBox.visibility = if (v2rayManualEditorOpen) View.VISIBLE else View.GONE
+            btnToggleV2rayManualEditor.text = if (v2rayManualEditorOpen) "بستن ویرایشگر ▴" else "ویرایش دستی ▾"
+        }
+
         btnLoadSampleUri.setOnClickListener {
+            v2rayManualEditorOpen = true
+            v2rayManualEditorBox.visibility = View.VISIBLE
+            btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
             updateV2rayParsedBanner(RamerConfigEngine.SAMPLE_VLESS_URI)
         }
@@ -1431,17 +1455,20 @@ class MainActivity : AppCompatActivity() {
             val raw = proxyUriInput.text.toString().trim()
             val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
             if (err != null || parsed == null) {
-                parsedSummaryText.text = err ?: "لینک معتبر نیست"
+                parsedSummaryText.text = err ?: "لینک یا JSON معتبر نیست"
                 parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                 return@setOnClickListener
             }
-            if (!savedV2rayUris.contains(raw)) {
-                savedV2rayUris.add(0, raw)
-                if (savedV2rayUris.size > 20) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+            val canonical = parsed.rawXrayJson ?: raw
+            if (!savedV2rayUris.contains(canonical)) {
+                savedV2rayUris.add(0, canonical)
+                if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
             }
+            activeV2rayGroup = "manual"
             saveV2rayUrisToPrefs()
+            renderV2raySubscriptionsUI()
             renderSavedV2rayList()
-            Toast.makeText(this, "کانفیگ «${parsed.tag}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "کانفیگ «${parsed.tag}» به دستی اضافه شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnApplyV2ray.setOnClickListener {
@@ -1501,31 +1528,31 @@ class MainActivity : AppCompatActivity() {
             activeSub.uris.forEach { uri -> testSingleV2rayDelay(uri) }
         }
 
+        btnSelectFastestSubV2ray.setOnClickListener {
+            selectFastestV2rayNode(subOnly = true)
+        }
+
         btnDeleteActiveV2raySub.setOnClickListener {
             val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
                 ?: return@setOnClickListener
             savedV2raySubscriptions.removeAll { it.id == activeSub.id }
             activeV2raySubId = savedV2raySubscriptions.firstOrNull()?.id ?: ""
+            activeV2rayGroup = if (activeV2raySubId.isNotEmpty()) activeV2raySubId else "manual"
             saveV2raySubscriptionsToPrefs()
             renderV2raySubscriptionsUI()
             Toast.makeText(this, "اشتراک «${activeSub.title}» حذف شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnSelectFastestV2ray.setOnClickListener {
-            selectFastestV2rayNode()
+            selectFastestV2rayNode(manualOnly = true)
         }
 
         btnTestAllV2rayDelay.setOnClickListener {
-            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
-            val allTargets = LinkedHashSet<String>().apply {
-                addAll(savedV2rayUris)
-                activeSub?.uris?.let { addAll(it) }
-            }
-            if (allTargets.isEmpty()) {
-                Toast.makeText(this, "لیست کانفیگ‌ها و اشتراک خالی است.", Toast.LENGTH_SHORT).show()
+            if (savedV2rayUris.isEmpty()) {
+                Toast.makeText(this, "لیست کانفیگ‌های دستی خالی است.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            allTargets.forEach { uri -> testSingleV2rayDelay(uri) }
+            savedV2rayUris.forEach { uri -> testSingleV2rayDelay(uri) }
         }
 
         // Aether Config Manager (Custom Modal Picker replacing native Spinner)
@@ -2028,9 +2055,27 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
             return
         }
-        proxyUriInput.setText(clipText)
-        updateV2rayParsedBanner(clipText)
-        saveV2rayUrisToPrefs()
+        val (parsed, err) = RamerConfigEngine.parseProxyUri(clipText)
+        val canonical = parsed?.rawXrayJson ?: clipText
+        proxyUriInput.setText(canonical)
+        updateV2rayParsedBanner(canonical)
+        if (parsed != null && err == null) {
+            if (!savedV2rayUris.contains(canonical)) {
+                savedV2rayUris.add(0, canonical)
+                if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+            }
+            activeV2rayGroup = "manual"
+            saveV2rayUrisToPrefs()
+            renderV2raySubscriptionsUI()
+            renderSavedV2rayList()
+            Toast.makeText(this, "کانفیگ «${parsed.tag}» به بخش دستی اضافه شد.", Toast.LENGTH_SHORT).show()
+        } else {
+            v2rayManualEditorOpen = true
+            v2rayManualEditorBox.visibility = View.VISIBLE
+            btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            saveV2rayUrisToPrefs()
+            Toast.makeText(this, err ?: "ساختار لینک یا JSON معتبر نیست.", Toast.LENGTH_SHORT).show()
+        }
         if (autoSelect) {
             selectedProtocol = "v2ray"
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
@@ -2038,7 +2083,6 @@ class MainActivity : AppCompatActivity() {
             updateRegimeUI()
         }
         updateProtocolUI()
-        Toast.makeText(this, "کانفیگ چسبانده شد.", Toast.LENGTH_SHORT).show()
     }
 
     private fun updateV2rayParsedBanner(raw: String) {
@@ -2112,11 +2156,18 @@ class MainActivity : AppCompatActivity() {
         return label.removeSuffix("ms").trim().toLongOrNull()?.takeIf { it > 0L }
     }
 
-    private fun selectFastestV2rayNode() {
+    private fun selectFastestV2rayNode(manualOnly: Boolean = false, subOnly: Boolean = false) {
         val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+            ?: savedV2raySubscriptions.firstOrNull()
         val pool = LinkedHashSet<String>().apply {
-            activeSub?.uris?.let { addAll(it) }
-            addAll(savedV2rayUris)
+            when {
+                manualOnly -> addAll(savedV2rayUris)
+                subOnly -> activeSub?.uris?.let { addAll(it) }
+                else -> {
+                    activeSub?.uris?.let { addAll(it) }
+                    addAll(savedV2rayUris)
+                }
+            }
         }.toList()
         if (pool.isEmpty()) {
             Toast.makeText(this, "ابتدا کانفیگ یا لینک اشتراک اضافه کنید.", Toast.LENGTH_SHORT).show()
@@ -2202,6 +2253,7 @@ class MainActivity : AppCompatActivity() {
                     fetched
                 }
                 activeV2raySubId = finalSub.id
+                activeV2rayGroup = finalSub.id
                 saveV2raySubscriptionsToPrefs()
 
                 if (proxyUriInput.text.toString().trim().isEmpty() && finalSub.uris.isNotEmpty()) {
@@ -2261,54 +2313,79 @@ class MainActivity : AppCompatActivity() {
         val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
             ?: savedV2raySubscriptions.firstOrNull()
 
-        if (activeSub == null) {
-            homeV2raySubCard.visibility = View.GONE
-            v2raySubSummaryCard.visibility = View.GONE
-            v2raySubChipsContainer.removeAllViews()
-            v2raySubNodesContainer.removeAllViews()
-            return
-        }
-        activeV2raySubId = activeSub.id
-        val metrics = RamerConfigEngine.computeSubscriptionMetrics(activeSub)
-        val statusColorHex = statusBadgeColors(metrics.status)
-
-        // 1. Update Home Subscription Quota & Expiry Card
-        homeV2raySubCard.visibility = View.VISIBLE
-        homeV2raySubTitleText.text = activeSub.title
-        homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
-            "لینک اشتراک فعال · بروزرسانی هوشمند"
-        } else {
-            "اشتراک ذخیره شده V2Ray"
-        }
-        homeV2raySubStatusText.text = metrics.statusLabel
-        homeV2raySubStatusText.setTextColor(Color.parseColor(statusColorHex))
-        styleSubscriptionProgressBar(homeV2raySubProgress, metrics.usagePercent, metrics.status)
-        homeV2raySubVolumeText.text = metrics.volumeSummaryLabel
-        homeV2raySubRemainText.text = if (metrics.usagePercent != null) {
-            "${metrics.remainingVolumeLabel} (${100 - metrics.usagePercent}%)"
-        } else {
-            metrics.remainingVolumeLabel
-        }
-        homeV2raySubRemainText.setTextColor(Color.parseColor(statusColorHex))
-        homeV2raySubExpireText.text = "اعتبار: ${metrics.expiryLabel}"
-        homeV2raySubExpireText.setTextColor(
-            Color.parseColor(
-                when (metrics.status) {
-                    "expired" -> if (isDayTheme) "#DC2626" else "#F87171"
-                    "warning" -> if (isDayTheme) "#D97706" else "#FBBF24"
-                    else -> if (isDayTheme) "#1E293B" else "#CBD5E1"
-                }
-            )
-        )
-        homeV2raySubNodesText.text = "${activeSub.uris.size} سرور"
-        btnHomeV2raySubRefresh.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
-
-        // 2. Render Multi-Subscription Chips inside V2Ray Configs
-        v2raySubChipsContainer.removeAllViews()
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
+
+        // 1. Update Home Subscription Quota & Expiry Card (based on activeV2raySubId)
+        if (activeSub == null) {
+            homeV2raySubCard.visibility = View.GONE
+        } else {
+            activeV2raySubId = activeSub.id
+            val homeMetrics = RamerConfigEngine.computeSubscriptionMetrics(activeSub)
+            val homeColorHex = statusBadgeColors(homeMetrics.status)
+            homeV2raySubCard.visibility = View.VISIBLE
+            homeV2raySubTitleText.text = activeSub.title
+            homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
+                "لینک اشتراک فعال · بروزرسانی هوشمند"
+            } else {
+                "اشتراک ذخیره شده V2Ray"
+            }
+            homeV2raySubStatusText.text = homeMetrics.statusLabel
+            homeV2raySubStatusText.setTextColor(Color.parseColor(homeColorHex))
+            styleSubscriptionProgressBar(homeV2raySubProgress, homeMetrics.usagePercent, homeMetrics.status)
+            homeV2raySubVolumeText.text = homeMetrics.volumeSummaryLabel
+            homeV2raySubRemainText.text = if (homeMetrics.usagePercent != null) {
+                "${homeMetrics.remainingVolumeLabel} (${100 - homeMetrics.usagePercent}%)"
+            } else {
+                homeMetrics.remainingVolumeLabel
+            }
+            homeV2raySubRemainText.setTextColor(Color.parseColor(homeColorHex))
+            homeV2raySubExpireText.text = "اعتبار: ${homeMetrics.expiryLabel}"
+            homeV2raySubExpireText.setTextColor(
+                Color.parseColor(
+                    when (homeMetrics.status) {
+                        "expired" -> if (isDayTheme) "#DC2626" else "#F87171"
+                        "warning" -> if (isDayTheme) "#D97706" else "#FBBF24"
+                        else -> if (isDayTheme) "#1E293B" else "#CBD5E1"
+                    }
+                )
+            )
+            homeV2raySubNodesText.text = "${activeSub.uris.size} سرور"
+            btnHomeV2raySubRefresh.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+
+        // Normalize active group tab ("manual" or an existing subscription ID)
+        val groupSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2rayGroup }
+        if (activeV2rayGroup != "manual" && groupSub == null) {
+            activeV2rayGroup = "manual"
+        }
+
+        // 2. Render Group / Folder Tabs ("دستی (Manual)" + each subscription by its title)
+        v2raySubChipsContainer.removeAllViews()
+        val isManualActive = activeV2rayGroup == "manual"
+        val manualTabBtn = Button(this).apply {
+            text = "دستی (Manual) (${savedV2rayUris.size})"
+            textSize = 11f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setBackgroundResource(if (isManualActive) R.drawable.bg_btn_tile_active_teal else idleTileBgRes())
+            setTextColor(Color.parseColor(if (isManualActive) "#FFFFFF" else idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                activeV2rayGroup = "manual"
+                renderV2raySubscriptionsUI()
+                renderSavedV2rayList()
+            }
+        }
+        v2raySubChipsContainer.addView(manualTabBtn)
+
         savedV2raySubscriptions.forEach { item ->
-            val isActive = item.id == activeSub.id
+            val isActive = activeV2rayGroup == item.id
             val chipBtn = Button(this).apply {
                 text = "${item.title} (${item.uris.size})"
                 textSize = 11f
@@ -2323,6 +2400,7 @@ class MainActivity : AppCompatActivity() {
                     dp(34)
                 ).apply { marginEnd = dp(6) }
                 setOnClickListener {
+                    activeV2rayGroup = item.id
                     activeV2raySubId = item.id
                     if (item.url.isNotEmpty()) {
                         v2raySubUrlInput.setText(item.url)
@@ -2334,9 +2412,21 @@ class MainActivity : AppCompatActivity() {
             v2raySubChipsContainer.addView(chipBtn)
         }
 
-        // 3. Update Configs Subscription Quota & Expiry Card
+        // 3. Switch visibility cleanly between Manual folder and active Subscription folder
+        if (activeV2rayGroup == "manual" || groupSub == null) {
+            v2rayManualListCard.visibility = View.VISIBLE
+            v2raySubSummaryCard.visibility = View.GONE
+            v2raySubNodesContainer.removeAllViews()
+            renderSavedV2rayList()
+            return
+        }
+
+        v2rayManualListCard.visibility = View.GONE
         v2raySubSummaryCard.visibility = View.VISIBLE
-        v2raySubConfigTitleText.text = activeSub.title
+        val metrics = RamerConfigEngine.computeSubscriptionMetrics(groupSub)
+        val statusColorHex = statusBadgeColors(metrics.status)
+
+        v2raySubConfigTitleText.text = groupSub.title
         v2raySubConfigStatusText.text = metrics.statusLabel
         v2raySubConfigStatusText.setTextColor(Color.parseColor(statusColorHex))
         styleSubscriptionProgressBar(v2raySubConfigProgress, metrics.usagePercent, metrics.status)
@@ -2348,16 +2438,16 @@ class MainActivity : AppCompatActivity() {
         }
         v2raySubConfigRemainText.setTextColor(Color.parseColor(statusColorHex))
         v2raySubConfigExpireText.text = "اعتبار: ${metrics.expiryLabel}"
-        val agoMin = ((System.currentTimeMillis() - activeSub.updatedAtMs) / 60000L).coerceAtLeast(0L)
+        val agoMin = ((System.currentTimeMillis() - groupSub.updatedAtMs) / 60000L).coerceAtLeast(0L)
         v2raySubConfigUpdatedText.text = when {
             agoMin < 1L -> "بروزرسانی: همین الان"
             agoMin < 60L -> "بروزرسانی: $agoMin دقیقه پیش"
             else -> "بروزرسانی: ${agoMin / 60L} ساعت پیش"
         }
-        btnRefreshActiveV2raySub.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
-        v2raySubNodesLabel.text = "سرورهای اشتراک (${activeSub.uris.size} نود · ضربه = انتخاب و اتصال):"
+        btnRefreshActiveV2raySub.visibility = if (groupSub.url.isNotEmpty()) View.VISIBLE else View.GONE
+        v2raySubNodesLabel.text = "سرورهای اشتراک «${groupSub.title}» (${groupSub.uris.size} نود · ضربه = اتصال):"
 
-        renderV2raySubNodesOnly(activeSub)
+        renderV2raySubNodesOnly(groupSub)
     }
 
     private fun renderV2raySubNodesOnly(subOverride: V2raySubscriptionData? = null) {
@@ -2412,7 +2502,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست"
+                text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
@@ -2436,7 +2526,7 @@ class MainActivity : AppCompatActivity() {
         savedConfigsContainer.removeAllViews()
         if (savedV2rayUris.isEmpty()) {
             val tv = TextView(this).apply {
-                text = "هنوز کانفیگی ذخیره نشده است؛ از دکمه بالا بچسبانید یا ذخیره کنید."
+                text = "هنوز کانفیگ دستی ذخیره نشده است؛ دکمه «چسباندن لینک یا JSON» را بزنید."
                 textSize = 11.5f
                 setTextColor(Color.parseColor("#64748B"))
                 setPadding(4, 6, 4, 6)
@@ -2445,11 +2535,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val currentRawUri = proxyUriInput.text.toString().trim()
         savedV2rayUris.forEach { uriStr ->
             val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val isSelected = currentRawUri == uriStr
             val label = if (parsed != null) {
-                "${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
+                "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
                 uriStr.take(40)
             }
@@ -2457,7 +2550,7 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setBackgroundResource(rowBg)
+                setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
                 setPadding(12, 8, 8, 8)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2478,12 +2571,13 @@ class MainActivity : AppCompatActivity() {
                     saveSelectionPrefs()
                     updateProtocolUI()
                     updateRegimeUI()
+                    renderSavedV2rayList()
                     switchMainTab(0)
                     connectSelectedProtocol()
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست"
+                text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
@@ -2508,6 +2602,7 @@ class MainActivity : AppCompatActivity() {
                     savedV2rayUris.remove(uriStr)
                     v2rayDelayCache.remove(uriStr)
                     saveV2rayUrisToPrefs()
+                    renderV2raySubscriptionsUI()
                     renderSavedV2rayList()
                 }
             }
@@ -2909,12 +3004,15 @@ class MainActivity : AppCompatActivity() {
             switchConfigSubTab("v2ray")
             return
         }
-        if (!savedV2rayUris.contains(rawUri)) {
-            savedV2rayUris.add(0, rawUri)
-            if (savedV2rayUris.size > 20) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+        val canonical = parsed.rawXrayJson ?: rawUri
+        val inAnySub = savedV2raySubscriptions.any { it.uris.contains(canonical) || it.uris.contains(rawUri) }
+        if (!inAnySub && !savedV2rayUris.contains(canonical)) {
+            savedV2rayUris.add(0, canonical)
+            if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+            saveV2rayUrisToPrefs()
+            renderV2raySubscriptionsUI()
+            renderSavedV2rayList()
         }
-        saveV2rayUrisToPrefs()
-        renderSavedV2rayList()
 
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
@@ -4120,9 +4218,9 @@ class MainActivity : AppCompatActivity() {
             }
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
-                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
+                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnToggleV2rayManualEditor, btnSaveV2rayConfig, btnTestAllV2rayDelay,
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub,
-                    btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnDeleteActiveV2raySub,
+                    btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction,
                     btnToggleRawProfile, btnCopyRawProfile, btnDismissError
@@ -4134,13 +4232,13 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnTestSubNodesDelay -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {

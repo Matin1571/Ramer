@@ -1010,3 +1010,144 @@ test('parseSubscriptionUserinfo, computeSubscriptionMetrics, and parseV2raySubsc
     assert.equal(parsedSub.skippedCount, 1);
   }
 });
+
+test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/coded Xray JSON, JSONC, arrays, json://, and Manual vs Sub tabs', () => {
+  // 1. JSONC single outbound with comments, trailing commas, and string URL preservation
+  const jsoncSingle = `{
+    // JSONC comment should be stripped
+    /* block comment */
+    "remarks": "Coded-VLESS-Edge",
+    "protocol": "vless",
+    "settings": {
+      "vnext": [{
+        "address": "188.114.97.5",
+        "port": 443,
+        "users": [{ "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "encryption": "none", }],
+      }],
+    },
+    "streamSettings": {
+      "network": "ws",
+      "security": "tls",
+      "tlsSettings": { "serverName": "cdn.example.net" },
+      "wsSettings": { "path": "/ws://keep-in-string" },
+    },
+  }`;
+  const rSingle = parseProxyUri(jsoncSingle);
+  assert.equal(rSingle.ok, true);
+  if (rSingle.ok) {
+    assert.equal(rSingle.parsed.tag, 'Coded-VLESS-Edge');
+    assert.equal(rSingle.parsed.host, '188.114.97.5');
+    assert.equal(rSingle.parsed.port, 443);
+    assert.equal(rSingle.parsed.network, 'ws');
+    assert.equal(rSingle.parsed.security, 'tls');
+    assert.ok(rSingle.parsed.rawXrayJson);
+    const reParsedSingle = parseProxyUri(rSingle.parsed.rawXrayJson!);
+    assert.equal(reParsedSingle.ok, true);
+    if (reParsedSingle.ok) {
+      assert.equal(reParsedSingle.parsed.tag, 'Coded-VLESS-Edge');
+    }
+    const built = buildHardenedProxyConfig(rSingle.parsed, {
+      regime: 'auto',
+      mode: 'asymmetric-split',
+      fragmentPackets: true,
+      randomizeSessionPath: false,
+      domesticSplitTunnel: true,
+      customSni: 'override.example.org',
+    }) as Record<string, unknown>;
+    const outbounds = built.outbounds as Array<Record<string, unknown>>;
+    assert.ok(Array.isArray(outbounds) && outbounds.length >= 1);
+    const stream = outbounds[0].streamSettings as Record<string, unknown>;
+    const tlsSettings = stream.tlsSettings as Record<string, unknown>;
+    assert.equal(tlsSettings.serverName, 'override.example.org');
+  }
+
+  // 2. Full Xray wrapper + unsafe /var/log/xray path cleanup + json:// scheme
+  const wrappedFull = JSON.stringify({
+    name: 'Wrapped-JSON-Node',
+    fullConfig: {
+      log: { loglevel: 'warning', access: '/var/log/xray/access.log', error: '/var/log/xray/error.log' },
+      outbounds: [
+        {
+          protocol: 'trojan',
+          settings: { servers: [{ address: 'nl.example.org', port: 8443, password: 'pw' }] },
+          streamSettings: { network: 'tcp', security: 'tls', tlsSettings: { serverName: 'nl.example.org' } },
+        },
+      ],
+    },
+  });
+  const rWrapped = parseProxyUri(`json://${Buffer.from(wrappedFull, 'utf8').toString('base64')}#Wrapped-Tag`);
+  assert.equal(rWrapped.ok, true);
+  if (rWrapped.ok) {
+    assert.equal(rWrapped.parsed.host, 'nl.example.org');
+    assert.equal(rWrapped.parsed.port, 8443);
+    assert.ok(!rWrapped.parsed.rawXrayJson?.includes('/var/log/xray/'));
+  }
+
+  // 3. JSON array subscription payload
+  const jsonArraySub = JSON.stringify([
+    {
+      remarks: 'Sub-JSON-1',
+      protocol: 'vless',
+      settings: { vnext: [{ address: 'de2.example.com', port: 443, users: [{ id: '11111111-1111-1111-1111-111111111111' }] }] },
+    },
+    {
+      remarks: 'Sub-JSON-2',
+      protocol: 'trojan',
+      settings: { servers: [{ address: 'fi2.example.com', port: 443, password: 'secret' }] },
+    },
+  ]);
+  const parsedJsonSub = parseV2raySubscriptionPayload({
+    url: 'https://panel.example.com/sub/json',
+    body: jsonArraySub,
+    profileTitleHeader: 'JSON-Sub',
+  });
+  assert.equal(parsedJsonSub.ok, true);
+  if (parsedJsonSub.ok) {
+    assert.equal(parsedJsonSub.subscription.title, 'JSON-Sub');
+    assert.equal(parsedJsonSub.subscription.uris.length, 2);
+  }
+
+  // 4. Verify Android templates + Go core templates + Web labels match new spec
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!;
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!;
+  const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go')!;
+
+  const v2raySection = layoutXml.content.slice(
+    layoutXml.content.indexOf('id="@+id/panelConfigV2ray"'),
+    layoutXml.content.indexOf('id="@+id/panelConfigWarp"')
+  );
+  assert.match(v2raySection, /id\/btnToggleV2rayManualEditor/);
+  assert.match(v2raySection, /id\/v2rayManualEditorBox/);
+  assert.match(v2raySection, /id\/v2rayManualListCard/);
+  assert.match(v2raySection, /id\/btnSelectFastestSubV2ray/);
+  assert.match(v2raySection, /android:text="تست پینگ"/);
+  assert.doesNotMatch(v2raySection, /تست پینگ نودها/);
+  assert.doesNotMatch(v2raySection, /تست پینگ همه \(Real Delay\)/);
+  // IKEv2 test button stays untouched
+  assert.match(layoutXml.content, /id\/btnTestAllIkev2Delay/);
+
+  assert.match(mainActivityKt.content, /activeV2rayGroup/);
+  assert.match(mainActivityKt.content, /دستی \(Manual\)/);
+  assert.match(mainActivityKt.content, /"تست پینگ"/);
+  assert.match(mainActivityKt.content, /v2rayManualListCard/);
+
+  assert.match(ramerConfigKt.content, /sanitizeJsonText/);
+  assert.match(ramerConfigKt.content, /parseCustomXrayJson/);
+  assert.match(ramerConfigKt.content, /json:\/\//);
+
+  assert.match(transportGo.content, /sanitizeXrayJSONText/);
+  assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
+  assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
+});
+

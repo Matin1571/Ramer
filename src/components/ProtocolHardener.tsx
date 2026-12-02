@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Activity, Check, ChevronDown, Copy, Link2, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Activity, Check, ChevronDown, ClipboardPaste, Code2, Copy, Link2, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
 import type {
   HardenerOptions,
   LegacyServerInput,
@@ -32,8 +32,29 @@ interface ProtocolHardenerProps {
   onDeleteSubscription: (id: string) => void;
 }
 
+const MANUAL_V2RAY_STORAGE_KEY = 'ramer_manual_v2ray_configs_v1';
+
 const SAMPLE_VLESS_URI =
   'vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge';
+
+const SAMPLE_XRAY_JSON = `{
+  // نمونه کانفیگ کدنویسی‌شده Xray (با پشتیبانی کامنت و JSON)
+  "remarks": "Ramer-Custom-JSON",
+  "protocol": "vless",
+  "settings": {
+    "vnext": [{
+      "address": "188.114.97.3",
+      "port": 443,
+      "users": [{ "id": "9f8c2a10-4b3e-4d91-a211-1234567890ab", "encryption": "none" }]
+    }]
+  },
+  "streamSettings": {
+    "network": "ws",
+    "security": "tls",
+    "tlsSettings": { "serverName": "edge.ramer-demo.org" },
+    "wsSettings": { "path": "/ws" }
+  }
+}`;
 
 const REGIME_SHORT_LABELS: Record<ThreatRegime, string> = {
   auto: 'خودکار (Auto)',
@@ -86,12 +107,27 @@ export function ProtocolHardener({
   const [domesticSplitTunnel, setDomesticSplitTunnel] = useState<boolean>(true);
   const [v2rayError, setV2rayError] = useState<string | null>(null);
   const [hardenedJson, setHardenedJson] = useState<string>('');
+  const [showManualEditor, setShowManualEditor] = useState<boolean>(false);
+  const [activeV2rayGroup, setActiveV2rayGroup] = useState<string>('manual');
+  const [manualConfigs, setManualConfigs] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(MANUAL_V2RAY_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [nodePingResults, setNodePingResults] = useState<Record<string, string>>({});
 
   // V2Ray Subscription state
   const [subUrlInput, setSubUrlInput] = useState<string>('');
   const [isAddingSub, setIsAddingSub] = useState<boolean>(false);
   const [subError, setSubError] = useState<string | null>(null);
   const [subNotice, setSubNotice] = useState<string | null>(null);
+  const [manualNotice, setManualNotice] = useState<string | null>(null);
   const [showManualSubDrawer, setShowManualSubDrawer] = useState<boolean>(false);
   const [manualSubTitle, setManualSubTitle] = useState<string>('');
   const [manualUserinfo, setManualUserinfo] = useState<string>('');
@@ -123,16 +159,33 @@ export function ProtocolHardener({
   const activeRegimes = allowedRegimesForProtocol(subMode);
   const effectiveRegime = normalizeRegimeForProtocol(subMode, regime);
   const activeSubscription =
-    subscriptions.find((s) => s.id === activeSubscriptionId) ?? subscriptions[0] ?? null;
+    subscriptions.find((s) => s.id === (activeV2rayGroup !== 'manual' ? activeV2rayGroup : activeSubscriptionId)) ??
+    subscriptions[0] ??
+    null;
+  const effectiveV2rayGroup =
+    activeV2rayGroup !== 'manual' && subscriptions.some((s) => s.id === activeV2rayGroup)
+      ? activeV2rayGroup
+      : 'manual';
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MANUAL_V2RAY_STORAGE_KEY, JSON.stringify(manualConfigs));
+    } catch {
+      // ignore storage errors
+    }
+  }, [manualConfigs]);
+
+  const parsedPreview = rawUri.trim() ? parseProxyUri(rawUri) : null;
 
   const buildV2rayOutputForUri = (uriText: string, targetRegime: ThreatRegime) => {
     const res = parseProxyUri(uriText);
     if (!res.ok) {
       setV2rayError(res.error);
       setHardenedJson('');
-      return;
+      return null;
     }
     setV2rayError(null);
+    const canonical = res.parsed.rawXrayJson ?? uriText.trim();
     const out = buildHardenedProxyConfig(res.parsed, {
       regime: targetRegime,
       mode: hardenerMode,
@@ -142,10 +195,36 @@ export function ProtocolHardener({
       customSni,
     });
     setHardenedJson(JSON.stringify(out, null, 2));
+    return { parsed: res.parsed, canonical };
+  };
+
+  const handleSaveManualConfigText = (inputText: string) => {
+    setManualNotice(null);
+    const res = parseProxyUri(inputText);
+    if (!res.ok) {
+      setV2rayError(res.error);
+      setShowManualEditor(true);
+      return false;
+    }
+    const canonical = res.parsed.rawXrayJson ?? inputText.trim();
+    setRawUri(canonical);
+    setSelectedNodeUri(canonical);
+    setManualConfigs((prev) => (prev.includes(canonical) ? prev : [canonical, ...prev].slice(0, 25)));
+    setActiveV2rayGroup('manual');
+    buildV2rayOutputForUri(canonical, effectiveRegime);
+    setManualNotice(`کانفیگ «${res.parsed.tag}» در بخش دستی ذخیره شد.`);
+    return true;
   };
 
   const handleTransformV2ray = () => {
-    buildV2rayOutputForUri(rawUri, effectiveRegime);
+    const res = buildV2rayOutputForUri(rawUri, effectiveRegime);
+    if (res) {
+      const inAnySub = subscriptions.some((sub) => sub.uris.includes(res.canonical));
+      if (!inAnySub) {
+        setManualConfigs((prev) => (prev.includes(res.canonical) ? prev : [res.canonical, ...prev].slice(0, 25)));
+        setManualNotice(`کانفیگ «${res.parsed.tag}» تبدیل و در بخش دستی ذخیره شد.`);
+      }
+    }
   };
 
   const handleSelectRegime = (nextRegime: ThreatRegime) => {
@@ -162,8 +241,80 @@ export function ProtocolHardener({
   };
 
   const handleLoadSampleUri = () => {
+    setShowManualEditor(true);
     setRawUri(SAMPLE_VLESS_URI);
+    setSelectedNodeUri(SAMPLE_VLESS_URI);
     setV2rayError(null);
+    buildV2rayOutputForUri(SAMPLE_VLESS_URI, effectiveRegime);
+  };
+
+  const handleLoadSampleJson = () => {
+    setShowManualEditor(true);
+    setRawUri(SAMPLE_XRAY_JSON);
+    setSelectedNodeUri(SAMPLE_XRAY_JSON);
+    setV2rayError(null);
+    buildV2rayOutputForUri(SAMPLE_XRAY_JSON, effectiveRegime);
+  };
+
+  const handlePasteQuickManual = async () => {
+    setManualNotice(null);
+    setV2rayError(null);
+    try {
+      const clipText = (await navigator.clipboard.readText()).trim();
+      if (!clipText) {
+        setShowManualEditor(true);
+        setManualNotice('کلیپ‌بورد خالی است؛ لینک یا کد JSON را داخل کادر دستی وارد کنید.');
+        return;
+      }
+      setRawUri(clipText);
+      handleSaveManualConfigText(clipText);
+    } catch {
+      setShowManualEditor(true);
+      setManualNotice('دسترسی خودکار کلیپ‌بورد در مرورگر محدود است؛ متن لینک یا JSON را داخل ویرایشگر دستی بچسبانید.');
+    }
+  };
+
+  const handlePasteSubUrl = async () => {
+    setSubError(null);
+    try {
+      const clipText = (await navigator.clipboard.readText()).trim();
+      if (clipText) {
+        setSubUrlInput(clipText);
+      } else {
+        setSubError('کلیپ‌بورد خالی است.');
+      }
+    } catch {
+      setSubError('دسترسی خودکار کلیپ‌بورد محدود است؛ لینک اشتراک را مستقیماً داخل کادر بچسبانید.');
+    }
+  };
+
+  const testV2rayNodePing = async (uriStr: string) => {
+    const parsedRes = parseProxyUri(uriStr);
+    if (!parsedRes.ok) {
+      setNodePingResults((prev) => ({ ...prev, [uriStr]: 'نامعتبر' }));
+      return;
+    }
+    setNodePingResults((prev) => ({ ...prev, [uriStr]: '...' }));
+    try {
+      const res = await fetch('/api/proxy/tcping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host: parsedRes.parsed.host, port: parsedRes.parsed.port }),
+      });
+      const data = (await res.json()) as { ok?: boolean; delayMs?: number; error?: string };
+      const label = data.ok && typeof data.delayMs === 'number' && data.delayMs > 0
+        ? `${data.delayMs} ms`
+        : data.error || 'خطا';
+      setNodePingResults((prev) => ({ ...prev, [uriStr]: label }));
+    } catch {
+      setNodePingResults((prev) => ({ ...prev, [uriStr]: 'خطا' }));
+    }
+  };
+
+  const handlePingGroupNodes = (uris: string[]) => {
+    uris.slice(0, 15).forEach((u) => {
+      void testV2rayNodePing(u);
+    });
   };
 
   const handleAddSubscriptionUrl = async () => {
@@ -190,6 +341,7 @@ export function ProtocolHardener({
         throw new Error(data.error || 'دریافت لینک اشتراک ناموفق بود.');
       }
       onSaveSubscription(data.subscription);
+      setActiveV2rayGroup(data.subscription.id);
       setSubUrlInput('');
       setSubNotice(
         `اشتراک «${data.subscription.title}» با ${data.subscription.uris.length} سرور اضافه شد.`
@@ -220,6 +372,7 @@ export function ProtocolHardener({
       return;
     }
     onSaveSubscription(parsed.subscription);
+    setActiveV2rayGroup(parsed.subscription.id);
     setManualSubBody('');
     setManualUserinfo('');
     setManualSubTitle('');
@@ -434,309 +587,536 @@ export function ProtocolHardener({
       </div>
 
       {subMode === 'v2ray' ? (
-        <div className="space-y-6">
-          {/* V2Ray Subscriptions Manager */}
-          <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  مدیریت لینک اشتراک V2Ray ({subscriptions.length})
-                </h2>
-                <p className="text-xs text-slate-500">
-                  پشتیبانی از حجم مصرفی و باقیمانده، مدت زمان اعتبار و استخراج خودکار لیست سرورها (Plain / Base64)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowManualSubDrawer((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
-              >
-                <span>ورود دستی متن یا هدر اشتراک</span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 transition-transform ${showManualSubDrawer ? 'rotate-180' : ''}`}
-                  aria-hidden="true"
-                />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <label htmlFor="v2ray-sub-url-input" className="sr-only">
-                آدرس لینک اشتراک V2Ray
-              </label>
-              <input
-                id="v2ray-sub-url-input"
-                type="url"
-                dir="ltr"
-                value={subUrlInput}
-                onChange={(e) => setSubUrlInput(e.target.value)}
-                placeholder="https://sub.example.com/api/v1/client/subscribe?token=..."
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleAddSubscriptionUrl}
-                disabled={isAddingSub}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap shrink-0"
-              >
-                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{isAddingSub ? 'در حال دریافت...' : 'افزودن لینک اشتراک'}</span>
-              </button>
-            </div>
-
-            {showManualSubDrawer && (
-              <div className="space-y-3 border-t border-slate-100 pt-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="manual-sub-title" className="block text-xs font-medium text-slate-700 mb-1">
-                      نام اشتراک (اختیاری)
-                    </label>
-                    <input
-                      id="manual-sub-title"
-                      type="text"
-                      value={manualSubTitle}
-                      onChange={(e) => setManualSubTitle(e.target.value)}
-                      placeholder="مثلاً اشتراک ویژه آلمان"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="manual-sub-userinfo" className="block text-xs font-medium text-slate-700 mb-1">
-                      هدر Subscription-Userinfo (اختیاری)
-                    </label>
-                    <input
-                      id="manual-sub-userinfo"
-                      type="text"
-                      dir="ltr"
-                      value={manualUserinfo}
-                      onChange={(e) => setManualUserinfo(e.target.value)}
-                      placeholder="upload=1073741824; download=21474836480; total=53687091200; expire=1893456000"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                    />
-                  </div>
-                </div>
+        <div className="space-y-5">
+          {/* Top 2 Compact Importer Boxes (Always visible at top without scrolling past lists) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 items-start">
+            {/* Box 1: Subscription Link Importer */}
+            <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <div>
-                  <label htmlFor="manual-sub-body" className="block text-xs font-medium text-slate-700 mb-1">
-                    محتوای Base64 یا لیست چندخطی کانفیگ‌ها
-                  </label>
-                  <textarea
-                    id="manual-sub-body"
-                    dir="ltr"
-                    rows={3}
-                    value={manualSubBody}
-                    onChange={(e) => setManualSubBody(e.target.value)}
-                    placeholder="vless://...&#10;vmess://..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                  />
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    ۱. لینک اشتراک (Subscription)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    دریافت حجم، تاریخ انقضا و گروه‌بندی خودکار سرورها با نام اشتراک
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={handleImportManualSubscription}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-4 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                  onClick={() => setShowManualSubDrawer((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>ثبت و تجزیه اشتراک</span>
+                  <span>ورود دستی متن اشتراک</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${showManualSubDrawer ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
                 </button>
               </div>
-            )}
 
-            {subError && (
-              <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                {subError}
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <label htmlFor="v2ray-sub-url-input" className="sr-only">
+                  آدرس لینک اشتراک V2Ray
+                </label>
+                <input
+                  id="v2ray-sub-url-input"
+                  type="url"
+                  dir="ltr"
+                  value={subUrlInput}
+                  onChange={(e) => setSubUrlInput(e.target.value)}
+                  placeholder="https://sub.example.com/api/v1/client/subscribe?token=..."
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handlePasteSubUrl}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>چسباندن</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddSubscriptionUrl}
+                  disabled={isAddingSub}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isAddingSub ? 'دریافت...' : 'افزودن'}</span>
+                </button>
               </div>
-            )}
 
-            {subNotice && (
-              <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
-                {subNotice}
+              {showManualSubDrawer && (
+                <div className="space-y-2.5 border-t border-slate-100 pt-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="manual-sub-title" className="block text-[11px] font-medium text-slate-700 mb-1">
+                        نام اشتراک (اختیاری)
+                      </label>
+                      <input
+                        id="manual-sub-title"
+                        type="text"
+                        value={manualSubTitle}
+                        onChange={(e) => setManualSubTitle(e.target.value)}
+                        placeholder="مثلاً اشتراک آلمان"
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="manual-sub-userinfo" className="block text-[11px] font-medium text-slate-700 mb-1">
+                        هدر Subscription-Userinfo (اختیاری)
+                      </label>
+                      <input
+                        id="manual-sub-userinfo"
+                        type="text"
+                        dir="ltr"
+                        value={manualUserinfo}
+                        onChange={(e) => setManualUserinfo(e.target.value)}
+                        placeholder="upload=...; download=...; total=...; expire=..."
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="manual-sub-body" className="block text-[11px] font-medium text-slate-700 mb-1">
+                      محتوای Base64، لیست لینک‌ها یا آرایه JSON
+                    </label>
+                    <textarea
+                      id="manual-sub-body"
+                      dir="ltr"
+                      rows={3}
+                      value={manualSubBody}
+                      onChange={(e) => setManualSubBody(e.target.value)}
+                      placeholder="vless://...&#10;vmess://... یا [{...}]"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleImportManualSubscription}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3.5 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>ثبت و تجزیه اشتراک</span>
+                  </button>
+                </div>
+              )}
+
+              {subError && (
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  {subError}
+                </div>
+              )}
+
+              {subNotice && (
+                <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+                  {subNotice}
+                </div>
+              )}
+            </div>
+
+            {/* Box 2: Quick Paste Single Link / Custom JSON Importer */}
+            <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    ۲. افزودن سریع کانفیگ یا JSON کدنویسی‌شده
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    پشتیبانی از لینک‌های تکی، json://، کد JSON کامل Xray و آبجکت outbound
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleUri}
+                    className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                  >
+                    نمونه VLESS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleJson}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-teal-700 hover:underline whitespace-nowrap"
+                  >
+                    <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>نمونه JSON</span>
+                  </button>
+                </div>
               </div>
-            )}
 
-            {subscriptions.length > 0 && (
-              <div className="space-y-4 pt-1">
-                {subscriptions.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                    {subscriptions.map((sub) => {
-                      const isCurrent = activeSubscription?.id === sub.id;
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePasteQuickManual}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors whitespace-nowrap"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>چسباندن لینک یا JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowManualEditor((prev) => !prev)}
+                  aria-expanded={showManualEditor}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <span>ویرایش دستی و ضد DPI</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${showManualEditor ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                {parsedPreview && parsedPreview.ok ? (
+                  <span className="font-medium text-teal-900">
+                    ✓ {parsedPreview.parsed.tag} · {parsedPreview.parsed.scheme.toUpperCase()} ·{' '}
+                    <span dir="ltr" className="font-mono">
+                      {parsedPreview.parsed.host}:{parsedPreview.parsed.port}
+                    </span>
+                  </span>
+                ) : parsedPreview && !parsedPreview.ok ? (
+                  <span className="text-red-700">{parsedPreview.error}</span>
+                ) : (
+                  <span className="text-slate-500">
+                    با یک کلیک لینک یا کد JSON را به بخش دستی اضافه کنید.
+                  </span>
+                )}
+              </div>
+
+              {manualNotice && (
+                <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+                  {manualNotice}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Folder / Group Tabs Strip: Manual vs Named Subscriptions */}
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+            <div
+              role="tablist"
+              aria-label="پوشه‌های کانفیگ V2Ray"
+              className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-3"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveV2rayGroup === 'manual'}
+                onClick={() => setActiveV2rayGroup('manual')}
+                className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  effectiveV2rayGroup === 'manual'
+                    ? 'border-teal-700 bg-teal-700 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                دستی (Manual) ({manualConfigs.length})
+              </button>
+
+              {subscriptions.map((sub) => {
+                const isActive = effectiveV2rayGroup === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setActiveV2rayGroup(sub.id);
+                      onSelectSubscription(sub.id);
+                    }}
+                    className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'border-teal-700 bg-teal-700 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    {sub.title} ({sub.uris.length})
+                  </button>
+                );
+              })}
+            </div>
+
+            {effectiveV2rayGroup === 'manual' ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      کانفیگ‌های دستی (Manual)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      تنها کانفیگ‌های لینک تکی و JSON که دستی اضافه شده‌اند (جدا از اشتراک‌ها)
+                    </p>
+                  </div>
+                  {manualConfigs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handlePingGroupNodes(manualConfigs)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                    >
+                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>تست پینگ</span>
+                    </button>
+                  )}
+                </div>
+
+                {manualConfigs.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-xs text-slate-600">
+                    هنوز کانفیگ دستی اضافه نشده است؛ دکمه «چسباندن لینک یا JSON» یا «ویرایش دستی» در بالای صفحه را بزنید.
+                  </div>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {manualConfigs.map((uri, idx) => {
+                      const info = summarizeUriLine(uri, idx);
+                      const isSelected = selectedNodeUri === uri;
+                      const pingLabel = nodePingResults[uri];
                       return (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          onClick={() => onSelectSubscription(sub.id)}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                            isCurrent
-                              ? 'border-teal-700 bg-teal-50 text-teal-900'
-                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                        <div
+                          key={`${idx}-${uri.slice(0, 28)}`}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                            isSelected ? 'bg-teal-50/70' : 'bg-white hover:bg-slate-50'
                           }`}
                         >
-                          {sub.title} ({sub.uris.length})
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSubscriptionNode(uri)}
+                            className="min-w-0 flex-1 flex items-center justify-between gap-3 text-right text-xs"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span className="font-mono text-[11px] font-semibold text-teal-700 shrink-0">
+                                {info.scheme}
+                              </span>
+                              <span className="font-medium text-slate-900 truncate">{info.tag}</span>
+                            </div>
+                            <span dir="ltr" className="font-mono text-[11px] text-slate-500 truncate">
+                              {info.endpoint}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => testV2rayNodePing(uri)}
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 shrink-0"
+                          >
+                            {pingLabel || 'تست پینگ'}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`حذف کانفیگ ${info.tag}`}
+                            onClick={() => {
+                              setManualConfigs((prev) => prev.filter((item) => item !== uri));
+                              if (selectedNodeUri === uri) setSelectedNodeUri(null);
+                            }}
+                            className="rounded border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50 shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
                 )}
-
-                {activeSubscription && (
-                  <>
-                    <SubscriptionQuotaCard
-                      subscription={activeSubscription}
-                      variant="configs"
-                      isRefreshing={refreshingSubId === activeSubscription.id}
-                      onRefresh={onRefreshSubscription}
-                      onDelete={onDeleteSubscription}
-                    />
-
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-xs text-slate-600">
-                        <span className="font-semibold text-slate-800">
-                          سرورهای اشتراک «{activeSubscription.title}»
-                        </span>
-                        <span>برای تبدیل و ساخت کانفیگ مقاوم روی هر سرور کلیک کنید</span>
-                      </div>
-
-                      <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
-                        {activeSubscription.uris.map((uri, idx) => {
-                          const info = summarizeUriLine(uri, idx);
-                          const isSelected = selectedNodeUri === uri;
-                          return (
-                            <button
-                              key={`${idx}-${uri.slice(0, 24)}`}
-                              type="button"
-                              onClick={() => handleSelectSubscriptionNode(uri)}
-                              className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-right text-xs transition-colors ${
-                                isSelected ? 'bg-teal-50/60 text-teal-950' : 'bg-white hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="min-w-0 flex items-center gap-2.5">
-                                <span className="font-mono text-[11px] font-semibold text-teal-700 shrink-0">
-                                  {info.scheme}
-                                </span>
-                                <span className="font-medium text-slate-900 truncate">{info.tag}</span>
-                              </div>
-                              <span dir="ltr" className="font-mono text-[11px] text-slate-500 truncate">
-                                {info.endpoint}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </>
-                )}
               </div>
-            )}
+            ) : activeSubscription ? (
+              <div className="space-y-4">
+                <SubscriptionQuotaCard
+                  subscription={activeSubscription}
+                  variant="configs"
+                  isRefreshing={refreshingSubId === activeSubscription.id}
+                  onRefresh={onRefreshSubscription}
+                  onDelete={(id) => {
+                    onDeleteSubscription(id);
+                    const nextSub = subscriptions.find((s) => s.id !== id);
+                    setActiveV2rayGroup(nextSub ? nextSub.id : 'manual');
+                  }}
+                />
+
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <div>
+                      <span className="font-semibold text-slate-800">
+                        سرورهای اشتراک «{activeSubscription.title}»
+                      </span>
+                      <span className="mr-2 text-slate-500">
+                        ({activeSubscription.uris.length} نود)
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePingGroupNodes(activeSubscription.uris)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                    >
+                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>تست پینگ</span>
+                    </button>
+                  </div>
+
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {activeSubscription.uris.map((uri, idx) => {
+                      const info = summarizeUriLine(uri, idx);
+                      const isSelected = selectedNodeUri === uri;
+                      const pingLabel = nodePingResults[uri];
+                      return (
+                        <div
+                          key={`${idx}-${uri.slice(0, 28)}`}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                            isSelected ? 'bg-teal-50/70' : 'bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectSubscriptionNode(uri)}
+                            className="min-w-0 flex-1 flex items-center justify-between gap-3 text-right text-xs"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span className="font-mono text-[11px] font-semibold text-teal-700 shrink-0">
+                                {info.scheme}
+                              </span>
+                              <span className="font-medium text-slate-900 truncate">{info.tag}</span>
+                            </div>
+                            <span dir="ltr" className="font-mono text-[11px] text-slate-500 truncate">
+                              {info.endpoint}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => testV2rayNodePing(uri)}
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 shrink-0"
+                          >
+                            {pingLabel || 'تست پینگ'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
 
-          {/* Single URI Hardener & JSON Output */}
+          {/* Collapsible Manual Editor & Anti-DPI Options + Hardened JSON Output */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-            <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h2 className="text-base font-semibold text-slate-900">ورودی لینک کانفیگ</h2>
-                <button
-                  type="button"
-                  onClick={handleLoadSampleUri}
-                  className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
-                >
-                  بارگذاری نمونه VLESS
-                </button>
-              </div>
-
-              <div>
-                <label htmlFor="proxy-uri-input" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  لینک ورودی (<span dir="ltr" className="font-mono">vless / vmess / trojan / ss / wireguard / socks</span>)
-                </label>
-                <textarea
-                  id="proxy-uri-input"
-                  dir="ltr"
-                  rows={4}
-                  value={rawUri}
-                  onChange={(e) => setRawUri(e.target.value)}
-                  placeholder="vless://uuid@host:443?security=tls&sni=example.com#tag"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="hardener-mode" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  روش ضد DPI خروجی
-                </label>
-                <select
-                  id="hardener-mode"
-                  value={hardenerMode}
-                  onChange={(e) => setHardenerMode(e.target.value as HardenerOptions['mode'])}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="asymmetric-split">تونل نامتقارن Split-Plane (جداسازی رفت و برگشت)</option>
-                  <option value="xhttp-reality">XHTTP (SplitHTTP) + TLS Record Fragment</option>
-                  <option value="cdn-ech">CDN + Encrypted Client Hello (ECH + PQ)</option>
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="custom-sni" className="block text-xs font-medium text-slate-700 mb-1.5">
-                  جایگزینی SNI تمیز (اختیاری)
-                </label>
-                <input
-                  id="custom-sni"
-                  type="text"
-                  dir="ltr"
-                  value={customSni}
-                  onChange={(e) => setCustomSni(e.target.value)}
-                  placeholder="مثلاً cdn.example.org"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-2.5 border-t border-slate-100 pt-3">
-                <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={fragmentPackets}
-                    onChange={(e) => setFragmentPackets(e.target.checked)}
-                    className="h-4 w-4 accent-teal-700 rounded"
-                  />
-                  <span>تکه‌تکه‌سازی رکورد TLS (مقاوم در برابر DPI خطی)</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={randomizeSessionPath}
-                    onChange={(e) => setRandomizeSessionPath(e.target.checked)}
-                    className="h-4 w-4 accent-teal-700 rounded"
-                  />
-                  <span>حذف مسیرهای پیش‌فرض قابل شناسایی در XHTTP</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={domesticSplitTunnel}
-                    onChange={(e) => setDomesticSplitTunnel(e.target.checked)}
-                    className="h-4 w-4 accent-teal-700 rounded"
-                  />
-                  <span>عبور مستقیم دامنه‌های داخلی (.ir و شاپرک)</span>
-                </label>
-              </div>
-
-              {v2rayError && (
-                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                  {v2rayError}
+            {showManualEditor && (
+              <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <h2 className="text-base font-semibold text-slate-900">ویرایشگر دستی و تنظیمات ضد DPI</h2>
+                  <button
+                    type="button"
+                    onClick={() => setShowManualEditor(false)}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                  >
+                    بستن
+                  </button>
                 </div>
-              )}
 
-              <button
-                type="button"
-                onClick={handleTransformV2ray}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-teal-800 transition-colors"
-              >
-                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                <span>تبدیل به کانفیگ مقاوم Ramer</span>
-              </button>
-            </div>
+                <div>
+                  <label htmlFor="proxy-uri-input" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    لینک یا کد JSON ورودی (<span dir="ltr" className="font-mono">vless / vmess / trojan / ss / wireguard / json</span>)
+                  </label>
+                  <textarea
+                    id="proxy-uri-input"
+                    dir="ltr"
+                    rows={5}
+                    value={rawUri}
+                    onChange={(e) => setRawUri(e.target.value)}
+                    placeholder='vless://uuid@host:443#tag  یا  { "protocol": "vless", ... }'
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
 
-            <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+                <div>
+                  <label htmlFor="hardener-mode" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    روش ضد DPI خروجی
+                  </label>
+                  <select
+                    id="hardener-mode"
+                    value={hardenerMode}
+                    onChange={(e) => setHardenerMode(e.target.value as HardenerOptions['mode'])}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                  >
+                    <option value="asymmetric-split">تونل نامتقارن Split-Plane (جداسازی رفت و برگشت)</option>
+                    <option value="xhttp-reality">XHTTP (SplitHTTP) + TLS Record Fragment</option>
+                    <option value="cdn-ech">CDN + Encrypted Client Hello (ECH + PQ)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="custom-sni" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    جایگزینی SNI تمیز (اختیاری)
+                  </label>
+                  <input
+                    id="custom-sni"
+                    type="text"
+                    dir="ltr"
+                    value={customSni}
+                    onChange={(e) => setCustomSni(e.target.value)}
+                    placeholder="مثلاً cdn.example.org"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-2.5 border-t border-slate-100 pt-3">
+                  <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fragmentPackets}
+                      onChange={(e) => setFragmentPackets(e.target.checked)}
+                      className="h-4 w-4 accent-teal-700 rounded"
+                    />
+                    <span>تکه‌تکه‌سازی رکورد TLS (مقاوم در برابر DPI خطی)</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={randomizeSessionPath}
+                      onChange={(e) => setRandomizeSessionPath(e.target.checked)}
+                      className="h-4 w-4 accent-teal-700 rounded"
+                    />
+                    <span>حذف مسیرهای پیش‌فرض قابل شناسایی در XHTTP</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={domesticSplitTunnel}
+                      onChange={(e) => setDomesticSplitTunnel(e.target.checked)}
+                      className="h-4 w-4 accent-teal-700 rounded"
+                    />
+                    <span>عبور مستقیم دامنه‌های داخلی (.ir و شاپرک)</span>
+                  </label>
+                </div>
+
+                {v2rayError && (
+                  <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                    {v2rayError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveManualConfigText(rawUri)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-2.5 text-xs font-semibold text-teal-800 hover:bg-teal-50 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>ذخیره در دستی</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTransformV2ray}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>تبدیل و ساخت JSON</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className={`${showManualEditor ? 'lg:col-span-7' : 'lg:col-span-12'} rounded-lg border border-slate-200 bg-white p-5 space-y-4`}>
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">خروجی JSON مقاوم‌شده</h2>
-                  <p className="text-xs text-slate-500">سازگار با هسته Ramer، Xray-core و کلاینت‌های XHTTP</p>
+                  <p className="text-xs text-slate-500">سازگار با هسته Ramer، Xray-core و کانفیگ‌های کدنویسی‌شده JSON</p>
                 </div>
                 {hardenedJson && (
                   <button
@@ -751,11 +1131,11 @@ export function ProtocolHardener({
               </div>
 
               {!hardenedJson ? (
-                <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-14 text-center space-y-2">
+                <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-6 py-12 text-center space-y-2">
                   <Shield className="h-7 w-7 text-slate-400" aria-hidden="true" />
-                  <p className="text-sm font-medium text-slate-800">لینک کانفیگ یا یکی از سرورهای اشتراک را انتخاب کنید</p>
+                  <p className="text-sm font-medium text-slate-800">لینک کانفیگ یا کد JSON وارد کنید یا یکی از نودهای تب‌ها را انتخاب کنید</p>
                   <p className="max-w-md text-xs text-slate-500">
-                    در حالت Asymmetric Split-Plane، مسیر ارسال درخواست‌های کوچک و دریافت داده‌های حجیم از هم جدا می‌شوند تا الگوریتم تحلیل ترافیک نتواند جلسه را تشخیص دهد.
+                    کانفیگ‌های دستی و لینک‌های اشتراک اکنون در تب‌های مجزا قرار دارند و فایل‌های JSON دلخواه Xray مستقیماً استانداردسازی می‌شوند.
                   </p>
                 </div>
               ) : (

@@ -1018,7 +1018,7 @@
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
 
-                    <!-- V2Ray Subscription Manager (URL + Multi-Sub + Quota and Expiry Card) -->
+                    <!-- Top Section 1: V2Ray Subscription URL Importer -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1030,7 +1030,7 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="لینک اشتراک (Subscription) + نمایش حجم و اعتبار"
+                            android:text="۱. لینک اشتراک (Subscription)"
                             android:textColor="#F8FAFC"
                             android:textSize="12.5sp"
                             android:textStyle="bold" />
@@ -1038,7 +1038,7 @@
                         <EditText
                             android:id="@+id/v2raySubUrlInput"
                             android:layout_width="match_parent"
-                            android:layout_height="42dp"
+                            android:layout_height="40dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
                             android:hint="https://example.com/sub/..."
@@ -1062,10 +1062,10 @@
                                 android:layout_width="0dp"
                                 android:layout_height="38dp"
                                 android:layout_marginEnd="4dp"
-                                android:layout_weight="0.85"
+                                android:layout_weight="0.9"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="چسباندن لینک"
+                                android:text="چسباندن لینک ساب"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="11sp"
@@ -1076,7 +1076,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="38dp"
                                 android:layout_marginStart="4dp"
-                                android:layout_weight="1.35"
+                                android:layout_weight="1.3"
                                 android:background="@drawable/bg_btn_tile_active_teal"
                                 android:stateListAnimator="@null"
                                 android:text="دریافت و افزودن اشتراک"
@@ -1095,204 +1095,29 @@
                             android:textColor="#F87171"
                             android:textSize="11sp"
                             android:visibility="gone" />
-
-                        <HorizontalScrollView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:scrollbars="none">
-
-                            <LinearLayout
-                                android:id="@+id/v2raySubChipsContainer"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:orientation="horizontal" />
-                        </HorizontalScrollView>
-
-                        <LinearLayout
-                            android:id="@+id/v2raySubSummaryCard"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_card_accent"
-                            android:orientation="vertical"
-                            android:padding="12dp"
-                            android:visibility="gone">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal">
-
-                                <TextView
-                                    android:id="@+id/v2raySubConfigTitleText"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:maxLines="1"
-                                    android:text="اشتراک V2Ray"
-                                    android:textColor="#F8FAFC"
-                                    android:textSize="13sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/v2raySubConfigStatusText"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:background="@drawable/bg_pill_badge"
-                                    android:paddingStart="9dp"
-                                    android:paddingTop="3dp"
-                                    android:paddingEnd="9dp"
-                                    android:paddingBottom="3dp"
-                                    android:text="فعال"
-                                    android:textColor="#34D399"
-                                    android:textSize="10.5sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <ProgressBar
-                                android:id="@+id/v2raySubConfigProgress"
-                                style="@android:style/Widget.ProgressBar.Horizontal"
-                                android:layout_width="match_parent"
-                                android:layout_height="8dp"
-                                android:layout_marginTop="8dp"
-                                android:max="100"
-                                android:progress="0" />
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="8dp"
-                                android:orientation="horizontal">
-
-                                <TextView
-                                    android:id="@+id/v2raySubConfigVolumeText"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:text="حجم نامحدود"
-                                    android:textColor="#E2E8F0"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/v2raySubConfigRemainText"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:text="نامحدود"
-                                    android:textColor="#34D399"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="4dp"
-                                android:orientation="horizontal">
-
-                                <TextView
-                                    android:id="@+id/v2raySubConfigExpireText"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:text="اعتبار: نامحدود"
-                                    android:textColor="#CBD5E1"
-                                    android:textSize="11sp" />
-
-                                <TextView
-                                    android:id="@+id/v2raySubConfigUpdatedText"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:text=""
-                                    android:textColor="#94A3B8"
-                                    android:textSize="10sp" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="9dp"
-                                android:orientation="horizontal">
-
-                                <Button
-                                    android:id="@+id/btnRefreshActiveV2raySub"
-                                    android:layout_width="0dp"
-                                    android:layout_height="34dp"
-                                    android:layout_marginEnd="3dp"
-                                    android:layout_weight="1"
-                                    android:background="@drawable/bg_btn_tile_idle"
-                                    android:stateListAnimator="@null"
-                                    android:text="بروزرسانی"
-                                    android:textAllCaps="false"
-                                    android:textColor="#38BDF8"
-                                    android:textSize="10.5sp"
-                                    android:textStyle="bold" />
-
-                                <Button
-                                    android:id="@+id/btnTestSubNodesDelay"
-                                    android:layout_width="0dp"
-                                    android:layout_height="34dp"
-                                    android:layout_marginStart="3dp"
-                                    android:layout_marginEnd="3dp"
-                                    android:layout_weight="1.1"
-                                    android:background="@drawable/bg_btn_tile_idle"
-                                    android:stateListAnimator="@null"
-                                    android:text="تست پینگ نودها"
-                                    android:textAllCaps="false"
-                                    android:textColor="#34D399"
-                                    android:textSize="10.5sp"
-                                    android:textStyle="bold" />
-
-                                <Button
-                                    android:id="@+id/btnDeleteActiveV2raySub"
-                                    android:layout_width="0dp"
-                                    android:layout_height="34dp"
-                                    android:layout_marginStart="3dp"
-                                    android:layout_weight="0.65"
-                                    android:background="@drawable/bg_btn_tile_idle"
-                                    android:stateListAnimator="@null"
-                                    android:text="حذف"
-                                    android:textAllCaps="false"
-                                    android:textColor="#F87171"
-                                    android:textSize="10.5sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <TextView
-                                android:id="@+id/v2raySubNodesLabel"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="10dp"
-                                android:text="سرورهای اشتراک (ضربه = انتخاب و اتصال):"
-                                android:textColor="#CBD5E1"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <LinearLayout
-                                android:id="@+id/v2raySubNodesContainer"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="6dp"
-                                android:orientation="vertical" />
-                        </LinearLayout>
                     </LinearLayout>
 
+                    <!-- Top Section 2: Quick Paste Single Link / Custom JSON + Collapsible Editor -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
+                        android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="۲. افزودن سریع کانفیگ تکی یا JSON کدنویسی‌شده"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
                             android:orientation="horizontal">
 
                             <Button
@@ -1300,58 +1125,29 @@
                                 android:layout_width="0dp"
                                 android:layout_height="40dp"
                                 android:layout_marginEnd="4dp"
-                                android:layout_weight="1.2"
+                                android:layout_weight="1.35"
                                 android:background="@drawable/bg_btn_tile_active_teal"
                                 android:stateListAnimator="@null"
-                                android:text="چسباندن از کلیپ‌بورد"
+                                android:text="چسباندن لینک یا JSON"
                                 android:textAllCaps="false"
                                 android:textColor="#FFFFFF"
                                 android:textSize="11.5sp"
                                 android:textStyle="bold" />
 
                             <Button
-                                android:id="@+id/btnLoadSampleUri"
-                                android:layout_width="0dp"
-                                android:layout_height="40dp"
-                                android:layout_marginStart="2dp"
-                                android:layout_marginEnd="2dp"
-                                android:layout_weight="0.8"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="نمونه"
-                                android:textAllCaps="false"
-                                android:textColor="#CBD5E1"
-                                android:textSize="11.5sp" />
-
-                            <Button
-                                android:id="@+id/btnClearV2rayUri"
+                                android:id="@+id/btnToggleV2rayManualEditor"
                                 android:layout_width="0dp"
                                 android:layout_height="40dp"
                                 android:layout_marginStart="4dp"
-                                android:layout_weight="0.7"
+                                android:layout_weight="0.85"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="پاک"
+                                android:text="ویرایش دستی ▾"
                                 android:textAllCaps="false"
-                                android:textColor="#F87171"
-                                android:textSize="11.5sp" />
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
-
-                        <EditText
-                            android:id="@+id/proxyUriInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:background="@drawable/bg_input"
-                            android:gravity="top|start"
-                            android:hint="vless://... یا vmess://... یا trojan://... یا ss://... یا wireguard://... یا JSON"
-                            android:inputType="textMultiLine|textNoSuggestions"
-                            android:minLines="4"
-                            android:padding="12dp"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
 
                         <TextView
                             android:id="@+id/parsedSummaryText"
@@ -1360,64 +1156,137 @@
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
                             android:padding="10dp"
-                            android:text="لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
+                            android:text="لینک کانفیگ یا JSON را بچسبانید تا خودکار بررسی و ذخیره شود."
                             android:textColor="#94A3B8"
                             android:textSize="11.5sp" />
 
-                        <EditText
-                            android:id="@+id/customSniInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="40dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_input"
-                            android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
                         <LinearLayout
+                            android:id="@+id/v2rayManualEditorBox"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="horizontal">
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
 
-                            <Button
-                                android:id="@+id/btnSaveV2rayConfig"
-                                android:layout_width="0dp"
-                                android:layout_height="44dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="افزودن به لیست"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
 
-                            <Button
-                                android:id="@+id/btnApplyV2ray"
-                                android:layout_width="0dp"
-                                android:layout_height="44dp"
-                                android:layout_weight="1.3"
-                                android:background="@drawable/bg_btn_cta_emerald"
-                                android:stateListAnimator="@null"
-                                android:text="انتخاب و اتصال V2Ray"
-                                android:textAllCaps="false"
-                                android:textColor="#042F2E"
-                                android:textSize="12.5sp"
-                                android:textStyle="bold" />
+                                <Button
+                                    android:id="@+id/btnLoadSampleUri"
+                                    android:layout_width="0dp"
+                                    android:layout_height="36dp"
+                                    android:layout_marginEnd="4dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="نمونه VLESS"
+                                    android:textAllCaps="false"
+                                    android:textColor="#CBD5E1"
+                                    android:textSize="11sp" />
+
+                                <Button
+                                    android:id="@+id/btnClearV2rayUri"
+                                    android:layout_width="0dp"
+                                    android:layout_height="36dp"
+                                    android:layout_marginStart="4dp"
+                                    android:layout_weight="0.8"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="پاک کردن"
+                                    android:textAllCaps="false"
+                                    android:textColor="#F87171"
+                                    android:textSize="11sp" />
+                            </LinearLayout>
+
+                            <EditText
+                                android:id="@+id/proxyUriInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_input"
+                                android:gravity="top|start"
+                                android:hint="vless://... یا vmess://... یا trojan://... یا JSON (کامل یا outbound)"
+                                android:inputType="textMultiLine|textNoSuggestions"
+                                android:minLines="4"
+                                android:padding="12dp"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="12sp" />
+
+                            <EditText
+                                android:id="@+id/customSniInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="40dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_input"
+                                android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="12sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnSaveV2rayConfig"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="افزودن به دستی"
+                                    android:textAllCaps="false"
+                                    android:textColor="#E2E8F0"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnApplyV2ray"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_weight="1.3"
+                                    android:background="@drawable/bg_btn_cta_emerald"
+                                    android:stateListAnimator="@null"
+                                    android:text="انتخاب و اتصال V2Ray"
+                                    android:textAllCaps="false"
+                                    android:textColor="#042F2E"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
 
-                    <LinearLayout
+                    <!-- Group / Folder Tabs Strip (Manual + Named Subscriptions) -->
+                    <HorizontalScrollView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
+                        android:scrollbars="none">
+
+                        <LinearLayout
+                            android:id="@+id/v2raySubChipsContainer"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal" />
+                    </HorizontalScrollView>
+
+                    <!-- Folder View A: Manual Configs Only -->
+                    <LinearLayout
+                        android:id="@+id/v2rayManualListCard"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
@@ -1425,7 +1294,7 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="کانفیگ‌های ذخیره‌شده (ضربه = اتصال):"
+                            android:text="کانفیگ‌های دستی (Manual) · ضربه = اتصال"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
@@ -1441,7 +1310,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
                                 android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
+                                android:layout_weight="1.15"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="انتخاب سریع‌ترین نود"
@@ -1455,10 +1324,10 @@
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
                                 android:layout_marginStart="4dp"
-                                android:layout_weight="1.15"
+                                android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="تست پینگ همه (Real Delay)"
+                                android:text="تست پینگ"
                                 android:textAllCaps="false"
                                 android:textColor="#38BDF8"
                                 android:textSize="11sp"
@@ -1470,6 +1339,194 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
+
+                    <!-- Folder View B: Active Named Subscription Card and Nodes Only -->
+                    <LinearLayout
+                        android:id="@+id/v2raySubSummaryCard"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_card_accent"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/v2raySubConfigTitleText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="اشتراک V2Ray"
+                                android:textColor="#F8FAFC"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/v2raySubConfigStatusText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:background="@drawable/bg_pill_badge"
+                                android:paddingStart="9dp"
+                                android:paddingTop="3dp"
+                                android:paddingEnd="9dp"
+                                android:paddingBottom="3dp"
+                                android:text="فعال"
+                                android:textColor="#34D399"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <ProgressBar
+                            android:id="@+id/v2raySubConfigProgress"
+                            style="@android:style/Widget.ProgressBar.Horizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="8dp"
+                            android:layout_marginTop="8dp"
+                            android:max="100"
+                            android:progress="0" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/v2raySubConfigVolumeText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="حجم نامحدود"
+                                android:textColor="#E2E8F0"
+                                android:textSize="11sp" />
+
+                            <TextView
+                                android:id="@+id/v2raySubConfigRemainText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="نامحدود"
+                                android:textColor="#34D399"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/v2raySubConfigExpireText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="اعتبار: نامحدود"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp" />
+
+                            <TextView
+                                android:id="@+id/v2raySubConfigUpdatedText"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text=""
+                                android:textColor="#94A3B8"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="9dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnRefreshActiveV2raySub"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="0.95"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="بروزرسانی"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnTestSubNodesDelay"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="2dp"
+                                android:layout_marginEnd="2dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="تست پینگ"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnSelectFastestSubV2ray"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="2dp"
+                                android:layout_marginEnd="2dp"
+                                android:layout_weight="0.95"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="سریع‌ترین"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDeleteActiveV2raySub"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="0.65"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="حذف"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/v2raySubNodesLabel"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="سرورهای اشتراک (ضربه = انتخاب و اتصال):"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/v2raySubNodesContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
                             android:orientation="vertical" />
                     </LinearLayout>
                 </LinearLayout>
