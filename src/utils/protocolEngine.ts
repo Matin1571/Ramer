@@ -388,7 +388,13 @@ function parseRawQueryPreservePlus(rawQuery: string): Record<string, string> {
 }
 
 export function stripJsonCommentsAndTrailingCommas(raw: string): string {
-  const s = raw.trim().replace(/^\uFEFF/, '');
+  let s = raw.trim().replace(/^\uFEFF/, '');
+  if (s.startsWith('```')) {
+    const nl = s.indexOf('\n');
+    if (nl >= 0) s = s.slice(nl + 1).trim();
+    const endFence = s.lastIndexOf('```');
+    if (endFence >= 0) s = s.slice(0, endFence).trim();
+  }
   if (!s) return '';
   let noComments = '';
   let inString = false;
@@ -470,6 +476,230 @@ function extractRemarkFromJsonObj(obj: Record<string, unknown> | null | undefine
   return '';
 }
 
+function jsonToPositiveInt(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) return Math.round(val);
+  if (typeof val === 'string') {
+    const p = Number(val.trim());
+    if (Number.isFinite(p) && p > 0) return Math.round(p);
+  }
+  return fallback;
+}
+
+function convertSingBoxOutboundToXrayTs(ob: Record<string, unknown>): Record<string, unknown> {
+  if (typeof ob.protocol === 'string' && ob.protocol.trim()) return ob;
+  const sbType = String(ob.type || '').trim().toLowerCase();
+  if (!sbType) return ob;
+  const tag = String(ob.tag || '').trim() || 'proxy';
+  if (sbType === 'direct' || sbType === 'freedom') return { tag, protocol: 'freedom' };
+  if (sbType === 'block' || sbType === 'blackhole') return { tag, protocol: 'blackhole' };
+  if (sbType === 'dns') return { tag, protocol: 'dns' };
+
+  const server = String(ob.server || '').trim();
+  const port = jsonToPositiveInt(ob.server_port, 443);
+  if (!server) return ob;
+
+  const xrayOut: Record<string, unknown> = { tag };
+  if (sbType === 'vless') {
+    xrayOut.protocol = 'vless';
+    const user: Record<string, unknown> = {
+      id: String(ob.uuid || '').trim(),
+      encryption: 'none',
+    };
+    const fl = String(ob.flow || '').trim();
+    if (fl && fl.toLowerCase() !== 'none') user.flow = fl;
+    xrayOut.settings = { vnext: [{ address: server, port, users: [user] }] };
+  } else if (sbType === 'vmess') {
+    xrayOut.protocol = 'vmess';
+    xrayOut.settings = {
+      vnext: [
+        {
+          address: server,
+          port,
+          users: [
+            {
+              id: String(ob.uuid || '').trim(),
+              alterId: typeof ob.alter_id === 'number' ? ob.alter_id : Number(ob.alter_id || 0) || 0,
+              security: String(ob.security || 'auto').trim() || 'auto',
+            },
+          ],
+        },
+      ],
+    };
+  } else if (sbType === 'trojan') {
+    xrayOut.protocol = 'trojan';
+    xrayOut.settings = { servers: [{ address: server, port, password: String(ob.password || '') }] };
+  } else if (sbType === 'shadowsocks' || sbType === 'ss') {
+    xrayOut.protocol = 'shadowsocks';
+    xrayOut.settings = {
+      servers: [
+        {
+          address: server,
+          port,
+          method: String(ob.method || 'aes-256-gcm').trim() || 'aes-256-gcm',
+          password: String(ob.password || ''),
+        },
+      ],
+    };
+  } else if (sbType === 'socks' || sbType === 'http') {
+    xrayOut.protocol = sbType;
+    const srv: Record<string, unknown> = { address: server, port };
+    const u = String(ob.username || '');
+    if (u) srv.users = [{ user: u, pass: String(ob.password || '') }];
+    xrayOut.settings = { servers: [srv] };
+  } else {
+    return ob;
+  }
+
+  const stream: Record<string, unknown> = { network: 'tcp', security: 'none' };
+  const tlsObj = ob.tls && typeof ob.tls === 'object' ? (ob.tls as Record<string, unknown>) : null;
+  if (tlsObj && tlsObj.enabled === true) {
+    const sni = String(tlsObj.server_name || '').trim();
+    const utlsFp = String((tlsObj.utls as Record<string, unknown> | undefined)?.fingerprint || '').trim();
+    const realityObj = tlsObj.reality && typeof tlsObj.reality === 'object'
+      ? (tlsObj.reality as Record<string, unknown>)
+      : null;
+    if (realityObj && realityObj.enabled === true) {
+      stream.security = 'reality';
+      stream.realitySettings = {
+        serverName: sni,
+        fingerprint: utlsFp || 'chrome',
+        publicKey: normalizeRealityPublicKey(String(realityObj.public_key || '')),
+        shortId: String(realityObj.short_id || '').trim(),
+        spiderX: '/',
+      };
+    } else {
+      stream.security = 'tls';
+      const tlsSet: Record<string, unknown> = {
+        serverName: sni,
+        allowInsecure: Boolean(tlsObj.insecure),
+      };
+      if (Array.isArray(tlsObj.alpn) && tlsObj.alpn.length > 0) tlsSet.alpn = tlsObj.alpn;
+      if (utlsFp) tlsSet.fingerprint = utlsFp;
+      stream.tlsSettings = tlsSet;
+    }
+  }
+  const trObj = ob.transport && typeof ob.transport === 'object'
+    ? (ob.transport as Record<string, unknown>)
+    : null;
+  if (trObj) {
+    const trType = String(trObj.type || '').trim().toLowerCase();
+    const trPath = String(trObj.path || '/') || '/';
+    if (trType === 'ws') {
+      stream.network = 'ws';
+      const wsSet: Record<string, unknown> = { path: trPath };
+      if (trObj.headers && typeof trObj.headers === 'object') wsSet.headers = trObj.headers;
+      stream.wsSettings = wsSet;
+    } else if (trType === 'grpc') {
+      stream.network = 'grpc';
+      stream.grpcSettings = { serviceName: String(trObj.service_name || '') };
+    } else if (trType === 'http') {
+      stream.network = 'http';
+      const httpSet: Record<string, unknown> = { path: trPath };
+      if (Array.isArray(trObj.host)) httpSet.host = trObj.host;
+      else if (typeof trObj.host === 'string' && trObj.host.trim()) httpSet.host = [trObj.host.trim()];
+      stream.httpSettings = httpSet;
+    } else if (trType === 'httpupgrade') {
+      stream.network = 'httpupgrade';
+      const huSet: Record<string, unknown> = { path: trPath };
+      if (typeof trObj.host === 'string' && trObj.host.trim()) huSet.host = trObj.host.trim();
+      stream.httpupgradeSettings = huSet;
+    } else if (trType === 'xhttp' || trType === 'splithttp') {
+      stream.network = 'xhttp';
+      const xhSet: Record<string, unknown> = { path: trPath };
+      if (typeof trObj.host === 'string' && trObj.host.trim()) xhSet.host = trObj.host.trim();
+      if (typeof trObj.mode === 'string' && trObj.mode.trim()) xhSet.mode = trObj.mode.trim();
+      stream.xhttpSettings = xhSet;
+    }
+  }
+  xrayOut.streamSettings = stream;
+  return xrayOut;
+}
+
+function normalizeXrayRootTs(root: Record<string, unknown>): void {
+  if (root.log && typeof root.log === 'object' && !Array.isArray(root.log)) {
+    const logObj = root.log as Record<string, unknown>;
+    delete logObj.access;
+    delete logObj.error;
+    if (!logObj.loglevel) logObj.loglevel = 'error';
+  }
+  if (!Array.isArray(root.outbounds)) return;
+  let assignedPrimaryTag = false;
+  root.outbounds = root.outbounds.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const ob = convertSingBoxOutboundToXrayTs(item as Record<string, unknown>);
+    const proto = String(ob.protocol || '').trim().toLowerCase();
+    if (proto) ob.protocol = proto;
+
+    if (proto && proto !== 'freedom' && proto !== 'blackhole' && proto !== 'dns') {
+      const curTag = String(ob.tag || '').trim();
+      if (!curTag && !assignedPrimaryTag) {
+        ob.tag = 'proxy';
+        assignedPrimaryTag = true;
+      } else if (curTag === 'proxy') {
+        assignedPrimaryTag = true;
+      }
+    }
+
+    const stream = ob.streamSettings && typeof ob.streamSettings === 'object'
+      ? (ob.streamSettings as Record<string, unknown>)
+      : null;
+    let netName = String(stream?.network || 'tcp').trim().toLowerCase() || 'tcp';
+    if (netName === 'raw') netName = 'tcp';
+    else if (netName === 'splithttp') netName = 'xhttp';
+    else if (netName === 'h2') netName = 'http';
+    else if (netName === 'mkcp') netName = 'kcp';
+    const secName = String(stream?.security || 'none').trim().toLowerCase() || 'none';
+    if (stream) {
+      stream.network = netName;
+      stream.security = secName;
+    }
+
+    const settings = ob.settings && typeof ob.settings === 'object'
+      ? (ob.settings as Record<string, unknown>)
+      : null;
+    if (settings) {
+      if ('port' in settings) settings.port = jsonToPositiveInt(settings.port, 443);
+      if (Array.isArray(settings.vnext)) {
+        for (const vItem of settings.vnext) {
+          if (!vItem || typeof vItem !== 'object') continue;
+          const vObj = vItem as Record<string, unknown>;
+          vObj.port = jsonToPositiveInt(vObj.port, 443);
+          if (Array.isArray(vObj.users)) {
+            for (const uItem of vObj.users) {
+              if (!uItem || typeof uItem !== 'object') continue;
+              const uObj = uItem as Record<string, unknown>;
+              if (proto === 'vless') {
+                uObj.encryption = 'none';
+                if ('flow' in uObj) {
+                  const fl = String(uObj.flow || '').trim();
+                  if (!fl || fl.toLowerCase() === 'none' || netName !== 'tcp' || (secName !== 'tls' && secName !== 'reality')) {
+                    delete uObj.flow;
+                  } else {
+                    uObj.flow = fl;
+                  }
+                }
+              } else if (proto === 'vmess') {
+                if ('alterId' in uObj) {
+                  uObj.alterId = typeof uObj.alterId === 'number' ? uObj.alterId : Number(uObj.alterId || 0) || 0;
+                }
+                if (!String(uObj.security || '').trim()) uObj.security = 'auto';
+              }
+            }
+          }
+        }
+      }
+      if (Array.isArray(settings.servers)) {
+        for (const sItem of settings.servers) {
+          if (!sItem || typeof sItem !== 'object') continue;
+          const sObj = sItem as Record<string, unknown>;
+          sObj.port = jsonToPositiveInt(sObj.port, 443);
+        }
+      }
+    }
+    return ob;
+  });
+}
+
 function parseCustomXrayJson(
   rawInput: string
 ): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
@@ -505,7 +735,7 @@ function parseCustomXrayJson(
         }
       }
     }
-  } else if (!candidate.startsWith('{') && !candidate.startsWith('[') && !candidate.includes('://')) {
+  } else if (!candidate.startsWith('{') && !candidate.startsWith('[') && !candidate.startsWith('```') && !candidate.includes('://')) {
     try {
       const b64Decoded = decodeBase64Utf8(candidate).trim();
       if (b64Decoded.startsWith('{') || b64Decoded.startsWith('[')) {
@@ -535,7 +765,7 @@ function parseCustomXrayJson(
         if (first && typeof first === 'object' && !Array.isArray(first)) {
           const rec = first as Record<string, unknown>;
           if (Array.isArray(rec.outbounds)) return rec;
-          if (typeof rec.protocol === 'string') return { outbounds: node };
+          if (typeof rec.protocol === 'string' || typeof rec.type === 'string') return { outbounds: node };
           return resolveObj(rec, depth + 1);
         }
         return null;
@@ -543,7 +773,9 @@ function parseCustomXrayJson(
       const rec = node as Record<string, unknown>;
       if (!outerRemark) outerRemark = extractRemarkFromJsonObj(rec);
       if (Array.isArray(rec.outbounds)) return rec;
-      if (typeof rec.protocol === 'string') return { outbounds: [rec] };
+      if (typeof rec.protocol === 'string' || (typeof rec.type === 'string' && typeof rec.server === 'string')) {
+        return { outbounds: [rec] };
+      }
       for (const key of ['fullConfig', 'config', 'xray_config_json']) {
         const sub = rec[key];
         if (!sub) continue;
@@ -565,6 +797,8 @@ function parseCustomXrayJson(
     if (!root || !Array.isArray(root.outbounds) || root.outbounds.length === 0) {
       return { ok: false, error: 'فایل JSON فاقد بخش outbounds یا protocol معتبر Xray است.' };
     }
+
+    normalizeXrayRootTs(root);
 
     const outbounds = root.outbounds.filter(
       (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
@@ -629,13 +863,6 @@ function parseCustomXrayJson(
     const sni =
       String(tlsObj?.serverName || realityObj?.serverName || '').trim() || '';
 
-    if (root.log && typeof root.log === 'object' && !Array.isArray(root.log)) {
-      const logObj = root.log as Record<string, unknown>;
-      delete logObj.access;
-      delete logObj.error;
-      if (!logObj.loglevel) logObj.loglevel = 'error';
-    }
-
     const displayTag =
       outerRemark ||
       extractRemarkFromJsonObj(root) ||
@@ -690,12 +917,13 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
   if (
     trimmed.startsWith('{') ||
     trimmed.startsWith('[') ||
+    trimmed.startsWith('```') ||
     trimmed.toLowerCase().startsWith('json://') ||
     !trimmed.includes('://')
   ) {
     const jsonTry = parseCustomXrayJson(trimmed);
     if (jsonTry.ok) return jsonTry;
-    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.toLowerCase().startsWith('json://')) {
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('```') || trimmed.toLowerCase().startsWith('json://')) {
       return jsonTry;
     }
   }
@@ -868,6 +1096,7 @@ export function buildHardenedProxyConfig(
   if (parsed.rawXrayJson) {
     try {
       const root = JSON.parse(parsed.rawXrayJson) as Record<string, unknown>;
+      normalizeXrayRootTs(root);
       root.log = { level: 'error', loglevel: 'error' };
       root.inbounds = [
         {
@@ -879,7 +1108,7 @@ export function buildHardenedProxyConfig(
           sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true },
         },
       ];
-      const cleanSni = options.customSni.trim();
+      const cleanSni = (options.customSni || '').trim();
       const outs = Array.isArray(root.outbounds)
         ? (root.outbounds as Array<Record<string, unknown>>)
         : [];
@@ -930,7 +1159,7 @@ export function buildHardenedProxyConfig(
     }
   }
 
-  const effectiveSni = options.customSni.trim() || parsed.sni || parsed.host;
+  const effectiveSni = (options.customSni || '').trim() || parsed.sni || parsed.host;
   const sessionPath = options.randomizeSessionPath
     ? generateDeterministicPath(`${parsed.host}:${parsed.port}:${effectiveSni}`)
     : parsed.path || '/xhttp';

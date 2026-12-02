@@ -2337,14 +2337,15 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        // 1. Update Home Subscription Quota & Expiry Card (based on activeV2raySubId)
+        // 1. Update Home Subscription Quota & Expiry Card (visible ONLY when selectedProtocol == "v2ray")
+        val isV2raySelected = selectedProtocol == "v2ray"
         if (activeSub == null) {
             homeV2raySubCard.visibility = View.GONE
         } else {
             activeV2raySubId = activeSub.id
             val homeMetrics = RamerConfigEngine.computeSubscriptionMetrics(activeSub)
             val homeColorHex = statusBadgeColors(homeMetrics.status)
-            homeV2raySubCard.visibility = View.VISIBLE
+            homeV2raySubCard.visibility = if (isV2raySelected) View.VISIBLE else View.GONE
             homeV2raySubTitleText.text = activeSub.title
             homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
                 "لینک اشتراک فعال · بروزرسانی هوشمند"
@@ -3276,16 +3277,24 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
+    private data class FreeRepoProbeResult(
+        val uri: String,
+        val parsed: ParsedProxy,
+        val delayMs: Long,
+        val speedKBps: Long,
+        val stable: Boolean
+    )
+
     private fun startIsolatedFreeV2rayConnection(attemptId: Long, repo: FreeV2rayRepo) {
         freeRepoResolvingInFlight = true
         connectionState = "connecting"
         connectedSinceMs = 0L
         renderHeroState()
         statusText.text = "در حال انتخاب سرور ${repo.title}..."
-        statsSubText.text = "بررسی آخرین سرور سالم مخزن ${repo.title}..."
+        statsSubText.text = "بررسی سرعت و پایداری آخرین سرور مخزن ${repo.title}..."
 
         Thread({
-            fun probeFreeUriMs(uriStr: String): Pair<ParsedProxy, Long>? {
+            fun probeFreeUri(uriStr: String, speedTest: Boolean): FreeRepoProbeResult? {
                 val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
                 if (err != null || parsed == null) return null
                 val xrayJson = RamerConfigEngine.buildXrayConfigJson(
@@ -3296,33 +3305,55 @@ class MainActivity : AppCompatActivity() {
                     domesticSplit = chkDomesticSplit.isChecked,
                     resolvers = resolversList
                 )
-                val payload = JSONObject().put("xray_config_json", xrayJson).toString()
+                val payload = JSONObject()
+                    .put("xray_config_json", xrayJson)
+                    .put("speed_test", speedTest)
+                    .toString()
                 return try {
                     val resRaw = RamerNative.testProxyDelay(payload)
                     val obj = JSONObject(resRaw)
                     val ok = obj.optBoolean("ok", false)
                     val ms = obj.optLong("delay_ms", -1L)
-                    if (ok && ms > 0L) parsed to ms else null
+                    val speedKBps = obj.optLong("speed_kbps", 0L).coerceAtLeast(0L)
+                    val stable = obj.optBoolean("stable", true)
+                    if (ok && ms > 0L) {
+                        FreeRepoProbeResult(uriStr, parsed, ms, speedKBps, stable)
+                    } else {
+                        null
+                    }
                 } catch (_: Throwable) {
                     null
                 }
             }
 
+            fun scoreFreeCandidate(r: FreeRepoProbeResult): Long {
+                val stableBonus = if (r.stable) 1_000_000L else 0L
+                val speedScore = if (r.speedKBps > 0L) 100_000L + (r.speedKBps * 100L) else 0L
+                return stableBonus + speedScore - r.delayMs
+            }
+
             try {
-                // 1. Test remembered working server for this repository first
+                // 1. Verify remembered server WITH real throughput + stability benchmark (reject slow/degraded nodes)
                 val rememberedUri = getFreeRepoLastUri(repo.id)
                 if (rememberedUri.isNotEmpty()) {
-                    val remRes = probeFreeUriMs(rememberedUri)
+                    val remRes = probeFreeUri(rememberedUri, speedTest = true)
                     if (attemptId != connectAttemptId) {
                         freeRepoResolvingInFlight = false
                         return@Thread
                     }
-                    if (remRes != null) {
+                    val remFastAndStable = remRes != null && remRes.stable &&
+                        (remRes.speedKBps >= 80L || (remRes.speedKBps == 0L && remRes.delayMs <= 900L))
+                    if (remFastAndStable && remRes != null) {
+                        val perfText = if (remRes.speedKBps > 0L) {
+                            "${remRes.speedKBps} KB/s · ${remRes.delayMs} ms"
+                        } else {
+                            "${remRes.delayMs} ms · پایدار"
+                        }
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
                                 freeRepoResolvingInFlight = false
-                                statsSubText.text = "سرور ذخیره‌شده فعال است (${remRes.second} ms)"
-                                launchV2rayParsedProfile(remRes.first, applyCustomSni = false)
+                                statsSubText.text = "سرور ذخیره‌شده پرسرعت فعال است ($perfText)"
+                                launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
                             }
                         }
                         return@Thread
@@ -3330,10 +3361,10 @@ class MainActivity : AppCompatActivity() {
                     clearFreeRepoLastUri(repo.id)
                 }
 
-                // 2. Fetch repository and probe candidate batches concurrently to select fastest working server
+                // 2. Fetch repository and discover lowest-latency responsive candidates across multiple batches
                 runOnUiThread {
                     if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                        statsSubText.text = "دریافت مخزن ${repo.title} و تست بهترین سرورها..."
+                        statsSubText.text = "دریافت مخزن ${repo.title} و جستجوی سرورهای پاسخگو..."
                     }
                 }
                 val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
@@ -3356,33 +3387,64 @@ class MainActivity : AppCompatActivity() {
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
-                    .take(36)
+                    .take(48)
 
-                var winner: Triple<String, ParsedProxy, Long>? = null
-                val probePool = Executors.newFixedThreadPool(6)
+                val stage1Working = mutableListOf<FreeRepoProbeResult>()
+                val probePool = Executors.newFixedThreadPool(8)
+                var winner: FreeRepoProbeResult? = null
                 try {
-                    val chunks = candidates.chunked(6)
-                    for (batch in chunks) {
+                    val chunks = candidates.chunked(8)
+                    var checkedCount = 0
+                    for ((batchIdx, batch) in chunks.withIndex()) {
                         if (attemptId != connectAttemptId) break
                         val futures = batch.map { uri ->
-                            probePool.submit<Triple<String, ParsedProxy, Long>?> {
+                            probePool.submit<FreeRepoProbeResult?> {
                                 if (attemptId != connectAttemptId) return@submit null
-                                val res = probeFreeUriMs(uri) ?: return@submit null
-                                Triple(uri, res.first, res.second)
+                                probeFreeUri(uri, speedTest = false)
                             }
                         }
-                        val working = futures.mapNotNull { fut ->
+                        val workingBatch = futures.mapNotNull { fut ->
                             try {
                                 fut.get()
                             } catch (_: Throwable) {
                                 null
                             }
                         }
-                        val bestInBatch = working.minByOrNull { it.third }
-                        if (bestInBatch != null) {
-                            winner = bestInBatch
+                        checkedCount += batch.size
+                        stage1Working.addAll(workingBatch)
+                        runOnUiThread {
+                            if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                                statsSubText.text = "پایش اولیه سرورها ($checkedCount/${candidates.size}) · ${stage1Working.size} سرور فعال"
+                            }
+                        }
+                        if (stage1Working.size >= 8 || (batchIdx >= 2 && stage1Working.size >= 4)) {
                             break
                         }
+                    }
+
+                    // 3. Benchmark real download speed & multi-target stability on the top lowest-latency finalists
+                    if (attemptId == connectAttemptId && stage1Working.isNotEmpty()) {
+                        val finalists = stage1Working.sortedBy { it.delayMs }.take(6)
+                        runOnUiThread {
+                            if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                                statsSubText.text = "سنجش سرعت دانلود و پایداری ${finalists.size} سرور برتر..."
+                            }
+                        }
+                        val speedFutures = finalists.map { cand ->
+                            probePool.submit<FreeRepoProbeResult?> {
+                                if (attemptId != connectAttemptId) return@submit null
+                                probeFreeUri(cand.uri, speedTest = true) ?: cand.copy(speedKBps = 0L, stable = false)
+                            }
+                        }
+                        val benchmarked = speedFutures.mapNotNull { fut ->
+                            try {
+                                fut.get()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        winner = benchmarked.maxByOrNull { scoreFreeCandidate(it) }
+                            ?: stage1Working.minByOrNull { it.delayMs }
                     }
                 } finally {
                     try {
@@ -3401,13 +3463,18 @@ class MainActivity : AppCompatActivity() {
                     if (attemptId != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
                     freeRepoResolvingInFlight = false
                     if (chosen != null) {
-                        saveFreeRepoLastUri(repo.id, chosen.first)
+                        saveFreeRepoLastUri(repo.id, chosen.uri)
                         if (activeV2rayGroup == "free") {
                             renderFreeV2rayRepos()
                         }
                         updateProtocolUI()
-                        statsSubText.text = "بهترین سرور مخزن یافت شد (${chosen.third} ms)"
-                        launchV2rayParsedProfile(chosen.second, applyCustomSni = false)
+                        val perfLabel = if (chosen.speedKBps > 0L) {
+                            "${chosen.speedKBps} KB/s · ${chosen.delayMs} ms"
+                        } else {
+                            "${chosen.delayMs} ms · پایدار"
+                        }
+                        statsSubText.text = "پرسرعت‌ترین سرور مخزن انتخاب شد ($perfLabel)"
+                        launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
                     } else {
                         connectionState = "disconnected"
                         showHomeError("در مخزن «${repo.title}» سرور پاسخگو پیدا نشد؛ مخزن دیگری انتخاب کنید.")
@@ -3986,6 +4053,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         headerSubtitleText.text = "Matin Zero · ${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+        if (::homeV2raySubCard.isInitialized) {
+            homeV2raySubCard.visibility = if (normalizedProto == "v2ray" && savedV2raySubscriptions.isNotEmpty()) View.VISIBLE else View.GONE
+        }
 
         val okColor = if (isDayTheme) "#059669" else "#34D399"
         val warnColor = if (isDayTheme) "#D97706" else "#FBBF24"

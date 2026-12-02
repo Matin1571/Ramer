@@ -1100,7 +1100,7 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay in milliseconds.
+// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
 		Mode string `json:"mode"`
@@ -1110,32 +1110,38 @@ func TestProxyDelayJSON(profileJSON string) string {
 	}
 
 	type delayResp struct {
-		Ok      bool   `json:"ok"`
-		DelayMs int64  `json:"delay_ms"`
-		Error   string `json:"error"`
+		Ok        bool   `json:"ok"`
+		DelayMs   int64  `json:"delay_ms"`
+		SpeedKBps int64  `json:"speed_kbps"`
+		Stable    bool   `json:"stable"`
+		Error     string `json:"error"`
 	}
-	encodeResp := func(ok bool, ms int64, errStr string) string {
-		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, Error: errStr})
+	encodeResp := func(ok bool, ms int64, speedKBps int64, stable bool, errStr string) string {
+		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, SpeedKBps: speedKBps, Stable: stable, Error: errStr})
 		return string(b)
 	}
 
 	var rawXray string
+	var wantSpeedTest bool
 	cleanInput := sanitizeXrayJSONText(profileJSON)
 	var wrapper struct {
 		XrayConfigJSON string `json:"xray_config_json"`
+		SpeedTest      bool   `json:"speed_test"`
 	}
 	if err := json.Unmarshal([]byte(cleanInput), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
 		rawXray = wrapper.XrayConfigJSON
+		wantSpeedTest = wrapper.SpeedTest
 	} else {
 		rawXray = cleanInput
+		wantSpeedTest = wrapper.SpeedTest
 	}
 	if strings.TrimSpace(rawXray) == "" {
-		return encodeResp(false, -1, "empty xray config")
+		return encodeResp(false, -1, 0, false, "empty xray config")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
@@ -1143,42 +1149,120 @@ func TestProxyDelayJSON(profileJSON string) string {
 	prepared := prepareXrayConfigForEngine(rawXray, port)
 	xcfg, err := xraycore.LoadConfig("json", strings.NewReader(prepared))
 	if err != nil {
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	xsrv, err := xraycore.New(xcfg)
 	if err != nil {
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	if err := xsrv.Start(); err != nil {
 		_ = xsrv.Close()
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	defer func() { _ = xsrv.Close() }()
 
 	socksAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	start := time.Now()
+	var delayMs int64 = -1
 	if pErr := probeSocks5Target(socksAddr, "cp.cloudflare.com", 80, "", 6*time.Second); pErr == nil {
-		ms := time.Since(start).Milliseconds()
-		if ms < 1 {
-			ms = 1
+		delayMs = time.Since(start).Milliseconds()
+		if delayMs < 1 {
+			delayMs = 1
 		}
-		return encodeResp(true, ms, "")
-	}
-	start2 := time.Now()
-	if pErr := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr == nil {
-		ms := time.Since(start2).Milliseconds()
-		if ms < 1 {
-			ms = 1
-		}
-		return encodeResp(true, ms, "")
 	} else {
-		return encodeResp(false, -1, pErr.Error())
+		start2 := time.Now()
+		if pErr2 := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr2 == nil {
+			delayMs = time.Since(start2).Milliseconds()
+			if delayMs < 1 {
+				delayMs = 1
+			}
+		} else {
+			return encodeResp(false, -1, 0, false, pErr2.Error())
+		}
 	}
+
+	if !wantSpeedTest {
+		return encodeResp(true, delayMs, 0, true, "")
+	}
+
+	speedKBps := measureSocks5DownloadKBps(socksAddr, 131072, 3800*time.Millisecond)
+	stable := probeSocks5Target(socksAddr, "www.gstatic.com", 80, "", 3500*time.Millisecond) == nil
+	if !stable {
+		stable = probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 3500*time.Millisecond) == nil
+	}
+	return encodeResp(true, delayMs, speedKBps, stable, "")
+}
+
+func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
+	c, err := dialViaSocks5(socksAddr, "speed.cloudflare.com:80", 2500*time.Millisecond)
+	if err != nil {
+		return 0
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout))
+	req := fmt.Sprintf("GET /__down?bytes=%d HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: RAMVPN\r\nConnection: close\r\n\r\n", maxBytes)
+	if _, err := io.WriteString(c, req); err != nil {
+		return 0
+	}
+	start := time.Now()
+	buf := make([]byte, 32768)
+	headerBuf := make([]byte, 0, 2048)
+	headerDone := false
+	var bodyBytes int64
+	for bodyBytes < maxBytes {
+		n, rErr := c.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if !headerDone {
+				headerBuf = append(headerBuf, chunk...)
+				if idx := bytes.Index(headerBuf, []byte("\r\n\r\n")); idx >= 0 {
+					headerStr := string(headerBuf[:idx])
+					if !strings.Contains(headerStr, " 200 ") {
+						return 0
+					}
+					headerDone = true
+					start = time.Now()
+					rem := len(headerBuf) - (idx + 4)
+					if rem > 0 {
+						bodyBytes += int64(rem)
+					}
+					headerBuf = nil
+				} else if len(headerBuf) > 8192 {
+					return 0
+				}
+			} else {
+				bodyBytes += int64(n)
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	if !headerDone || bodyBytes < 4096 {
+		return 0
+	}
+	elapsedMs := time.Since(start).Milliseconds()
+	if elapsedMs < 1 {
+		elapsedMs = 1
+	}
+	kbps := (bodyBytes * 1000) / (elapsedMs * 1024)
+	if kbps < 1 {
+		kbps = 1
+	}
+	return kbps
 }
 
 // sanitizeXrayJSONText strips UTF-8 BOM, JSONC comments (// and /* */), and trailing commas outside string literals.
 func sanitizeXrayJSONText(raw string) string {
 	s := strings.TrimPrefix(strings.TrimSpace(raw), "\uFEFF")
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+			s = strings.TrimSpace(s[nl+1:])
+		}
+		if endIdx := strings.LastIndex(s, "```"); endIdx >= 0 {
+			s = strings.TrimSpace(s[:endIdx])
+		}
+	}
 	if s == "" {
 		return ""
 	}
@@ -1264,6 +1348,318 @@ func sanitizeXrayJSONText(raw string) string {
 	return strings.TrimSpace(out.String())
 }
 
+func jsonToInt(v any, fallback int) int {
+	switch tv := v.(type) {
+	case float64:
+		if tv > 0 {
+			return int(tv)
+		}
+	case int:
+		if tv > 0 {
+			return tv
+		}
+	case int64:
+		if tv > 0 {
+			return int(tv)
+		}
+	case string:
+		if p, err := strconv.Atoi(strings.TrimSpace(tv)); err == nil && p > 0 {
+			return p
+		}
+	}
+	return fallback
+}
+
+func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
+	if ob == nil {
+		return nil, false
+	}
+	if p, _ := ob["protocol"].(string); strings.TrimSpace(p) != "" {
+		return ob, false
+	}
+	sbType, _ := ob["type"].(string)
+	sbType = strings.ToLower(strings.TrimSpace(sbType))
+	if sbType == "" {
+		return ob, false
+	}
+	tag, _ := ob["tag"].(string)
+	if strings.TrimSpace(tag) == "" {
+		tag = "proxy"
+	}
+	switch sbType {
+	case "direct", "freedom":
+		return map[string]any{"tag": tag, "protocol": "freedom"}, true
+	case "block", "blackhole":
+		return map[string]any{"tag": tag, "protocol": "blackhole"}, true
+	case "dns":
+		return map[string]any{"tag": tag, "protocol": "dns"}, true
+	}
+	server, _ := ob["server"].(string)
+	server = strings.TrimSpace(server)
+	port := jsonToInt(ob["server_port"], 443)
+	if server == "" {
+		return ob, false
+	}
+
+	xrayOut := map[string]any{"tag": tag}
+	switch sbType {
+	case "vless":
+		xrayOut["protocol"] = "vless"
+		uuid, _ := ob["uuid"].(string)
+		user := map[string]any{
+			"id":         strings.TrimSpace(uuid),
+			"encryption": "none",
+		}
+		if flow, _ := ob["flow"].(string); strings.TrimSpace(flow) != "" {
+			user["flow"] = strings.TrimSpace(flow)
+		}
+		xrayOut["settings"] = map[string]any{
+			"vnext": []any{map[string]any{
+				"address": server,
+				"port":    port,
+				"users":   []any{user},
+			}},
+		}
+	case "vmess":
+		xrayOut["protocol"] = "vmess"
+		uuid, _ := ob["uuid"].(string)
+		sec, _ := ob["security"].(string)
+		if strings.TrimSpace(sec) == "" {
+			sec = "auto"
+		}
+		xrayOut["settings"] = map[string]any{
+			"vnext": []any{map[string]any{
+				"address": server,
+				"port":    port,
+				"users": []any{map[string]any{
+					"id":       strings.TrimSpace(uuid),
+					"alterId":  jsonToInt(ob["alter_id"], 0),
+					"security": sec,
+				}},
+			}},
+		}
+	case "trojan":
+		xrayOut["protocol"] = "trojan"
+		pw, _ := ob["password"].(string)
+		xrayOut["settings"] = map[string]any{
+			"servers": []any{map[string]any{
+				"address":  server,
+				"port":     port,
+				"password": pw,
+			}},
+		}
+	case "shadowsocks", "ss":
+		xrayOut["protocol"] = "shadowsocks"
+		pw, _ := ob["password"].(string)
+		method, _ := ob["method"].(string)
+		if strings.TrimSpace(method) == "" {
+			method = "aes-256-gcm"
+		}
+		xrayOut["settings"] = map[string]any{
+			"servers": []any{map[string]any{
+				"address":  server,
+				"port":     port,
+				"method":   method,
+				"password": pw,
+			}},
+		}
+	case "socks", "http":
+		xrayOut["protocol"] = sbType
+		srv := map[string]any{"address": server, "port": port}
+		if u, _ := ob["username"].(string); u != "" {
+			pw, _ := ob["password"].(string)
+			srv["users"] = []any{map[string]any{"user": u, "pass": pw}}
+		}
+		xrayOut["settings"] = map[string]any{"servers": []any{srv}}
+	default:
+		return ob, false
+	}
+
+	stream := map[string]any{"network": "tcp", "security": "none"}
+	if tlsMap, ok := ob["tls"].(map[string]any); ok && tlsMap != nil {
+		enabled, _ := tlsMap["enabled"].(bool)
+		if enabled {
+			sni, _ := tlsMap["server_name"].(string)
+			if realityMap, okR := tlsMap["reality"].(map[string]any); okR && realityMap != nil && realityMap["enabled"] == true {
+				stream["security"] = "reality"
+				pub, _ := realityMap["public_key"].(string)
+				sid, _ := realityMap["short_id"].(string)
+				fp := "chrome"
+				if utls, okU := tlsMap["utls"].(map[string]any); okU {
+					if f, _ := utls["fingerprint"].(string); f != "" {
+						fp = f
+					}
+				}
+				stream["realitySettings"] = map[string]any{
+					"serverName":  sni,
+					"fingerprint": fp,
+					"publicKey":   pub,
+					"shortId":     sid,
+					"spiderX":     "/",
+				}
+			} else {
+				stream["security"] = "tls"
+				insec, _ := tlsMap["insecure"].(bool)
+				tlsSet := map[string]any{
+					"serverName":    sni,
+					"allowInsecure": insec,
+				}
+				if alpn, okA := tlsMap["alpn"].([]any); okA && len(alpn) > 0 {
+					tlsSet["alpn"] = alpn
+				}
+				if utls, okU := tlsMap["utls"].(map[string]any); okU {
+					if f, _ := utls["fingerprint"].(string); f != "" {
+						tlsSet["fingerprint"] = f
+					}
+				}
+				stream["tlsSettings"] = tlsSet
+			}
+		}
+	}
+	if trMap, ok := ob["transport"].(map[string]any); ok && trMap != nil {
+		trType, _ := trMap["type"].(string)
+		trType = strings.ToLower(strings.TrimSpace(trType))
+		path, _ := trMap["path"].(string)
+		if path == "" {
+			path = "/"
+		}
+		switch trType {
+		case "ws":
+			stream["network"] = "ws"
+			wsSet := map[string]any{"path": path}
+			if hdrs, okH := trMap["headers"].(map[string]any); okH {
+				wsSet["headers"] = hdrs
+			}
+			stream["wsSettings"] = wsSet
+		case "grpc":
+			stream["network"] = "grpc"
+			sn, _ := trMap["service_name"].(string)
+			stream["grpcSettings"] = map[string]any{"serviceName": sn}
+		case "http":
+			stream["network"] = "http"
+			httpSet := map[string]any{"path": path}
+			if h, okH := trMap["host"].([]any); okH {
+				httpSet["host"] = h
+			} else if hs, okS := trMap["host"].(string); okS && hs != "" {
+				httpSet["host"] = []any{hs}
+			}
+			stream["httpSettings"] = httpSet
+		case "httpupgrade":
+			stream["network"] = "httpupgrade"
+			huSet := map[string]any{"path": path}
+			if hs, okS := trMap["host"].(string); okS && hs != "" {
+				huSet["host"] = hs
+			}
+			stream["httpupgradeSettings"] = huSet
+		case "xhttp":
+			stream["network"] = "xhttp"
+			xhSet := map[string]any{"path": path}
+			if hs, okS := trMap["host"].(string); okS && hs != "" {
+				xhSet["host"] = hs
+			}
+			if m, okM := trMap["mode"].(string); okM && m != "" {
+				xhSet["mode"] = m
+			}
+			stream["xhttpSettings"] = xhSet
+		}
+	}
+	xrayOut["streamSettings"] = stream
+	return xrayOut, true
+}
+
+func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
+	if ob == nil {
+		return ob
+	}
+	if converted, didConvert := convertSingBoxOutboundToXray(ob); didConvert {
+		ob = converted
+	}
+	proto, _ := ob["protocol"].(string)
+	normProto := strings.ToLower(strings.TrimSpace(proto))
+	if normProto != "" {
+		ob["protocol"] = normProto
+	}
+	stream, _ := ob["streamSettings"].(map[string]any)
+	netName := "tcp"
+	secName := "none"
+	if stream != nil {
+		if n, _ := stream["network"].(string); strings.TrimSpace(n) != "" {
+			netName = strings.ToLower(strings.TrimSpace(n))
+			switch netName {
+			case "raw":
+				netName = "tcp"
+			case "splithttp":
+				netName = "xhttp"
+			case "h2":
+				netName = "http"
+			case "mkcp":
+				netName = "kcp"
+			}
+			stream["network"] = netName
+		}
+		if s, _ := stream["security"].(string); strings.TrimSpace(s) != "" {
+			secName = strings.ToLower(strings.TrimSpace(s))
+			stream["security"] = secName
+		}
+	}
+
+	settings, _ := ob["settings"].(map[string]any)
+	if settings == nil {
+		return ob
+	}
+	if _, hasPort := settings["port"]; hasPort {
+		settings["port"] = jsonToInt(settings["port"], 443)
+	}
+	if vnext, ok := settings["vnext"].([]any); ok {
+		for _, item := range vnext {
+			vMap, okM := item.(map[string]any)
+			if !okM || vMap == nil {
+				continue
+			}
+			vMap["port"] = jsonToInt(vMap["port"], 443)
+			if users, okU := vMap["users"].([]any); okU {
+				for _, uRaw := range users {
+					uMap, okUm := uRaw.(map[string]any)
+					if !okUm || uMap == nil {
+						continue
+					}
+					if normProto == "vless" {
+						// Xray v1.250803 strictly requires "encryption":"none" for every VLESS user.
+						enc, _ := uMap["encryption"].(string)
+						if strings.TrimSpace(enc) != "none" {
+							uMap["encryption"] = "none"
+						}
+						if flow, _ := uMap["flow"].(string); flow != "" {
+							cleanFlow := strings.TrimSpace(flow)
+							if strings.EqualFold(cleanFlow, "none") || (netName != "tcp" && netName != "raw") || (secName != "tls" && secName != "reality") {
+								delete(uMap, "flow")
+							} else {
+								uMap["flow"] = cleanFlow
+							}
+						}
+					} else if normProto == "vmess" {
+						if _, hasAid := uMap["alterId"]; hasAid {
+							uMap["alterId"] = jsonToInt(uMap["alterId"], 0)
+						}
+						sec, _ := uMap["security"].(string)
+						if strings.TrimSpace(sec) == "" {
+							uMap["security"] = "auto"
+						}
+					}
+				}
+			}
+		}
+	}
+	if servers, ok := settings["servers"].([]any); ok {
+		for _, item := range servers {
+			if sMap, okM := item.(map[string]any); okM && sMap != nil {
+				sMap["port"] = jsonToInt(sMap["port"], 443)
+			}
+		}
+	}
+	return ob
+}
+
 func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 	cleaned := sanitizeXrayJSONText(rawJSON)
 	if cleaned == "" {
@@ -1291,6 +1687,9 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 				if _, hasProto := first["protocol"]; hasProto {
 					return map[string]any{"outbounds": typed}, true
 				}
+				if _, hasType := first["type"]; hasType {
+					return map[string]any{"outbounds": typed}, true
+				}
 				return normalizeNode(first, depth+1)
 			}
 		case map[string]any:
@@ -1299,6 +1698,11 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 			}
 			if _, hasProto := typed["protocol"]; hasProto {
 				return map[string]any{"outbounds": []any{typed}}, true
+			}
+			if tStr, _ := typed["type"].(string); tStr != "" {
+				if _, hasSrv := typed["server"]; hasSrv {
+					return map[string]any{"outbounds": []any{typed}}, true
+				}
 			}
 			for _, key := range []string{"fullConfig", "config", "xray_config_json"} {
 				if subVal, exists := typed[key]; exists && subVal != nil {
@@ -1387,14 +1791,24 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 
 	primaryTag := ""
 	serverHosts := make([]string, 0, 2)
+	hasDirectTag := false
+	hasBlockTag := false
 	if outbounds, ok := cfg["outbounds"].([]any); ok {
-		for _, obRaw := range outbounds {
+		for idx, obRaw := range outbounds {
 			ob, ok := obRaw.(map[string]any)
 			if !ok {
 				continue
 			}
+			ob = normalizeXrayOutboundForEngine(ob)
+			outbounds[idx] = ob
 			tag, _ := ob["tag"].(string)
 			proto, _ := ob["protocol"].(string)
+			if tag == "direct" {
+				hasDirectTag = true
+			}
+			if tag == "block" {
+				hasBlockTag = true
+			}
 			if proto != "freedom" && proto != "blackhole" && proto != "dns" {
 				if strings.TrimSpace(tag) == "" {
 					tag = "proxy"
@@ -1440,6 +1854,13 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 				}
 			}
 		}
+		if !hasDirectTag {
+			outbounds = append(outbounds, map[string]any{"tag": "direct", "protocol": "freedom"})
+		}
+		if !hasBlockTag {
+			outbounds = append(outbounds, map[string]any{"tag": "block", "protocol": "blackhole"})
+		}
+		cfg["outbounds"] = outbounds
 	}
 	if primaryTag == "" {
 		primaryTag = "proxy"

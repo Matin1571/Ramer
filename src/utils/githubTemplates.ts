@@ -6056,7 +6056,7 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay in milliseconds.
+// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
 		Mode string \`json:"mode"\`
@@ -6066,32 +6066,38 @@ func TestProxyDelayJSON(profileJSON string) string {
 	}
 
 	type delayResp struct {
-		Ok      bool   \`json:"ok"\`
-		DelayMs int64  \`json:"delay_ms"\`
-		Error   string \`json:"error"\`
+		Ok        bool   \`json:"ok"\`
+		DelayMs   int64  \`json:"delay_ms"\`
+		SpeedKBps int64  \`json:"speed_kbps"\`
+		Stable    bool   \`json:"stable"\`
+		Error     string \`json:"error"\`
 	}
-	encodeResp := func(ok bool, ms int64, errStr string) string {
-		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, Error: errStr})
+	encodeResp := func(ok bool, ms int64, speedKBps int64, stable bool, errStr string) string {
+		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, SpeedKBps: speedKBps, Stable: stable, Error: errStr})
 		return string(b)
 	}
 
 	var rawXray string
+	var wantSpeedTest bool
 	cleanInput := sanitizeXrayJSONText(profileJSON)
 	var wrapper struct {
 		XrayConfigJSON string \`json:"xray_config_json"\`
+		SpeedTest      bool   \`json:"speed_test"\`
 	}
 	if err := json.Unmarshal([]byte(cleanInput), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
 		rawXray = wrapper.XrayConfigJSON
+		wantSpeedTest = wrapper.SpeedTest
 	} else {
 		rawXray = cleanInput
+		wantSpeedTest = wrapper.SpeedTest
 	}
 	if strings.TrimSpace(rawXray) == "" {
-		return encodeResp(false, -1, "empty xray config")
+		return encodeResp(false, -1, 0, false, "empty xray config")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
@@ -6099,42 +6105,120 @@ func TestProxyDelayJSON(profileJSON string) string {
 	prepared := prepareXrayConfigForEngine(rawXray, port)
 	xcfg, err := xraycore.LoadConfig("json", strings.NewReader(prepared))
 	if err != nil {
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	xsrv, err := xraycore.New(xcfg)
 	if err != nil {
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	if err := xsrv.Start(); err != nil {
 		_ = xsrv.Close()
-		return encodeResp(false, -1, err.Error())
+		return encodeResp(false, -1, 0, false, err.Error())
 	}
 	defer func() { _ = xsrv.Close() }()
 
 	socksAddr := fmt.Sprintf("127.0.0.1:%d", port)
 	start := time.Now()
+	var delayMs int64 = -1
 	if pErr := probeSocks5Target(socksAddr, "cp.cloudflare.com", 80, "", 6*time.Second); pErr == nil {
-		ms := time.Since(start).Milliseconds()
-		if ms < 1 {
-			ms = 1
+		delayMs = time.Since(start).Milliseconds()
+		if delayMs < 1 {
+			delayMs = 1
 		}
-		return encodeResp(true, ms, "")
-	}
-	start2 := time.Now()
-	if pErr := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr == nil {
-		ms := time.Since(start2).Milliseconds()
-		if ms < 1 {
-			ms = 1
-		}
-		return encodeResp(true, ms, "")
 	} else {
-		return encodeResp(false, -1, pErr.Error())
+		start2 := time.Now()
+		if pErr2 := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr2 == nil {
+			delayMs = time.Since(start2).Milliseconds()
+			if delayMs < 1 {
+				delayMs = 1
+			}
+		} else {
+			return encodeResp(false, -1, 0, false, pErr2.Error())
+		}
 	}
+
+	if !wantSpeedTest {
+		return encodeResp(true, delayMs, 0, true, "")
+	}
+
+	speedKBps := measureSocks5DownloadKBps(socksAddr, 131072, 3800*time.Millisecond)
+	stable := probeSocks5Target(socksAddr, "www.gstatic.com", 80, "", 3500*time.Millisecond) == nil
+	if !stable {
+		stable = probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 3500*time.Millisecond) == nil
+	}
+	return encodeResp(true, delayMs, speedKBps, stable, "")
+}
+
+func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
+	c, err := dialViaSocks5(socksAddr, "speed.cloudflare.com:80", 2500*time.Millisecond)
+	if err != nil {
+		return 0
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout))
+	req := fmt.Sprintf("GET /__down?bytes=%d HTTP/1.1\\r\\nHost: speed.cloudflare.com\\r\\nUser-Agent: RAMVPN\\r\\nConnection: close\\r\\n\\r\\n", maxBytes)
+	if _, err := io.WriteString(c, req); err != nil {
+		return 0
+	}
+	start := time.Now()
+	buf := make([]byte, 32768)
+	headerBuf := make([]byte, 0, 2048)
+	headerDone := false
+	var bodyBytes int64
+	for bodyBytes < maxBytes {
+		n, rErr := c.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if !headerDone {
+				headerBuf = append(headerBuf, chunk...)
+				if idx := bytes.Index(headerBuf, []byte("\\r\\n\\r\\n")); idx >= 0 {
+					headerStr := string(headerBuf[:idx])
+					if !strings.Contains(headerStr, " 200 ") {
+						return 0
+					}
+					headerDone = true
+					start = time.Now()
+					rem := len(headerBuf) - (idx + 4)
+					if rem > 0 {
+						bodyBytes += int64(rem)
+					}
+					headerBuf = nil
+				} else if len(headerBuf) > 8192 {
+					return 0
+				}
+			} else {
+				bodyBytes += int64(n)
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	if !headerDone || bodyBytes < 4096 {
+		return 0
+	}
+	elapsedMs := time.Since(start).Milliseconds()
+	if elapsedMs < 1 {
+		elapsedMs = 1
+	}
+	kbps := (bodyBytes * 1000) / (elapsedMs * 1024)
+	if kbps < 1 {
+		kbps = 1
+	}
+	return kbps
 }
 
 // sanitizeXrayJSONText strips UTF-8 BOM, JSONC comments (// and /* */), and trailing commas outside string literals.
 func sanitizeXrayJSONText(raw string) string {
 	s := strings.TrimPrefix(strings.TrimSpace(raw), "\\uFEFF")
+	if strings.HasPrefix(s, "\`\`\`") {
+		if nl := strings.IndexByte(s, '\\n'); nl >= 0 {
+			s = strings.TrimSpace(s[nl+1:])
+		}
+		if endIdx := strings.LastIndex(s, "\`\`\`"); endIdx >= 0 {
+			s = strings.TrimSpace(s[:endIdx])
+		}
+	}
 	if s == "" {
 		return ""
 	}
@@ -6220,6 +6304,318 @@ func sanitizeXrayJSONText(raw string) string {
 	return strings.TrimSpace(out.String())
 }
 
+func jsonToInt(v any, fallback int) int {
+	switch tv := v.(type) {
+	case float64:
+		if tv > 0 {
+			return int(tv)
+		}
+	case int:
+		if tv > 0 {
+			return tv
+		}
+	case int64:
+		if tv > 0 {
+			return int(tv)
+		}
+	case string:
+		if p, err := strconv.Atoi(strings.TrimSpace(tv)); err == nil && p > 0 {
+			return p
+		}
+	}
+	return fallback
+}
+
+func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
+	if ob == nil {
+		return nil, false
+	}
+	if p, _ := ob["protocol"].(string); strings.TrimSpace(p) != "" {
+		return ob, false
+	}
+	sbType, _ := ob["type"].(string)
+	sbType = strings.ToLower(strings.TrimSpace(sbType))
+	if sbType == "" {
+		return ob, false
+	}
+	tag, _ := ob["tag"].(string)
+	if strings.TrimSpace(tag) == "" {
+		tag = "proxy"
+	}
+	switch sbType {
+	case "direct", "freedom":
+		return map[string]any{"tag": tag, "protocol": "freedom"}, true
+	case "block", "blackhole":
+		return map[string]any{"tag": tag, "protocol": "blackhole"}, true
+	case "dns":
+		return map[string]any{"tag": tag, "protocol": "dns"}, true
+	}
+	server, _ := ob["server"].(string)
+	server = strings.TrimSpace(server)
+	port := jsonToInt(ob["server_port"], 443)
+	if server == "" {
+		return ob, false
+	}
+
+	xrayOut := map[string]any{"tag": tag}
+	switch sbType {
+	case "vless":
+		xrayOut["protocol"] = "vless"
+		uuid, _ := ob["uuid"].(string)
+		user := map[string]any{
+			"id":         strings.TrimSpace(uuid),
+			"encryption": "none",
+		}
+		if flow, _ := ob["flow"].(string); strings.TrimSpace(flow) != "" {
+			user["flow"] = strings.TrimSpace(flow)
+		}
+		xrayOut["settings"] = map[string]any{
+			"vnext": []any{map[string]any{
+				"address": server,
+				"port":    port,
+				"users":   []any{user},
+			}},
+		}
+	case "vmess":
+		xrayOut["protocol"] = "vmess"
+		uuid, _ := ob["uuid"].(string)
+		sec, _ := ob["security"].(string)
+		if strings.TrimSpace(sec) == "" {
+			sec = "auto"
+		}
+		xrayOut["settings"] = map[string]any{
+			"vnext": []any{map[string]any{
+				"address": server,
+				"port":    port,
+				"users": []any{map[string]any{
+					"id":       strings.TrimSpace(uuid),
+					"alterId":  jsonToInt(ob["alter_id"], 0),
+					"security": sec,
+				}},
+			}},
+		}
+	case "trojan":
+		xrayOut["protocol"] = "trojan"
+		pw, _ := ob["password"].(string)
+		xrayOut["settings"] = map[string]any{
+			"servers": []any{map[string]any{
+				"address":  server,
+				"port":     port,
+				"password": pw,
+			}},
+		}
+	case "shadowsocks", "ss":
+		xrayOut["protocol"] = "shadowsocks"
+		pw, _ := ob["password"].(string)
+		method, _ := ob["method"].(string)
+		if strings.TrimSpace(method) == "" {
+			method = "aes-256-gcm"
+		}
+		xrayOut["settings"] = map[string]any{
+			"servers": []any{map[string]any{
+				"address":  server,
+				"port":     port,
+				"method":   method,
+				"password": pw,
+			}},
+		}
+	case "socks", "http":
+		xrayOut["protocol"] = sbType
+		srv := map[string]any{"address": server, "port": port}
+		if u, _ := ob["username"].(string); u != "" {
+			pw, _ := ob["password"].(string)
+			srv["users"] = []any{map[string]any{"user": u, "pass": pw}}
+		}
+		xrayOut["settings"] = map[string]any{"servers": []any{srv}}
+	default:
+		return ob, false
+	}
+
+	stream := map[string]any{"network": "tcp", "security": "none"}
+	if tlsMap, ok := ob["tls"].(map[string]any); ok && tlsMap != nil {
+		enabled, _ := tlsMap["enabled"].(bool)
+		if enabled {
+			sni, _ := tlsMap["server_name"].(string)
+			if realityMap, okR := tlsMap["reality"].(map[string]any); okR && realityMap != nil && realityMap["enabled"] == true {
+				stream["security"] = "reality"
+				pub, _ := realityMap["public_key"].(string)
+				sid, _ := realityMap["short_id"].(string)
+				fp := "chrome"
+				if utls, okU := tlsMap["utls"].(map[string]any); okU {
+					if f, _ := utls["fingerprint"].(string); f != "" {
+						fp = f
+					}
+				}
+				stream["realitySettings"] = map[string]any{
+					"serverName":  sni,
+					"fingerprint": fp,
+					"publicKey":   pub,
+					"shortId":     sid,
+					"spiderX":     "/",
+				}
+			} else {
+				stream["security"] = "tls"
+				insec, _ := tlsMap["insecure"].(bool)
+				tlsSet := map[string]any{
+					"serverName":    sni,
+					"allowInsecure": insec,
+				}
+				if alpn, okA := tlsMap["alpn"].([]any); okA && len(alpn) > 0 {
+					tlsSet["alpn"] = alpn
+				}
+				if utls, okU := tlsMap["utls"].(map[string]any); okU {
+					if f, _ := utls["fingerprint"].(string); f != "" {
+						tlsSet["fingerprint"] = f
+					}
+				}
+				stream["tlsSettings"] = tlsSet
+			}
+		}
+	}
+	if trMap, ok := ob["transport"].(map[string]any); ok && trMap != nil {
+		trType, _ := trMap["type"].(string)
+		trType = strings.ToLower(strings.TrimSpace(trType))
+		path, _ := trMap["path"].(string)
+		if path == "" {
+			path = "/"
+		}
+		switch trType {
+		case "ws":
+			stream["network"] = "ws"
+			wsSet := map[string]any{"path": path}
+			if hdrs, okH := trMap["headers"].(map[string]any); okH {
+				wsSet["headers"] = hdrs
+			}
+			stream["wsSettings"] = wsSet
+		case "grpc":
+			stream["network"] = "grpc"
+			sn, _ := trMap["service_name"].(string)
+			stream["grpcSettings"] = map[string]any{"serviceName": sn}
+		case "http":
+			stream["network"] = "http"
+			httpSet := map[string]any{"path": path}
+			if h, okH := trMap["host"].([]any); okH {
+				httpSet["host"] = h
+			} else if hs, okS := trMap["host"].(string); okS && hs != "" {
+				httpSet["host"] = []any{hs}
+			}
+			stream["httpSettings"] = httpSet
+		case "httpupgrade":
+			stream["network"] = "httpupgrade"
+			huSet := map[string]any{"path": path}
+			if hs, okS := trMap["host"].(string); okS && hs != "" {
+				huSet["host"] = hs
+			}
+			stream["httpupgradeSettings"] = huSet
+		case "xhttp":
+			stream["network"] = "xhttp"
+			xhSet := map[string]any{"path": path}
+			if hs, okS := trMap["host"].(string); okS && hs != "" {
+				xhSet["host"] = hs
+			}
+			if m, okM := trMap["mode"].(string); okM && m != "" {
+				xhSet["mode"] = m
+			}
+			stream["xhttpSettings"] = xhSet
+		}
+	}
+	xrayOut["streamSettings"] = stream
+	return xrayOut, true
+}
+
+func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
+	if ob == nil {
+		return ob
+	}
+	if converted, didConvert := convertSingBoxOutboundToXray(ob); didConvert {
+		ob = converted
+	}
+	proto, _ := ob["protocol"].(string)
+	normProto := strings.ToLower(strings.TrimSpace(proto))
+	if normProto != "" {
+		ob["protocol"] = normProto
+	}
+	stream, _ := ob["streamSettings"].(map[string]any)
+	netName := "tcp"
+	secName := "none"
+	if stream != nil {
+		if n, _ := stream["network"].(string); strings.TrimSpace(n) != "" {
+			netName = strings.ToLower(strings.TrimSpace(n))
+			switch netName {
+			case "raw":
+				netName = "tcp"
+			case "splithttp":
+				netName = "xhttp"
+			case "h2":
+				netName = "http"
+			case "mkcp":
+				netName = "kcp"
+			}
+			stream["network"] = netName
+		}
+		if s, _ := stream["security"].(string); strings.TrimSpace(s) != "" {
+			secName = strings.ToLower(strings.TrimSpace(s))
+			stream["security"] = secName
+		}
+	}
+
+	settings, _ := ob["settings"].(map[string]any)
+	if settings == nil {
+		return ob
+	}
+	if _, hasPort := settings["port"]; hasPort {
+		settings["port"] = jsonToInt(settings["port"], 443)
+	}
+	if vnext, ok := settings["vnext"].([]any); ok {
+		for _, item := range vnext {
+			vMap, okM := item.(map[string]any)
+			if !okM || vMap == nil {
+				continue
+			}
+			vMap["port"] = jsonToInt(vMap["port"], 443)
+			if users, okU := vMap["users"].([]any); okU {
+				for _, uRaw := range users {
+					uMap, okUm := uRaw.(map[string]any)
+					if !okUm || uMap == nil {
+						continue
+					}
+					if normProto == "vless" {
+						// Xray v1.250803 strictly requires "encryption":"none" for every VLESS user.
+						enc, _ := uMap["encryption"].(string)
+						if strings.TrimSpace(enc) != "none" {
+							uMap["encryption"] = "none"
+						}
+						if flow, _ := uMap["flow"].(string); flow != "" {
+							cleanFlow := strings.TrimSpace(flow)
+							if strings.EqualFold(cleanFlow, "none") || (netName != "tcp" && netName != "raw") || (secName != "tls" && secName != "reality") {
+								delete(uMap, "flow")
+							} else {
+								uMap["flow"] = cleanFlow
+							}
+						}
+					} else if normProto == "vmess" {
+						if _, hasAid := uMap["alterId"]; hasAid {
+							uMap["alterId"] = jsonToInt(uMap["alterId"], 0)
+						}
+						sec, _ := uMap["security"].(string)
+						if strings.TrimSpace(sec) == "" {
+							uMap["security"] = "auto"
+						}
+					}
+				}
+			}
+		}
+	}
+	if servers, ok := settings["servers"].([]any); ok {
+		for _, item := range servers {
+			if sMap, okM := item.(map[string]any); okM && sMap != nil {
+				sMap["port"] = jsonToInt(sMap["port"], 443)
+			}
+		}
+	}
+	return ob
+}
+
 func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 	cleaned := sanitizeXrayJSONText(rawJSON)
 	if cleaned == "" {
@@ -6247,6 +6643,9 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 				if _, hasProto := first["protocol"]; hasProto {
 					return map[string]any{"outbounds": typed}, true
 				}
+				if _, hasType := first["type"]; hasType {
+					return map[string]any{"outbounds": typed}, true
+				}
 				return normalizeNode(first, depth+1)
 			}
 		case map[string]any:
@@ -6255,6 +6654,11 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 			}
 			if _, hasProto := typed["protocol"]; hasProto {
 				return map[string]any{"outbounds": []any{typed}}, true
+			}
+			if tStr, _ := typed["type"].(string); tStr != "" {
+				if _, hasSrv := typed["server"]; hasSrv {
+					return map[string]any{"outbounds": []any{typed}}, true
+				}
 			}
 			for _, key := range []string{"fullConfig", "config", "xray_config_json"} {
 				if subVal, exists := typed[key]; exists && subVal != nil {
@@ -6343,14 +6747,24 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 
 	primaryTag := ""
 	serverHosts := make([]string, 0, 2)
+	hasDirectTag := false
+	hasBlockTag := false
 	if outbounds, ok := cfg["outbounds"].([]any); ok {
-		for _, obRaw := range outbounds {
+		for idx, obRaw := range outbounds {
 			ob, ok := obRaw.(map[string]any)
 			if !ok {
 				continue
 			}
+			ob = normalizeXrayOutboundForEngine(ob)
+			outbounds[idx] = ob
 			tag, _ := ob["tag"].(string)
 			proto, _ := ob["protocol"].(string)
+			if tag == "direct" {
+				hasDirectTag = true
+			}
+			if tag == "block" {
+				hasBlockTag = true
+			}
 			if proto != "freedom" && proto != "blackhole" && proto != "dns" {
 				if strings.TrimSpace(tag) == "" {
 					tag = "proxy"
@@ -6396,6 +6810,13 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 				}
 			}
 		}
+		if !hasDirectTag {
+			outbounds = append(outbounds, map[string]any{"tag": "direct", "protocol": "freedom"})
+		}
+		if !hasBlockTag {
+			outbounds = append(outbounds, map[string]any{"tag": "block", "protocol": "blackhole"})
+		}
+		cfg["outbounds"] = outbounds
 	}
 	if primaryTag == "" {
 		primaryTag = "proxy"
@@ -16526,6 +16947,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	xraycore "github.com/xtls/xray-core/core"
 )
 
 func TestTransportInitAndLifecycle(t *testing.T) {
@@ -18105,6 +18528,56 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 	}
 	if !strings.Contains(preparedLog, \`"tag":"proxy"\`) {
 		t.Fatalf("expected missing primary outbound tag assigned to proxy, got %s", preparedLog)
+	}
+
+	// VLESS missing/auto encryption, string port, and invalid ws flow must pass xraycore.LoadConfig cleanly
+	brokenVless := \`{
+		"outbounds": [{
+			"tag": "proxy",
+			"protocol": "vless",
+			"settings": {
+				"vnext": [{
+					"address": "188.114.97.3",
+					"port": "443",
+					"users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "auto", "flow": "xtls-rprx-vision"}]
+				}]
+			},
+			"streamSettings": {
+				"network": "ws",
+				"wsSettings": {"path": "/ws"},
+				"security": "tls",
+				"tlsSettings": {"serverName": "cdn.example.org"}
+			}
+		}]
+	}\`
+	preparedBrokenVless := prepareXrayConfigForEngine(brokenVless, 10899)
+	if !strings.Contains(preparedBrokenVless, \`"encryption":"none"\`) {
+		t.Fatalf("expected VLESS encryption normalized to none, got %s", preparedBrokenVless)
+	}
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(preparedBrokenVless)); err != nil {
+		t.Fatalf("expected normalized VLESS JSON to load in xraycore, got error: %v\\n%s", err, preparedBrokenVless)
+	}
+
+	// Sing-box style VLESS outbound converts cleanly to valid Xray config
+	singBoxVless := \`{
+		"type": "vless",
+		"tag": "sb-vless",
+		"server": "188.114.97.3",
+		"server_port": 443,
+		"uuid": "11111111-2222-3333-4444-555555555555",
+		"tls": {"enabled": true, "server_name": "cdn.example.org"},
+		"transport": {"type": "ws", "path": "/sb"}
+	}\`
+	preparedSingBox := prepareXrayConfigForEngine(singBoxVless, 10901)
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(preparedSingBox)); err != nil {
+		t.Fatalf("expected converted sing-box VLESS JSON to load in xraycore, got error: %v\\n%s", err, preparedSingBox)
+	}
+
+	// TestProxyDelayJSON returns speed_kbps and stable fields even when speed_test=true fails on unreachable proxy
+	unreachablePayload := \`{"speed_test":true,"xray_config_json":"{\\"inbounds\\":[{\\"listen\\":\\"127.0.0.1\\",\\"port\\":10808,\\"protocol\\":\\"socks\\"}],\\"outbounds\\":[{\\"tag\\":\\"proxy\\",\\"protocol\\":\\"vless\\",\\"settings\\":{\\"vnext\\":[{\\"address\\":\\"127.0.0.1\\",\\"port\\":1,\\"users\\":[{\\"id\\":\\"11111111-2222-3333-4444-555555555555\\"}]}]}}]}"}\`
+	speedDelayRes := TestProxyDelayJSON(unreachablePayload)
+	if !strings.Contains(speedDelayRes, \`"speed_kbps"\`) || !strings.Contains(speedDelayRes, \`"stable"\`) {
+		t.Fatalf("expected TestProxyDelayJSON to return speed_kbps and stable fields, got %s", speedDelayRes)
 	}
 }
 `;
@@ -23865,7 +24338,7 @@ object RamerConfigEngine {
         encodedQuery.split("&").forEach { pair ->
             if (pair.isEmpty()) return@forEach
             val idx = pair.indexOf('=')
-            val k = if (idx >= 0) urlDecodePreservePlus(pair.substring(0, idx)) else urlDecodePreservePlus(pair)
+            val k = (if (idx >= 0) urlDecodePreservePlus(pair.substring(0, idx)) else urlDecodePreservePlus(pair)).trim()
             val v = if (idx >= 0) urlDecodePreservePlus(pair.substring(idx + 1)) else ""
             if (k.isNotEmpty()) out[k] = v
         }
@@ -23883,7 +24356,17 @@ object RamerConfigEngine {
     }
 
     private fun sanitizeJsonText(raw: String): String {
-        val s = raw.trim().trimStart('\\uFEFF')
+        var s = raw.trim().trimStart('\\uFEFF')
+        if (s.startsWith("\`\`\`")) {
+            val nl = s.indexOf('\\n')
+            if (nl >= 0) {
+                s = s.substring(nl + 1).trim()
+            }
+            val endFence = s.lastIndexOf("\`\`\`")
+            if (endFence >= 0) {
+                s = s.substring(0, endFence).trim()
+            }
+        }
         if (s.isEmpty()) return ""
         val noComments = StringBuilder(s.length)
         var inString = false
@@ -23976,6 +24459,261 @@ object RamerConfigEngine {
         return ""
     }
 
+    private fun jsonOptIntFlexible(obj: JSONObject?, key: String, fallback: Int): Int {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return fallback
+        val raw = obj.opt(key)
+        return when (raw) {
+            is Number -> raw.toInt().takeIf { it > 0 } ?: fallback
+            is String -> raw.trim().toIntOrNull()?.takeIf { it > 0 } ?: fallback
+            else -> fallback
+        }
+    }
+
+    private fun convertSingBoxOutboundToXrayKt(ob: JSONObject): JSONObject {
+        if (ob.optString("protocol", "").trim().isNotEmpty()) return ob
+        val sbType = ob.optString("type", "").trim().lowercase(Locale.US)
+        if (sbType.isEmpty()) return ob
+        val tag = ob.optString("tag", "").trim().ifEmpty { "proxy" }
+        when (sbType) {
+            "direct", "freedom" -> return JSONObject().put("tag", tag).put("protocol", "freedom")
+            "block", "blackhole" -> return JSONObject().put("tag", tag).put("protocol", "blackhole")
+            "dns" -> return JSONObject().put("tag", tag).put("protocol", "dns")
+        }
+        val server = ob.optString("server", "").trim()
+        val port = jsonOptIntFlexible(ob, "server_port", 443)
+        if (server.isEmpty()) return ob
+
+        val xrayOut = JSONObject().put("tag", tag)
+        when (sbType) {
+            "vless" -> {
+                xrayOut.put("protocol", "vless")
+                val user = JSONObject().apply {
+                    put("id", ob.optString("uuid", "").trim())
+                    put("encryption", "none")
+                    val fl = ob.optString("flow", "").trim()
+                    if (fl.isNotEmpty() && !fl.equals("none", ignoreCase = true)) {
+                        put("flow", fl)
+                    }
+                }
+                xrayOut.put("settings", JSONObject().put("vnext", JSONArray().put(JSONObject().apply {
+                    put("address", server)
+                    put("port", port)
+                    put("users", JSONArray().put(user))
+                })))
+            }
+            "vmess" -> {
+                xrayOut.put("protocol", "vmess")
+                val user = JSONObject().apply {
+                    put("id", ob.optString("uuid", "").trim())
+                    put("alterId", ob.optString("alter_id", "").trim().toIntOrNull() ?: ob.optInt("alter_id", 0))
+                    put("security", ob.optString("security", "auto").trim().ifEmpty { "auto" })
+                }
+                xrayOut.put("settings", JSONObject().put("vnext", JSONArray().put(JSONObject().apply {
+                    put("address", server)
+                    put("port", port)
+                    put("users", JSONArray().put(user))
+                })))
+            }
+            "trojan" -> {
+                xrayOut.put("protocol", "trojan")
+                xrayOut.put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
+                    put("address", server)
+                    put("port", port)
+                    put("password", ob.optString("password", ""))
+                })))
+            }
+            "shadowsocks", "ss" -> {
+                xrayOut.put("protocol", "shadowsocks")
+                xrayOut.put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
+                    put("address", server)
+                    put("port", port)
+                    put("method", ob.optString("method", "aes-256-gcm").trim().ifEmpty { "aes-256-gcm" })
+                    put("password", ob.optString("password", ""))
+                })))
+            }
+            "socks", "http" -> {
+                xrayOut.put("protocol", sbType)
+                val srv = JSONObject().apply {
+                    put("address", server)
+                    put("port", port)
+                    val u = ob.optString("username", "")
+                    if (u.isNotEmpty()) {
+                        put("users", JSONArray().put(JSONObject().put("user", u).put("pass", ob.optString("password", ""))))
+                    }
+                }
+                xrayOut.put("settings", JSONObject().put("servers", JSONArray().put(srv)))
+            }
+            else -> return ob
+        }
+
+        val stream = JSONObject().put("network", "tcp").put("security", "none")
+        val tlsObj = ob.optJSONObject("tls")
+        if (tlsObj != null && tlsObj.optBoolean("enabled", false)) {
+            val sni = tlsObj.optString("server_name", "").trim()
+            val utlsFp = tlsObj.optJSONObject("utls")?.optString("fingerprint", "")?.trim().orEmpty()
+            val realityObj = tlsObj.optJSONObject("reality")
+            if (realityObj != null && realityObj.optBoolean("enabled", false)) {
+                stream.put("security", "reality")
+                stream.put("realitySettings", JSONObject().apply {
+                    put("serverName", sni)
+                    put("fingerprint", utlsFp.ifEmpty { "chrome" })
+                    put("publicKey", normalizeRealityPublicKey(realityObj.optString("public_key", "")))
+                    put("shortId", realityObj.optString("short_id", "").trim())
+                    put("spiderX", "/")
+                })
+            } else {
+                stream.put("security", "tls")
+                stream.put("tlsSettings", JSONObject().apply {
+                    put("serverName", sni)
+                    put("allowInsecure", tlsObj.optBoolean("insecure", false))
+                    tlsObj.optJSONArray("alpn")?.let { if (it.length() > 0) put("alpn", it) }
+                    if (utlsFp.isNotEmpty()) put("fingerprint", utlsFp)
+                })
+            }
+        }
+        val trObj = ob.optJSONObject("transport")
+        if (trObj != null) {
+            val trType = trObj.optString("type", "").trim().lowercase(Locale.US)
+            val path = trObj.optString("path", "/").ifEmpty { "/" }
+            when (trType) {
+                "ws" -> {
+                    stream.put("network", "ws")
+                    val wsSet = JSONObject().put("path", path)
+                    trObj.optJSONObject("headers")?.let { wsSet.put("headers", it) }
+                    stream.put("wsSettings", wsSet)
+                }
+                "grpc" -> {
+                    stream.put("network", "grpc")
+                    stream.put("grpcSettings", JSONObject().put("serviceName", trObj.optString("service_name", "")))
+                }
+                "http" -> {
+                    stream.put("network", "http")
+                    val hSet = JSONObject().put("path", path)
+                    val hArr = trObj.optJSONArray("host")
+                    val hStr = trObj.optString("host", "").trim()
+                    if (hArr != null && hArr.length() > 0) hSet.put("host", hArr)
+                    else if (hStr.isNotEmpty()) hSet.put("host", JSONArray().put(hStr))
+                    stream.put("httpSettings", hSet)
+                }
+                "httpupgrade" -> {
+                    stream.put("network", "httpupgrade")
+                    val huSet = JSONObject().put("path", path)
+                    val hStr = trObj.optString("host", "").trim()
+                    if (hStr.isNotEmpty()) huSet.put("host", hStr)
+                    stream.put("httpupgradeSettings", huSet)
+                }
+                "xhttp", "splithttp" -> {
+                    stream.put("network", "xhttp")
+                    val xhSet = JSONObject().put("path", path)
+                    val hStr = trObj.optString("host", "").trim()
+                    if (hStr.isNotEmpty()) xhSet.put("host", hStr)
+                    val mStr = trObj.optString("mode", "").trim()
+                    if (mStr.isNotEmpty()) xhSet.put("mode", mStr)
+                    stream.put("xhttpSettings", xhSet)
+                }
+            }
+        }
+        xrayOut.put("streamSettings", stream)
+        return xrayOut
+    }
+
+    private fun normalizeXrayRootJsonForXrayCore(root: JSONObject) {
+        root.optJSONObject("log")?.let { logObj ->
+            logObj.remove("access")
+            logObj.remove("error")
+            if (logObj.optString("loglevel", "").trim().isEmpty()) {
+                logObj.put("loglevel", "error")
+            }
+        }
+        val outbounds = root.optJSONArray("outbounds") ?: return
+        var assignedPrimaryTag = false
+        for (i in 0 until outbounds.length()) {
+            val rawOb = outbounds.optJSONObject(i) ?: continue
+            val ob = convertSingBoxOutboundToXrayKt(rawOb)
+            if (ob !== rawOb) {
+                outbounds.put(i, ob)
+            }
+            val proto = ob.optString("protocol", "").trim().lowercase(Locale.US)
+            if (proto.isNotEmpty()) ob.put("protocol", proto)
+
+            if (proto !in listOf("freedom", "blackhole", "dns", "")) {
+                val curTag = ob.optString("tag", "").trim()
+                if (curTag.isEmpty() && !assignedPrimaryTag) {
+                    ob.put("tag", "proxy")
+                    assignedPrimaryTag = true
+                } else if (curTag == "proxy") {
+                    assignedPrimaryTag = true
+                }
+            }
+
+            val stream = ob.optJSONObject("streamSettings")
+            var netName = stream?.optString("network", "tcp")?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "tcp" }
+            netName = when (netName) {
+                "raw" -> "tcp"
+                "splithttp" -> "xhttp"
+                "h2" -> "http"
+                "mkcp" -> "kcp"
+                else -> netName
+            }
+            stream?.put("network", netName)
+            val secName = stream?.optString("security", "none")?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "none" }
+            if (stream != null) {
+                stream.put("security", secName)
+                stream.optJSONObject("realitySettings")?.let { rSet ->
+                    val pk = rSet.optString("publicKey", "")
+                    if (pk.isNotEmpty()) rSet.put("publicKey", normalizeRealityPublicKey(pk))
+                }
+            }
+
+            val settings = ob.optJSONObject("settings") ?: continue
+            if (settings.has("port")) {
+                settings.put("port", jsonOptIntFlexible(settings, "port", 443))
+            }
+            val vnext = settings.optJSONArray("vnext")
+            if (vnext != null) {
+                for (vi in 0 until vnext.length()) {
+                    val vObj = vnext.optJSONObject(vi) ?: continue
+                    vObj.put("port", jsonOptIntFlexible(vObj, "port", 443))
+                    val users = vObj.optJSONArray("users") ?: continue
+                    for (ui in 0 until users.length()) {
+                        val uObj = users.optJSONObject(ui) ?: continue
+                        if (proto == "vless") {
+                            // Xray v1.250803 strictly rejects any VLESS user whose encryption != "none".
+                            uObj.put("encryption", "none")
+                            val rawFlow = uObj.optString("flow", "").trim()
+                            if (uObj.has("flow")) {
+                                if (rawFlow.isEmpty() || rawFlow.equals("none", ignoreCase = true) ||
+                                    netName != "tcp" || (secName != "tls" && secName != "reality")
+                                ) {
+                                    uObj.remove("flow")
+                                } else {
+                                    uObj.put("flow", rawFlow)
+                                }
+                            }
+                        } else if (proto == "vmess") {
+                            if (uObj.has("alterId")) {
+                                val rawAid = uObj.opt("alterId")
+                                if (rawAid is String) {
+                                    uObj.put("alterId", rawAid.trim().toIntOrNull() ?: 0)
+                                }
+                            }
+                            if (uObj.optString("security", "").trim().isEmpty()) {
+                                uObj.put("security", "auto")
+                            }
+                        }
+                    }
+                }
+            }
+            val servers = settings.optJSONArray("servers")
+            if (servers != null) {
+                for (si in 0 until servers.length()) {
+                    val sObj = servers.optJSONObject(si) ?: continue
+                    sObj.put("port", jsonOptIntFlexible(sObj, "port", 443))
+                }
+            }
+        }
+    }
+
     private fun parseCustomXrayJson(rawInput: String): Pair<ParsedProxy?, String?> {
         var candidate = rawInput.trim().trimStart('\\uFEFF')
         var fallbackRemark = ""
@@ -23993,7 +24731,7 @@ object RamerConfigEngine {
                     payload
                 }
             }
-        } else if (!candidate.startsWith("{") && !candidate.startsWith("[") && !candidate.contains("://")) {
+        } else if (!candidate.startsWith("{") && !candidate.startsWith("[") && !candidate.startsWith("\`\`\`") && !candidate.contains("://")) {
             val decoded = try {
                 decodeBase64Flexible(candidate).trim()
             } catch (_: Throwable) {
@@ -24019,7 +24757,7 @@ object RamerConfigEngine {
                 if (depth > 4) return null
                 if (outerRemark.isEmpty()) outerRemark = extractRemarkFromJson(obj)
                 if (obj.has("outbounds")) return obj
-                if (obj.has("protocol")) {
+                if (obj.has("protocol") || (obj.optString("type", "").isNotEmpty() && obj.has("server"))) {
                     return JSONObject().put("outbounds", JSONArray().put(obj))
                 }
                 for (key in listOf("fullConfig", "config", "xray_config_json")) {
@@ -24030,8 +24768,18 @@ object RamerConfigEngine {
                         if (resolved != null) return resolved
                     } else {
                         val nestedStr = sanitizeJsonText(obj.optString(key, ""))
-                        if (nestedStr.startsWith("{")) {
-                            val resolved = resolveObject(JSONObject(nestedStr), depth + 1)
+                        if (nestedStr.startsWith("{") || nestedStr.startsWith("[")) {
+                            val resolved = if (nestedStr.startsWith("[")) {
+                                val arr = JSONArray(nestedStr)
+                                val f = arr.optJSONObject(0)
+                                if (f != null && (f.has("protocol") || f.has("type")) && !f.has("outbounds")) {
+                                    JSONObject().put("outbounds", arr)
+                                } else if (f != null) {
+                                    resolveObject(f, depth + 1)
+                                } else null
+                            } else {
+                                resolveObject(JSONObject(nestedStr), depth + 1)
+                            }
                             if (resolved != null) return resolved
                         }
                     }
@@ -24043,7 +24791,7 @@ object RamerConfigEngine {
                 val arr = JSONArray(cleaned)
                 if (arr.length() == 0) return Pair(null, "آرایه JSON خالی است.")
                 val firstObj = arr.optJSONObject(0) ?: return Pair(null, "ساختار JSON آرایه نامعتبر است.")
-                root = if (firstObj.has("protocol") && !firstObj.has("outbounds")) {
+                root = if ((firstObj.has("protocol") || firstObj.has("type")) && !firstObj.has("outbounds")) {
                     JSONObject().put("outbounds", arr)
                 } else {
                     resolveObject(firstObj, 0)
@@ -24055,6 +24803,7 @@ object RamerConfigEngine {
             if (root == null || !root.has("outbounds")) {
                 return Pair(null, "فایل JSON فاقد بخش outbounds یا protocol معتبر Xray است.")
             }
+            normalizeXrayRootJsonForXrayCore(root)
             val outbounds = root.optJSONArray("outbounds")
             if (outbounds == null || outbounds.length() == 0) {
                 return Pair(null, "آرایه outbounds در فایل JSON خالی است.")
@@ -24159,10 +24908,10 @@ object RamerConfigEngine {
             return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، SOCKS/HTTP یا JSON وارد کنید.")
         }
 
-        if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("json://", ignoreCase = true) || !trimmed.contains("://")) {
+        if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\`\`\`") || trimmed.startsWith("json://", ignoreCase = true) || !trimmed.contains("://")) {
             val jsonTry = parseCustomXrayJson(trimmed)
             if (jsonTry.first != null) return jsonTry
-            if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("json://", ignoreCase = true)) {
+            if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\`\`\`") || trimmed.startsWith("json://", ignoreCase = true)) {
                 return jsonTry
             }
         }
@@ -24316,13 +25065,15 @@ object RamerConfigEngine {
             val seed = qp["seed"] ?: ""
             val ech = qp["ech"] ?: qp["echConfigList"] ?: ""
             val mode = qp["mode"] ?: ""
-            val flow = qp["flow"] ?: ""
+            val flowRaw = (qp["flow"] ?: "").trim()
+            val flow = if (flowRaw.equals("none", ignoreCase = true)) "" else flowRaw
             val fp = qp["fp"] ?: ""
             val alpn = qp["alpn"] ?: ""
             val sid = qp["sid"] ?: ""
             val spx = qp["spx"] ?: ""
             val headerType = qp["headerType"] ?: ""
-            val enc = (qp["encryption"] ?: "").ifEmpty { "none" }
+            val rawEnc = (qp["encryption"] ?: qp["Encryption"] ?: "").trim().lowercase(Locale.US)
+            val enc = if (scheme == "vless") "none" else rawEnc.ifEmpty { "none" }
             val allowInsecureRaw = (qp["allowInsecure"] ?: qp["insecure"] ?: "0").lowercase(Locale.US)
             val allowInsecure = allowInsecureRaw in listOf("1", "true", "yes")
 
@@ -24419,14 +25170,8 @@ object RamerConfigEngine {
     ): String {
         if (!parsed.rawXrayJson.isNullOrBlank()) {
             val root = JSONObject(parsed.rawXrayJson)
+            normalizeXrayRootJsonForXrayCore(root)
             root.put("inbounds", JSONArray().put(buildLocalSocksInbound()))
-            root.optJSONObject("log")?.let { logObj ->
-                logObj.remove("access")
-                logObj.remove("error")
-                if (logObj.optString("loglevel", "").isEmpty()) {
-                    logObj.put("loglevel", "error")
-                }
-            }
             val cleanCustomSni = customSni.trim()
             if (cleanCustomSni.isNotEmpty()) {
                 val outs = root.optJSONArray("outbounds")
@@ -24468,10 +25213,16 @@ object RamerConfigEngine {
                         put("port", parsed.port)
                         put("users", JSONArray().put(JSONObject().apply {
                             put("id", parsed.idOrPassword)
-                            put("encryption", parsed.method ?: "none")
-                            // Xray strictly allows flow (xtls-rprx-vision) ONLY over tcp/raw transport!
-                            if (parsed.flow.isNotEmpty() && normNet == "tcp") {
-                                put("flow", parsed.flow)
+                            // Xray v1.250803 strictly requires "encryption":"none" for every VLESS user
+                            put("encryption", "none")
+                            // Xray allows flow (xtls-rprx-vision) ONLY over tcp/raw with TLS or REALITY
+                            val cleanFlow = parsed.flow.trim()
+                            if (cleanFlow.isNotEmpty() &&
+                                !cleanFlow.equals("none", ignoreCase = true) &&
+                                normNet == "tcp" &&
+                                (parsed.security == "tls" || parsed.security == "reality")
+                            ) {
+                                put("flow", cleanFlow)
                             }
                         }))
                     })))
@@ -27816,14 +28567,15 @@ class MainActivity : AppCompatActivity() {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        // 1. Update Home Subscription Quota & Expiry Card (based on activeV2raySubId)
+        // 1. Update Home Subscription Quota & Expiry Card (visible ONLY when selectedProtocol == "v2ray")
+        val isV2raySelected = selectedProtocol == "v2ray"
         if (activeSub == null) {
             homeV2raySubCard.visibility = View.GONE
         } else {
             activeV2raySubId = activeSub.id
             val homeMetrics = RamerConfigEngine.computeSubscriptionMetrics(activeSub)
             val homeColorHex = statusBadgeColors(homeMetrics.status)
-            homeV2raySubCard.visibility = View.VISIBLE
+            homeV2raySubCard.visibility = if (isV2raySelected) View.VISIBLE else View.GONE
             homeV2raySubTitleText.text = activeSub.title
             homeV2raySubSubtitleText.text = if (activeSub.url.isNotEmpty()) {
                 "لینک اشتراک فعال · بروزرسانی هوشمند"
@@ -28755,16 +29507,24 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
+    private data class FreeRepoProbeResult(
+        val uri: String,
+        val parsed: ParsedProxy,
+        val delayMs: Long,
+        val speedKBps: Long,
+        val stable: Boolean
+    )
+
     private fun startIsolatedFreeV2rayConnection(attemptId: Long, repo: FreeV2rayRepo) {
         freeRepoResolvingInFlight = true
         connectionState = "connecting"
         connectedSinceMs = 0L
         renderHeroState()
         statusText.text = "در حال انتخاب سرور \${repo.title}..."
-        statsSubText.text = "بررسی آخرین سرور سالم مخزن \${repo.title}..."
+        statsSubText.text = "بررسی سرعت و پایداری آخرین سرور مخزن \${repo.title}..."
 
         Thread({
-            fun probeFreeUriMs(uriStr: String): Pair<ParsedProxy, Long>? {
+            fun probeFreeUri(uriStr: String, speedTest: Boolean): FreeRepoProbeResult? {
                 val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
                 if (err != null || parsed == null) return null
                 val xrayJson = RamerConfigEngine.buildXrayConfigJson(
@@ -28775,33 +29535,55 @@ class MainActivity : AppCompatActivity() {
                     domesticSplit = chkDomesticSplit.isChecked,
                     resolvers = resolversList
                 )
-                val payload = JSONObject().put("xray_config_json", xrayJson).toString()
+                val payload = JSONObject()
+                    .put("xray_config_json", xrayJson)
+                    .put("speed_test", speedTest)
+                    .toString()
                 return try {
                     val resRaw = RamerNative.testProxyDelay(payload)
                     val obj = JSONObject(resRaw)
                     val ok = obj.optBoolean("ok", false)
                     val ms = obj.optLong("delay_ms", -1L)
-                    if (ok && ms > 0L) parsed to ms else null
+                    val speedKBps = obj.optLong("speed_kbps", 0L).coerceAtLeast(0L)
+                    val stable = obj.optBoolean("stable", true)
+                    if (ok && ms > 0L) {
+                        FreeRepoProbeResult(uriStr, parsed, ms, speedKBps, stable)
+                    } else {
+                        null
+                    }
                 } catch (_: Throwable) {
                     null
                 }
             }
 
+            fun scoreFreeCandidate(r: FreeRepoProbeResult): Long {
+                val stableBonus = if (r.stable) 1_000_000L else 0L
+                val speedScore = if (r.speedKBps > 0L) 100_000L + (r.speedKBps * 100L) else 0L
+                return stableBonus + speedScore - r.delayMs
+            }
+
             try {
-                // 1. Test remembered working server for this repository first
+                // 1. Verify remembered server WITH real throughput + stability benchmark (reject slow/degraded nodes)
                 val rememberedUri = getFreeRepoLastUri(repo.id)
                 if (rememberedUri.isNotEmpty()) {
-                    val remRes = probeFreeUriMs(rememberedUri)
+                    val remRes = probeFreeUri(rememberedUri, speedTest = true)
                     if (attemptId != connectAttemptId) {
                         freeRepoResolvingInFlight = false
                         return@Thread
                     }
-                    if (remRes != null) {
+                    val remFastAndStable = remRes != null && remRes.stable &&
+                        (remRes.speedKBps >= 80L || (remRes.speedKBps == 0L && remRes.delayMs <= 900L))
+                    if (remFastAndStable && remRes != null) {
+                        val perfText = if (remRes.speedKBps > 0L) {
+                            "\${remRes.speedKBps} KB/s · \${remRes.delayMs} ms"
+                        } else {
+                            "\${remRes.delayMs} ms · پایدار"
+                        }
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
                                 freeRepoResolvingInFlight = false
-                                statsSubText.text = "سرور ذخیره‌شده فعال است (\${remRes.second} ms)"
-                                launchV2rayParsedProfile(remRes.first, applyCustomSni = false)
+                                statsSubText.text = "سرور ذخیره‌شده پرسرعت فعال است ($perfText)"
+                                launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
                             }
                         }
                         return@Thread
@@ -28809,10 +29591,10 @@ class MainActivity : AppCompatActivity() {
                     clearFreeRepoLastUri(repo.id)
                 }
 
-                // 2. Fetch repository and probe candidate batches concurrently to select fastest working server
+                // 2. Fetch repository and discover lowest-latency responsive candidates across multiple batches
                 runOnUiThread {
                     if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                        statsSubText.text = "دریافت مخزن \${repo.title} و تست بهترین سرورها..."
+                        statsSubText.text = "دریافت مخزن \${repo.title} و جستجوی سرورهای پاسخگو..."
                     }
                 }
                 val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
@@ -28835,33 +29617,64 @@ class MainActivity : AppCompatActivity() {
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
-                    .take(36)
+                    .take(48)
 
-                var winner: Triple<String, ParsedProxy, Long>? = null
-                val probePool = Executors.newFixedThreadPool(6)
+                val stage1Working = mutableListOf<FreeRepoProbeResult>()
+                val probePool = Executors.newFixedThreadPool(8)
+                var winner: FreeRepoProbeResult? = null
                 try {
-                    val chunks = candidates.chunked(6)
-                    for (batch in chunks) {
+                    val chunks = candidates.chunked(8)
+                    var checkedCount = 0
+                    for ((batchIdx, batch) in chunks.withIndex()) {
                         if (attemptId != connectAttemptId) break
                         val futures = batch.map { uri ->
-                            probePool.submit<Triple<String, ParsedProxy, Long>?> {
+                            probePool.submit<FreeRepoProbeResult?> {
                                 if (attemptId != connectAttemptId) return@submit null
-                                val res = probeFreeUriMs(uri) ?: return@submit null
-                                Triple(uri, res.first, res.second)
+                                probeFreeUri(uri, speedTest = false)
                             }
                         }
-                        val working = futures.mapNotNull { fut ->
+                        val workingBatch = futures.mapNotNull { fut ->
                             try {
                                 fut.get()
                             } catch (_: Throwable) {
                                 null
                             }
                         }
-                        val bestInBatch = working.minByOrNull { it.third }
-                        if (bestInBatch != null) {
-                            winner = bestInBatch
+                        checkedCount += batch.size
+                        stage1Working.addAll(workingBatch)
+                        runOnUiThread {
+                            if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                                statsSubText.text = "پایش اولیه سرورها ($checkedCount/\${candidates.size}) · \${stage1Working.size} سرور فعال"
+                            }
+                        }
+                        if (stage1Working.size >= 8 || (batchIdx >= 2 && stage1Working.size >= 4)) {
                             break
                         }
+                    }
+
+                    // 3. Benchmark real download speed & multi-target stability on the top lowest-latency finalists
+                    if (attemptId == connectAttemptId && stage1Working.isNotEmpty()) {
+                        val finalists = stage1Working.sortedBy { it.delayMs }.take(6)
+                        runOnUiThread {
+                            if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                                statsSubText.text = "سنجش سرعت دانلود و پایداری \${finalists.size} سرور برتر..."
+                            }
+                        }
+                        val speedFutures = finalists.map { cand ->
+                            probePool.submit<FreeRepoProbeResult?> {
+                                if (attemptId != connectAttemptId) return@submit null
+                                probeFreeUri(cand.uri, speedTest = true) ?: cand.copy(speedKBps = 0L, stable = false)
+                            }
+                        }
+                        val benchmarked = speedFutures.mapNotNull { fut ->
+                            try {
+                                fut.get()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        winner = benchmarked.maxByOrNull { scoreFreeCandidate(it) }
+                            ?: stage1Working.minByOrNull { it.delayMs }
                     }
                 } finally {
                     try {
@@ -28880,13 +29693,18 @@ class MainActivity : AppCompatActivity() {
                     if (attemptId != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
                     freeRepoResolvingInFlight = false
                     if (chosen != null) {
-                        saveFreeRepoLastUri(repo.id, chosen.first)
+                        saveFreeRepoLastUri(repo.id, chosen.uri)
                         if (activeV2rayGroup == "free") {
                             renderFreeV2rayRepos()
                         }
                         updateProtocolUI()
-                        statsSubText.text = "بهترین سرور مخزن یافت شد (\${chosen.third} ms)"
-                        launchV2rayParsedProfile(chosen.second, applyCustomSni = false)
+                        val perfLabel = if (chosen.speedKBps > 0L) {
+                            "\${chosen.speedKBps} KB/s · \${chosen.delayMs} ms"
+                        } else {
+                            "\${chosen.delayMs} ms · پایدار"
+                        }
+                        statsSubText.text = "پرسرعت‌ترین سرور مخزن انتخاب شد ($perfLabel)"
+                        launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
                     } else {
                         connectionState = "disconnected"
                         showHomeError("در مخزن «\${repo.title}» سرور پاسخگو پیدا نشد؛ مخزن دیگری انتخاب کنید.")
@@ -29465,6 +30283,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         headerSubtitleText.text = "Matin Zero · \${RamerConfigEngine.protocolTitle(selectedProtocol)}"
+        if (::homeV2raySubCard.isInitialized) {
+            homeV2raySubCard.visibility = if (normalizedProto == "v2ray" && savedV2raySubscriptions.isNotEmpty()) View.VISIBLE else View.GONE
+        }
 
         val okColor = if (isDayTheme) "#059669" else "#34D399"
         val warnColor = if (isDayTheme) "#D97706" else "#FBBF24"

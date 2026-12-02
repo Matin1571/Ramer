@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	xraycore "github.com/xtls/xray-core/core"
 )
 
 func TestTransportInitAndLifecycle(t *testing.T) {
@@ -1599,5 +1601,55 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 	}
 	if !strings.Contains(preparedLog, `"tag":"proxy"`) {
 		t.Fatalf("expected missing primary outbound tag assigned to proxy, got %s", preparedLog)
+	}
+
+	// VLESS missing/auto encryption, string port, and invalid ws flow must pass xraycore.LoadConfig cleanly
+	brokenVless := `{
+		"outbounds": [{
+			"tag": "proxy",
+			"protocol": "vless",
+			"settings": {
+				"vnext": [{
+					"address": "188.114.97.3",
+					"port": "443",
+					"users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "auto", "flow": "xtls-rprx-vision"}]
+				}]
+			},
+			"streamSettings": {
+				"network": "ws",
+				"wsSettings": {"path": "/ws"},
+				"security": "tls",
+				"tlsSettings": {"serverName": "cdn.example.org"}
+			}
+		}]
+	}`
+	preparedBrokenVless := prepareXrayConfigForEngine(brokenVless, 10899)
+	if !strings.Contains(preparedBrokenVless, `"encryption":"none"`) {
+		t.Fatalf("expected VLESS encryption normalized to none, got %s", preparedBrokenVless)
+	}
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(preparedBrokenVless)); err != nil {
+		t.Fatalf("expected normalized VLESS JSON to load in xraycore, got error: %v\n%s", err, preparedBrokenVless)
+	}
+
+	// Sing-box style VLESS outbound converts cleanly to valid Xray config
+	singBoxVless := `{
+		"type": "vless",
+		"tag": "sb-vless",
+		"server": "188.114.97.3",
+		"server_port": 443,
+		"uuid": "11111111-2222-3333-4444-555555555555",
+		"tls": {"enabled": true, "server_name": "cdn.example.org"},
+		"transport": {"type": "ws", "path": "/sb"}
+	}`
+	preparedSingBox := prepareXrayConfigForEngine(singBoxVless, 10901)
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(preparedSingBox)); err != nil {
+		t.Fatalf("expected converted sing-box VLESS JSON to load in xraycore, got error: %v\n%s", err, preparedSingBox)
+	}
+
+	// TestProxyDelayJSON returns speed_kbps and stable fields even when speed_test=true fails on unreachable proxy
+	unreachablePayload := `{"speed_test":true,"xray_config_json":"{\"inbounds\":[{\"listen\":\"127.0.0.1\",\"port\":10808,\"protocol\":\"socks\"}],\"outbounds\":[{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":\"127.0.0.1\",\"port\":1,\"users\":[{\"id\":\"11111111-2222-3333-4444-555555555555\"}]}]}}]}"}`
+	speedDelayRes := TestProxyDelayJSON(unreachablePayload)
+	if !strings.Contains(speedDelayRes, `"speed_kbps"`) || !strings.Contains(speedDelayRes, `"stable"`) {
+		t.Fatalf("expected TestProxyDelayJSON to return speed_kbps and stable fields, got %s", speedDelayRes)
 	}
 }

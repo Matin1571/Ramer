@@ -1202,6 +1202,102 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
     mainActivityKt.content.indexOf('private fun refreshDnsConfigSection()')
   );
   assert.doesNotMatch(listRenderersBlock, /connectSelectedProtocol\(/);
-});
 
+  // 6. Verify VLESS encryption="none" normalization (Xray custom JSON + sing-box + URI)
+  const brokenVlessCustom = JSON.stringify({
+    remarks: 'Broken-VLESS',
+    protocol: 'vless',
+    settings: {
+      vnext: [
+        {
+          address: 'cdn.vless.example',
+          port: '443',
+          users: [{ id: '11111111-2222-3333-4444-555555555555', encryption: 'auto', flow: 'xtls-rprx-vision' }],
+        },
+      ],
+    },
+    streamSettings: {
+      network: 'ws',
+      security: 'tls',
+      wsSettings: { path: '/ws' },
+    },
+  });
+  const parsedBrokenVless = parseProxyUri(brokenVlessCustom);
+  assert.equal(parsedBrokenVless.ok, true);
+  if (parsedBrokenVless.ok) {
+    assert.equal(parsedBrokenVless.parsed.port, 443);
+    const rebuilt = buildHardenedProxyConfig(parsedBrokenVless.parsed, {
+      regime: 'auto',
+      mode: 'asymmetric-split',
+      fragmentPackets: false,
+      randomizeSessionPath: false,
+      domesticSplitTunnel: false,
+      customSni: '',
+    }) as Record<string, unknown>;
+    const proxyOutbound = (rebuilt.outbounds as Array<Record<string, unknown>>)[0];
+    const vnext = (proxyOutbound.settings as Record<string, unknown>).vnext as Array<Record<string, unknown>>;
+    assert.equal(vnext[0].port, 443);
+    const user = (vnext[0].users as Array<Record<string, unknown>>)[0];
+    assert.equal(user.encryption, 'none');
+    assert.equal(user.flow, undefined);
+  }
+
+  const singBoxVless = JSON.stringify({
+    tag: 'SingBox-VLESS',
+    type: 'vless',
+    server: 'edge.singbox.example',
+    server_port: 8443,
+    uuid: 'aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb',
+    tls: { enabled: true, server_name: 'edge.singbox.example', reality: { enabled: true, public_key: 'abc123', short_id: 'ff' } },
+    transport: { type: 'ws', path: '/sb' },
+  });
+  const parsedSingBox = parseProxyUri(singBoxVless);
+  assert.equal(parsedSingBox.ok, true);
+  if (parsedSingBox.ok) {
+    assert.equal(parsedSingBox.parsed.host, 'edge.singbox.example');
+    assert.equal(parsedSingBox.parsed.port, 8443);
+    const builtSingBox = buildHardenedProxyConfig(parsedSingBox.parsed, {
+      regime: 'auto',
+      mode: 'asymmetric-split',
+      fragmentPackets: false,
+      randomizeSessionPath: false,
+      domesticSplitTunnel: false,
+      customSni: '',
+    }) as Record<string, unknown>;
+    const proxyOutbound = (builtSingBox.outbounds as Array<Record<string, unknown>>)[0];
+    assert.equal(proxyOutbound.protocol, 'vless');
+    const vnext = (proxyOutbound.settings as Record<string, unknown>).vnext as Array<Record<string, unknown>>;
+    const user = (vnext[0].users as Array<Record<string, unknown>>)[0];
+    assert.equal(user.encryption, 'none');
+  }
+
+  // 7. Verify Kotlin, Go, and Go unit tests include speed/stability ranking, VLESS normalization, and Home sub card visibility guard
+  assert.match(transportGo.content, /normalizeXrayOutboundForEngine/);
+  assert.match(transportGo.content, /measureSocks5DownloadKBps/);
+  assert.match(transportGo.content, /"speed_kbps"/);
+  assert.match(transportGo.content, /"stable"/);
+  assert.match(transportTestGo.content, /xraycore\.LoadConfig/);
+  assert.match(ramerConfigKt.content, /normalizeXrayRootJsonForXrayCore/);
+  assert.match(ramerConfigKt.content, /convertSingBoxOutboundToXrayKt/);
+  assert.match(mainActivityKt.content, /FreeRepoProbeResult/);
+  assert.match(mainActivityKt.content, /scoreFreeCandidate/);
+  assert.match(mainActivityKt.content, /speed_test/);
+
+  const renderHomeSubIdx = mainActivityKt.content.indexOf('private fun renderV2raySubscriptionsUI()');
+  const renderHomeSubBlock = mainActivityKt.content.slice(
+    renderHomeSubIdx,
+    mainActivityKt.content.indexOf('private fun renderFreeV2rayRepos()')
+  );
+  assert.match(renderHomeSubBlock, /selectedProtocol == "v2ray"/);
+
+  const updateProtocolIdx = mainActivityKt.content.indexOf('private fun updateProtocolUI()');
+  const updateProtocolBlock = mainActivityKt.content.slice(
+    updateProtocolIdx,
+    mainActivityKt.content.indexOf('private fun updatePsiphonUI()')
+  );
+  assert.match(
+    updateProtocolBlock,
+    /homeV2raySubCard\.visibility = if \(normalizedProto == "v2ray" && savedV2raySubscriptions\.isNotEmpty\(\)\) View\.VISIBLE else View\.GONE/
+  );
+});
 
