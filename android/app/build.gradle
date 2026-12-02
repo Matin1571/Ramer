@@ -35,13 +35,17 @@ android {
 
     buildTypes {
         debug {
-            if (!project.hasProperty('unsignedBuild')) {
+            if (project.hasProperty('unsignedBuild')) {
+                signingConfig null
+            } else {
                 signingConfig signingConfigs.debug
             }
             minifyEnabled false
         }
         release {
-            if (!project.hasProperty('unsignedBuild')) {
+            if (project.hasProperty('unsignedBuild')) {
+                signingConfig null
+            } else {
                 signingConfig signingConfigs.debug
             }
             minifyEnabled false

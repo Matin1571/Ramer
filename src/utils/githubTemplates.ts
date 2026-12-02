@@ -99,17 +99,38 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `      - name: Prepare 16KB-Aligned & Signed Flat Android APK`,
       `        run: |`,
       `          set -euo pipefail`,
-      `          APK_SRC=$(ls -1 android/app/build/outputs/apk/debug/*-unsigned.apk android/app/build/outputs/apk/debug/*.apk 2>/dev/null | head -n 1)`,
-      `          test -n "$APK_SRC" && test -f "$APK_SRC"`,
-      `          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | grep -v -- '-rc' | sort -V | tail -n 1 || true)`,
-      `          if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ] || ! "$BUILD_TOOLS/zipalign" --help 2>&1 | grep -q -- '-P'; then`,
+      `          find android/app/build/outputs/apk -maxdepth 4 -type f -name '*.apk' -ls || true`,
+      `          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)`,
+      `          if [ -z "$APK_SRC" ]; then`,
+      `            APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' 2>/dev/null | sort | head -n 1 || true)`,
+      `          fi`,
+      `          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then`,
+      `            echo "ERROR: No debug APK produced under android/app/build/outputs/apk/debug"`,
+      `            exit 1`,
+      `          fi`,
+      `          echo "Selected APK_SRC=$APK_SRC"`,
+      `          BUILD_TOOLS=""`,
+      `          for dir in $(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr || true); do`,
+      `            if [ -x "$dir/zipalign" ] && [ -x "$dir/apksigner" ]; then`,
+      `              "$dir/zipalign" >/tmp/zipalign_help.txt 2>&1 || true`,
+      `              if grep -q -- '-P' /tmp/zipalign_help.txt; then`,
+      `                BUILD_TOOLS="$dir"`,
+      `                break`,
+      `              fi`,
+      `            fi`,
+      `          done`,
+      `          if [ -z "$BUILD_TOOLS" ]; then`,
       `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true`,
       `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"`,
       `            BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"`,
       `          fi`,
       `          echo "Using Android build-tools: $BUILD_TOOLS"`,
       `          rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"`,
-      `          "$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk"`,
+      `          "$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk" >/tmp/zipalign.log || {`,
+      `            tail -n 40 /tmp/zipalign.log || true`,
+      `            exit 1`,
+      `          }`,
+      `          tail -n 10 /tmp/zipalign.log || true`,
       `          "$BUILD_TOOLS/apksigner" sign \\`,
       `            --ks android/app/ramer-debug.p12 \\`,
       `            --ks-type PKCS12 \\`,
@@ -126,7 +147,8 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          "$BUILD_TOOLS/zipalign" -c -P 16 4 "${safeName}-Android-Debug.apk"`,
       `          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"`,
       `          if [ -x "$BUILD_TOOLS/aapt2" ]; then`,
-      `            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" | head -n 25`,
+      `            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" >/tmp/aapt2-badging.txt`,
+      `            head -n 25 /tmp/aapt2-badging.txt`,
       `          fi`,
       `          python3 -c '`,
       `          import struct, zipfile`,
@@ -18155,13 +18177,17 @@ android {
 
     buildTypes {
         debug {
-            if (!project.hasProperty('unsignedBuild')) {
+            if (project.hasProperty('unsignedBuild')) {
+                signingConfig null
+            } else {
                 signingConfig signingConfigs.debug
             }
             minifyEnabled false
         }
         release {
-            if (!project.hasProperty('unsignedBuild')) {
+            if (project.hasProperty('unsignedBuild')) {
+                signingConfig null
+            } else {
                 signingConfig signingConfigs.debug
             }
             minifyEnabled false

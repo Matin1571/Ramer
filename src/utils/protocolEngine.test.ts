@@ -422,6 +422,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /aapt2.*dump badging/);
   assert.match(workflow.content, /ramer-debug\.p12/);
   assert.match(workflow.content, /grep -v -- '-rc'/);
+  assert.match(workflow.content, /find android\/app\/build\/outputs\/apk\/debug/);
+  assert.doesNotMatch(workflow.content, /ls -1 android\/app\/build\/outputs\/apk/);
+  assert.doesNotMatch(workflow.content, /dump badging.*\| head/);
   assert.match(workflow.content, /zipalign" -P 16 -f -v 4/);
   assert.match(workflow.content, /zipalign" -c -P 16 4/);
   assert.doesNotMatch(workflow.content, /zipalign" -p -f -v 4/);
