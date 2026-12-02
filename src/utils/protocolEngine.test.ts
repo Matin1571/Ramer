@@ -13,6 +13,7 @@ import {
   defaultSniForPsiphonCdnProvider,
   evaluateSafetyGuardrails,
   formatBytesCompact,
+  FREE_V2RAY_REPOS,
   normalizeRegimeForProtocol,
   parseProxyUri,
   parseSubscriptionUserinfo,
@@ -420,6 +421,12 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /ZIP_STORED/);
   assert.match(workflow.content, /aapt2.*dump badging/);
   assert.match(workflow.content, /ramer-debug\.p12/);
+  assert.match(workflow.content, /grep -v -- '-rc'/);
+  assert.match(workflow.content, /zipalign" -P 16 -f -v 4/);
+  assert.match(workflow.content, /zipalign" -c -P 16 4/);
+  assert.doesNotMatch(workflow.content, /zipalign" -p -f -v 4/);
+  assert.match(workflow.content, /data_off % 16384 == 0/);
+  assert.match(workflow.content, /resources\.arsc/);
   assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
   assert.match(workflow.content, /archive: false/);
   assert.match(workflow.content, /testzip\(\)/);
@@ -589,7 +596,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /Math\.max\(12, ciRunNumber \+ 12\)/);
+  assert.match(appBuildGradle.content, /epochMinutes = \(int\) \(System\.currentTimeMillis\(\) \/ 60000L\)/);
+  assert.match(appBuildGradle.content, /Math\.max\(epochMinutes, ciRunNumber \+ 100000\)/);
   assert.match(appBuildGradle.content, /unsignedBuild/);
   assert.match(appBuildGradle.content, /versionName '1\.1\.0'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
@@ -1149,5 +1157,48 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   assert.match(transportGo.content, /sanitizeXrayJSONText/);
   assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
   assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
+
+  // 5. Verify Free GitHub V2Ray repos (with patterniha + memory cache + hidden nodes) and select-only behavior
+  assert.equal(FREE_V2RAY_REPOS.length, 4);
+  assert.equal(FREE_V2RAY_REPOS[0].id, 'patterniha');
+  assert.match(FREE_V2RAY_REPOS[0].url, /patterniha\/Free-Configs/);
+  for (const repo of FREE_V2RAY_REPOS) {
+    assert.ok(ramerConfigKt.content.includes(repo.url), `Missing Free repo URL in Kotlin: ${repo.url}`);
+  }
+
+  const freeCardIdx = v2raySection.indexOf('id="@+id/v2rayFreeCard"');
+  const manualListIdx = v2raySection.indexOf('id="@+id/v2rayManualListCard"');
+  const subSummaryIdx = v2raySection.indexOf('id="@+id/v2raySubSummaryCard"');
+  assert.ok(manualListIdx >= 0 && freeCardIdx > manualListIdx && subSummaryIdx > freeCardIdx);
+  assert.match(v2raySection, /id\/v2rayFreeReposContainer/);
+  assert.doesNotMatch(layoutXml.content, /ضربه = اتصال/);
+
+  assert.match(mainActivityKt.content, /KEY_ACTIVE_FREE_REPO_ID/);
+  assert.match(mainActivityKt.content, /KEY_FREE_REPO_LAST_PREFIX/);
+  assert.match(mainActivityKt.content, /renderFreeV2rayRepos/);
+  assert.match(mainActivityKt.content, /startIsolatedFreeV2rayConnection/);
+  assert.match(mainActivityKt.content, /getFreeRepoLastUri/);
+  assert.match(mainActivityKt.content, /saveFreeRepoLastUri/);
+  assert.match(mainActivityKt.content, /clearFreeRepoLastUri/);
+
+  // Enforce select-only across Configs tab & all saved server lists: connectSelectedProtocol must NEVER run outside Home tab
+  const setupConfigsBlock = mainActivityKt.content.slice(
+    mainActivityKt.content.indexOf('private fun setupConfigsTab()'),
+    mainActivityKt.content.indexOf('private fun setupSettingsTab()')
+  );
+  assert.doesNotMatch(setupConfigsBlock, /connectSelectedProtocol\(/);
+
+  const selectFastestBlock = mainActivityKt.content.slice(
+    mainActivityKt.content.indexOf('private fun selectFastestV2rayNode'),
+    mainActivityKt.content.indexOf('private fun addOrRefreshV2raySubscription')
+  );
+  assert.doesNotMatch(selectFastestBlock, /connectSelectedProtocol\(/);
+
+  const listRenderersBlock = mainActivityKt.content.slice(
+    mainActivityKt.content.indexOf('private fun renderFreeV2rayRepos()'),
+    mainActivityKt.content.indexOf('private fun refreshDnsConfigSection()')
+  );
+  assert.doesNotMatch(listRenderersBlock, /connectSelectedProtocol\(/);
 });
+
 

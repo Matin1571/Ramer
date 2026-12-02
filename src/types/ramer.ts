@@ -170,6 +170,13 @@ export interface V2raySubscriptionItem {
   rawText?: string;
 }
 
+export interface FreeV2rayRepo {
+  id: string;
+  title: string;
+  subtitle: string;
+  url: string;
+}
+
 export interface SafetyGuardrails {
   domesticSplitTunnel: boolean;
   batterySafeQpsCap: number;

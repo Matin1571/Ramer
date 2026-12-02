@@ -1258,7 +1258,7 @@
                                     android:layout_weight="1.3"
                                     android:background="@drawable/bg_btn_cta_emerald"
                                     android:stateListAnimator="@null"
-                                    android:text="انتخاب و اتصال V2Ray"
+                                    android:text="انتخاب برای اتصال V2Ray"
                                     android:textAllCaps="false"
                                     android:textColor="#042F2E"
                                     android:textSize="12sp"
@@ -1267,7 +1267,7 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- Group / Folder Tabs Strip (Manual + Named Subscriptions) -->
+                    <!-- Group / Folder Tabs Strip (Manual + Free + Named Subscriptions) -->
                     <HorizontalScrollView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -1294,7 +1294,7 @@
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="کانفیگ‌های دستی (Manual) · ضربه = اتصال"
+                            android:text="کانفیگ‌های دستی (Manual) · ضربه = انتخاب"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp"
                             android:textStyle="bold" />
@@ -1336,6 +1336,42 @@
 
                         <LinearLayout
                             android:id="@+id/savedConfigsContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
+
+                    <!-- Folder View F: Free GitHub Repositories (Hidden Servers + Auto Best and Remember) -->
+                    <LinearLayout
+                        android:id="@+id/v2rayFreeCard"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="مخازن رایگان گیت‌هاب (Free) · انتخاب مخزن"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/v2rayFreeInfoText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="لیست سرورها مخفی است؛ یکی از مخازن زیر را انتخاب کنید و در بخش «اتصال» متصل شوید تا بهترین سرور خودکار انتخاب و ذخیره شود."
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp" />
+
+                        <LinearLayout
+                            android:id="@+id/v2rayFreeReposContainer"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
@@ -1517,7 +1553,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
-                            android:text="سرورهای اشتراک (ضربه = انتخاب و اتصال):"
+                            android:text="سرورهای اشتراک (ضربه = انتخاب):"
                             android:textColor="#CBD5E1"
                             android:textSize="11sp"
                             android:textStyle="bold" />
@@ -1850,7 +1886,7 @@
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال Aether"
+                        android:text="انتخاب Aether برای اتصال"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
@@ -2474,7 +2510,7 @@
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_cta_indigo"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال Psiphon رایگان"
+                        android:text="انتخاب Psiphon برای اتصال"
                         android:textAllCaps="false"
                         android:textColor="#FFFFFF"
                         android:textSize="13.5sp"
@@ -2778,7 +2814,7 @@
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال IKEv2"
+                        android:text="انتخاب IKEv2 برای اتصال"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
@@ -2827,7 +2863,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="روی هر سرور بزنید تا انتخاب و متصل شود یا پینگ واقعی عبور دیتا (Real Delay) را تست کنید"
+                            android:text="روی هر سرور بزنید تا انتخاب شود و در بخش «اتصال» متصل شوید، یا پینگ واقعی (Real Delay) را تست کنید"
                             android:textColor="#94A3B8"
                             android:textSize="10.5sp" />
 
@@ -2986,7 +3022,7 @@
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب و اتصال تونل DNS (تلگرام)"
+                        android:text="انتخاب تونل DNS (تلگرام) برای اتصال"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"

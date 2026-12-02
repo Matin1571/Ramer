@@ -137,7 +137,41 @@ data class V2raySubscriptionMetrics(
     val expiryLabel: String
 )
 
+data class FreeV2rayRepo(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val url: String
+)
+
 object RamerConfigEngine {
+    val FREE_V2RAY_REPOS = listOf(
+        FreeV2rayRepo(
+            id = "patterniha",
+            title = "پترنیها (Patterniha)",
+            subtitle = "مخزن منتخب کانفیگ‌های رایگان VLESS / Trojan / VMess با بروزرسانی مستمر",
+            url = "https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
+            id = "barry-far",
+            title = "باری‌فار (Barry-Far)",
+            subtitle = "کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)",
+            url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt"
+        ),
+        FreeV2rayRepo(
+            id = "matinghanbari",
+            title = "متین قنبری (MatinGhanbari)",
+            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
+            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
+        ),
+        FreeV2rayRepo(
+            id = "mahsanet",
+            title = "مهسانت (MahsaFreeConfig)",
+            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
+            url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
+        )
+    )
+
     val CLEAN_WARP_ENDPOINTS = listOf(
         CleanEndpoint("162.159.199.186", 443, "MASQUE", "Clean MASQUE Gateway 199.186"),
         CleanEndpoint("162.159.198.183", 443, "MASQUE", "Clean MASQUE Gateway 198.183"),

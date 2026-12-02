@@ -11,6 +11,7 @@ import {
   allowedRegimesForProtocol,
   buildHardenedProxyConfig,
   buildLegacyIkev2EapProfile,
+  FREE_V2RAY_REPOS,
   normalizeRegimeForProtocol,
   parseProxyUri,
   parseV2raySubscriptionPayload,
@@ -33,6 +34,7 @@ interface ProtocolHardenerProps {
 }
 
 const MANUAL_V2RAY_STORAGE_KEY = 'ramer_manual_v2ray_configs_v1';
+const FREE_V2RAY_REPO_STORAGE_KEY = 'ramer_active_free_repo_v1';
 
 const SAMPLE_VLESS_URI =
   'vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge';
@@ -109,6 +111,16 @@ export function ProtocolHardener({
   const [hardenedJson, setHardenedJson] = useState<string>('');
   const [showManualEditor, setShowManualEditor] = useState<boolean>(false);
   const [activeV2rayGroup, setActiveV2rayGroup] = useState<string>('manual');
+  const [selectedFreeRepoId, setSelectedFreeRepoId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const saved = window.localStorage.getItem(FREE_V2RAY_REPO_STORAGE_KEY);
+      return saved && FREE_V2RAY_REPOS.some((r) => r.id === saved) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [freeRepoNotice, setFreeRepoNotice] = useState<string | null>(null);
   const [manualConfigs, setManualConfigs] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -159,13 +171,19 @@ export function ProtocolHardener({
   const activeRegimes = allowedRegimesForProtocol(subMode);
   const effectiveRegime = normalizeRegimeForProtocol(subMode, regime);
   const activeSubscription =
-    subscriptions.find((s) => s.id === (activeV2rayGroup !== 'manual' ? activeV2rayGroup : activeSubscriptionId)) ??
+    subscriptions.find(
+      (s) =>
+        s.id ===
+        (activeV2rayGroup !== 'manual' && activeV2rayGroup !== 'free' ? activeV2rayGroup : activeSubscriptionId)
+    ) ??
     subscriptions[0] ??
     null;
   const effectiveV2rayGroup =
-    activeV2rayGroup !== 'manual' && subscriptions.some((s) => s.id === activeV2rayGroup)
-      ? activeV2rayGroup
-      : 'manual';
+    activeV2rayGroup === 'free'
+      ? 'free'
+      : activeV2rayGroup !== 'manual' && subscriptions.some((s) => s.id === activeV2rayGroup)
+        ? activeV2rayGroup
+        : 'manual';
 
   useEffect(() => {
     try {
@@ -174,6 +192,18 @@ export function ProtocolHardener({
       // ignore storage errors
     }
   }, [manualConfigs]);
+
+  useEffect(() => {
+    try {
+      if (selectedFreeRepoId) {
+        window.localStorage.setItem(FREE_V2RAY_REPO_STORAGE_KEY, selectedFreeRepoId);
+      } else {
+        window.localStorage.removeItem(FREE_V2RAY_REPO_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedFreeRepoId]);
 
   const parsedPreview = rawUri.trim() ? parseProxyUri(rawUri) : null;
 
@@ -207,12 +237,14 @@ export function ProtocolHardener({
       return false;
     }
     const canonical = res.parsed.rawXrayJson ?? inputText.trim();
+    setSelectedFreeRepoId(null);
+    setFreeRepoNotice(null);
     setRawUri(canonical);
     setSelectedNodeUri(canonical);
     setManualConfigs((prev) => (prev.includes(canonical) ? prev : [canonical, ...prev].slice(0, 25)));
     setActiveV2rayGroup('manual');
     buildV2rayOutputForUri(canonical, effectiveRegime);
-    setManualNotice(`کانفیگ «${res.parsed.tag}» در بخش دستی ذخیره شد.`);
+    setManualNotice(`کانفیگ «${res.parsed.tag}» در بخش دستی انتخاب و ذخیره شد.`);
     return true;
   };
 
@@ -388,9 +420,21 @@ export function ProtocolHardener({
   };
 
   const handleSelectSubscriptionNode = (uri: string) => {
+    setSelectedFreeRepoId(null);
+    setFreeRepoNotice(null);
     setRawUri(uri);
     setSelectedNodeUri(uri);
     buildV2rayOutputForUri(uri, effectiveRegime);
+  };
+
+  const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
+    setSelectedFreeRepoId(repoId);
+    setSelectedNodeUri(null);
+    setHardenedJson('');
+    setV2rayError(null);
+    setFreeRepoNotice(
+      `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
+    );
   };
 
   const regenerateOutputIfVisible = (nextInput: LegacyServerInput) => {
@@ -814,6 +858,20 @@ export function ProtocolHardener({
                 دستی (Manual) ({manualConfigs.length})
               </button>
 
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveV2rayGroup === 'free'}
+                onClick={() => setActiveV2rayGroup('free')}
+                className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  effectiveV2rayGroup === 'free'
+                    ? 'border-teal-700 bg-teal-700 text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                Free ({FREE_V2RAY_REPOS.length})
+              </button>
+
               {subscriptions.map((sub) => {
                 const isActive = effectiveV2rayGroup === sub.id;
                 return (
@@ -914,6 +972,54 @@ export function ProtocolHardener({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+            ) : effectiveV2rayGroup === 'free' ? (
+              <div className="space-y-3" data-testid="free-repos-panel">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    مخازن رایگان گیت‌هاب (Free)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    هیچ‌کدام از سرورهای مخازن نمایش داده نمی‌شوند؛ فقط مخزن را انتخاب کنید تا در صفحه اتصال اپلیکیشن، ابتدا آخرین سرور سالم تست و در صورت نیاز بهترین جایگزین انتخاب شود.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {FREE_V2RAY_REPOS.map((repo) => {
+                    const isSelected = selectedFreeRepoId === repo.id;
+                    return (
+                      <button
+                        key={repo.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectFreeRepo(repo.id, repo.title)}
+                        className={`rounded-lg border p-3.5 text-right transition-colors ${
+                          isSelected
+                            ? 'border-teal-700 bg-teal-50/70 text-teal-950'
+                            : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900">{repo.title}</span>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              isSelected ? 'text-teal-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {isSelected ? '✓ انتخاب‌شده' : 'انتخاب'}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{repo.subtitle}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {freeRepoNotice && (
+                  <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+                    {freeRepoNotice}
                   </div>
                 )}
               </div>

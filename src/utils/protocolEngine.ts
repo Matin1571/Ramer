@@ -1,5 +1,6 @@
 import type {
   BlackoutDnsConfig,
+  FreeV2rayRepo,
   HardenerOptions,
   LegacyServerInput,
   ParsedProxyUri,
@@ -14,6 +15,33 @@ import type {
   WarpAccountCredentials,
   WarpProfileRequest,
 } from '../types/ramer';
+
+export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
+  {
+    id: 'patterniha',
+    title: 'پترنیها (Patterniha)',
+    subtitle: 'مخزن منتخب کانفیگ‌های رایگان VLESS / Trojan / VMess با بروزرسانی مستمر',
+    url: 'https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt',
+  },
+  {
+    id: 'barry-far',
+    title: 'باری‌فار (Barry-Far)',
+    subtitle: 'کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)',
+    url: 'https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt',
+  },
+  {
+    id: 'matinghanbari',
+    title: 'متین قنبری (MatinGhanbari)',
+    subtitle: 'کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز',
+    url: 'https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt',
+  },
+  {
+    id: 'mahsanet',
+    title: 'مهسانت (MahsaFreeConfig)',
+    subtitle: 'اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا',
+    url: 'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
+  },
+];
 
 export const CLEAN_WARP_ENDPOINTS = [
   { ip: '162.159.199.186', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.186' },

@@ -72,6 +72,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LAST_V2RAY_URI = "last_v2ray_uri"
         private const val KEY_V2RAY_SUBSCRIPTIONS = "v2ray_subscriptions_json"
         private const val KEY_ACTIVE_V2RAY_SUB_ID = "active_v2ray_sub_id"
+        private const val KEY_ACTIVE_FREE_REPO_ID = "active_v2ray_free_repo_id"
+        private const val KEY_FREE_REPO_LAST_PREFIX = "free_v2ray_last_uri_"
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
@@ -124,10 +126,13 @@ class MainActivity : AppCompatActivity() {
     private var savedV2rayUris = mutableListOf<String>()
     private var savedV2raySubscriptions = mutableListOf<V2raySubscriptionData>()
     private var activeV2raySubId = ""
-    private var activeV2rayGroup = "manual" // "manual" | subscription id
+    private var activeFreeRepoId = ""
+    private var activeV2rayGroup = "manual" // "manual" | "free" | subscription id
     private var v2rayManualEditorOpen = false
     @Volatile
     private var v2raySubFetchInFlight = false
+    @Volatile
+    private var freeRepoResolvingInFlight = false
     private val v2rayDelayCache = mutableMapOf<String, String>()
     private var savedIkev2Servers = mutableListOf<JSONObject>()
     private var selectedIkev2Id = ""
@@ -269,6 +274,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleV2rayManualEditor: Button
     private lateinit var v2rayManualEditorBox: LinearLayout
     private lateinit var v2rayManualListCard: LinearLayout
+    private lateinit var v2rayFreeCard: LinearLayout
+    private lateinit var v2rayFreeInfoText: TextView
+    private lateinit var v2rayFreeReposContainer: LinearLayout
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
     private lateinit var proxyUriInput: EditText
@@ -400,6 +408,7 @@ class MainActivity : AppCompatActivity() {
                     "failed" -> {
                         vpnConsentPending = false
                         warpRegistrationInFlight = false
+                        freeRepoResolvingInFlight = false
                         connectionState = "disconnected"
                         connectedSinceMs = 0L
                         uiHandler.removeCallbacks(statsTicker)
@@ -411,6 +420,7 @@ class MainActivity : AppCompatActivity() {
                     else -> {
                         vpnConsentPending = false
                         warpRegistrationInFlight = false
+                        freeRepoResolvingInFlight = false
                         val wasActive = connectionState != "disconnected"
                         connectionState = "disconnected"
                         connectedSinceMs = 0L
@@ -598,7 +608,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val serviceActiveOrPending = RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest
-        if (!serviceActiveOrPending && !vpnConsentPending && !warpRegistrationInFlight && connectionState != "disconnected") {
+        if (!serviceActiveOrPending && !vpnConsentPending && !warpRegistrationInFlight && !freeRepoResolvingInFlight && connectionState != "disconnected") {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             uiHandler.removeCallbacks(statsTicker)
@@ -752,6 +762,9 @@ class MainActivity : AppCompatActivity() {
         btnToggleV2rayManualEditor = findViewById(R.id.btnToggleV2rayManualEditor)
         v2rayManualEditorBox = findViewById(R.id.v2rayManualEditorBox)
         v2rayManualListCard = findViewById(R.id.v2rayManualListCard)
+        v2rayFreeCard = findViewById(R.id.v2rayFreeCard)
+        v2rayFreeInfoText = findViewById(R.id.v2rayFreeInfoText)
+        v2rayFreeReposContainer = findViewById(R.id.v2rayFreeReposContainer)
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
         proxyUriInput = findViewById(R.id.proxyUriInput)
@@ -899,6 +912,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         activeV2raySubId = prefs.getString(KEY_ACTIVE_V2RAY_SUB_ID, "") ?: ""
+        val rawFreeId = prefs.getString(KEY_ACTIVE_FREE_REPO_ID, "") ?: ""
+        activeFreeRepoId = if (RamerConfigEngine.FREE_V2RAY_REPOS.any { it.id == rawFreeId }) rawFreeId else ""
         try {
             val subArr = JSONArray(prefs.getString(KEY_V2RAY_SUBSCRIPTIONS, "[]") ?: "[]")
             savedV2raySubscriptions.clear()
@@ -910,10 +925,10 @@ class MainActivity : AppCompatActivity() {
             if (activeV2raySubId.isEmpty() || savedV2raySubscriptions.none { it.id == activeV2raySubId }) {
                 activeV2raySubId = savedV2raySubscriptions.firstOrNull()?.id ?: ""
             }
-            activeV2rayGroup = if (savedV2rayUris.isNotEmpty() || activeV2raySubId.isEmpty()) {
-                "manual"
-            } else {
-                activeV2raySubId
+            activeV2rayGroup = when {
+                activeFreeRepoId.isNotEmpty() -> "free"
+                savedV2rayUris.isNotEmpty() || activeV2raySubId.isEmpty() -> "manual"
+                else -> activeV2raySubId
             }
         } catch (_: Throwable) {
         }
@@ -1026,6 +1041,7 @@ class MainActivity : AppCompatActivity() {
             .edit()
             .putString(KEY_PROTOCOL, selectedProtocol)
             .putString(KEY_REGIME, currentRegime)
+            .putString(KEY_ACTIVE_FREE_REPO_ID, activeFreeRepoId)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
@@ -1366,7 +1382,7 @@ class MainActivity : AppCompatActivity() {
         protoDnsBtn.setOnClickListener { pickProto("dns") }
 
         btnHomeQuickAction.setOnClickListener {
-            if (selectedProtocol == "v2ray" && proxyUriInput.text.toString().trim().isEmpty()) {
+            if (selectedProtocol == "v2ray" && activeFreeRepoId.isEmpty() && proxyUriInput.text.toString().trim().isEmpty()) {
                 pasteV2rayFromClipboard(autoSelect = false)
             } else {
                 switchMainTab(1)
@@ -1464,21 +1480,25 @@ class MainActivity : AppCompatActivity() {
                 savedV2rayUris.add(0, canonical)
                 if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
             }
+            activeFreeRepoId = ""
             activeV2rayGroup = "manual"
             saveV2rayUrisToPrefs()
+            saveSelectionPrefs()
             renderV2raySubscriptionsUI()
             renderSavedV2rayList()
-            Toast.makeText(this, "کانفیگ «${parsed.tag}» به دستی اضافه شد.", Toast.LENGTH_SHORT).show()
+            updateProtocolUI()
+            Toast.makeText(this, "کانفیگ «${parsed.tag}» به دستی اضافه و انتخاب شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnApplyV2ray.setOnClickListener {
+            activeFreeRepoId = ""
             selectedProtocol = "v2ray"
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
             saveSelectionPrefs()
             updateProtocolUI()
             updateRegimeUI()
             switchMainTab(0)
-            connectSelectedProtocol()
+            Toast.makeText(this, "کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
         }
 
         btnPasteV2raySub.setOnClickListener {
@@ -1677,7 +1697,7 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             switchMainTab(0)
-            connectSelectedProtocol()
+            Toast.makeText(this, "پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
         }
 
         // Psiphon Config Manager
@@ -1866,7 +1886,7 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             switchMainTab(0)
-            connectSelectedProtocol()
+            Toast.makeText(this, "پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
         }
 
         // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2 + Auto CA)
@@ -1949,7 +1969,7 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             switchMainTab(0)
-            connectSelectedProtocol()
+            Toast.makeText(this, "سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
         }
 
         // Blackout DNS Section (Telegram Only)
@@ -1990,7 +2010,7 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             switchMainTab(0)
-            connectSelectedProtocol()
+            Toast.makeText(this, "تونل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2064,11 +2084,12 @@ class MainActivity : AppCompatActivity() {
                 savedV2rayUris.add(0, canonical)
                 if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
             }
+            activeFreeRepoId = ""
             activeV2rayGroup = "manual"
             saveV2rayUrisToPrefs()
             renderV2raySubscriptionsUI()
             renderSavedV2rayList()
-            Toast.makeText(this, "کانفیگ «${parsed.tag}» به بخش دستی اضافه شد.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "کانفیگ «${parsed.tag}» به بخش دستی اضافه و انتخاب شد.", Toast.LENGTH_SHORT).show()
         } else {
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
@@ -2077,6 +2098,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, err ?: "ساختار لینک یا JSON معتبر نیست.", Toast.LENGTH_SHORT).show()
         }
         if (autoSelect) {
+            activeFreeRepoId = ""
             selectedProtocol = "v2ray"
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
             saveSelectionPrefs()
@@ -2183,6 +2205,7 @@ class MainActivity : AppCompatActivity() {
         }
         val (bestUri, bestMs) = best
         val (parsed, _) = RamerConfigEngine.parseProxyUri(bestUri)
+        activeFreeRepoId = ""
         proxyUriInput.setText(bestUri)
         updateV2rayParsedBanner(bestUri)
         saveV2rayUrisToPrefs()
@@ -2193,9 +2216,7 @@ class MainActivity : AppCompatActivity() {
         updateRegimeUI()
         renderSavedV2rayList()
         renderV2raySubNodesOnly()
-        Toast.makeText(this, "سریع‌ترین نود انتخاب شد (${parsed?.tag ?: "V2Ray"} · $bestMs ms)", Toast.LENGTH_SHORT).show()
-        switchMainTab(0)
-        connectSelectedProtocol()
+        Toast.makeText(this, "سریع‌ترین نود انتخاب شد (${parsed?.tag ?: "V2Ray"} · $bestMs ms) — از بخش اتصال متصل شوید.", Toast.LENGTH_SHORT).show()
     }
 
     private fun addOrRefreshV2raySubscription(rawUrl: String, fromHome: Boolean = false) {
@@ -2354,13 +2375,13 @@ class MainActivity : AppCompatActivity() {
             btnHomeV2raySubRefresh.visibility = if (activeSub.url.isNotEmpty()) View.VISIBLE else View.GONE
         }
 
-        // Normalize active group tab ("manual" or an existing subscription ID)
+        // Normalize active group tab ("manual", "free", or an existing subscription ID)
         val groupSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2rayGroup }
-        if (activeV2rayGroup != "manual" && groupSub == null) {
+        if (activeV2rayGroup != "manual" && activeV2rayGroup != "free" && groupSub == null) {
             activeV2rayGroup = "manual"
         }
 
-        // 2. Render Group / Folder Tabs ("دستی (Manual)" + each subscription by its title)
+        // 2. Render Group / Folder Tabs ("دستی (Manual)" -> "Free" -> each subscription by its title)
         v2raySubChipsContainer.removeAllViews()
         val isManualActive = activeV2rayGroup == "manual"
         val manualTabBtn = Button(this).apply {
@@ -2383,6 +2404,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
         v2raySubChipsContainer.addView(manualTabBtn)
+
+        val isFreeActive = activeV2rayGroup == "free"
+        val freeTabBtn = Button(this).apply {
+            text = "Free (${RamerConfigEngine.FREE_V2RAY_REPOS.size})"
+            textSize = 11f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setBackgroundResource(if (isFreeActive) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes())
+            setTextColor(Color.parseColor(if (isFreeActive) "#FFFFFF" else idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                activeV2rayGroup = "free"
+                renderV2raySubscriptionsUI()
+            }
+        }
+        v2raySubChipsContainer.addView(freeTabBtn)
 
         savedV2raySubscriptions.forEach { item ->
             val isActive = activeV2rayGroup == item.id
@@ -2412,9 +2454,19 @@ class MainActivity : AppCompatActivity() {
             v2raySubChipsContainer.addView(chipBtn)
         }
 
-        // 3. Switch visibility cleanly between Manual folder and active Subscription folder
+        // 3. Switch visibility cleanly between Manual folder, Free folder, and active Subscription folder
+        if (activeV2rayGroup == "free") {
+            v2rayManualListCard.visibility = View.GONE
+            v2rayFreeCard.visibility = View.VISIBLE
+            v2raySubSummaryCard.visibility = View.GONE
+            v2raySubNodesContainer.removeAllViews()
+            renderFreeV2rayRepos()
+            return
+        }
+
         if (activeV2rayGroup == "manual" || groupSub == null) {
             v2rayManualListCard.visibility = View.VISIBLE
+            v2rayFreeCard.visibility = View.GONE
             v2raySubSummaryCard.visibility = View.GONE
             v2raySubNodesContainer.removeAllViews()
             renderSavedV2rayList()
@@ -2422,6 +2474,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         v2rayManualListCard.visibility = View.GONE
+        v2rayFreeCard.visibility = View.GONE
         v2raySubSummaryCard.visibility = View.VISIBLE
         val metrics = RamerConfigEngine.computeSubscriptionMetrics(groupSub)
         val statusColorHex = statusBadgeColors(metrics.status)
@@ -2445,9 +2498,159 @@ class MainActivity : AppCompatActivity() {
             else -> "بروزرسانی: ${agoMin / 60L} ساعت پیش"
         }
         btnRefreshActiveV2raySub.visibility = if (groupSub.url.isNotEmpty()) View.VISIBLE else View.GONE
-        v2raySubNodesLabel.text = "سرورهای اشتراک «${groupSub.title}» (${groupSub.uris.size} نود · ضربه = اتصال):"
+        v2raySubNodesLabel.text = "سرورهای اشتراک «${groupSub.title}» (${groupSub.uris.size} نود · ضربه = انتخاب):"
 
         renderV2raySubNodesOnly(groupSub)
+    }
+
+    private fun getFreeRepoLastUri(repoId: String): String {
+        if (repoId.isEmpty()) return ""
+        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("$KEY_FREE_REPO_LAST_PREFIX$repoId", "")
+            ?.trim()
+            .orEmpty()
+    }
+
+    private fun saveFreeRepoLastUri(repoId: String, uri: String) {
+        if (repoId.isEmpty()) return
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("$KEY_FREE_REPO_LAST_PREFIX$repoId", uri.trim())
+            .apply()
+    }
+
+    private fun clearFreeRepoLastUri(repoId: String) {
+        if (repoId.isEmpty()) return
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("$KEY_FREE_REPO_LAST_PREFIX$repoId")
+            .apply()
+    }
+
+    private fun renderFreeV2rayRepos() {
+        if (!::v2rayFreeReposContainer.isInitialized) return
+        v2rayFreeReposContainer.removeAllViews()
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val titleColor = if (isDayTheme) "#0F172A" else "#F8FAFC"
+        val subColor = if (isDayTheme) "#475569" else "#94A3B8"
+        val okColor = if (isDayTheme) "#059669" else "#34D399"
+        val infoColor = if (isDayTheme) "#0369A1" else "#38BDF8"
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
+            val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == repo.id
+            val hasRemembered = getFreeRepoLastUri(repo.id).isNotEmpty()
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                isClickable = true
+                isFocusable = true
+                setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    activeFreeRepoId = repo.id
+                    selectedProtocol = "v2ray"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                    saveSelectionPrefs()
+                    renderFreeV2rayRepos()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "مخزن «${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleTv = TextView(this).apply {
+                text = "${if (isSelected) "✓ " else ""}${repo.title}"
+                textSize = 12.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(titleColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val badgeTv = TextView(this).apply {
+                text = if (isSelected) "انتخاب‌شده" else "انتخاب مخزن"
+                textSize = 10.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isSelected) okColor else infoColor))
+            }
+            topRow.addView(titleTv)
+            topRow.addView(badgeTv)
+
+            val subTv = TextView(this).apply {
+                text = repo.subtitle
+                textSize = 11f
+                setTextColor(Color.parseColor(subColor))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+
+            val bottomRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            val cacheTv = TextView(this).apply {
+                text = if (hasRemembered) {
+                    "✓ آخرین سرور سالم ذخیره شده (در اتصال بعدی ابتدا تست می‌شود)"
+                } else {
+                    "سرورها مخفی هستند · هنگام اتصال بهترین سرور انتخاب و ذخیره می‌شود"
+                }
+                textSize = 10.5f
+                setTextColor(Color.parseColor(if (hasRemembered) okColor else subColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            bottomRow.addView(cacheTv)
+
+            if (hasRemembered) {
+                val resetBtn = Button(this).apply {
+                    text = "تازه‌سازی"
+                    textSize = 10f
+                    isAllCaps = false
+                    stateListAnimator = null
+                    backgroundTintList = null
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    setBackgroundResource(idleTileBgRes())
+                    setTextColor(Color.parseColor(infoColor))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(28)
+                    ).apply { marginStart = dp(8) }
+                    setOnClickListener {
+                        clearFreeRepoLastUri(repo.id)
+                        renderFreeV2rayRepos()
+                        updateProtocolUI()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "حافظه مخزن «${repo.title}» پاک شد؛ در اتصال بعدی اسکن تازه انجام می‌شود.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                bottomRow.addView(resetBtn)
+            }
+
+            card.addView(topRow)
+            card.addView(subTv)
+            card.addView(bottomRow)
+            v2rayFreeReposContainer.addView(card)
+        }
     }
 
     private fun renderV2raySubNodesOnly(subOverride: V2raySubscriptionData? = null) {
@@ -2465,7 +2668,7 @@ class MainActivity : AppCompatActivity() {
 
         activeSub.uris.forEach { uriStr ->
             val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
-            val isSelected = currentRawUri == uriStr
+            val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
                 "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
@@ -2488,6 +2691,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
+                    activeFreeRepoId = ""
                     proxyUriInput.setText(uriStr)
                     updateV2rayParsedBanner(uriStr)
                     saveV2rayUrisToPrefs()
@@ -2497,8 +2701,12 @@ class MainActivity : AppCompatActivity() {
                     updateProtocolUI()
                     updateRegimeUI()
                     renderV2raySubNodesOnly(activeSub)
-                    switchMainTab(0)
-                    connectSelectedProtocol()
+                    renderFreeV2rayRepos()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "سرور «${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
             val pingBtn = Button(this).apply {
@@ -2540,7 +2748,7 @@ class MainActivity : AppCompatActivity() {
         val currentRawUri = proxyUriInput.text.toString().trim()
         savedV2rayUris.forEach { uriStr ->
             val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
-            val isSelected = currentRawUri == uriStr
+            val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
                 "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
@@ -2563,6 +2771,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
+                    activeFreeRepoId = ""
                     proxyUriInput.setText(uriStr)
                     updateV2rayParsedBanner(uriStr)
                     saveV2rayUrisToPrefs()
@@ -2572,8 +2781,12 @@ class MainActivity : AppCompatActivity() {
                     updateProtocolUI()
                     updateRegimeUI()
                     renderSavedV2rayList()
-                    switchMainTab(0)
-                    connectSelectedProtocol()
+                    renderFreeV2rayRepos()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "کانفیگ «${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
             val pingBtn = Button(this).apply {
@@ -2751,8 +2964,11 @@ class MainActivity : AppCompatActivity() {
                     saveSelectionPrefs()
                     updateProtocolUI()
                     updateRegimeUI()
-                    switchMainTab(0)
-                    connectSelectedProtocol()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
             val pingBtn = Button(this).apply {
@@ -2849,7 +3065,7 @@ class MainActivity : AppCompatActivity() {
         updateRegimeUI()
         when (selectedProtocol) {
             "psiphon" -> startIsolatedPsiphonConnection()
-            "v2ray" -> startIsolatedV2rayConnection()
+            "v2ray" -> startIsolatedV2rayConnection(attemptId)
             "relay" -> startIsolatedRelayConnection()
             "dns" -> startIsolatedDnsConnection()
             else -> startIsolatedWarpConnection(attemptId)
@@ -2995,11 +3211,21 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
-    private fun startIsolatedV2rayConnection() {
+    private fun startIsolatedV2rayConnection(attemptId: Long) {
+        val freeRepo = if (activeFreeRepoId.isNotEmpty()) {
+            RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId }
+        } else {
+            null
+        }
+        if (freeRepo != null) {
+            startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            return
+        }
+
         val rawUri = proxyUriInput.text.toString().trim()
         val (parsed, err) = RamerConfigEngine.parseProxyUri(rawUri)
         if (err != null || parsed == null) {
-            showHomeError("ابتدا یک کانفیگ معتبر V2Ray وارد کنید.")
+            showHomeError("ابتدا یک کانفیگ معتبر V2Ray یا یک مخزن Free انتخاب کنید.")
             switchMainTab(1)
             switchConfigSubTab("v2ray")
             return
@@ -3014,10 +3240,15 @@ class MainActivity : AppCompatActivity() {
             renderSavedV2rayList()
         }
 
+        launchV2rayParsedProfile(parsed)
+    }
+
+    private fun launchV2rayParsedProfile(parsed: ParsedProxy, applyCustomSni: Boolean = true) {
+        val effectiveCustomSni = if (applyCustomSni) customSniInput.text.toString() else ""
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
             regime = currentRegime,
-            customSni = customSniInput.text.toString(),
+            customSni = effectiveCustomSni,
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
             resolvers = resolversList
@@ -3026,7 +3257,7 @@ class MainActivity : AppCompatActivity() {
             mode = parsed.scheme,
             regime = currentRegime,
             endpoint = "${parsed.host}:${parsed.port}",
-            sni = customSniInput.text.toString().trim().ifEmpty { parsed.sni },
+            sni = effectiveCustomSni.trim().ifEmpty { parsed.sni },
             sharedSecret = parsed.idOrPassword,
             fragmentSize = if (currentRegime == "standard" || !chkV2rayFragment.isChecked) 0 else 5,
             maxQps = qpsPerResolver,
@@ -3043,6 +3274,157 @@ class MainActivity : AppCompatActivity() {
             proxySecurity = parsed.security
         )
         startVpnWithProfile(nativeJson)
+    }
+
+    private fun startIsolatedFreeV2rayConnection(attemptId: Long, repo: FreeV2rayRepo) {
+        freeRepoResolvingInFlight = true
+        connectionState = "connecting"
+        connectedSinceMs = 0L
+        renderHeroState()
+        statusText.text = "در حال انتخاب سرور ${repo.title}..."
+        statsSubText.text = "بررسی آخرین سرور سالم مخزن ${repo.title}..."
+
+        Thread({
+            fun probeFreeUriMs(uriStr: String): Pair<ParsedProxy, Long>? {
+                val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
+                if (err != null || parsed == null) return null
+                val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+                    parsed = parsed,
+                    regime = currentRegime,
+                    customSni = "",
+                    enableFragment = chkV2rayFragment.isChecked,
+                    domesticSplit = chkDomesticSplit.isChecked,
+                    resolvers = resolversList
+                )
+                val payload = JSONObject().put("xray_config_json", xrayJson).toString()
+                return try {
+                    val resRaw = RamerNative.testProxyDelay(payload)
+                    val obj = JSONObject(resRaw)
+                    val ok = obj.optBoolean("ok", false)
+                    val ms = obj.optLong("delay_ms", -1L)
+                    if (ok && ms > 0L) parsed to ms else null
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+            try {
+                // 1. Test remembered working server for this repository first
+                val rememberedUri = getFreeRepoLastUri(repo.id)
+                if (rememberedUri.isNotEmpty()) {
+                    val remRes = probeFreeUriMs(rememberedUri)
+                    if (attemptId != connectAttemptId) {
+                        freeRepoResolvingInFlight = false
+                        return@Thread
+                    }
+                    if (remRes != null) {
+                        runOnUiThread {
+                            if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                                freeRepoResolvingInFlight = false
+                                statsSubText.text = "سرور ذخیره‌شده فعال است (${remRes.second} ms)"
+                                launchV2rayParsedProfile(remRes.first, applyCustomSni = false)
+                            }
+                        }
+                        return@Thread
+                    }
+                    clearFreeRepoLastUri(repo.id)
+                }
+
+                // 2. Fetch repository and probe candidate batches concurrently to select fastest working server
+                runOnUiThread {
+                    if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                        statsSubText.text = "دریافت مخزن ${repo.title} و تست بهترین سرورها..."
+                    }
+                }
+                val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
+                if (attemptId != connectAttemptId) {
+                    freeRepoResolvingInFlight = false
+                    return@Thread
+                }
+                if (fetched == null || fetched.uris.isEmpty()) {
+                    runOnUiThread {
+                        if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                            freeRepoResolvingInFlight = false
+                            connectionState = "disconnected"
+                            showHomeError(fetchErr ?: "دریافت مخزن «${repo.title}» ناموفق بود.")
+                            renderHeroState()
+                        }
+                    }
+                    return@Thread
+                }
+
+                val candidates = fetched.uris
+                    .filter { it != rememberedUri }
+                    .shuffled()
+                    .take(36)
+
+                var winner: Triple<String, ParsedProxy, Long>? = null
+                val probePool = Executors.newFixedThreadPool(6)
+                try {
+                    val chunks = candidates.chunked(6)
+                    for (batch in chunks) {
+                        if (attemptId != connectAttemptId) break
+                        val futures = batch.map { uri ->
+                            probePool.submit<Triple<String, ParsedProxy, Long>?> {
+                                if (attemptId != connectAttemptId) return@submit null
+                                val res = probeFreeUriMs(uri) ?: return@submit null
+                                Triple(uri, res.first, res.second)
+                            }
+                        }
+                        val working = futures.mapNotNull { fut ->
+                            try {
+                                fut.get()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                        val bestInBatch = working.minByOrNull { it.third }
+                        if (bestInBatch != null) {
+                            winner = bestInBatch
+                            break
+                        }
+                    }
+                } finally {
+                    try {
+                        probePool.shutdownNow()
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                if (attemptId != connectAttemptId) {
+                    freeRepoResolvingInFlight = false
+                    return@Thread
+                }
+
+                val chosen = winner
+                runOnUiThread {
+                    if (attemptId != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
+                    freeRepoResolvingInFlight = false
+                    if (chosen != null) {
+                        saveFreeRepoLastUri(repo.id, chosen.first)
+                        if (activeV2rayGroup == "free") {
+                            renderFreeV2rayRepos()
+                        }
+                        updateProtocolUI()
+                        statsSubText.text = "بهترین سرور مخزن یافت شد (${chosen.third} ms)"
+                        launchV2rayParsedProfile(chosen.second, applyCustomSni = false)
+                    } else {
+                        connectionState = "disconnected"
+                        showHomeError("در مخزن «${repo.title}» سرور پاسخگو پیدا نشد؛ مخزن دیگری انتخاب کنید.")
+                        renderHeroState()
+                    }
+                }
+            } catch (t: Throwable) {
+                freeRepoResolvingInFlight = false
+                runOnUiThread {
+                    if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                        connectionState = "disconnected"
+                        showHomeError("خطا در اتصال مخزن رایگان: ${t.message ?: "خطای شبکه"}")
+                        renderHeroState()
+                    }
+                }
+            }
+        }, "ramvpn-free-v2ray").start()
     }
 
     private fun startIsolatedRelayConnection() {
@@ -3171,6 +3553,7 @@ class MainActivity : AppCompatActivity() {
             connectAttemptId++
             vpnConsentPending = false
             warpRegistrationInFlight = false
+            freeRepoResolvingInFlight = false
             connectionState = "disconnected"
             connectedSinceMs = 0L
             lastCountryCode = ""
@@ -3610,16 +3993,32 @@ class MainActivity : AppCompatActivity() {
         val mintAccentColor = if (isDayTheme) "#047857" else "#6EE7B7"
         when (selectedProtocol) {
             "v2ray" -> {
-                val uri = proxyUriInput.text.toString().trim()
-                val (parsed, _) = if (uri.isNotEmpty()) RamerConfigEngine.parseProxyUri(uri) else Pair(null, null)
-                if (parsed != null) {
-                    homeProtocolSummaryText.text = "سرور آماده: ${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
+                val freeRepo = if (activeFreeRepoId.isNotEmpty()) {
+                    RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId }
+                } else {
+                    null
+                }
+                if (freeRepo != null) {
+                    val hasRemembered = getFreeRepoLastUri(freeRepo.id).isNotEmpty()
+                    homeProtocolSummaryText.text = if (hasRemembered) {
+                        "مخزن رایگان آماده: ${freeRepo.title} (اول تست سرور ذخیره‌شده)"
+                    } else {
+                        "مخزن رایگان آماده: ${freeRepo.title} (یافتن خودکار بهترین سرور)"
+                    }
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     btnHomeQuickAction.text = "تغییر"
                 } else {
-                    homeProtocolSummaryText.text = "هنوز کانفیگی انتخاب نشده — دکمه «چسباندن» را لمس کنید"
-                    homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
-                    btnHomeQuickAction.text = "چسباندن"
+                    val uri = proxyUriInput.text.toString().trim()
+                    val (parsed, _) = if (uri.isNotEmpty()) RamerConfigEngine.parseProxyUri(uri) else Pair(null, null)
+                    if (parsed != null) {
+                        homeProtocolSummaryText.text = "سرور آماده: ${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
+                        homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
+                        btnHomeQuickAction.text = "تغییر"
+                    } else {
+                        homeProtocolSummaryText.text = "هنوز کانفیگی انتخاب نشده — دکمه «چسباندن» یا مخازن Free را لمس کنید"
+                        homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
+                        btnHomeQuickAction.text = "چسباندن"
+                    }
                 }
             }
             "psiphon" -> {
@@ -4275,6 +4674,7 @@ class MainActivity : AppCompatActivity() {
         updatePsiphonUI()
         updateV2rayParsedBanner(proxyUriInput.text.toString())
         renderSavedV2rayList()
+        renderFreeV2rayRepos()
         renderV2raySubscriptionsUI()
         renderSavedIkev2List()
         refreshDnsConfigSection()
