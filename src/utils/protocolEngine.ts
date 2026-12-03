@@ -615,6 +615,53 @@ function convertSingBoxOutboundToXrayTs(ob: Record<string, unknown>): Record<str
   return xrayOut;
 }
 
+const ADBLOCKER_DOMAINS_TS = [
+  'domain:doubleclick.net',
+  'domain:googlesyndication.com',
+  'domain:googleadservices.com',
+  'domain:adservice.google.com',
+  'domain:pagead2.googlesyndication.com',
+  'domain:ads.youtube.com',
+  'domain:app-measurement.com',
+  'domain:adnxs.com',
+  'domain:adsrvr.org',
+  'domain:taboola.com',
+  'domain:outbrain.com',
+  'domain:rubiconproject.com',
+  'domain:pubmatic.com',
+  'domain:criteo.com',
+  'domain:yektanet.com',
+  'domain:tapsell.ir',
+  'domain:adivery.com',
+  'domain:sabavision.com',
+];
+
+export function isValidVlessEncryption(raw?: string | null): boolean {
+  const clean = (raw || '').trim();
+  if (!clean) return false;
+  if (clean.toLowerCase() === 'none') return true;
+  return /^mlkem768x25519plus\.(native|xorpub|random)\.(0rtt|1rtt)\..+$/i.test(clean);
+}
+
+export function normalizeVlessEncryption(raw?: string | null): string {
+  const clean = (raw || '').trim();
+  return isValidVlessEncryption(clean) ? (clean.toLowerCase() === 'none' ? 'none' : clean) : 'none';
+}
+
+function parseFinalMaskObjectTs(raw?: string | null): Record<string, unknown> | null {
+  const clean = (raw || '').trim();
+  if (!clean || clean.toLowerCase() === 'default' || clean.toLowerCase() === 'none') return null;
+  if (!clean.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(clean) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeXrayRootTs(root: Record<string, unknown>): void {
   if (root.log && typeof root.log === 'object' && !Array.isArray(root.log)) {
     const logObj = root.log as Record<string, unknown>;
@@ -645,13 +692,30 @@ function normalizeXrayRootTs(root: Record<string, unknown>): void {
       : null;
     let netName = String(stream?.network || 'tcp').trim().toLowerCase() || 'tcp';
     if (netName === 'raw') netName = 'tcp';
-    else if (netName === 'splithttp') netName = 'xhttp';
-    else if (netName === 'h2') netName = 'http';
+    else if (netName === 'splithttp' || netName === 'h2' || netName === 'http') netName = 'xhttp';
     else if (netName === 'mkcp') netName = 'kcp';
     const secName = String(stream?.security || 'none').trim().toLowerCase() || 'none';
     if (stream) {
       stream.network = netName;
       stream.security = secName;
+      delete stream.dialMode;
+      delete stream.browserDialer;
+      if (typeof stream.finalmask === 'string') {
+        const fmObj = parseFinalMaskObjectTs(stream.finalmask);
+        if (fmObj) stream.finalmask = fmObj;
+        else delete stream.finalmask;
+      }
+      if (stream.tlsSettings && typeof stream.tlsSettings === 'object' && !Array.isArray(stream.tlsSettings)) {
+        delete (stream.tlsSettings as Record<string, unknown>).allowInsecure;
+      }
+      if (netName === 'xhttp' && !stream.xhttpSettings && stream.httpSettings && typeof stream.httpSettings === 'object') {
+        const hs = stream.httpSettings as Record<string, unknown>;
+        const xh: Record<string, unknown> = { path: String(hs.path || '/') || '/' };
+        if (Array.isArray(hs.host) && hs.host.length > 0) xh.host = String(hs.host[0] || '');
+        else if (typeof hs.host === 'string' && hs.host.trim()) xh.host = hs.host.trim();
+        stream.xhttpSettings = xh;
+        delete stream.httpSettings;
+      }
     }
 
     const settings = ob.settings && typeof ob.settings === 'object'
@@ -669,7 +733,7 @@ function normalizeXrayRootTs(root: Record<string, unknown>): void {
               if (!uItem || typeof uItem !== 'object') continue;
               const uObj = uItem as Record<string, unknown>;
               if (proto === 'vless') {
-                uObj.encryption = 'none';
+                uObj.encryption = normalizeVlessEncryption(String(uObj.encryption || ''));
                 if ('flow' in uObj) {
                   const fl = String(uObj.flow || '').trim();
                   if (!fl || fl.toLowerCase() === 'none' || netName !== 'tcp' || (secName !== 'tls' && secName !== 'reality')) {
@@ -860,8 +924,47 @@ function parseCustomXrayJson(
     const secType = String(stream?.security || 'none').trim() || 'none';
     const tlsObj = stream?.tlsSettings as Record<string, unknown> | undefined;
     const realityObj = stream?.realitySettings as Record<string, unknown> | undefined;
+    const xhttpObj = stream?.xhttpSettings as Record<string, unknown> | undefined;
+    const wsObj = stream?.wsSettings as Record<string, unknown> | undefined;
+    const grpcObj = stream?.grpcSettings as Record<string, unknown> | undefined;
     const sni =
       String(tlsObj?.serverName || realityObj?.serverName || '').trim() || '';
+
+    let userEncryption = 'none';
+    let userFlow = '';
+    let userId = 'json';
+    if (settings) {
+      const vnext0 = Array.isArray(settings.vnext) ? (settings.vnext[0] as Record<string, unknown> | undefined) : undefined;
+      const srv0 = Array.isArray(settings.servers) ? (settings.servers[0] as Record<string, unknown> | undefined) : undefined;
+      const u0 = vnext0 && Array.isArray(vnext0.users) ? (vnext0.users[0] as Record<string, unknown> | undefined) : undefined;
+      if (u0) {
+        if (typeof u0.id === 'string' && u0.id.trim()) userId = u0.id.trim();
+        if (typeof u0.encryption === 'string' && u0.encryption.trim()) userEncryption = u0.encryption.trim();
+        if (typeof u0.flow === 'string' && u0.flow.trim()) userFlow = u0.flow.trim();
+      } else if (srv0 && typeof srv0.password === 'string' && srv0.password.trim()) {
+        userId = srv0.password.trim();
+      }
+    }
+    const routingObj = root.routing as Record<string, unknown> | undefined;
+    const targetStrat = String(routingObj?.domainStrategy || 'AsIs').trim() || 'AsIs';
+    const fmRaw =
+      stream?.finalmask && typeof stream.finalmask === 'object' ? JSON.stringify(stream.finalmask) : '';
+    const extraRaw =
+      xhttpObj?.extra && typeof xhttpObj.extra === 'object'
+        ? JSON.stringify(xhttpObj.extra)
+        : typeof xhttpObj?.extra === 'string'
+          ? xhttpObj.extra
+          : '';
+    const alpnVal = Array.isArray(tlsObj?.alpn)
+      ? tlsObj.alpn.map((a) => String(a)).join(',')
+      : typeof tlsObj?.alpn === 'string'
+        ? tlsObj.alpn
+        : '';
+    const curveVal = Array.isArray(tlsObj?.curvePreferences)
+      ? tlsObj.curvePreferences.map((c) => String(c)).join(',')
+      : typeof tlsObj?.curvePreferences === 'string'
+        ? tlsObj.curvePreferences
+        : '';
 
     const displayTag =
       outerRemark ||
@@ -892,11 +995,31 @@ function parseCustomXrayJson(
         tag: displayTag,
         host,
         port,
-        idOrPassword: 'json',
+        idOrPassword: userId,
         sni,
         network: netType,
         security: secType,
-        path: '/',
+        path: String(xhttpObj?.path || wsObj?.path || '/'),
+        wsHost: String(xhttpObj?.host || (wsObj?.headers as Record<string, unknown> | undefined)?.Host || ''),
+        mode: String(xhttpObj?.mode || ''),
+        extra: extraRaw,
+        serviceName: String(grpcObj?.serviceName || ''),
+        authority: String(grpcObj?.authority || ''),
+        encryption: normalizedScheme === 'vless' ? normalizeVlessEncryption(userEncryption) : userEncryption,
+        flow: userFlow,
+        finalMask: fmRaw,
+        targetStrategy: targetStrat,
+        fp: String(tlsObj?.fingerprint || realityObj?.fingerprint || ''),
+        alpn: alpnVal,
+        pcs: String(tlsObj?.pinnedPeerCertSha256 || ''),
+        vcn: String(tlsObj?.verifyPeerCertByName || ''),
+        ech: String(tlsObj?.echConfigList || ''),
+        echForceQuery: String(tlsObj?.echForceQuery || ''),
+        curve: curveVal,
+        pbk: String(realityObj?.publicKey || ''),
+        sid: String(realityObj?.shortId || ''),
+        spx: String(realityObj?.spiderX || ''),
+        pqv: String(realityObj?.mldsa65Verify || ''),
         rawXrayJson: JSON.stringify(root),
       },
     };
@@ -1063,6 +1186,11 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
 
     const pbk = normalizeRealityPublicKey(params.pbk || params.publicKey || '');
     const security = params.security || (pbk ? 'reality' : 'tls');
+    const netType = (params.type || 'tcp').trim() || 'tcp';
+    const rawEnc = params.encryption || '';
+    const encryption = scheme === 'vless' ? normalizeVlessEncryption(rawEnc) : rawEnc || 'auto';
+    const fmRaw = (params.fm || params.finalmask || params.finalMask || '').trim();
+    const cleanFm = fmRaw.toLowerCase() === 'default' || fmRaw.toLowerCase() === 'none' ? '' : fmRaw;
     return {
       ok: true,
       parsed: {
@@ -1072,21 +1200,88 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
         port,
         idOrPassword: rawUser,
         sni: params.sni || params.host || host,
-        network: params.type || 'tcp',
+        network: netType,
         security,
         path: params.path || '/',
+        wsHost: params.host || undefined,
         method: scheme === 'ss' ? '2022-blake3-aes-128-gcm' : undefined,
         pbk: pbk || undefined,
+        sid: params.sid || undefined,
+        spx: params.spx || undefined,
+        serviceName: params.serviceName || undefined,
         authority: params.authority || undefined,
         extra: params.extra || undefined,
+        mode: params.mode || undefined,
+        flow: params.flow || undefined,
+        encryption,
+        finalMask: cleanFm || undefined,
+        dialMode: params.dialMode || undefined,
+        browserDialer: params.browserDialer === '1' || params.browserDialer === 'true',
+        targetStrategy: params.targetStrategy || 'AsIs',
+        pcs: params.pcs || undefined,
+        vcn: params.vcn || undefined,
+        curve: params.curve || undefined,
         ech: params.ech || params.echConfigList || undefined,
+        echForceQuery: params.echForceQuery || undefined,
         fp: params.fp || undefined,
         alpn: params.alpn || undefined,
+        pqv: params.pqv || undefined,
       },
     };
   } catch {
     return { ok: false, error: 'ساختار URL لینک ورودی نامعتبر است.' };
   }
+}
+
+export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
+  if (p.rawXrayJson) {
+    try {
+      const root = JSON.parse(p.rawXrayJson) as Record<string, unknown>;
+      if (p.tag) root.remarks = p.tag;
+      if (p.targetStrategy) {
+        const routing = (root.routing as Record<string, unknown> | undefined) || {};
+        routing.domainStrategy = p.targetStrategy;
+        root.routing = routing;
+      }
+      normalizeXrayRootTs(root);
+      return JSON.stringify(root);
+    } catch {
+      return p.rawXrayJson;
+    }
+  }
+  const params = new URLSearchParams();
+  if (p.scheme === 'vless') params.set('encryption', normalizeVlessEncryption(p.encryption));
+  params.set('type', (p.network || 'tcp').trim() || 'tcp');
+  params.set('security', (p.security || 'none').trim() || 'none');
+  if (p.flow) params.set('flow', p.flow);
+  if (p.mode) params.set('mode', p.mode);
+  if (p.wsHost) params.set('host', p.wsHost);
+  if (p.path && p.path !== '/') params.set('path', p.path);
+  if (p.extra) params.set('extra', p.extra);
+  if (p.serviceName) params.set('serviceName', p.serviceName);
+  if (p.authority) params.set('authority', p.authority);
+  const cleanFm = (p.finalMask || '').trim();
+  if (cleanFm && cleanFm.toLowerCase() !== 'default' && cleanFm.toLowerCase() !== 'none') {
+    params.set('fm', cleanFm);
+  }
+  if (p.dialMode) params.set('dialMode', p.dialMode);
+  if (p.browserDialer) params.set('browserDialer', '1');
+  if (p.targetStrategy && p.targetStrategy !== 'AsIs') params.set('targetStrategy', p.targetStrategy);
+  if (p.sni) params.set('sni', p.sni);
+  if (p.alpn) params.set('alpn', p.alpn);
+  if (p.fp) params.set('fp', p.fp);
+  if (p.pcs) params.set('pcs', p.pcs);
+  if (p.vcn) params.set('vcn', p.vcn);
+  if (p.ech) params.set('ech', p.ech);
+  if (p.echForceQuery) params.set('echForceQuery', p.echForceQuery);
+  if (p.curve) params.set('curve', p.curve);
+  if (p.pbk) params.set('pbk', normalizeRealityPublicKey(p.pbk));
+  if (p.sid) params.set('sid', p.sid);
+  if (p.spx) params.set('spx', p.spx);
+  if (p.pqv) params.set('pqv', p.pqv);
+  const hostFmt = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host;
+  const frag = p.tag ? `#${encodeURIComponent(p.tag)}` : '';
+  return `${p.scheme}://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 443}?${params.toString()}${frag}`;
 }
 
 export function buildHardenedProxyConfig(
@@ -1173,10 +1368,12 @@ export function buildHardenedProxyConfig(
 
   if (parsed.scheme === 'vless') {
     baseOutbound.uuid = parsed.idOrPassword;
-    baseOutbound.flow = options.mode === 'xhttp-reality' ? 'xtls-rprx-vision' : '';
+    baseOutbound.encryption = normalizeVlessEncryption(parsed.encryption);
+    if (parsed.flow) baseOutbound.flow = parsed.flow;
+    else if (options.mode === 'xhttp-reality') baseOutbound.flow = 'xtls-rprx-vision';
   } else if (parsed.scheme === 'vmess') {
     baseOutbound.uuid = parsed.idOrPassword;
-    baseOutbound.security = 'auto';
+    baseOutbound.security = parsed.encryption || 'auto';
   } else if (parsed.scheme === 'trojan') {
     baseOutbound.password = parsed.idOrPassword;
   } else {
@@ -1185,11 +1382,33 @@ export function buildHardenedProxyConfig(
   }
 
   baseOutbound.tls = {
-    enabled: true,
+    enabled: parsed.security !== 'none',
     server_name: effectiveSni,
-    utls: { enabled: true, fingerprint: 'chrome' },
-    ...(options.mode === 'cdn-ech'
-      ? { ech: { enabled: true, pq_signature_schemes_enabled: true } }
+    ...(parsed.alpn ? { alpn: parsed.alpn.split(',').map((s) => s.trim()).filter(Boolean) } : {}),
+    ...(parsed.pcs ? { pinnedPeerCertSha256: parsed.pcs } : {}),
+    ...(parsed.vcn ? { verifyPeerCertByName: parsed.vcn } : {}),
+    ...(parsed.curve ? { curvePreferences: parsed.curve.split(',').map((s) => s.trim()).filter(Boolean) } : {}),
+    ...(parsed.pbk
+      ? {
+          reality: {
+            enabled: true,
+            public_key: parsed.pbk,
+            short_id: parsed.sid || '',
+            spider_x: parsed.spx || '/',
+            ...(parsed.pqv ? { mldsa65Verify: parsed.pqv } : {}),
+          },
+        }
+      : {}),
+    utls: { enabled: true, fingerprint: parsed.fp || 'chrome' },
+    ...(options.mode === 'cdn-ech' || parsed.ech
+      ? {
+          ech: {
+            enabled: true,
+            ...(parsed.ech ? { config_list: parsed.ech } : {}),
+            ...(parsed.echForceQuery ? { force_query: parsed.echForceQuery } : {}),
+            pq_signature_schemes_enabled: true,
+          },
+        }
       : {}),
     ...(options.fragmentPackets
       ? {
@@ -1203,9 +1422,10 @@ export function buildHardenedProxyConfig(
   if (options.mode === 'asymmetric-split') {
     baseOutbound.transport = {
       type: 'xhttp',
-      mode: 'split-uplink-downlink',
+      mode: parsed.mode || 'split-uplink-downlink',
       path: sessionPath,
-      host: effectiveSni,
+      host: parsed.wsHost || effectiveSni,
+      ...(parsed.extra ? { extra: parsed.extra } : {}),
       uplink_channel: {
         strategy: 'short-doh-burst',
         max_payload_bytes: 1200,
@@ -1219,13 +1439,28 @@ export function buildHardenedProxyConfig(
   } else {
     baseOutbound.transport = {
       type: 'xhttp',
-      mode: 'packet-up',
+      mode: parsed.mode || 'packet-up',
       path: sessionPath,
-      host: effectiveSni,
+      host: parsed.wsHost || effectiveSni,
+      ...(parsed.extra ? { extra: parsed.extra } : {}),
       sc_max_each_post_bytes: 1000000,
       sc_min_posts_interval_ms: 30,
       x_padding_bytes: '128-960',
     };
+  }
+
+  const fmObj = parseFinalMaskObjectTs(parsed.finalMask);
+  if (fmObj) {
+    baseOutbound.finalmask = fmObj;
+  }
+
+  const routeRules: Array<Record<string, unknown>> = [];
+  if (options.adBlocker) {
+    routeRules.push({ domain: ADBLOCKER_DOMAINS_TS, outbound: 'block' });
+  }
+  routeRules.push({ ip_is_private: true, outbound: 'direct' });
+  if (options.domesticSplitTunnel) {
+    routeRules.push({ domain_suffix: ['.ir', '.shaparak.ir'], outbound: 'direct' });
   }
 
   return {
@@ -1242,14 +1477,10 @@ export function buildHardenedProxyConfig(
         auto_route: true,
       },
     ],
-    outbounds: [baseOutbound, { type: 'direct', tag: 'direct' }],
+    outbounds: [baseOutbound, { type: 'direct', tag: 'direct' }, { type: 'blackhole', tag: 'block' }],
     route: {
-      rules: options.domesticSplitTunnel
-        ? [
-            { ip_is_private: true, outbound: 'direct' },
-            { domain_suffix: ['.ir', '.shaparak.ir'], outbound: 'direct' },
-          ]
-        : [{ ip_is_private: true, outbound: 'direct' }],
+      domainStrategy: parsed.targetStrategy || 'AsIs',
+      rules: routeRules,
       final: 'ramer-hardened-out',
     },
   };
@@ -1292,7 +1523,7 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
       ikev2_auto_ca: autoCa,
       aether_chain_enabled: viaAether,
       password_protected: true,
-      mtu: viaAether ? 1140 : 1200,
+      mtu: viaAether ? 1240 : 1360,
     },
   };
 }
@@ -1399,6 +1630,7 @@ export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, u
       telegram_only_allowed_apps: true,
       domestic_split_tunnel_ir: cfg.guardrails.domesticSplitTunnel,
       kill_switch: cfg.guardrails.killSwitch,
+      ad_blocker: Boolean(cfg.guardrails.adBlocker),
       dns_leak_guard: cfg.guardrails.dnsLeakProtection,
     },
   };

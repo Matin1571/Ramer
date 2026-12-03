@@ -284,7 +284,19 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
                 className="mt-1 h-4 w-4 accent-teal-700 rounded"
               />
               <span className="text-xs leading-relaxed text-slate-700">
-                <strong className="font-semibold text-slate-900">Kill Switch و مسدودسازی نشت DNS:</strong> قطع فوری مسیر ناامن در زمان ناپایداری تونل.
+                <strong className="font-semibold text-slate-900">Kill Switch و مسدودسازی نشت DNS:</strong> قطع فوری مسیر ناامن در زمان ناپایداری تونل (پیش‌فرض خاموش).
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(guardrails.adBlocker)}
+                onChange={(e) => updateGuardrail('adBlocker', e.target.checked)}
+                className="mt-1 h-4 w-4 accent-teal-700 rounded"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="font-semibold text-slate-900">مسدودکننده تبلیغات و ردیاب‌ها (AdBlocker):</strong> مسدودسازی دامنه‌های تبلیغاتی و ردیاب در سطح مسیریابی بدون نیاز به فایل خارجی (پیش‌فرض خاموش).
               </span>
             </label>
           </div>

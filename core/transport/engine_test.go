@@ -1544,16 +1544,25 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 
 	// 2. IKEv2 auto network plan resolves Aether sub-regime, alternate ports, and progressive SKF limits
 	subNormal, ports1, frags1 := selectAutoIkev2NetworkPlan(true, true, false)
-	if subNormal != "normal" || len(ports1) < 2 || frags1[0] != 1080 || frags1[1] >= frags1[0] {
+	if subNormal != "normal" || len(ports1) < 2 || frags1[0] != 1220 || frags1[1] >= frags1[0] {
 		t.Fatalf("unexpected auto plan (edgeReachable=true, viaAether=true): %s %v %v", subNormal, ports1, frags1)
 	}
 	subBlocked, ports2, frags2 := selectAutoIkev2NetworkPlan(false, false, false)
-	if subBlocked != "auto" || len(ports2) < 2 || frags2[0] != 960 || frags2[2] >= frags2[1] {
+	if subBlocked != "auto" || len(ports2) < 2 || frags2[0] != 1080 || frags2[2] >= frags2[1] {
 		t.Fatalf("unexpected auto plan (edgeReachable=false, direct): %s %v %v", subBlocked, ports2, frags2)
 	}
 	subDeep, _, _ := selectAutoIkev2NetworkPlan(true, true, true)
 	if subDeep != "severe" {
 		t.Fatalf("expected deepScan=true to select severe Aether sub-regime, got %s", subDeep)
+	}
+	ikCfgDirect, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || ikCfgDirect.MTU != 1360 {
+		t.Fatalf("expected direct IKEv2 MTU=1360, got mtu=%d err=%v", ikCfgDirect.MTU, err)
+	}
+	viaTrue := true
+	ikCfgAether, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
+	if err != nil || ikCfgAether.MTU != 1240 {
+		t.Fatalf("expected Aether IKEv2 MTU=1240, got mtu=%d err=%v", ikCfgAether.MTU, err)
 	}
 }
 
@@ -1619,13 +1628,16 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 				"network": "ws",
 				"wsSettings": {"path": "/ws"},
 				"security": "tls",
-				"tlsSettings": {"serverName": "cdn.example.org"}
+				"tlsSettings": {"serverName": "cdn.example.org", "allowInsecure": true}
 			}
 		}]
 	}`
 	preparedBrokenVless := prepareXrayConfigForEngine(brokenVless, 10899)
 	if !strings.Contains(preparedBrokenVless, `"encryption":"none"`) {
 		t.Fatalf("expected VLESS encryption normalized to none, got %s", preparedBrokenVless)
+	}
+	if strings.Contains(preparedBrokenVless, `"allowInsecure"`) {
+		t.Fatalf("expected allowInsecure stripped for Xray v26 compatibility, got %s", preparedBrokenVless)
 	}
 	if _, err := xraycore.LoadConfig("json", strings.NewReader(preparedBrokenVless)); err != nil {
 		t.Fatalf("expected normalized VLESS JSON to load in xraycore, got error: %v\n%s", err, preparedBrokenVless)
@@ -1651,5 +1663,76 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 	speedDelayRes := TestProxyDelayJSON(unreachablePayload)
 	if !strings.Contains(speedDelayRes, `"speed_kbps"`) || !strings.Contains(speedDelayRes, `"stable"`) {
 		t.Fatalf("expected TestProxyDelayJSON to return speed_kbps and stable fields, got %s", speedDelayRes)
+	}
+}
+
+func TestXrayV26AndAdBlockerKillSwitch(t *testing.T) {
+	// 1. VLESS XHTTP with xPaddingBytes extra, finalmask default omission, PQ encryption placeholder normalization & AdBlocker rule
+	v26Xhttp := `{
+		"outbounds": [{
+			"tag": "proxy",
+			"protocol": "vless",
+			"settings": {
+				"vnext": [{
+					"address": "188.114.97.3",
+					"port": 443,
+					"users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none"}]
+				}]
+			},
+			"streamSettings": {
+				"network": "xhttp",
+				"xhttpSettings": {
+					"path": "/xhttp-path",
+					"host": "cdn.example.org",
+					"mode": "auto",
+					"extra": "{\"xPaddingBytes\":\"100-1000\"}"
+				},
+				"finalmask": "default",
+				"security": "tls",
+				"tlsSettings": {
+					"serverName": "cdn.example.org",
+					"allowInsecure": true,
+					"verifyPeerCertInNames": ["cdn.example.org"]
+				}
+			}
+		}]
+	}`
+	prepared := prepareXrayConfigForEngineWithOptions(v26Xhttp, 10912, true)
+	if strings.Contains(prepared, `"finalmask":"default"`) {
+		t.Fatalf("expected finalmask=default to be omitted, got %s", prepared)
+	}
+	if strings.Contains(prepared, `"allowInsecure"`) || strings.Contains(prepared, `"verifyPeerCertInNames"`) {
+		t.Fatalf("expected removed Xray v26 TLS fields stripped/migrated, got %s", prepared)
+	}
+	if !strings.Contains(prepared, `"verifyPeerCertByName":"cdn.example.org"`) {
+		t.Fatalf("expected verifyPeerCertByName migrated, got %s", prepared)
+	}
+	if !strings.Contains(prepared, `"xPaddingBytes":"100-1000"`) {
+		t.Fatalf("expected xhttpSettings.extra preserved, got %s", prepared)
+	}
+	if !strings.Contains(prepared, `"domain:doubleclick.net"`) || !strings.Contains(prepared, `"bufferSize":512`) {
+		t.Fatalf("expected AdBlocker domain rule and 512KB bufferSize, got %s", prepared)
+	}
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(prepared)); err != nil {
+		t.Fatalf("expected Xray v26 XHTTP config with AdBlocker to load cleanly: %v\n%s", err, prepared)
+	}
+
+	// 2. Preserve VLESS post-quantum encryption string intact
+	pqEnc := "mlkem768x25519plus.native.0rtt.FsCSEGZQ"
+	if !isValidVlessEncryption(pqEnc) {
+		t.Fatalf("expected valid VLESS PQ encryption string")
+	}
+
+	// 3. Ad domain matcher & DNS NXDOMAIN builder
+	if !isAdDomain("pagead2.googlesyndication.com") || !isAdDomain("analytics.yektanet.com") || isAdDomain("cloudflare.com") {
+		t.Fatalf("unexpected isAdDomain classification")
+	}
+	q := buildDNSQueryPacket("ads.doubleclick.net", 1)
+	if gotDom := extractDNSQueryDomain(q); gotDom != "ads.doubleclick.net" {
+		t.Fatalf("expected ads.doubleclick.net from query, got %q", gotDom)
+	}
+	nx := buildDNSNXDomainResponse(q)
+	if len(nx) < 12 || (nx[3]&0x0f) != 3 {
+		t.Fatalf("expected NXDOMAIN (RCODE=3) response, got %x", nx)
 	}
 }

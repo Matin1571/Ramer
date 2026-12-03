@@ -34,10 +34,10 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `      - name: Checkout repository`,
       `        uses: actions/checkout@v4`,
       ``,
-      `      - name: Set up Go 1.24`,
+      `      - name: Set up Go 1.26`,
       `        uses: actions/setup-go@v5`,
       `        with:`,
-      `          go-version: '1.24.4'`,
+      `          go-version: '1.26.x'`,
       `          cache: false`,
       ``,
       `      - name: Set up Java 17`,
@@ -184,16 +184,16 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
 
   const goMod = `module github.com/ramer-net/ramer-core
 
-go 1.24.0
+go 1.26.0
 
 require (
 	github.com/Psiphon-Labs/psiphon-tunnel-core v1.0.11-0.20250122170852-4ba6e22a08f1
 	github.com/bepass-org/warp-plus v1.2.6
 	github.com/gorilla/websocket v1.5.3
-	github.com/quic-go/quic-go v0.54.0
+	github.com/quic-go/quic-go v0.63.0
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0
-	github.com/xtls/xray-core v1.250803.0
-	golang.org/x/crypto v0.40.0
+	github.com/xtls/xray-core v1.260327.0
+	golang.org/x/crypto v0.49.0
 	golang.zx2c4.com/wireguard v0.0.0-20250521234502-f333402bd9cb
 )
 
@@ -4975,6 +4975,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -5047,6 +5048,8 @@ type ClientProfile struct {
 	Ikev2ViaAether      *bool    \`json:"ikev2_via_aether"\`
 	Ikev2AutoCA         *bool    \`json:"ikev2_auto_ca"\`
 	Ikev2CaHashesHex    string   \`json:"ikev2_ca_hashes_hex"\`
+	KillSwitch          bool     \`json:"kill_switch"\`
+	AdBlocker           bool     \`json:"ad_blocker"\`
 }
 
 func isAetherMode(mode string) bool {
@@ -5259,8 +5262,25 @@ func closeAllTunRouterConns() {
 	}
 }
 
+var tunCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024)
+		return &b
+	},
+}
+
+func tuneTcpConnForSpeed(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(4 * 1024 * 1024)
+		_ = tc.SetWriteBuffer(4 * 1024 * 1024)
+	}
+}
+
 func pipeTunRouterPair(a, b net.Conn) {
 	defer func() { _ = recover() }()
+	tuneTcpConnForSpeed(a)
+	tuneTcpConnForSpeed(b)
 	trackTunRouterConn(a)
 	trackTunRouterConn(b)
 	defer func() {
@@ -5274,8 +5294,9 @@ func pipeTunRouterPair(a, b net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		_, _ = io.CopyBuffer(b, a, buf)
+		bp := tunCopyBufPool.Get().(*[]byte)
+		defer tunCopyBufPool.Put(bp)
+		_, _ = io.CopyBuffer(b, a, *bp)
 		if wc, ok := b.(interface{ CloseWrite() error }); ok {
 			_ = wc.CloseWrite()
 		} else {
@@ -5285,8 +5306,9 @@ func pipeTunRouterPair(a, b net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		_, _ = io.CopyBuffer(a, b, buf)
+		bp := tunCopyBufPool.Get().(*[]byte)
+		defer tunCopyBufPool.Put(bp)
+		_, _ = io.CopyBuffer(a, b, *bp)
 		if wc, ok := a.(interface{ CloseWrite() error }); ok {
 			_ = wc.CloseWrite()
 		} else {
@@ -5294,6 +5316,27 @@ func pipeTunRouterPair(a, b net.Conn) {
 		}
 	}()
 	wg.Wait()
+}
+
+func writeNonBlockWithRetry(f *os.File, data []byte) {
+	if f == nil || len(data) == 0 {
+		return
+	}
+	for retry := 0; retry < 160; retry++ {
+		_, err := f.Write(data)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
+			if retry < 20 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(150 * time.Microsecond)
+			}
+			continue
+		}
+		return
+	}
 }
 
 // ensurePersistentTunRouter starts tun2socks AT MOST ONCE per process over an AF_UNIX SOCK_DGRAM
@@ -5314,8 +5357,8 @@ func ensurePersistentTunRouter() error {
 			return
 		}
 		for _, fd := range fds {
-			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 2*1024*1024)
-			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2*1024*1024)
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 4*1024*1024)
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4*1024*1024)
 		}
 		_ = syscall.SetNonblock(fds[0], true)
 		clientFile := os.NewFile(uintptr(fds[0]), "ramer-tun-bridge")
@@ -5360,16 +5403,17 @@ func ensurePersistentTunRouter() error {
 		// Permanent single-instance downlink reader: tun2socks -> activeTunFile
 		go func() {
 			defer func() { _ = recover() }()
-			buf := make([]byte, 4096)
+			buf := make([]byte, 65536)
 			for {
 				n, rErr := clientFile.Read(buf)
 				if n > 0 {
 					if tf := activeTunFile.Load(); tf != nil {
-						_, _ = tf.Write(buf[:n])
+						writeNonBlockWithRetry(tf, buf[:n])
 					}
 				}
 				if rErr != nil {
-					if errors.Is(rErr, os.ErrDeadlineExceeded) {
+					if errors.Is(rErr, os.ErrDeadlineExceeded) || errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
+						time.Sleep(150 * time.Microsecond)
 						continue
 					}
 					time.Sleep(5 * time.Millisecond)
@@ -5380,7 +5424,7 @@ func ensurePersistentTunRouter() error {
 		key := &engine.Key{
 			Device:   fmt.Sprintf("fd://%d", fds[1]),
 			Proxy:    "socks5://" + tunRouterAddr,
-			MTU:      1280,
+			MTU:      1400,
 			LogLevel: "error",
 		}
 		tunMu.Lock()
@@ -5677,7 +5721,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = ap.String()
 			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
-		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
+		preparedJSON := prepareXrayConfigForEngineWithOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			clearActiveOnErr()
@@ -5777,13 +5821,17 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		go func(tf *os.File, done chan struct{}) {
 			defer func() { _ = recover() }()
 			defer close(done)
-			buf := make([]byte, 4096)
+			buf := make([]byte, 65536)
 			for {
 				n, rErr := tf.Read(buf)
 				if n > 0 && tunBridgeClient != nil {
-					_, _ = tunBridgeClient.Write(buf[:n])
+					writeNonBlockWithRetry(tunBridgeClient, buf[:n])
 				}
 				if rErr != nil {
+					if errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
+						time.Sleep(150 * time.Microsecond)
+						continue
+					}
 					return
 				}
 			}
@@ -6141,7 +6189,7 @@ func TestProxyDelayJSON(profileJSON string) string {
 		return encodeResp(true, delayMs, 0, true, "")
 	}
 
-	speedKBps := measureSocks5DownloadKBps(socksAddr, 131072, 3800*time.Millisecond)
+	speedKBps := measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
 	stable := probeSocks5Target(socksAddr, "www.gstatic.com", 80, "", 3500*time.Millisecond) == nil
 	if !stable {
 		stable = probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 3500*time.Millisecond) == nil
@@ -6149,14 +6197,27 @@ func TestProxyDelayJSON(profileJSON string) string {
 	return encodeResp(true, delayMs, speedKBps, stable, "")
 }
 
-func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
-	c, err := dialViaSocks5(socksAddr, "speed.cloudflare.com:80", 2500*time.Millisecond)
+func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
+	rawConn, err := dialViaSocks5(socksAddr, dialAddr, 2800*time.Millisecond)
 	if err != nil {
 		return 0
 	}
+	var c net.Conn = rawConn
+	if useTLS {
+		tConn := tls.Client(rawConn, &tls.Config{
+			ServerName: hostHdr,
+			MinVersion: tls.VersionTLS12,
+		})
+		_ = tConn.SetDeadline(time.Now().Add(timeout))
+		if hErr := tConn.Handshake(); hErr != nil {
+			_ = tConn.Close()
+			return 0
+		}
+		c = tConn
+	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	req := fmt.Sprintf("GET /__down?bytes=%d HTTP/1.1\\r\\nHost: speed.cloudflare.com\\r\\nUser-Agent: RAMVPN\\r\\nConnection: close\\r\\n\\r\\n", maxBytes)
+	req := fmt.Sprintf("GET %s HTTP/1.1\\r\\nHost: %s\\r\\nUser-Agent: RAMVPN\\r\\nConnection: close\\r\\n\\r\\n", path, hostHdr)
 	if _, err := io.WriteString(c, req); err != nil {
 		return 0
 	}
@@ -6173,7 +6234,7 @@ func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Du
 				headerBuf = append(headerBuf, chunk...)
 				if idx := bytes.Index(headerBuf, []byte("\\r\\n\\r\\n")); idx >= 0 {
 					headerStr := string(headerBuf[:idx])
-					if !strings.Contains(headerStr, " 200 ") {
+					if !strings.Contains(headerStr, " 200 ") && !strings.Contains(headerStr, " 206 ") {
 						return 0
 					}
 					headerDone = true
@@ -6206,6 +6267,29 @@ func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Du
 		kbps = 1
 	}
 	return kbps
+}
+
+func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
+	if kbps := measureSocks5DownloadFromHost(
+		socksAddr,
+		"speed.cloudflare.com:80",
+		"speed.cloudflare.com",
+		fmt.Sprintf("/__down?bytes=%d", maxBytes),
+		false,
+		maxBytes,
+		timeout,
+	); kbps > 0 {
+		return kbps
+	}
+	return measureSocks5DownloadFromHost(
+		socksAddr,
+		"speed.cloudflare.com:443",
+		"speed.cloudflare.com",
+		fmt.Sprintf("/__down?bytes=%d", maxBytes),
+		true,
+		maxBytes,
+		timeout,
+	)
 }
 
 // sanitizeXrayJSONText strips UTF-8 BOM, JSONC comments (// and /* */), and trailing commas outside string literals.
@@ -6523,6 +6607,31 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	return xrayOut, true
 }
 
+func isValidVlessEncryption(enc string) bool {
+	trimmed := strings.TrimSpace(enc)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return trimmed == "none"
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "mlkem768x25519plus.") {
+		parts := strings.Split(trimmed, ".")
+		return len(parts) >= 4
+	}
+	return false
+}
+
+func parseJSONObjectString(raw string) (map[string]any, bool) {
+	cleaned := strings.TrimSpace(raw)
+	if !strings.HasPrefix(cleaned, "{") {
+		return nil, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(cleaned), &m); err != nil || len(m) == 0 {
+		return nil, false
+	}
+	return m, true
+}
+
 func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 	if ob == nil {
 		return ob
@@ -6546,16 +6655,152 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 				netName = "tcp"
 			case "splithttp":
 				netName = "xhttp"
-			case "h2":
-				netName = "http"
 			case "mkcp":
 				netName = "kcp"
+			case "http", "h2":
+				// Xray v26 removed legacy http/h2 transports; migrate seamlessly to xhttp stream-one.
+				netName = "xhttp"
+				httpSet, _ := stream["httpSettings"].(map[string]any)
+				if _, hasXhttp := stream["xhttpSettings"]; !hasXhttp {
+					xhSet := map[string]any{"mode": "stream-one"}
+					if httpSet != nil {
+						if p, _ := httpSet["path"].(string); strings.TrimSpace(p) != "" {
+							xhSet["path"] = p
+						}
+						if hosts, okH := httpSet["host"].([]any); okH && len(hosts) > 0 {
+							if hs, _ := hosts[0].(string); hs != "" {
+								xhSet["host"] = hs
+							}
+						} else if hs, okS := httpSet["host"].(string); okS && hs != "" {
+							xhSet["host"] = hs
+						}
+					}
+					stream["xhttpSettings"] = xhSet
+				}
+				delete(stream, "httpSettings")
 			}
 			stream["network"] = netName
 		}
 		if s, _ := stream["security"].(string); strings.TrimSpace(s) != "" {
 			secName = strings.ToLower(strings.TrimSpace(s))
 			stream["security"] = secName
+		}
+
+		// Migrate kcpSettings.header / kcpSettings.seed removed in Xray v26 -> finalmask.udp
+		if kcpSet, okK := stream["kcpSettings"].(map[string]any); okK && kcpSet != nil {
+			var udpMasks []any
+			if seedStr, _ := kcpSet["seed"].(string); strings.TrimSpace(seedStr) != "" {
+				udpMasks = append(udpMasks, map[string]any{
+					"type":     "mkcp-aes128gcm",
+					"settings": map[string]any{"password": strings.TrimSpace(seedStr)},
+				})
+			}
+			if hdrMap, okH := kcpSet["header"].(map[string]any); okH && hdrMap != nil {
+				if hType, _ := hdrMap["type"].(string); strings.TrimSpace(hType) != "" && !strings.EqualFold(hType, "none") {
+					udpMasks = append(udpMasks, map[string]any{"type": strings.TrimSpace(hType)})
+				}
+			}
+			delete(kcpSet, "header")
+			delete(kcpSet, "seed")
+			if len(udpMasks) > 0 {
+				if _, hasFm := stream["finalmask"]; !hasFm {
+					stream["finalmask"] = map[string]any{"udp": udpMasks}
+				}
+			}
+		}
+
+		// Clean finalmask: omit "default"/empty string; parse raw JSON object string cleanly
+		if fmVal, hasFm := stream["finalmask"]; hasFm {
+			switch tv := fmVal.(type) {
+			case string:
+				cleanFm := strings.TrimSpace(tv)
+				if cleanFm == "" || strings.EqualFold(cleanFm, "default") || strings.EqualFold(cleanFm, "none") {
+					delete(stream, "finalmask")
+				} else if fmObj, okObj := parseJSONObjectString(cleanFm); okObj {
+					stream["finalmask"] = fmObj
+				} else {
+					delete(stream, "finalmask")
+				}
+			case map[string]any:
+				if len(tv) == 0 {
+					delete(stream, "finalmask")
+				}
+			default:
+				if tv == nil {
+					delete(stream, "finalmask")
+				}
+			}
+		}
+
+		// Normalize xhttpSettings.extra if passed as raw JSON string
+		if xhSet, okX := stream["xhttpSettings"].(map[string]any); okX && xhSet != nil {
+			if exVal, hasEx := xhSet["extra"]; hasEx {
+				if exStr, okS := exVal.(string); okS {
+					if exObj, okObj := parseJSONObjectString(exStr); okObj {
+						xhSet["extra"] = exObj
+					} else {
+						delete(xhSet, "extra")
+					}
+				} else if exVal == nil {
+					delete(xhSet, "extra")
+				}
+			}
+		}
+
+		// Xray v26 removed allowInsecure (error after 2026-06-01) and verifyPeerCertInNames
+		if tlsSet, okT := stream["tlsSettings"].(map[string]any); okT && tlsSet != nil {
+			delete(tlsSet, "allowInsecure")
+			if vNames, hasOld := tlsSet["verifyPeerCertInNames"]; hasOld {
+				if arr, okArr := vNames.([]any); okArr && len(arr) > 0 {
+					var joined []string
+					for _, item := range arr {
+						if s, okS := item.(string); okS && strings.TrimSpace(s) != "" {
+							joined = append(joined, strings.TrimSpace(s))
+						}
+					}
+					if len(joined) > 0 {
+						if _, hasNew := tlsSet["verifyPeerCertByName"]; !hasNew {
+							tlsSet["verifyPeerCertByName"] = strings.Join(joined, ",")
+						}
+					}
+				}
+				delete(tlsSet, "verifyPeerCertInNames")
+			}
+			if fq, _ := tlsSet["echForceQuery"].(string); fq != "half" && fq != "full" {
+				delete(tlsSet, "echForceQuery")
+			}
+			if cpStr, okCp := tlsSet["curvePreferences"].(string); okCp {
+				parts := strings.Split(cpStr, ",")
+				var arr []any
+				for _, p := range parts {
+					if tr := strings.TrimSpace(p); tr != "" {
+						arr = append(arr, tr)
+					}
+				}
+				if len(arr) > 0 {
+					tlsSet["curvePreferences"] = arr
+				} else {
+					delete(tlsSet, "curvePreferences")
+				}
+			}
+		}
+
+		// Strip custom UI-only browserDialer / dialMode metadata if leaked into streamSettings
+		delete(stream, "browserDialer")
+		delete(stream, "dialMode")
+
+		if normProto != "freedom" && normProto != "blackhole" && normProto != "dns" {
+			sockopt, _ := stream["sockopt"].(map[string]any)
+			if sockopt == nil {
+				sockopt = map[string]any{}
+				stream["sockopt"] = sockopt
+			}
+			if _, ok := sockopt["tcpNoDelay"]; !ok {
+				sockopt["tcpNoDelay"] = true
+			}
+			if _, ok := sockopt["tcpKeepAliveInterval"]; !ok {
+				sockopt["tcpKeepAliveInterval"] = 15
+			}
 		}
 	}
 
@@ -6580,9 +6825,12 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 						continue
 					}
 					if normProto == "vless" {
-						// Xray v1.250803 strictly requires "encryption":"none" for every VLESS user.
+						// Xray v26 accepts "none" OR valid PQ mlkem768x25519plus.* encryption; blank/auto -> "none".
 						enc, _ := uMap["encryption"].(string)
-						if strings.TrimSpace(enc) != "none" {
+						trimmedEnc := strings.TrimSpace(enc)
+						if isValidVlessEncryption(trimmedEnc) {
+							uMap["encryption"] = trimmedEnc
+						} else {
 							uMap["encryption"] = "none"
 						}
 						if flow, _ := uMap["flow"].(string); flow != "" {
@@ -6679,6 +6927,10 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 }
 
 func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
+	return prepareXrayConfigForEngineWithOptions(rawJSON, overridePort, false)
+}
+
+func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adBlocker bool) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
 		return rawJSON
@@ -6691,6 +6943,32 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 		if _, hasLvl := logMap["loglevel"]; !hasLvl {
 			logMap["loglevel"] = "error"
 		}
+	}
+
+	// Ensure high-throughput Xray bufferSize (512 KB instead of 16 KB default) and clean timeouts.
+	policyMap, _ := cfg["policy"].(map[string]any)
+	if policyMap == nil {
+		policyMap = map[string]any{}
+		cfg["policy"] = policyMap
+	}
+	levelsMap, _ := policyMap["levels"].(map[string]any)
+	if levelsMap == nil {
+		levelsMap = map[string]any{}
+		policyMap["levels"] = levelsMap
+	}
+	lvl0, _ := levelsMap["0"].(map[string]any)
+	if lvl0 == nil {
+		lvl0 = map[string]any{}
+		levelsMap["0"] = lvl0
+	}
+	if _, hasHs := lvl0["handshake"]; !hasHs {
+		lvl0["handshake"] = 8
+	}
+	if _, hasIdle := lvl0["connIdle"]; !hasIdle {
+		lvl0["connIdle"] = 300
+	}
+	if _, hasBuf := lvl0["bufferSize"]; !hasBuf || jsonToInt(lvl0["bufferSize"], 0) < 512 {
+		lvl0["bufferSize"] = 512
 	}
 
 	targetPort := 10808
@@ -6882,6 +7160,17 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 			"type":        "field",
 			"inboundTag":  []any{"dns-internal"},
 			"outboundTag": primaryTag,
+		}}, rulesList...)
+	}
+	if adBlocker {
+		adXrayDomains := make([]any, 0, len(adDomainsSuffixes))
+		for _, dom := range adDomainsSuffixes {
+			adXrayDomains = append(adXrayDomains, "domain:"+dom)
+		}
+		rulesList = append([]any{map[string]any{
+			"type":        "field",
+			"domain":      adXrayDomains,
+			"outboundTag": "block",
 		}}, rulesList...)
 	}
 	if !hasCatchAllProxy {
@@ -10693,7 +10982,12 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 
 	targetAddr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", port))
 
-	if isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
+	if e.profile.AdBlocker && isAdDomain(targetHost) {
+		_, _ = conn.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	if !e.profile.KillSwitch && isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
 		upstream, err := net.DialTimeout("tcp", targetAddr, 7*time.Second)
 		if err != nil {
 			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -10761,14 +11055,26 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 	}
 }
 
+var socksCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 128*1024)
+		return &b
+	},
+}
+
 func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
+	tuneTcpConnForSpeed(client)
+	if rc, ok := remote.(net.Conn); ok {
+		tuneTcpConnForSpeed(rc)
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 64*1024)
-		n, _ := io.CopyBuffer(remote, client, buf)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		n, _ := io.CopyBuffer(remote, client, *bp)
 		e.bytesUp.Add(n)
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
@@ -10784,8 +11090,9 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 64*1024)
-		n, _ := io.CopyBuffer(client, remote, buf)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		n, _ := io.CopyBuffer(client, remote, *bp)
 		e.bytesDown.Add(n)
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
@@ -10885,6 +11192,21 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
+	if e.profile.AdBlocker {
+		if port == 53 {
+			if qDom := extractDNSQueryDomain(payload); qDom != "" && isAdDomain(qDom) {
+				if nx := buildDNSNXDomainResponse(payload); len(nx) > 0 {
+					e.bytesDown.Add(int64(len(nx)))
+					out := append(append([]byte(nil), hdr...), nx...)
+					_, _ = udpConn.WriteToUDP(out, clientAddr)
+				}
+				return
+			}
+		} else if isAdDomain(host) {
+			return
+		}
+	}
+
 	if port == 53 && isAetherMode(e.profile.Mode) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
@@ -10938,6 +11260,10 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 				}
 			}
 		}
+	}
+
+	if e.profile.KillSwitch && e.profile.Mode != "blackout-dns" {
+		return
 	}
 
 	if port == 53 {
@@ -11437,6 +11763,114 @@ func (w *wsNetConn) RemoteAddr() net.Addr               { return w.ws.RemoteAddr
 func (w *wsNetConn) SetDeadline(t time.Time) error      { return w.ws.UnderlyingConn().SetDeadline(t) }
 func (w *wsNetConn) SetReadDeadline(t time.Time) error  { return w.ws.SetReadDeadline(t) }
 func (w *wsNetConn) SetWriteDeadline(t time.Time) error { return w.ws.SetWriteDeadline(t) }
+
+var adDomainsSuffixes = []string{
+	"doubleclick.net",
+	"googlesyndication.com",
+	"googleadservices.com",
+	"adservice.google.com",
+	"app-measurement.com",
+	"analytics.google.com",
+	"adnxs.com",
+	"adsrvr.org",
+	"advertising.com",
+	"taboola.com",
+	"outbrain.com",
+	"criteo.com",
+	"pubmatic.com",
+	"rubiconproject.com",
+	"openx.net",
+	"applovin.com",
+	"unityads.unity3d.com",
+	"inmobi.com",
+	"vungle.com",
+	"ironsrc.com",
+	"chartboost.com",
+	"adjust.com",
+	"appsflyer.com",
+	"flurry.com",
+	"scorecardresearch.com",
+	"quantserve.com",
+	"mc.yandex.ru",
+	"an.facebook.com",
+	"ads.facebook.com",
+	"ads-twitter.com",
+	"ads.tiktok.com",
+	"analytics.tiktok.com",
+	"yektanet.com",
+	"tapsell.ir",
+	"adivery.com",
+	"sanjagh.com",
+	"mediaad.org",
+	"anetwork.ir",
+	"sabavision.com",
+	"clickyab.com",
+}
+
+func isAdDomain(host string) bool {
+	clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if clean == "" {
+		return false
+	}
+	for _, suf := range adDomainsSuffixes {
+		if clean == suf || strings.HasSuffix(clean, "."+suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractDNSQueryDomain(query []byte) string {
+	if len(query) <= 12 {
+		return ""
+	}
+	off := 12
+	var labels []string
+	for off < len(query) {
+		l := int(query[off])
+		off++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || off+l > len(query) {
+			return ""
+		}
+		labels = append(labels, string(query[off:off+l]))
+		off += l
+	}
+	return strings.ToLower(strings.Join(labels, "."))
+}
+
+func buildDNSNXDomainResponse(query []byte) []byte {
+	if len(query) < 12 {
+		return nil
+	}
+	off := 12
+	for off < len(query) {
+		l := int(query[off])
+		off++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || off+l > len(query) {
+			return nil
+		}
+		off += l
+	}
+	if off+4 > len(query) {
+		return nil
+	}
+	endQ := off + 4
+	resp := make([]byte, endQ)
+	copy(resp, query[:endQ])
+	resp[2] = (query[2] & 0x01) | 0x80 // QR=1, preserve RD
+	resp[3] = 0x83                      // RA=1, RCODE=3 (NXDOMAIN)
+	binary.BigEndian.PutUint16(resp[4:6], 1)
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
+	binary.BigEndian.PutUint16(resp[10:12], 0)
+	return resp
+}
 
 func isDomesticDomain(host string, suffixes []string) bool {
 	lower := strings.ToLower(host)
@@ -13317,11 +13751,11 @@ func (sa *espSA) encryptPacket(ipPkt []byte) ([]byte, error) {
 		binary.BigEndian.PutUint32(espHdr[0:4], sa.SPI)
 		binary.BigEndian.PutUint32(espHdr[4:8], seq)
 
-		nonce := make([]byte, 12)
+		var nonce [12]byte
 		copy(nonce[0:4], sa.Salt)
 		copy(nonce[4:12], iv)
 
-		ct := sa.AEAD.Seal(nil, nonce, plain, espHdr[:])
+		ct := sa.AEAD.Seal(nil, nonce[:], plain, espHdr[:])
 		out := make([]byte, 16+len(ct))
 		copy(out[0:8], espHdr[:])
 		copy(out[8:16], iv)
@@ -13402,11 +13836,11 @@ func (sa *espSA) decryptPacket(pkt []byte) ([]byte, uint8, error) {
 		if len(pkt) < 16+sa.AEAD.Overhead()+2 {
 			return nil, 0, errors.New("short AEAD ESP packet")
 		}
-		nonce := make([]byte, 12)
+		var nonce [12]byte
 		copy(nonce[0:4], sa.Salt)
 		copy(nonce[4:12], pkt[8:16])
 		var err error
-		plain, err = sa.AEAD.Open(nil, nonce, pkt[16:], pkt[0:8])
+		plain, err = sa.AEAD.Open(nil, nonce[:], pkt[16:], pkt[0:8])
 		if err != nil {
 			return nil, 0, err
 		}
@@ -13553,8 +13987,8 @@ func openIkev2UdpTransport(ctx context.Context, host string, port int, aetherNet
 		natTActive: port != 500,
 		aetherNet:  aetherNet,
 		remoteIP:   remoteIP,
-		ikeRxCh:    make(chan []byte, 64),
-		espRxCh:    make(chan []byte, 512),
+		ikeRxCh:    make(chan []byte, 128),
+		espRxCh:    make(chan []byte, 2048),
 	}
 	if err := t.dialPort(ctx, port); err != nil {
 		return nil, err
@@ -13604,6 +14038,8 @@ func (t *ikev2UdpTransport) dialPort(ctx context.Context, port int) error {
 		t.mu.Unlock()
 		return err
 	}
+	_ = uc.SetReadBuffer(4 * 1024 * 1024)
+	_ = uc.SetWriteBuffer(4 * 1024 * 1024)
 	t.directConn = uc
 	if la, ok := uc.LocalAddr().(*net.UDPAddr); ok && la != nil {
 		t.localIP = la.IP
@@ -14781,8 +15217,8 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 func (s *ikev2Session) keepaliveLoop() {
 	defer func() { _ = recover() }()
-	ka := time.NewTicker(25 * time.Second)
-	dpd := time.NewTicker(42 * time.Second)
+	ka := time.NewTicker(15 * time.Second)
+	dpd := time.NewTicker(35 * time.Second)
 	defer ka.Stop()
 	defer dpd.Stop()
 	for {
@@ -14897,9 +15333,9 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
-	mtu := 1200
+	mtu := 1360
 	if viaAether {
-		mtu = 1140
+		mtu = 1240
 	}
 	return ikev2ClientConfig{
 		Host:           host,
@@ -14924,11 +15360,11 @@ func selectAutoIkev2NetworkPlan(edgeReachable bool, viaAether bool, deepScan boo
 	}
 	altPorts = []int{4500, 500}
 	if viaAether {
-		fragLimits = []int{1080, 920, 780}
+		fragLimits = []int{1220, 1080, 920}
 	} else if edgeReachable {
-		fragLimits = []int{1160, 980, 820}
+		fragLimits = []int{1320, 1180, 980}
 	} else {
-		fragLimits = []int{960, 820, 720}
+		fragLimits = []int{1080, 920, 780}
 	}
 	return aetherSubRegime, altPorts, fragLimits
 }
@@ -18471,16 +18907,25 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 
 	// 2. IKEv2 auto network plan resolves Aether sub-regime, alternate ports, and progressive SKF limits
 	subNormal, ports1, frags1 := selectAutoIkev2NetworkPlan(true, true, false)
-	if subNormal != "normal" || len(ports1) < 2 || frags1[0] != 1080 || frags1[1] >= frags1[0] {
+	if subNormal != "normal" || len(ports1) < 2 || frags1[0] != 1220 || frags1[1] >= frags1[0] {
 		t.Fatalf("unexpected auto plan (edgeReachable=true, viaAether=true): %s %v %v", subNormal, ports1, frags1)
 	}
 	subBlocked, ports2, frags2 := selectAutoIkev2NetworkPlan(false, false, false)
-	if subBlocked != "auto" || len(ports2) < 2 || frags2[0] != 960 || frags2[2] >= frags2[1] {
+	if subBlocked != "auto" || len(ports2) < 2 || frags2[0] != 1080 || frags2[2] >= frags2[1] {
 		t.Fatalf("unexpected auto plan (edgeReachable=false, direct): %s %v %v", subBlocked, ports2, frags2)
 	}
 	subDeep, _, _ := selectAutoIkev2NetworkPlan(true, true, true)
 	if subDeep != "severe" {
 		t.Fatalf("expected deepScan=true to select severe Aether sub-regime, got %s", subDeep)
+	}
+	ikCfgDirect, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || ikCfgDirect.MTU != 1360 {
+		t.Fatalf("expected direct IKEv2 MTU=1360, got mtu=%d err=%v", ikCfgDirect.MTU, err)
+	}
+	viaTrue := true
+	ikCfgAether, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
+	if err != nil || ikCfgAether.MTU != 1240 {
+		t.Fatalf("expected Aether IKEv2 MTU=1240, got mtu=%d err=%v", ikCfgAether.MTU, err)
 	}
 }
 
@@ -18546,13 +18991,16 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 				"network": "ws",
 				"wsSettings": {"path": "/ws"},
 				"security": "tls",
-				"tlsSettings": {"serverName": "cdn.example.org"}
+				"tlsSettings": {"serverName": "cdn.example.org", "allowInsecure": true}
 			}
 		}]
 	}\`
 	preparedBrokenVless := prepareXrayConfigForEngine(brokenVless, 10899)
 	if !strings.Contains(preparedBrokenVless, \`"encryption":"none"\`) {
 		t.Fatalf("expected VLESS encryption normalized to none, got %s", preparedBrokenVless)
+	}
+	if strings.Contains(preparedBrokenVless, \`"allowInsecure"\`) {
+		t.Fatalf("expected allowInsecure stripped for Xray v26 compatibility, got %s", preparedBrokenVless)
 	}
 	if _, err := xraycore.LoadConfig("json", strings.NewReader(preparedBrokenVless)); err != nil {
 		t.Fatalf("expected normalized VLESS JSON to load in xraycore, got error: %v\\n%s", err, preparedBrokenVless)
@@ -18578,6 +19026,77 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 	speedDelayRes := TestProxyDelayJSON(unreachablePayload)
 	if !strings.Contains(speedDelayRes, \`"speed_kbps"\`) || !strings.Contains(speedDelayRes, \`"stable"\`) {
 		t.Fatalf("expected TestProxyDelayJSON to return speed_kbps and stable fields, got %s", speedDelayRes)
+	}
+}
+
+func TestXrayV26AndAdBlockerKillSwitch(t *testing.T) {
+	// 1. VLESS XHTTP with xPaddingBytes extra, finalmask default omission, PQ encryption placeholder normalization & AdBlocker rule
+	v26Xhttp := \`{
+		"outbounds": [{
+			"tag": "proxy",
+			"protocol": "vless",
+			"settings": {
+				"vnext": [{
+					"address": "188.114.97.3",
+					"port": 443,
+					"users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none"}]
+				}]
+			},
+			"streamSettings": {
+				"network": "xhttp",
+				"xhttpSettings": {
+					"path": "/xhttp-path",
+					"host": "cdn.example.org",
+					"mode": "auto",
+					"extra": "{\\"xPaddingBytes\\":\\"100-1000\\"}"
+				},
+				"finalmask": "default",
+				"security": "tls",
+				"tlsSettings": {
+					"serverName": "cdn.example.org",
+					"allowInsecure": true,
+					"verifyPeerCertInNames": ["cdn.example.org"]
+				}
+			}
+		}]
+	}\`
+	prepared := prepareXrayConfigForEngineWithOptions(v26Xhttp, 10912, true)
+	if strings.Contains(prepared, \`"finalmask":"default"\`) {
+		t.Fatalf("expected finalmask=default to be omitted, got %s", prepared)
+	}
+	if strings.Contains(prepared, \`"allowInsecure"\`) || strings.Contains(prepared, \`"verifyPeerCertInNames"\`) {
+		t.Fatalf("expected removed Xray v26 TLS fields stripped/migrated, got %s", prepared)
+	}
+	if !strings.Contains(prepared, \`"verifyPeerCertByName":"cdn.example.org"\`) {
+		t.Fatalf("expected verifyPeerCertByName migrated, got %s", prepared)
+	}
+	if !strings.Contains(prepared, \`"xPaddingBytes":"100-1000"\`) {
+		t.Fatalf("expected xhttpSettings.extra preserved, got %s", prepared)
+	}
+	if !strings.Contains(prepared, \`"domain:doubleclick.net"\`) || !strings.Contains(prepared, \`"bufferSize":512\`) {
+		t.Fatalf("expected AdBlocker domain rule and 512KB bufferSize, got %s", prepared)
+	}
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(prepared)); err != nil {
+		t.Fatalf("expected Xray v26 XHTTP config with AdBlocker to load cleanly: %v\\n%s", err, prepared)
+	}
+
+	// 2. Preserve VLESS post-quantum encryption string intact
+	pqEnc := "mlkem768x25519plus.native.0rtt.FsCSEGZQ"
+	if !isValidVlessEncryption(pqEnc) {
+		t.Fatalf("expected valid VLESS PQ encryption string")
+	}
+
+	// 3. Ad domain matcher & DNS NXDOMAIN builder
+	if !isAdDomain("pagead2.googlesyndication.com") || !isAdDomain("analytics.yektanet.com") || isAdDomain("cloudflare.com") {
+		t.Fatalf("unexpected isAdDomain classification")
+	}
+	q := buildDNSQueryPacket("ads.doubleclick.net", 1)
+	if gotDom := extractDNSQueryDomain(q); gotDom != "ads.doubleclick.net" {
+		t.Fatalf("expected ads.doubleclick.net from query, got %q", gotDom)
+	}
+	nx := buildDNSNXDomainResponse(q)
+	if len(nx) < 12 || (nx[3]&0x0f) != 3 {
+		t.Fatalf("expected NXDOMAIN (RCODE=3) response, got %x", nx)
 	}
 }
 `;
@@ -21431,6 +21950,543 @@ dependencies {
                                 android:textDirection="ltr"
                                 android:textSize="12sp" />
 
+                            <Button
+                                android:id="@+id/btnToggleV2rayAdvancedFields"
+                                android:layout_width="match_parent"
+                                android:layout_height="36dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="تنظیمات کامل V2Ray / Xray ▾"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:id="@+id/v2rayAdvancedFieldsBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="vertical"
+                                android:visibility="gone">
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvRemarksInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="نام کانفیگ (remarks)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvAddressInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1.8"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="آدرس سرور (address)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvPortInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="0.8"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="پورت"
+                                        android:inputType="number"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvIdInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="شناسه یا رمز عبور (id / password)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvEncryptionInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="encryption (none / PQ)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvFlowInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="flow (xtls-rprx-vision)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvNetworkInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="Network (tcp/xhttp/ws/grpc/kcp)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvXhttpModeInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="XHTTP Mode (auto/stream-up/packet-up)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvHttpHostInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="http host / authority"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvXhttpPathInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="path / serviceName"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvXhttpExtraInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="XHTTP Extra JSON (e.g. {&quot;xPaddingBytes&quot;:&quot;100-1000&quot;})"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvFinalMaskInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="finalMask raw JSON (اختیاری)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvDialModeInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="dialMode (default)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvTargetStrategyInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="targetStrategy (AsIs / IPIfNonMatch)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <CheckBox
+                                    android:id="@+id/chkV2rayBrowserDialer"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:checked="false"
+                                    android:text="Enable Browser Dialer"
+                                    android:textColor="#CBD5E1"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSecurityInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="security (tls / reality / none)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSniInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="SNI (serverName)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvAlpnInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="alpn (h2,http/1.1)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvFpInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="fingerprint (chrome)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvPcsInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="pcs (pinnedPeerCertSha256)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvVcnInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="vcn (verifyPeerCertByName)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvEchInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1.3"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="ech (echConfigList)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvEchForceQueryInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="0.7"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="echForceQuery"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvCurveInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="curvePreferences"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvPbkInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="REALITY pbk (publicKey)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSidInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="shortId (sid)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSpxInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="spiderX (spx)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvPqvInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="mldsa65Verify (pqv)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <Button
+                                    android:id="@+id/btnApplyAdvancedFieldsToUri"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="8dp"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="اعمال فیلدهای کامل به لینک کانفیگ"
+                                    android:textAllCaps="false"
+                                    android:textColor="#34D399"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
                             <EditText
                                 android:id="@+id/customSniInput"
                                 android:layout_width="match_parent"
@@ -23521,8 +24577,28 @@ dependencies {
                             android:id="@+id/chkKillSwitch"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:checked="true"
+                            android:checked="false"
                             android:text="جلوگیری از نشت DNS و Kill Switch"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
+
+                        <CheckBox
+                            android:id="@+id/chkAdBlocker"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="مسدودکننده تبلیغات و ردیاب‌ها (AdBlocker)"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -23744,6 +24820,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.URL
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -23817,7 +24894,17 @@ data class ParsedProxy(
     val aid: Int = 0,
     val method: String? = null,
     val peerPublicKey: String = "",
-    val rawXrayJson: String? = null
+    val rawXrayJson: String? = null,
+    val encryption: String = "none",
+    val finalMask: String = "",
+    val dialMode: String = "",
+    val browserDialer: Boolean = false,
+    val targetStrategy: String = "AsIs",
+    val pcs: String = "",
+    val vcn: String = "",
+    val curve: String = "",
+    val echForceQuery: String = "",
+    val pqv: String = ""
 )
 
 data class SafetyGuardrailsState(
@@ -23825,9 +24912,10 @@ data class SafetyGuardrailsState(
     val batterySafeQpsCap: Int = 10,
     val enforceE2eEncryption: Boolean = true,
     val nonRootVpnService: Boolean = true,
-    val killSwitch: Boolean = true,
+    val killSwitch: Boolean = false,
+    val adBlocker: Boolean = false,
     val antiAmplification: Boolean = true,
-    val dnsLeakProtection: Boolean = true
+    val dnsLeakProtection: Boolean = false
 )
 
 data class SafetyCheckItem(
@@ -24617,6 +25705,71 @@ object RamerConfigEngine {
         return xrayOut
     }
 
+    private val ADBLOCKER_DOMAINS = listOf(
+        "domain:doubleclick.net",
+        "domain:googlesyndication.com",
+        "domain:googleadservices.com",
+        "domain:google-analytics.com",
+        "domain:googletagmanager.com",
+        "domain:adservice.google.com",
+        "domain:connect.facebook.net",
+        "domain:ads.yahoo.com",
+        "domain:adnxs.com",
+        "domain:appmeasurement.com",
+        "domain:adjust.com",
+        "domain:appsflyer.com",
+        "domain:mixpanel.com",
+        "domain:branch.io",
+        "domain:taboola.com",
+        "domain:outbrain.com",
+        "domain:criteo.com",
+        "domain:rubiconproject.com",
+        "domain:pubmatic.com",
+        "domain:unityads.unity3d.com",
+        "domain:applovin.com",
+        "domain:vungle.com",
+        "domain:inmobi.com",
+        "domain:tapsell.ir",
+        "domain:yektanet.com",
+        "domain:sabavision.com",
+        "domain:adivery.com",
+        "domain:magnetadservices.com"
+    )
+
+    fun isValidVlessEncryption(raw: String?): Boolean {
+        val trimmed = (raw ?: "").trim()
+        if (trimmed.isEmpty() || trimmed.equals("none", ignoreCase = true)) return true
+        return trimmed.startsWith("mlkem768x25519plus.") && trimmed.length >= 30
+    }
+
+    fun normalizeVlessEncryption(raw: String?): String {
+        val trimmed = (raw ?: "").trim()
+        if (trimmed.startsWith("mlkem768x25519plus.") && trimmed.length >= 30) {
+            return trimmed
+        }
+        return "none"
+    }
+
+    private fun parseFinalMaskJsonObject(raw: String?): JSONObject? {
+        val s = (raw ?: "").trim()
+        if (s.isEmpty() || s.equals("default", ignoreCase = true) || s.equals("none", ignoreCase = true)) return null
+        if (!s.startsWith("{")) return null
+        return try {
+            val obj = JSONObject(s)
+            if (obj.length() > 0) obj else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun urlEncodeComponent(raw: String): String {
+        return try {
+            URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
     private fun normalizeXrayRootJsonForXrayCore(root: JSONObject) {
         root.optJSONObject("log")?.let { logObj ->
             logObj.remove("access")
@@ -24648,12 +25801,29 @@ object RamerConfigEngine {
 
             val stream = ob.optJSONObject("streamSettings")
             var netName = stream?.optString("network", "tcp")?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "tcp" }
-            netName = when (netName) {
-                "raw" -> "tcp"
-                "splithttp" -> "xhttp"
-                "h2" -> "http"
-                "mkcp" -> "kcp"
-                else -> netName
+            if (netName == "raw") netName = "tcp"
+            else if (netName == "splithttp") netName = "xhttp"
+            else if (netName == "mkcp") netName = "kcp"
+            else if ((netName == "http" || netName == "h2") && stream != null) {
+                netName = "xhttp"
+                val httpSet = stream.optJSONObject("httpSettings")
+                if (!stream.has("xhttpSettings")) {
+                    val xhSet = JSONObject().put("mode", "stream-one")
+                    if (httpSet != null) {
+                        val hp = httpSet.optString("path", "").trim()
+                        if (hp.isNotEmpty()) xhSet.put("path", hp)
+                        val hArr = httpSet.optJSONArray("host")
+                        val hStr = httpSet.optString("host", "").trim()
+                        if (hArr != null && hArr.length() > 0) {
+                            val h0 = hArr.optString(0, "").trim()
+                            if (h0.isNotEmpty()) xhSet.put("host", h0)
+                        } else if (hStr.isNotEmpty()) {
+                            xhSet.put("host", hStr)
+                        }
+                    }
+                    stream.put("xhttpSettings", xhSet)
+                }
+                stream.remove("httpSettings")
             }
             stream?.put("network", netName)
             val secName = stream?.optString("security", "none")?.trim()?.lowercase(Locale.US).orEmpty().ifEmpty { "none" }
@@ -24662,6 +25832,84 @@ object RamerConfigEngine {
                 stream.optJSONObject("realitySettings")?.let { rSet ->
                     val pk = rSet.optString("publicKey", "")
                     if (pk.isNotEmpty()) rSet.put("publicKey", normalizeRealityPublicKey(pk))
+                }
+                stream.optJSONObject("tlsSettings")?.let { tSet ->
+                    tSet.remove("allowInsecure")
+                    if (tSet.has("verifyPeerCertInNames")) {
+                        val arr = tSet.optJSONArray("verifyPeerCertInNames")
+                        if (arr != null && arr.length() > 0 && !tSet.has("verifyPeerCertByName")) {
+                            val joined = (0 until arr.length()).mapNotNull { idx ->
+                                arr.optString(idx, "").trim().ifEmpty { null }
+                            }.joinToString(",")
+                            if (joined.isNotEmpty()) tSet.put("verifyPeerCertByName", joined)
+                        }
+                        tSet.remove("verifyPeerCertInNames")
+                    }
+                    val fq = tSet.optString("echForceQuery", "").trim()
+                    if (tSet.has("echForceQuery") && fq != "half" && fq != "full") {
+                        tSet.remove("echForceQuery")
+                    }
+                    val cpRaw = tSet.opt("curvePreferences")
+                    if (cpRaw is String) {
+                        val arr = JSONArray()
+                        cpRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+                        if (arr.length() > 0) tSet.put("curvePreferences", arr) else tSet.remove("curvePreferences")
+                    }
+                }
+                stream.optJSONObject("kcpSettings")?.let { kcpSet ->
+                    val udpMasks = JSONArray()
+                    val seedStr = kcpSet.optString("seed", "").trim()
+                    if (seedStr.isNotEmpty()) {
+                        udpMasks.put(
+                            JSONObject()
+                                .put("type", "mkcp-aes128gcm")
+                                .put("settings", JSONObject().put("password", seedStr))
+                        )
+                    }
+                    val hdrType = kcpSet.optJSONObject("header")?.optString("type", "")?.trim().orEmpty()
+                    if (hdrType.isNotEmpty() && !hdrType.equals("none", ignoreCase = true)) {
+                        udpMasks.put(JSONObject().put("type", hdrType))
+                    }
+                    kcpSet.remove("header")
+                    kcpSet.remove("seed")
+                    if (udpMasks.length() > 0 && !stream.has("finalmask")) {
+                        stream.put("finalmask", JSONObject().put("udp", udpMasks))
+                    }
+                }
+                if (stream.has("finalMask") && !stream.has("finalmask")) {
+                    stream.put("finalmask", stream.opt("finalMask"))
+                }
+                stream.remove("finalMask")
+                if (stream.has("finalmask")) {
+                    val fmVal = stream.opt("finalmask")
+                    if (fmVal is String) {
+                        val parsedFm = parseFinalMaskJsonObject(fmVal)
+                        if (parsedFm != null) stream.put("finalmask", parsedFm) else stream.remove("finalmask")
+                    } else if (fmVal == null || (fmVal is JSONObject && fmVal.length() == 0)) {
+                        stream.remove("finalmask")
+                    }
+                }
+                stream.optJSONObject("xhttpSettings")?.let { xhSet ->
+                    if (xhSet.has("extra")) {
+                        val exVal = xhSet.opt("extra")
+                        if (exVal is String) {
+                            try {
+                                val exTrim = exVal.trim()
+                                if (exTrim.startsWith("{")) xhSet.put("extra", JSONObject(exTrim)) else xhSet.remove("extra")
+                            } catch (_: Throwable) {
+                                xhSet.remove("extra")
+                            }
+                        } else if (exVal == null) {
+                            xhSet.remove("extra")
+                        }
+                    }
+                }
+                stream.remove("browserDialer")
+                stream.remove("dialMode")
+                if (proto !in listOf("freedom", "blackhole", "dns", "")) {
+                    val sockopt = stream.optJSONObject("sockopt") ?: JSONObject().also { stream.put("sockopt", it) }
+                    if (!sockopt.has("tcpNoDelay")) sockopt.put("tcpNoDelay", true)
+                    if (!sockopt.has("tcpKeepAliveInterval")) sockopt.put("tcpKeepAliveInterval", 15)
                 }
             }
 
@@ -24678,12 +25926,12 @@ object RamerConfigEngine {
                     for (ui in 0 until users.length()) {
                         val uObj = users.optJSONObject(ui) ?: continue
                         if (proto == "vless") {
-                            // Xray v1.250803 strictly rejects any VLESS user whose encryption != "none".
-                            uObj.put("encryption", "none")
+                            // Xray v26 accepts "none" OR valid PQ mlkem768x25519plus.* encryption; blank/auto -> "none".
+                            uObj.put("encryption", normalizeVlessEncryption(uObj.optString("encryption", "")))
                             val rawFlow = uObj.optString("flow", "").trim()
                             if (uObj.has("flow")) {
                                 if (rawFlow.isEmpty() || rawFlow.equals("none", ignoreCase = true) ||
-                                    netName != "tcp" || (secName != "tls" && secName != "reality")
+                                    (netName != "tcp" && netName != "raw") || (secName != "tls" && secName != "reality")
                                 ) {
                                     uObj.remove("flow")
                                 } else {
@@ -24829,6 +26077,9 @@ object RamerConfigEngine {
 
             var host = "custom-xray"
             var port = 443
+            var parsedId = "json"
+            var parsedEnc = "none"
+            var parsedFlow = ""
             val settings = primaryOut.optJSONObject("settings")
             if (settings != null) {
                 val vnext0 = settings.optJSONArray("vnext")?.optJSONObject(0)
@@ -24838,10 +26089,21 @@ object RamerConfigEngine {
                     vnext0 != null -> {
                         host = vnext0.optString("address", host).trim().ifEmpty { host }
                         port = vnext0.optInt("port", port).takeIf { it in 1..65535 } ?: port
+                        val u0 = vnext0.optJSONArray("users")?.optJSONObject(0)
+                        if (u0 != null) {
+                            parsedId = u0.optString("id", "json").trim().ifEmpty { "json" }
+                            parsedEnc = if (proto == "vless") {
+                                normalizeVlessEncryption(u0.optString("encryption", ""))
+                            } else {
+                                u0.optString("security", "auto").trim().ifEmpty { "auto" }
+                            }
+                            parsedFlow = u0.optString("flow", "").trim()
+                        }
                     }
                     srv0 != null -> {
                         host = srv0.optString("address", host).trim().ifEmpty { host }
                         port = srv0.optInt("port", port).takeIf { it in 1..65535 } ?: port
+                        parsedId = srv0.optString("password", "json").trim().ifEmpty { "json" }
                     }
                     peer0 != null -> {
                         val ep = peer0.optString("endpoint", "").trim()
@@ -24860,9 +26122,43 @@ object RamerConfigEngine {
             val stream = primaryOut.optJSONObject("streamSettings")
             val net = stream?.optString("network", "tcp")?.trim()?.ifEmpty { "tcp" } ?: "tcp"
             val sec = stream?.optString("security", "none")?.trim()?.ifEmpty { "none" } ?: "none"
-            val sni = stream?.optJSONObject("tlsSettings")?.optString("serverName", "")?.trim()?.ifEmpty { null }
-                ?: stream?.optJSONObject("realitySettings")?.optString("serverName", "")?.trim()?.ifEmpty { null }
+            val tlsObj = stream?.optJSONObject("tlsSettings")
+            val realObj = stream?.optJSONObject("realitySettings")
+            val wsObj = stream?.optJSONObject("wsSettings")
+            val xhObj = stream?.optJSONObject("xhttpSettings")
+            val huObj = stream?.optJSONObject("httpupgradeSettings")
+            val sni = tlsObj?.optString("serverName", "")?.trim()?.ifEmpty { null }
+                ?: realObj?.optString("serverName", "")?.trim()?.ifEmpty { null }
                 ?: ""
+            val wsHost = xhObj?.optString("host", "")?.trim()?.ifEmpty { null }
+                ?: huObj?.optString("host", "")?.trim()?.ifEmpty { null }
+                ?: wsObj?.optJSONObject("headers")?.optString("Host", "")?.trim()
+                ?: ""
+            val path = xhObj?.optString("path", "")?.trim()?.ifEmpty { null }
+                ?: huObj?.optString("path", "")?.trim()?.ifEmpty { null }
+                ?: wsObj?.optString("path", "")?.trim()?.ifEmpty { null }
+                ?: "/"
+            val mode = xhObj?.optString("mode", "")?.trim() ?: ""
+            val extra = xhObj?.opt("extra")?.let { ex -> if (ex is JSONObject) ex.toString() else ex.toString() } ?: ""
+            val finalMask = stream?.optJSONObject("finalmask")?.toString() ?: ""
+            val alpn = tlsObj?.optJSONArray("alpn")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx -> arr.optString(idx, "").trim().ifEmpty { null } }.joinToString(",")
+            } ?: ""
+            val fp = tlsObj?.optString("fingerprint", "")?.trim()?.ifEmpty { null }
+                ?: realObj?.optString("fingerprint", "")?.trim()
+                ?: ""
+            val pcs = tlsObj?.optString("pinnedPeerCertSha256", "")?.trim() ?: ""
+            val vcn = tlsObj?.optString("verifyPeerCertByName", "")?.trim() ?: ""
+            val ech = tlsObj?.optString("echConfigList", "")?.trim() ?: ""
+            val echFq = tlsObj?.optString("echForceQuery", "")?.trim() ?: ""
+            val curve = tlsObj?.optJSONArray("curvePreferences")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx -> arr.optString(idx, "").trim().ifEmpty { null } }.joinToString(",")
+            } ?: ""
+            val pbk = realObj?.optString("publicKey", "")?.trim() ?: ""
+            val sid = realObj?.optString("shortId", "")?.trim() ?: ""
+            val spx = realObj?.optString("spiderX", "")?.trim() ?: ""
+            val pqv = realObj?.optString("mldsa65Verify", "")?.trim() ?: ""
+            val targetStrategy = root.optJSONObject("routing")?.optString("domainStrategy", "AsIs")?.trim()?.ifEmpty { "AsIs" } ?: "AsIs"
 
             root.optJSONObject("log")?.let { logObj ->
                 logObj.remove("access")
@@ -24888,12 +26184,30 @@ object RamerConfigEngine {
                     tag = displayTag,
                     host = host,
                     port = port,
-                    idOrPassword = "json",
+                    idOrPassword = parsedId,
                     sni = sni,
                     network = net,
                     security = sec,
-                    path = "/",
-                    rawXrayJson = root.toString()
+                    path = path,
+                    wsHost = wsHost,
+                    fp = fp,
+                    alpn = alpn,
+                    flow = parsedFlow,
+                    pbk = pbk,
+                    sid = sid,
+                    spx = spx,
+                    extra = extra,
+                    ech = ech,
+                    mode = mode,
+                    rawXrayJson = root.toString(),
+                    encryption = parsedEnc,
+                    finalMask = finalMask,
+                    targetStrategy = targetStrategy,
+                    pcs = pcs,
+                    vcn = vcn,
+                    curve = curve,
+                    echForceQuery = echFq,
+                    pqv = pqv
                 ),
                 null
             )
@@ -24935,6 +26249,7 @@ object RamerConfigEngine {
                 val allowInsec = obj.optString("allowInsecure", "") == "1" ||
                     obj.optBoolean("allowInsecure", false) ||
                     obj.optInt("allowInsecure", 0) == 1
+                val encScy = obj.optString("scy", "auto").ifEmpty { "auto" }
                 Pair(
                     ParsedProxy(
                         scheme = "vmess",
@@ -24952,7 +26267,8 @@ object RamerConfigEngine {
                         headerType = obj.optString("type", "").trim(),
                         allowInsecure = allowInsec,
                         aid = obj.optString("aid", "0").toIntOrNull() ?: obj.optInt("aid", 0),
-                        method = obj.optString("scy", "auto").ifEmpty { "auto" }
+                        method = encScy,
+                        encryption = encScy
                     ),
                     null
                 )
@@ -25064,6 +26380,7 @@ object RamerConfigEngine {
             val extra = qp["extra"] ?: ""
             val seed = qp["seed"] ?: ""
             val ech = qp["ech"] ?: qp["echConfigList"] ?: ""
+            val echForceQuery = (qp["echForceQuery"] ?: "").trim()
             val mode = qp["mode"] ?: ""
             val flowRaw = (qp["flow"] ?: "").trim()
             val flow = if (flowRaw.equals("none", ignoreCase = true)) "" else flowRaw
@@ -25071,9 +26388,18 @@ object RamerConfigEngine {
             val alpn = qp["alpn"] ?: ""
             val sid = qp["sid"] ?: ""
             val spx = qp["spx"] ?: ""
+            val pcs = (qp["pcs"] ?: qp["pinnedPeerCertSha256"] ?: "").trim()
+            val vcn = (qp["vcn"] ?: qp["verifyPeerCertByName"] ?: "").trim()
+            val curve = (qp["curve"] ?: qp["curvePreferences"] ?: "").trim()
+            val pqv = (qp["pqv"] ?: qp["mldsa65Verify"] ?: "").trim()
+            val rawFm = (qp["finalmask"] ?: qp["finalMask"] ?: qp["fm"] ?: "").trim()
+            val finalMask = if (rawFm.equals("default", ignoreCase = true) || rawFm.equals("none", ignoreCase = true)) "" else rawFm
+            val dialMode = (qp["dialMode"] ?: qp["dialmode"] ?: "").trim()
+            val browserDialer = (qp["browserDialer"] ?: qp["browserdialer"] ?: "0").lowercase(Locale.US) in listOf("1", "true", "yes")
+            val targetStrategy = (qp["targetStrategy"] ?: qp["domainStrategy"] ?: "AsIs").trim().ifEmpty { "AsIs" }
             val headerType = qp["headerType"] ?: ""
-            val rawEnc = (qp["encryption"] ?: qp["Encryption"] ?: "").trim().lowercase(Locale.US)
-            val enc = if (scheme == "vless") "none" else rawEnc.ifEmpty { "none" }
+            val rawEnc = (qp["encryption"] ?: qp["Encryption"] ?: "").trim()
+            val enc = if (scheme == "vless") normalizeVlessEncryption(rawEnc) else rawEnc.ifEmpty { "none" }
             val allowInsecureRaw = (qp["allowInsecure"] ?: qp["insecure"] ?: "0").lowercase(Locale.US)
             val allowInsecure = allowInsecureRaw in listOf("1", "true", "yes")
 
@@ -25103,7 +26429,17 @@ object RamerConfigEngine {
                     mode = mode,
                     headerType = headerType,
                     allowInsecure = allowInsecure,
-                    method = enc
+                    method = enc,
+                    encryption = enc,
+                    finalMask = finalMask,
+                    dialMode = dialMode,
+                    browserDialer = browserDialer,
+                    targetStrategy = targetStrategy,
+                    pcs = pcs,
+                    vcn = vcn,
+                    curve = curve,
+                    echForceQuery = echForceQuery,
+                    pqv = pqv
                 ),
                 null
             )
@@ -25160,32 +26496,174 @@ object RamerConfigEngine {
         }
     }
 
+    fun buildProxyUriFromParsed(p: ParsedProxy): String {
+        if (!p.rawXrayJson.isNullOrBlank()) {
+            return try {
+                val root = JSONObject(p.rawXrayJson)
+                if (p.tag.isNotEmpty()) root.put("remarks", p.tag)
+                if (p.targetStrategy.isNotEmpty()) {
+                    val routing = root.optJSONObject("routing") ?: JSONObject().also { root.put("routing", it) }
+                    routing.put("domainStrategy", p.targetStrategy)
+                }
+                val outs = root.optJSONArray("outbounds")
+                val ob = if (outs != null && outs.length() > 0) outs.optJSONObject(0) else null
+                if (ob != null) {
+                    val settings = ob.optJSONObject("settings")
+                    val vnext0 = settings?.optJSONArray("vnext")?.optJSONObject(0)
+                    val srv0 = settings?.optJSONArray("servers")?.optJSONObject(0)
+                    if (vnext0 != null) {
+                        if (p.host.isNotEmpty()) vnext0.put("address", p.host)
+                        if (p.port in 1..65535) vnext0.put("port", p.port)
+                        val u0 = vnext0.optJSONArray("users")?.optJSONObject(0)
+                        if (u0 != null) {
+                            if (p.idOrPassword.isNotEmpty() && p.idOrPassword != "json") u0.put("id", p.idOrPassword)
+                            if (p.scheme == "vless") u0.put("encryption", normalizeVlessEncryption(p.encryption))
+                            if (p.flow.isNotEmpty()) u0.put("flow", p.flow) else u0.remove("flow")
+                        }
+                    } else if (srv0 != null) {
+                        if (p.host.isNotEmpty()) srv0.put("address", p.host)
+                        if (p.port in 1..65535) srv0.put("port", p.port)
+                        if (p.idOrPassword.isNotEmpty() && p.idOrPassword != "json") srv0.put("password", p.idOrPassword)
+                    }
+                    val stream = ob.optJSONObject("streamSettings") ?: JSONObject().also { ob.put("streamSettings", it) }
+                    if (p.network.isNotEmpty()) stream.put("network", p.network)
+                    if (p.security.isNotEmpty()) stream.put("security", p.security)
+                    val fmObj = parseFinalMaskJsonObject(p.finalMask)
+                    if (fmObj != null) stream.put("finalmask", fmObj) else stream.remove("finalmask")
+                }
+                normalizeXrayRootJsonForXrayCore(root)
+                root.toString()
+            } catch (_: Throwable) {
+                p.rawXrayJson
+            }
+        }
+
+        if (p.scheme == "vmess") {
+            return try {
+                val obj = JSONObject().apply {
+                    put("v", "2")
+                    put("ps", p.tag.ifEmpty { "VMess-\${p.host}" })
+                    put("add", p.host)
+                    put("port", p.port.coerceIn(1, 65535))
+                    put("id", p.idOrPassword)
+                    put("aid", p.aid)
+                    put("scy", p.encryption.ifEmpty { p.method ?: "auto" })
+                    put("net", p.network.ifEmpty { "tcp" })
+                    put("type", p.headerType.ifEmpty { "none" })
+                    put("host", p.wsHost)
+                    put("path", p.path.ifEmpty { "/" })
+                    put("tls", if (p.security == "tls") "tls" else "")
+                    put("sni", p.sni)
+                    if (p.alpn.isNotEmpty()) put("alpn", p.alpn)
+                    if (p.fp.isNotEmpty()) put("fp", p.fp)
+                }
+                "vmess://" + Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
+        val queryParts = mutableListOf<String>()
+        fun addParam(k: String, v: String?) {
+            val clean = (v ?: "").trim()
+            if (clean.isNotEmpty()) queryParts.add("\${urlEncodeComponent(k)}=\${urlEncodeComponent(clean)}")
+        }
+        val net = p.network.trim().ifEmpty { "tcp" }
+        val sec = p.security.trim().ifEmpty { "none" }
+        if (p.scheme == "vless") {
+            addParam("encryption", normalizeVlessEncryption(p.encryption))
+        }
+        addParam("type", net)
+        addParam("security", sec)
+        if (p.flow.isNotEmpty()) addParam("flow", p.flow)
+        if (p.mode.isNotEmpty()) addParam("mode", p.mode)
+        if (p.wsHost.isNotEmpty()) addParam("host", p.wsHost)
+        if (p.path.isNotEmpty() && p.path != "/") addParam("path", p.path)
+        else if (net in listOf("ws", "xhttp", "splithttp", "httpupgrade", "http")) addParam("path", p.path.ifEmpty { "/" })
+        if (p.extra.isNotEmpty()) addParam("extra", p.extra)
+        if (p.serviceName.isNotEmpty()) addParam("serviceName", p.serviceName)
+        if (p.authority.isNotEmpty()) addParam("authority", p.authority)
+        val cleanFm = p.finalMask.trim()
+        if (cleanFm.isNotEmpty() && !cleanFm.equals("default", ignoreCase = true) && !cleanFm.equals("none", ignoreCase = true)) {
+            addParam("fm", cleanFm)
+        }
+        if (p.dialMode.isNotEmpty()) addParam("dialMode", p.dialMode)
+        if (p.browserDialer) addParam("browserDialer", "1")
+        if (p.targetStrategy.isNotEmpty() && p.targetStrategy != "AsIs") addParam("targetStrategy", p.targetStrategy)
+        if (p.sni.isNotEmpty()) addParam("sni", p.sni)
+        if (p.alpn.isNotEmpty()) addParam("alpn", p.alpn)
+        if (p.fp.isNotEmpty()) addParam("fp", p.fp)
+        if (p.pcs.isNotEmpty()) addParam("pcs", p.pcs)
+        if (p.vcn.isNotEmpty()) addParam("vcn", p.vcn)
+        if (p.ech.isNotEmpty()) addParam("ech", p.ech)
+        if (p.echForceQuery.isNotEmpty()) addParam("echForceQuery", p.echForceQuery)
+        if (p.curve.isNotEmpty()) addParam("curve", p.curve)
+        if (p.pbk.isNotEmpty()) addParam("pbk", normalizeRealityPublicKey(p.pbk))
+        if (p.sid.isNotEmpty()) addParam("sid", p.sid)
+        if (p.spx.isNotEmpty()) addParam("spx", p.spx)
+        if (p.pqv.isNotEmpty()) addParam("pqv", p.pqv)
+
+        val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[\${p.host}]" else p.host
+        val queryStr = if (queryParts.isNotEmpty()) "?\${queryParts.joinToString("&")}" else ""
+        val fragStr = if (p.tag.trim().isNotEmpty()) "#\${urlEncodeComponent(p.tag.trim())}" else ""
+        val schemePrefix = when (p.scheme) {
+            "trojan", "vless" -> p.scheme
+            else -> p.scheme
+        }
+        return "$schemePrefix://\${urlEncodeComponent(p.idOrPassword)}@$formattedHost:\${p.port.coerceIn(1, 65535)}$queryStr$fragStr"
+    }
+
+    private fun buildAdBlockerRoutingRule(): JSONObject = JSONObject().apply {
+        put("type", "field")
+        put("domain", JSONArray(ADBLOCKER_DOMAINS))
+        put("outboundTag", "block")
+    }
+
     fun buildXrayConfigJson(
         parsed: ParsedProxy,
         regime: String,
         customSni: String,
         enableFragment: Boolean,
         domesticSplit: Boolean,
-        resolvers: List<String>
+        resolvers: List<String>,
+        adBlocker: Boolean = false
     ): String {
         if (!parsed.rawXrayJson.isNullOrBlank()) {
             val root = JSONObject(parsed.rawXrayJson)
             normalizeXrayRootJsonForXrayCore(root)
             root.put("inbounds", JSONArray().put(buildLocalSocksInbound()))
+            val policyObj = root.optJSONObject("policy") ?: JSONObject().also { root.put("policy", it) }
+            val levelsObj = policyObj.optJSONObject("levels") ?: JSONObject().also { policyObj.put("levels", it) }
+            val lvl0 = levelsObj.optJSONObject("0") ?: JSONObject().also { levelsObj.put("0", it) }
+            if (!lvl0.has("handshake")) lvl0.put("handshake", 8)
+            if (!lvl0.has("connIdle")) lvl0.put("connIdle", 300)
+            if (lvl0.optInt("bufferSize", 0) < 512) lvl0.put("bufferSize", 512)
+
+            val outs = root.optJSONArray("outbounds") ?: JSONArray().also { root.put("outbounds", it) }
+            var hasBlock = false
+            for (i in 0 until outs.length()) {
+                val ob = outs.optJSONObject(i) ?: continue
+                if (ob.optString("tag") == "block") hasBlock = true
+            }
             val cleanCustomSni = customSni.trim()
             if (cleanCustomSni.isNotEmpty()) {
-                val outs = root.optJSONArray("outbounds")
-                if (outs != null) {
-                    for (i in 0 until outs.length()) {
-                        val ob = outs.optJSONObject(i) ?: continue
-                        val p = ob.optString("protocol", "").lowercase(Locale.US)
-                        if (p in listOf("freedom", "blackhole", "dns")) continue
-                        val stream = ob.optJSONObject("streamSettings") ?: continue
-                        stream.optJSONObject("tlsSettings")?.put("serverName", cleanCustomSni)
-                        stream.optJSONObject("realitySettings")?.put("serverName", cleanCustomSni)
-                        break
-                    }
+                for (i in 0 until outs.length()) {
+                    val ob = outs.optJSONObject(i) ?: continue
+                    val p = ob.optString("protocol", "").lowercase(Locale.US)
+                    if (p in listOf("freedom", "blackhole", "dns")) continue
+                    val stream = ob.optJSONObject("streamSettings") ?: continue
+                    stream.optJSONObject("tlsSettings")?.put("serverName", cleanCustomSni)
+                    stream.optJSONObject("realitySettings")?.put("serverName", cleanCustomSni)
+                    break
                 }
+            }
+            if (adBlocker) {
+                if (!hasBlock) outs.put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
+                val routingObj = root.optJSONObject("routing") ?: JSONObject().also { root.put("routing", it) }
+                val oldRules = routingObj.optJSONArray("rules") ?: JSONArray()
+                val newRules = JSONArray().put(buildAdBlockerRoutingRule())
+                for (ri in 0 until oldRules.length()) newRules.put(oldRules.get(ri))
+                routingObj.put("rules", newRules)
             }
             return root.toString(2)
         }
@@ -25197,8 +26675,7 @@ object RamerConfigEngine {
 
         val normNet = when (parsed.network.lowercase(Locale.US)) {
             "raw", "" -> "tcp"
-            "splithttp" -> "xhttp"
-            "h2", "http" -> "http"
+            "splithttp", "h2", "http" -> "xhttp"
             "mkcp" -> "kcp"
             else -> parsed.network.lowercase(Locale.US)
         }
@@ -25213,8 +26690,8 @@ object RamerConfigEngine {
                         put("port", parsed.port)
                         put("users", JSONArray().put(JSONObject().apply {
                             put("id", parsed.idOrPassword)
-                            // Xray v1.250803 strictly requires "encryption":"none" for every VLESS user
-                            put("encryption", "none")
+                            // Preserve valid PQ mlkem768x25519plus.* encryption or normalize empty/auto to "none"
+                            put("encryption", normalizeVlessEncryption(parsed.encryption.ifEmpty { parsed.method ?: "" }))
                             // Xray allows flow (xtls-rprx-vision) ONLY over tcp/raw with TLS or REALITY
                             val cleanFlow = parsed.flow.trim()
                             if (cleanFlow.isNotEmpty() &&
@@ -25235,7 +26712,7 @@ object RamerConfigEngine {
                         put("users", JSONArray().put(JSONObject().apply {
                             put("id", parsed.idOrPassword)
                             put("alterId", parsed.aid)
-                            put("security", parsed.method ?: "auto")
+                            put("security", parsed.encryption.ifEmpty { parsed.method ?: "auto" })
                         }))
                     })))
                 }
@@ -25301,12 +26778,25 @@ object RamerConfigEngine {
                     if (parsed.security == "tls") {
                         put("tlsSettings", JSONObject().apply {
                             put("serverName", effSni)
-                            put("allowInsecure", parsed.allowInsecure)
                             if (parsed.fp.isNotEmpty()) {
                                 put("fingerprint", parsed.fp)
                             }
                             if (parsed.ech.isNotEmpty()) {
                                 put("echConfigList", parsed.ech)
+                            }
+                            if (parsed.echForceQuery == "half" || parsed.echForceQuery == "full") {
+                                put("echForceQuery", parsed.echForceQuery)
+                            }
+                            if (parsed.pcs.isNotEmpty()) {
+                                put("pinnedPeerCertSha256", parsed.pcs)
+                            }
+                            if (parsed.vcn.isNotEmpty()) {
+                                put("verifyPeerCertByName", parsed.vcn)
+                            }
+                            if (parsed.curve.isNotEmpty()) {
+                                val cArr = JSONArray()
+                                parsed.curve.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { cArr.put(it) }
+                                if (cArr.length() > 0) put("curvePreferences", cArr)
                             }
                             if (parsed.alpn.isNotEmpty()) {
                                 val arr = JSONArray()
@@ -25321,6 +26811,9 @@ object RamerConfigEngine {
                             put("publicKey", normalizeRealityPublicKey(parsed.pbk))
                             put("shortId", parsed.sid)
                             put("spiderX", parsed.spx.ifEmpty { "/" })
+                            if (parsed.pqv.isNotEmpty()) {
+                                put("mldsa65Verify", parsed.pqv)
+                            }
                         })
                     }
 
@@ -25341,7 +26834,14 @@ object RamerConfigEngine {
                         "xhttp" -> put("xhttpSettings", JSONObject().apply {
                             put("path", parsed.path.ifEmpty { "/" })
                             if (effWsHost.isNotEmpty()) put("host", effWsHost)
-                            if (parsed.mode.isNotEmpty()) put("mode", parsed.mode)
+                            val effXMode = parsed.mode.ifEmpty {
+                                if (parsed.network.equals("http", ignoreCase = true) || parsed.network.equals("h2", ignoreCase = true)) {
+                                    "stream-one"
+                                } else {
+                                    ""
+                                }
+                            }
+                            if (effXMode.isNotEmpty()) put("mode", effXMode)
                             if (parsed.extra.isNotEmpty()) {
                                 try {
                                     put("extra", JSONObject(parsed.extra))
@@ -25353,20 +26853,23 @@ object RamerConfigEngine {
                             put("path", parsed.path.ifEmpty { "/" })
                             if (effWsHost.isNotEmpty()) put("host", effWsHost)
                         })
-                        "http" -> put("httpSettings", JSONObject().apply {
-                            put("path", parsed.path.ifEmpty { "/" })
-                            if (effWsHost.isNotEmpty()) {
-                                put("host", JSONArray().put(effWsHost))
-                            }
-                        })
-                        "kcp" -> put("kcpSettings", JSONObject().apply {
-                            if (parsed.headerType.isNotEmpty()) {
-                                put("header", JSONObject().put("type", parsed.headerType))
-                            }
+                        "kcp" -> {
+                            put("kcpSettings", JSONObject().put("mtu", 1350).put("tti", 20))
+                            val udpMasks = JSONArray()
                             if (parsed.seed.isNotEmpty()) {
-                                put("seed", parsed.seed)
+                                udpMasks.put(
+                                    JSONObject()
+                                        .put("type", "mkcp-aes128gcm")
+                                        .put("settings", JSONObject().put("password", parsed.seed))
+                                )
                             }
-                        })
+                            if (parsed.headerType.isNotEmpty() && !parsed.headerType.equals("none", ignoreCase = true)) {
+                                udpMasks.put(JSONObject().put("type", parsed.headerType))
+                            }
+                            if (udpMasks.length() > 0 && parseFinalMaskJsonObject(parsed.finalMask) == null) {
+                                put("finalmask", JSONObject().put("udp", udpMasks))
+                            }
+                        }
                         "quic" -> put("quicSettings", JSONObject().apply {
                             put("security", parsed.method?.ifEmpty { "none" } ?: "none")
                             if (parsed.path.isNotEmpty() && parsed.path != "/") put("key", parsed.path.trimStart('/'))
@@ -25389,12 +26892,15 @@ object RamerConfigEngine {
                         }
                     }
 
-                    if (useFragment) {
-                        put("sockopt", JSONObject().apply {
-                            put("dialerProxy", "fragment")
-                            put("tcpNoDelay", true)
-                        })
+                    parseFinalMaskJsonObject(parsed.finalMask)?.let { fmObj ->
+                        put("finalmask", fmObj)
                     }
+
+                    put("sockopt", JSONObject().apply {
+                        if (useFragment) put("dialerProxy", "fragment")
+                        put("tcpNoDelay", true)
+                        put("tcpKeepAliveInterval", 15)
+                    })
                 }
                 put("streamSettings", stream)
             }
@@ -25419,8 +26925,11 @@ object RamerConfigEngine {
             put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
         }
 
-        val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade", "http")
+        val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade")
         val rules = JSONArray().apply {
+            if (adBlocker) {
+                put(buildAdBlockerRoutingRule())
+            }
             // Route internal DNS queries through proxy so ISP DNS tampering cannot hang connections
             put(JSONObject().apply {
                 put("type", "field")
@@ -25435,7 +26944,7 @@ object RamerConfigEngine {
                 put("port", 53)
                 put("outboundTag", "dns-out")
             })
-            // For TCP-only CDN transports (ws/xhttp/httpupgrade/http), reject UDP/443 QUIC so browsers use TCP HTTPS cleanly with zero hang!
+            // For TCP-only CDN transports (ws/xhttp/httpupgrade), reject UDP/443 QUIC so browsers use TCP HTTPS cleanly with zero hang!
             if (isTcpOnlyTransport) {
                 put(JSONObject().apply {
                     put("type", "field")
@@ -25478,19 +26987,24 @@ object RamerConfigEngine {
             }
         }
 
-        // Low-heat policy & error log level to prevent battery drain and thermal throttling
+        // High-throughput buffer policy (512 KB) to prevent mid-session speed stalls
         val policy = JSONObject().apply {
             put("levels", JSONObject().put("0", JSONObject().apply {
-                put("handshake", 6)
-                put("connIdle", 120)
+                put("handshake", 8)
+                put("connIdle", 300)
                 put("uplinkOnly", 2)
                 put("downlinkOnly", 5)
-                put("bufferSize", 16)
+                put("bufferSize", 512)
             }))
             put("system", JSONObject().apply {
                 put("statsInboundUplink", false)
                 put("statsInboundDownlink", false)
             })
+        }
+
+        val domainStrat = when (parsed.targetStrategy.trim()) {
+            "AsIs", "IPIfNonMatch", "IPOnDemand" -> parsed.targetStrategy.trim()
+            else -> "IPIfNonMatch"
         }
 
         return JSONObject().apply {
@@ -25504,7 +27018,7 @@ object RamerConfigEngine {
             put("inbounds", JSONArray().put(buildLocalSocksInbound()))
             put("outbounds", outbounds)
             put("routing", JSONObject().apply {
-                put("domainStrategy", "IPIfNonMatch")
+                put("domainStrategy", domainStrat)
                 put("rules", rules)
             })
         }.toString(2)
@@ -25642,7 +27156,7 @@ object RamerConfigEngine {
                 title = "جلوگیری از نشت DNS و Kill Switch",
                 detail = if (guardrails.dnsLeakProtection && guardrails.killSwitch)
                     "درخواست‌های DNS مستقیم به تونل امن هدایت می‌شوند."
-                else "یکی از لایه‌های محافظت نشت DNS غیرفعال است.",
+                else "اختیاری و در حالت خاموش است؛ از تنظیمات قابل فعال‌سازی است.",
                 status = if (guardrails.dnsLeakProtection && guardrails.killSwitch) "pass" else "warn"
             )
         )
@@ -25706,7 +27220,9 @@ object RamerConfigEngine {
         psiphonViaAether: Boolean = true,
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
-        psiphonDataDir: String = ""
+        psiphonDataDir: String = "",
+        killSwitch: Boolean = false,
+        adBlocker: Boolean = false
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -25728,6 +27244,8 @@ object RamerConfigEngine {
             put("domestic_suffixes", suffixArr)
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
+            put("kill_switch", killSwitch)
+            put("ad_blocker", adBlocker)
             put("local_socks_addr", "127.0.0.1:10808")
 
             fun appendAetherOptions() {
@@ -26311,6 +27829,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_AETHER_TRANSPORT = "aether_transport"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
+        private const val KEY_AD_BLOCKER = "opt_ad_blocker"
+        private const val KEY_GUARDRAILS_DEFAULT_OFF_V110 = "opt_guardrails_default_off_v110"
         private const val KEY_LEGACY_HOST = "legacy_host"
         private const val KEY_LEGACY_PORT = "legacy_port"
         private const val KEY_LEGACY_USER = "legacy_user"
@@ -26359,6 +27879,8 @@ class MainActivity : AppCompatActivity() {
     private var activeFreeRepoId = ""
     private var activeV2rayGroup = "manual" // "manual" | "free" | subscription id
     private var v2rayManualEditorOpen = false
+    private var v2rayAdvancedFieldsOpen = false
+    private var isSyncingV2rayFields = false
     @Volatile
     private var v2raySubFetchInFlight = false
     @Volatile
@@ -26510,6 +28032,37 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
     private lateinit var proxyUriInput: EditText
+    private lateinit var btnToggleV2rayAdvancedFields: Button
+    private lateinit var v2rayAdvancedFieldsBox: LinearLayout
+    private lateinit var v2rayAdvRemarksInput: EditText
+    private lateinit var v2rayAdvAddressInput: EditText
+    private lateinit var v2rayAdvPortInput: EditText
+    private lateinit var v2rayAdvIdInput: EditText
+    private lateinit var v2rayAdvEncryptionInput: EditText
+    private lateinit var v2rayAdvFlowInput: EditText
+    private lateinit var v2rayAdvNetworkInput: EditText
+    private lateinit var v2rayAdvXhttpModeInput: EditText
+    private lateinit var v2rayAdvHttpHostInput: EditText
+    private lateinit var v2rayAdvXhttpPathInput: EditText
+    private lateinit var v2rayAdvXhttpExtraInput: EditText
+    private lateinit var v2rayAdvFinalMaskInput: EditText
+    private lateinit var v2rayAdvDialModeInput: EditText
+    private lateinit var v2rayAdvTargetStrategyInput: EditText
+    private lateinit var chkV2rayBrowserDialer: CheckBox
+    private lateinit var v2rayAdvSecurityInput: EditText
+    private lateinit var v2rayAdvSniInput: EditText
+    private lateinit var v2rayAdvAlpnInput: EditText
+    private lateinit var v2rayAdvFpInput: EditText
+    private lateinit var v2rayAdvPcsInput: EditText
+    private lateinit var v2rayAdvVcnInput: EditText
+    private lateinit var v2rayAdvEchInput: EditText
+    private lateinit var v2rayAdvEchForceQueryInput: EditText
+    private lateinit var v2rayAdvCurveInput: EditText
+    private lateinit var v2rayAdvPbkInput: EditText
+    private lateinit var v2rayAdvSidInput: EditText
+    private lateinit var v2rayAdvSpxInput: EditText
+    private lateinit var v2rayAdvPqvInput: EditText
+    private lateinit var btnApplyAdvancedFieldsToUri: Button
     private lateinit var parsedSummaryText: TextView
     private lateinit var customSniInput: EditText
     private lateinit var btnSaveV2rayConfig: Button
@@ -26607,6 +28160,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
     private lateinit var chkKillSwitch: CheckBox
+    private lateinit var chkAdBlocker: CheckBox
     private lateinit var coreVersionText: TextView
     private lateinit var btnToggleRawProfile: Button
     private lateinit var rawProfileBox: LinearLayout
@@ -26629,7 +28183,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     "connected" -> {
                         connectionState = "connected"
-                        if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                        val svcSince = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
+                        if (svcSince > 0L) {
+                            connectedSinceMs = svcSince
+                        } else if (connectedSinceMs == 0L) {
+                            connectedSinceMs = System.currentTimeMillis()
+                        }
                         hideHomeError()
                         renderHeroState()
                         uiHandler.removeCallbacks(statsTicker)
@@ -26718,7 +28277,12 @@ class MainActivity : AppCompatActivity() {
 
                                 if (cstate == "connected" && connectionState != "connected") {
                                     connectionState = "connected"
-                                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                                    val svcSince = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
+                                    if (svcSince > 0L) {
+                                        connectedSinceMs = svcSince
+                                    } else if (connectedSinceMs == 0L) {
+                                        connectedSinceMs = System.currentTimeMillis()
+                                    }
                                     hideHomeError()
                                     renderHeroState()
                                     RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
@@ -26740,6 +28304,10 @@ class MainActivity : AppCompatActivity() {
                                     transportChipText.text = "در حال اتصال"
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
+                                    if (connectedSinceMs == 0L) {
+                                        connectedSinceMs = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
+                                            .takeIf { it > 0L } ?: System.currentTimeMillis()
+                                    }
                                     val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
                                     val hh = secTotal / 3600
                                     val mm = (secTotal % 3600) / 60
@@ -26802,6 +28370,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             "disconnected"
         }
+        if (connectionState == "connected") {
+            val svcSince = RamerVpnService.getConnectedSinceEpochMs(this)
+            if (svcSince > 0L) connectedSinceMs = svcSince
+        }
 
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
         updatePickerValueLabels()
@@ -26845,8 +28417,13 @@ class MainActivity : AppCompatActivity() {
             renderHeroState()
         } else if (serviceActiveOrPending) {
             connectionState = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
-            if (connectionState == "connected" && connectedSinceMs == 0L) {
-                connectedSinceMs = System.currentTimeMillis()
+            if (connectionState == "connected") {
+                val svcSince = RamerVpnService.getConnectedSinceEpochMs(this)
+                if (svcSince > 0L) {
+                    connectedSinceMs = svcSince
+                } else if (connectedSinceMs == 0L) {
+                    connectedSinceMs = System.currentTimeMillis()
+                }
             }
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
@@ -26998,6 +28575,37 @@ class MainActivity : AppCompatActivity() {
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
         proxyUriInput = findViewById(R.id.proxyUriInput)
+        btnToggleV2rayAdvancedFields = findViewById(R.id.btnToggleV2rayAdvancedFields)
+        v2rayAdvancedFieldsBox = findViewById(R.id.v2rayAdvancedFieldsBox)
+        v2rayAdvRemarksInput = findViewById(R.id.v2rayAdvRemarksInput)
+        v2rayAdvAddressInput = findViewById(R.id.v2rayAdvAddressInput)
+        v2rayAdvPortInput = findViewById(R.id.v2rayAdvPortInput)
+        v2rayAdvIdInput = findViewById(R.id.v2rayAdvIdInput)
+        v2rayAdvEncryptionInput = findViewById(R.id.v2rayAdvEncryptionInput)
+        v2rayAdvFlowInput = findViewById(R.id.v2rayAdvFlowInput)
+        v2rayAdvNetworkInput = findViewById(R.id.v2rayAdvNetworkInput)
+        v2rayAdvXhttpModeInput = findViewById(R.id.v2rayAdvXhttpModeInput)
+        v2rayAdvHttpHostInput = findViewById(R.id.v2rayAdvHttpHostInput)
+        v2rayAdvXhttpPathInput = findViewById(R.id.v2rayAdvXhttpPathInput)
+        v2rayAdvXhttpExtraInput = findViewById(R.id.v2rayAdvXhttpExtraInput)
+        v2rayAdvFinalMaskInput = findViewById(R.id.v2rayAdvFinalMaskInput)
+        v2rayAdvDialModeInput = findViewById(R.id.v2rayAdvDialModeInput)
+        v2rayAdvTargetStrategyInput = findViewById(R.id.v2rayAdvTargetStrategyInput)
+        chkV2rayBrowserDialer = findViewById(R.id.chkV2rayBrowserDialer)
+        v2rayAdvSecurityInput = findViewById(R.id.v2rayAdvSecurityInput)
+        v2rayAdvSniInput = findViewById(R.id.v2rayAdvSniInput)
+        v2rayAdvAlpnInput = findViewById(R.id.v2rayAdvAlpnInput)
+        v2rayAdvFpInput = findViewById(R.id.v2rayAdvFpInput)
+        v2rayAdvPcsInput = findViewById(R.id.v2rayAdvPcsInput)
+        v2rayAdvVcnInput = findViewById(R.id.v2rayAdvVcnInput)
+        v2rayAdvEchInput = findViewById(R.id.v2rayAdvEchInput)
+        v2rayAdvEchForceQueryInput = findViewById(R.id.v2rayAdvEchForceQueryInput)
+        v2rayAdvCurveInput = findViewById(R.id.v2rayAdvCurveInput)
+        v2rayAdvPbkInput = findViewById(R.id.v2rayAdvPbkInput)
+        v2rayAdvSidInput = findViewById(R.id.v2rayAdvSidInput)
+        v2rayAdvSpxInput = findViewById(R.id.v2rayAdvSpxInput)
+        v2rayAdvPqvInput = findViewById(R.id.v2rayAdvPqvInput)
+        btnApplyAdvancedFieldsToUri = findViewById(R.id.btnApplyAdvancedFieldsToUri)
         parsedSummaryText = findViewById(R.id.parsedSummaryText)
         customSniInput = findViewById(R.id.customSniInput)
         btnSaveV2rayConfig = findViewById(R.id.btnSaveV2rayConfig)
@@ -27090,6 +28698,7 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
         chkKillSwitch = findViewById(R.id.chkKillSwitch)
+        chkAdBlocker = findViewById(R.id.chkAdBlocker)
         coreVersionText = findViewById(R.id.coreVersionText)
         btnToggleRawProfile = findViewById(R.id.btnToggleRawProfile)
         rawProfileBox = findViewById(R.id.rawProfileBox)
@@ -27123,7 +28732,18 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
         switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
-        chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
+        if (!prefs.getBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, false)) {
+            prefs.edit()
+                .putBoolean(KEY_KILL_SWITCH, false)
+                .putBoolean(KEY_AD_BLOCKER, false)
+                .putBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, true)
+                .apply()
+            chkKillSwitch.isChecked = false
+            chkAdBlocker.isChecked = false
+        } else {
+            chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, false)
+            chkAdBlocker.isChecked = prefs.getBoolean(KEY_AD_BLOCKER, false)
+        }
 
         val lastUri = prefs.getString(KEY_LAST_V2RAY_URI, "") ?: ""
         if (lastUri.isNotEmpty()) {
@@ -27280,6 +28900,7 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
+            .putBoolean(KEY_AD_BLOCKER, chkAdBlocker.isChecked)
             .apply()
     }
 
@@ -27669,9 +29290,11 @@ class MainActivity : AppCompatActivity() {
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
-            val raw = proxyUriInput.text.toString()
-            updateV2rayParsedBanner(raw)
-            updateProtocolUI()
+            if (!isSyncingV2rayFields) {
+                val raw = proxyUriInput.text.toString()
+                updateV2rayParsedBanner(raw)
+                updateProtocolUI()
+            }
         })
 
         btnPasteV2rayUri.setOnClickListener { pasteV2rayFromClipboard(autoSelect = true) }
@@ -27680,6 +29303,87 @@ class MainActivity : AppCompatActivity() {
             v2rayManualEditorOpen = !v2rayManualEditorOpen
             v2rayManualEditorBox.visibility = if (v2rayManualEditorOpen) View.VISIBLE else View.GONE
             btnToggleV2rayManualEditor.text = if (v2rayManualEditorOpen) "بستن ویرایشگر ▴" else "ویرایش دستی ▾"
+        }
+
+        btnToggleV2rayAdvancedFields.setOnClickListener {
+            v2rayAdvancedFieldsOpen = !v2rayAdvancedFieldsOpen
+            v2rayAdvancedFieldsBox.visibility = if (v2rayAdvancedFieldsOpen) View.VISIBLE else View.GONE
+            btnToggleV2rayAdvancedFields.text = if (v2rayAdvancedFieldsOpen) {
+                "بستن تنظیمات کامل V2Ray / Xray ▴"
+            } else {
+                "تنظیمات کامل V2Ray / Xray ▾"
+            }
+        }
+
+        btnApplyAdvancedFieldsToUri.setOnClickListener {
+            val baseRaw = proxyUriInput.text.toString().trim()
+            val (existing, _) = RamerConfigEngine.parseProxyUri(baseRaw)
+            val advHost = v2rayAdvAddressInput.text.toString().trim().ifEmpty { existing?.host.orEmpty() }
+            val advPort = v2rayAdvPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535)
+                ?: (existing?.port ?: 443)
+            val advId = v2rayAdvIdInput.text.toString().trim().ifEmpty { existing?.idOrPassword.orEmpty() }
+            if (advHost.isEmpty() || advId.isEmpty()) {
+                Toast.makeText(this, "آدرس سرور و شناسه (UUID یا پسورد) الزامی است.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val netVal = v2rayAdvNetworkInput.text.toString().trim().ifEmpty { existing?.network ?: "tcp" }
+            val pathOrSvc = v2rayAdvXhttpPathInput.text.toString().trim()
+            val hostOrAuth = v2rayAdvHttpHostInput.text.toString().trim()
+            val isGrpc = netVal.equals("grpc", ignoreCase = true)
+            val fmVal = v2rayAdvFinalMaskInput.text.toString().trim()
+            val cleanFm = if (fmVal.equals("default", ignoreCase = true)) "" else fmVal
+            val updated = ParsedProxy(
+                scheme = existing?.scheme ?: "vless",
+                tag = v2rayAdvRemarksInput.text.toString().trim().ifEmpty { existing?.tag ?: "RAM-V2Ray" },
+                host = advHost,
+                port = advPort,
+                idOrPassword = advId,
+                sni = v2rayAdvSniInput.text.toString().trim(),
+                network = netVal,
+                security = v2rayAdvSecurityInput.text.toString().trim().ifEmpty { existing?.security ?: "none" },
+                path = if (isGrpc) (existing?.path ?: "/") else pathOrSvc.ifEmpty { "/" },
+                wsHost = if (isGrpc) (existing?.wsHost ?: "") else hostOrAuth,
+                fp = v2rayAdvFpInput.text.toString().trim(),
+                alpn = v2rayAdvAlpnInput.text.toString().trim(),
+                flow = v2rayAdvFlowInput.text.toString().trim(),
+                pbk = v2rayAdvPbkInput.text.toString().trim(),
+                sid = v2rayAdvSidInput.text.toString().trim(),
+                spx = v2rayAdvSpxInput.text.toString().trim(),
+                serviceName = if (isGrpc) pathOrSvc else existing?.serviceName.orEmpty(),
+                authority = if (isGrpc) hostOrAuth else existing?.authority.orEmpty(),
+                extra = v2rayAdvXhttpExtraInput.text.toString().trim(),
+                seed = existing?.seed.orEmpty(),
+                ech = v2rayAdvEchInput.text.toString().trim(),
+                mtu = existing?.mtu ?: 1280,
+                reserved = existing?.reserved.orEmpty(),
+                localIp = existing?.localIp.orEmpty(),
+                mode = v2rayAdvXhttpModeInput.text.toString().trim(),
+                headerType = existing?.headerType.orEmpty(),
+                allowInsecure = false,
+                aid = existing?.aid ?: 0,
+                method = existing?.method,
+                peerPublicKey = existing?.peerPublicKey.orEmpty(),
+                rawXrayJson = existing?.rawXrayJson,
+                encryption = v2rayAdvEncryptionInput.text.toString().trim().ifEmpty { "none" },
+                finalMask = cleanFm,
+                dialMode = v2rayAdvDialModeInput.text.toString().trim(),
+                browserDialer = chkV2rayBrowserDialer.isChecked,
+                targetStrategy = v2rayAdvTargetStrategyInput.text.toString().trim().ifEmpty { "AsIs" },
+                pcs = v2rayAdvPcsInput.text.toString().trim(),
+                vcn = v2rayAdvVcnInput.text.toString().trim(),
+                curve = v2rayAdvCurveInput.text.toString().trim(),
+                echForceQuery = v2rayAdvEchForceQueryInput.text.toString().trim(),
+                pqv = v2rayAdvPqvInput.text.toString().trim()
+            )
+            val rebuilt = RamerConfigEngine.buildProxyUriFromParsed(updated)
+            if (rebuilt.isNotEmpty()) {
+                isSyncingV2rayFields = true
+                proxyUriInput.setText(rebuilt)
+                isSyncingV2rayFields = false
+                updateV2rayParsedBanner(rebuilt)
+                updateProtocolUI()
+                Toast.makeText(this, "تنظیمات کامل V2Ray روی کانفیگ اعمال شد.", Toast.LENGTH_SHORT).show()
+            }
         }
 
         btnLoadSampleUri.setOnClickListener {
@@ -28273,6 +29977,7 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
         chkDomesticSplit.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
         chkKillSwitch.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
+        chkAdBlocker.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
 
         btnToggleRawProfile.setOnClickListener {
             rawProfileVisible = !rawProfileVisible
@@ -28337,11 +30042,50 @@ class MainActivity : AppCompatActivity() {
         updateProtocolUI()
     }
 
+    private fun populateV2rayAdvancedFields(p: ParsedProxy?) {
+        if (isSyncingV2rayFields) return
+        isSyncingV2rayFields = true
+        try {
+            v2rayAdvRemarksInput.setText(p?.tag ?: "")
+            v2rayAdvAddressInput.setText(p?.host ?: "")
+            v2rayAdvPortInput.setText(if (p != null && p.port > 0) p.port.toString() else "")
+            v2rayAdvIdInput.setText(p?.idOrPassword ?: "")
+            v2rayAdvEncryptionInput.setText(p?.encryption ?: "")
+            v2rayAdvFlowInput.setText(p?.flow ?: "")
+            v2rayAdvNetworkInput.setText(p?.network ?: "")
+            v2rayAdvXhttpModeInput.setText(p?.mode ?: "")
+            val isGrpc = p?.network?.equals("grpc", ignoreCase = true) == true
+            v2rayAdvHttpHostInput.setText(if (isGrpc) p?.authority.orEmpty() else p?.wsHost.orEmpty())
+            v2rayAdvXhttpPathInput.setText(if (isGrpc) p?.serviceName.orEmpty() else p?.path.orEmpty())
+            v2rayAdvXhttpExtraInput.setText(p?.extra ?: "")
+            v2rayAdvFinalMaskInput.setText(p?.finalMask ?: "")
+            v2rayAdvDialModeInput.setText(p?.dialMode ?: "")
+            v2rayAdvTargetStrategyInput.setText(p?.targetStrategy ?: "")
+            chkV2rayBrowserDialer.isChecked = p?.browserDialer == true
+            v2rayAdvSecurityInput.setText(p?.security ?: "")
+            v2rayAdvSniInput.setText(p?.sni ?: "")
+            v2rayAdvAlpnInput.setText(p?.alpn ?: "")
+            v2rayAdvFpInput.setText(p?.fp ?: "")
+            v2rayAdvPcsInput.setText(p?.pcs ?: "")
+            v2rayAdvVcnInput.setText(p?.vcn ?: "")
+            v2rayAdvEchInput.setText(p?.ech ?: "")
+            v2rayAdvEchForceQueryInput.setText(p?.echForceQuery ?: "")
+            v2rayAdvCurveInput.setText(p?.curve ?: "")
+            v2rayAdvPbkInput.setText(p?.pbk ?: "")
+            v2rayAdvSidInput.setText(p?.sid ?: "")
+            v2rayAdvSpxInput.setText(p?.spx ?: "")
+            v2rayAdvPqvInput.setText(p?.pqv ?: "")
+        } finally {
+            isSyncingV2rayFields = false
+        }
+    }
+
     private fun updateV2rayParsedBanner(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             parsedSummaryText.text = "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
             parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            populateV2rayAdvancedFields(null)
             return
         }
         val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
@@ -28355,6 +30099,7 @@ class MainActivity : AppCompatActivity() {
         val net = parsed.network.uppercase(Locale.US)
         parsedSummaryText.text = "✓ \${parsed.tag} | $proto · $net · $sec | \${parsed.host}:\${parsed.port}"
         parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+        populateV2rayAdvancedFields(parsed)
     }
 
     private fun testSingleV2rayDelay(uriStr: String) {
@@ -28375,7 +30120,8 @@ class MainActivity : AppCompatActivity() {
             customSni = customSniInput.text.toString(),
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList
+            resolvers = resolversList,
+            adBlocker = chkAdBlocker.isChecked
         )
         val payload = JSONObject().put("xray_config_json", xrayJson).toString()
         if (delayTestExecutor.isShutdown) return
@@ -29279,6 +31025,7 @@ class MainActivity : AppCompatActivity() {
                 domesticSplitTunnel = chkDomesticSplit.isChecked,
                 enforceE2eEncryption = true,
                 killSwitch = chkKillSwitch.isChecked,
+                adBlocker = chkAdBlocker.isChecked,
                 dnsLeakProtection = chkKillSwitch.isChecked
             ),
             qpsPerResolver,
@@ -29382,7 +31129,9 @@ class MainActivity : AppCompatActivity() {
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
-            psiphonDataDir = mciDataDir
+            psiphonDataDir = mciDataDir,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -29437,7 +31186,9 @@ class MainActivity : AppCompatActivity() {
             psiphonViaAether = viaAether,
             psiphonSshUser = "",
             psiphonSshPass = "",
-            psiphonDataDir = psiphonDataDir
+            psiphonDataDir = psiphonDataDir,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -29482,7 +31233,8 @@ class MainActivity : AppCompatActivity() {
             customSni = effectiveCustomSni,
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList
+            resolvers = resolversList,
+            adBlocker = chkAdBlocker.isChecked
         )
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
@@ -29502,7 +31254,9 @@ class MainActivity : AppCompatActivity() {
             proxyPassword = parsed.idOrPassword,
             proxyNetwork = parsed.network,
             proxyPath = parsed.path,
-            proxySecurity = parsed.security
+            proxySecurity = parsed.security,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -29533,7 +31287,8 @@ class MainActivity : AppCompatActivity() {
                     customSni = "",
                     enableFragment = chkV2rayFragment.isChecked,
                     domesticSplit = chkDomesticSplit.isChecked,
-                    resolvers = resolversList
+                    resolvers = resolversList,
+                    adBlocker = chkAdBlocker.isChecked
                 )
                 val payload = JSONObject()
                     .put("xray_config_json", xrayJson)
@@ -29775,7 +31530,9 @@ class MainActivity : AppCompatActivity() {
             ikev2User = user,
             ikev2Pass = pass,
             ikev2ViaAether = viaAether,
-            ikev2AutoCa = switchIkev2AutoCa.isChecked
+            ikev2AutoCa = switchIkev2AutoCa.isChecked,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -29793,7 +31550,9 @@ class MainActivity : AppCompatActivity() {
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
-            connectTimeoutSec = connectTimeoutSec
+            connectTimeoutSec = connectTimeoutSec,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -30917,7 +32676,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
-                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnToggleV2rayManualEditor, btnSaveV2rayConfig, btnTestAllV2rayDelay,
+                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
@@ -30931,13 +32690,13 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
-                            v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
+                            v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {
@@ -31063,6 +32822,8 @@ class RamerVpnService : VpnService() {
         const val EXTRA_ERROR = "error"
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
+        private const val PREFS_NAME = "ramvpn_prefs_v5"
+        private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
@@ -31086,6 +32847,34 @@ class RamerVpnService : VpnService() {
         @Volatile
         var currentConnectionState: String = "disconnected"
 
+        @Volatile
+        var connectedSinceEpochMs: Long = 0L
+
+        fun getConnectedSinceEpochMs(context: Context): Long {
+            val mem = connectedSinceEpochMs
+            if (mem > 0L) return mem
+            if (!isServiceRunning) return 0L
+            return try {
+                val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong(KEY_CONNECTED_SINCE_MS, 0L)
+                if (saved > 0L) connectedSinceEpochMs = saved
+                saved
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+
+        private fun persistConnectedSinceMs(context: Context, epochMs: Long) {
+            connectedSinceEpochMs = epochMs
+            try {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_CONNECTED_SINCE_MS, epochMs)
+                    .apply()
+            } catch (_: Throwable) {
+            }
+        }
+
         fun requestDisconnectFromUi(context: Context) {
             cancelledBeforeStart = true
             val wasPending = pendingStartRequest
@@ -31098,6 +32887,7 @@ class RamerVpnService : VpnService() {
             }
             isServiceRunning = false
             currentConnectionState = "disconnected"
+            persistConnectedSinceMs(context, 0L)
             try {
                 nativeExecutor.execute {
                     synchronized(nativeLifecycleLock) {
@@ -31187,6 +32977,9 @@ class RamerVpnService : VpnService() {
         if (tok == 0L || serviceDestroyed || !isServiceRunning || currentConnectionState == "connected") {
             return
         }
+        if (connectedSinceEpochMs <= 0L) {
+            persistConnectedSinceMs(this, System.currentTimeMillis())
+        }
         currentConnectionState = "connected"
         val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode.trim())
         updateLiveNotification(
@@ -31238,6 +33031,7 @@ class RamerVpnService : VpnService() {
         var tunnelRegime = "auto"
         var psiphonViaAether = true
         var ikev2ViaAether = true
+        var killSwitch = false
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -31247,6 +33041,7 @@ class RamerVpnService : VpnService() {
             tunnelRegime = obj.optString("regime", "auto")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
+            killSwitch = obj.optBoolean("kill_switch", false)
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
@@ -31257,6 +33052,7 @@ class RamerVpnService : VpnService() {
         } catch (_: Throwable) {
         }
 
+        persistConnectedSinceMs(this, 0L)
         val myToken = System.nanoTime()
         sessionToken = myToken
         lastCompletedSessionToken = -1L
@@ -31283,11 +33079,12 @@ class RamerVpnService : VpnService() {
         }
 
         val tunMtu = when {
+            tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http") -> 1400
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
-            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
-            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1200
+            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1240
+            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1360
             else -> 1280
         }
 
@@ -31298,6 +33095,16 @@ class RamerVpnService : VpnService() {
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
             .addRoute("0.0.0.0", 0)
+        if (killSwitch) {
+            try {
+                builder.addRoute("::", 0)
+            } catch (_: Throwable) {
+            }
+            try {
+                builder.setBlocking(true)
+            } catch (_: Throwable) {
+            }
+        }
 
         // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
         if (tunnelMode == "blackout-dns") {
@@ -31431,6 +33238,9 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
+                            if (connectedSinceEpochMs <= 0L) {
+                                persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
+                            }
                             currentConnectionState = "connected"
                             updateLiveNotification(
                                 expectedToken = myToken,
@@ -31526,6 +33336,7 @@ class RamerVpnService : VpnService() {
         isServiceRunning = false
         foregroundPromoted = false
         currentConnectionState = "disconnected"
+        persistConnectedSinceMs(this, 0L)
         try {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
         } catch (_: Throwable) {
@@ -31552,6 +33363,7 @@ class RamerVpnService : VpnService() {
             lastCompletedSessionToken = prevToken
             isServiceRunning = false
             currentConnectionState = finalState
+            persistConnectedSinceMs(this@RamerVpnService, 0L)
             watchdogThread?.interrupt()
             watchdogThread = null
             notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
@@ -31715,10 +33527,19 @@ class RamerVpnService : VpnService() {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, actionLabel, disconnectIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(onlyAlertOnce)
-            .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+
+        val sinceMs = connectedSinceEpochMs
+        if (isConnected && sinceMs > 0L) {
+            builder.setShowWhen(true)
+                .setWhen(sinceMs)
+                .setUsesChronometer(true)
+        } else {
+            builder.setShowWhen(false)
+                .setUsesChronometer(false)
+        }
 
         if (isConnected) {
             builder.setSubText("متصل")

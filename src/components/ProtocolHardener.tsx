@@ -3,6 +3,7 @@ import { Activity, Check, ChevronDown, ClipboardPaste, Code2, Copy, Link2, Plus,
 import type {
   HardenerOptions,
   LegacyServerInput,
+  ParsedProxyUri,
   SavedIkev2ServerItem,
   ThreatRegime,
   V2raySubscriptionItem,
@@ -11,6 +12,7 @@ import {
   allowedRegimesForProtocol,
   buildHardenedProxyConfig,
   buildLegacyIkev2EapProfile,
+  buildProxyUriFromParsed,
   FREE_V2RAY_REPOS,
   normalizeRegimeForProtocol,
   parseProxyUri,
@@ -107,9 +109,12 @@ export function ProtocolHardener({
   const [fragmentPackets, setFragmentPackets] = useState<boolean>(false);
   const [randomizeSessionPath, setRandomizeSessionPath] = useState<boolean>(false);
   const [domesticSplitTunnel, setDomesticSplitTunnel] = useState<boolean>(true);
+  const [adBlocker, setAdBlocker] = useState<boolean>(false);
   const [v2rayError, setV2rayError] = useState<string | null>(null);
   const [hardenedJson, setHardenedJson] = useState<string>('');
   const [showManualEditor, setShowManualEditor] = useState<boolean>(false);
+  const [showAdvancedV2ray, setShowAdvancedV2ray] = useState<boolean>(false);
+  const [advFields, setAdvFields] = useState<Partial<ParsedProxyUri>>({});
   const [activeV2rayGroup, setActiveV2rayGroup] = useState<string>('manual');
   const [selectedFreeRepoId, setSelectedFreeRepoId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -205,7 +210,87 @@ export function ProtocolHardener({
     }
   }, [selectedFreeRepoId]);
 
+  useEffect(() => {
+    const res = rawUri.trim() ? parseProxyUri(rawUri) : null;
+    if (res && res.ok) {
+      setAdvFields({
+        tag: res.parsed.tag,
+        host: res.parsed.host,
+        port: res.parsed.port,
+        idOrPassword: res.parsed.idOrPassword,
+        encryption: res.parsed.encryption || 'none',
+        flow: res.parsed.flow || '',
+        network: res.parsed.network,
+        mode: res.parsed.mode || '',
+        wsHost: res.parsed.wsHost || '',
+        path: res.parsed.path || '/',
+        extra: res.parsed.extra || '',
+        finalMask: res.parsed.finalMask || '',
+        dialMode: res.parsed.dialMode || '',
+        browserDialer: Boolean(res.parsed.browserDialer),
+        targetStrategy: res.parsed.targetStrategy || 'AsIs',
+        security: res.parsed.security,
+        sni: res.parsed.sni,
+        alpn: res.parsed.alpn || '',
+        fp: res.parsed.fp || '',
+        pcs: res.parsed.pcs || '',
+        vcn: res.parsed.vcn || '',
+        ech: res.parsed.ech || '',
+        echForceQuery: res.parsed.echForceQuery || '',
+        curve: res.parsed.curve || '',
+        pbk: res.parsed.pbk || '',
+        sid: res.parsed.sid || '',
+        spx: res.parsed.spx || '',
+        pqv: res.parsed.pqv || '',
+      });
+    }
+  }, [rawUri]);
+
   const parsedPreview = rawUri.trim() ? parseProxyUri(rawUri) : null;
+
+  const handleApplyAdvancedFields = () => {
+    const existing = parsedPreview && parsedPreview.ok ? parsedPreview.parsed : null;
+    const host = (advFields.host ?? existing?.host ?? '').trim();
+    const idOrPassword = (advFields.idOrPassword ?? existing?.idOrPassword ?? '').trim();
+    if (!host || !idOrPassword) {
+      setV2rayError('آدرس سرور و شناسه (UUID یا پسورد) الزامی است.');
+      return;
+    }
+    const rebuilt = buildProxyUriFromParsed({
+      scheme: existing?.scheme ?? 'vless',
+      tag: (advFields.tag ?? existing?.tag ?? 'RAM-V2Ray').trim(),
+      host,
+      port: Number(advFields.port || existing?.port || 443) || 443,
+      idOrPassword,
+      sni: (advFields.sni ?? existing?.sni ?? '').trim(),
+      network: (advFields.network ?? existing?.network ?? 'tcp').trim() || 'tcp',
+      security: (advFields.security ?? existing?.security ?? 'none').trim() || 'none',
+      path: (advFields.path ?? existing?.path ?? '/').trim() || '/',
+      wsHost: (advFields.wsHost ?? existing?.wsHost ?? '').trim(),
+      encryption: (advFields.encryption ?? existing?.encryption ?? 'none').trim() || 'none',
+      flow: (advFields.flow ?? existing?.flow ?? '').trim(),
+      mode: (advFields.mode ?? existing?.mode ?? '').trim(),
+      extra: (advFields.extra ?? existing?.extra ?? '').trim(),
+      finalMask: (advFields.finalMask ?? existing?.finalMask ?? '').trim(),
+      dialMode: (advFields.dialMode ?? existing?.dialMode ?? '').trim(),
+      browserDialer: Boolean(advFields.browserDialer),
+      targetStrategy: (advFields.targetStrategy ?? existing?.targetStrategy ?? 'AsIs').trim() || 'AsIs',
+      alpn: (advFields.alpn ?? existing?.alpn ?? '').trim(),
+      fp: (advFields.fp ?? existing?.fp ?? '').trim(),
+      pcs: (advFields.pcs ?? existing?.pcs ?? '').trim(),
+      vcn: (advFields.vcn ?? existing?.vcn ?? '').trim(),
+      ech: (advFields.ech ?? existing?.ech ?? '').trim(),
+      echForceQuery: (advFields.echForceQuery ?? existing?.echForceQuery ?? '').trim(),
+      curve: (advFields.curve ?? existing?.curve ?? '').trim(),
+      pbk: (advFields.pbk ?? existing?.pbk ?? '').trim(),
+      sid: (advFields.sid ?? existing?.sid ?? '').trim(),
+      spx: (advFields.spx ?? existing?.spx ?? '').trim(),
+      pqv: (advFields.pqv ?? existing?.pqv ?? '').trim(),
+      rawXrayJson: existing?.rawXrayJson,
+    });
+    setRawUri(rebuilt);
+    buildV2rayOutputForUri(rebuilt, effectiveRegime);
+  };
 
   const buildV2rayOutputForUri = (uriText: string, targetRegime: ThreatRegime) => {
     const res = parseProxyUri(uriText);
@@ -223,6 +308,7 @@ export function ProtocolHardener({
       randomizeSessionPath,
       domesticSplitTunnel,
       customSni,
+      adBlocker,
     });
     setHardenedJson(JSON.stringify(out, null, 2));
     return { parsed: res.parsed, canonical };
@@ -1131,6 +1217,421 @@ export function ProtocolHardener({
                 </div>
 
                 <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedV2ray((prev) => !prev)}
+                    aria-expanded={showAdvancedV2ray}
+                    className="w-full inline-flex items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    <span>تنظیمات کامل V2Ray / Xray (Network, XHTTP, TLS/REALITY, PQ)</span>
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${showAdvancedV2ray ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {showAdvancedV2ray && (
+                    <div className="mt-2.5 space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="adv-tag" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            remarks (نام کانفیگ)
+                          </label>
+                          <input
+                            id="adv-tag"
+                            type="text"
+                            value={advFields.tag ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, tag: e.target.value }))}
+                            placeholder="Ramer-Node"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-strategy" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            targetStrategy
+                          </label>
+                          <input
+                            id="adv-strategy"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.targetStrategy ?? 'AsIs'}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, targetStrategy: e.target.value }))}
+                            placeholder="AsIs / IPIfNonMatch"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-host" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            address
+                          </label>
+                          <input
+                            id="adv-host"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.host ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, host: e.target.value }))}
+                            placeholder="example.com"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-port" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            port
+                          </label>
+                          <input
+                            id="adv-port"
+                            type="number"
+                            dir="ltr"
+                            value={advFields.port ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, port: Number(e.target.value) || 443 }))}
+                            placeholder="443"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label htmlFor="adv-id" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            id / password
+                          </label>
+                          <input
+                            id="adv-id"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.idOrPassword ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, idOrPassword: e.target.value }))}
+                            placeholder="UUID / Password"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-encryption" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            encryption (none / mlkem768*)
+                          </label>
+                          <input
+                            id="adv-encryption"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.encryption ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, encryption: e.target.value }))}
+                            placeholder="none"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-flow" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            flow
+                          </label>
+                          <input
+                            id="adv-flow"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.flow ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, flow: e.target.value }))}
+                            placeholder="xtls-rprx-vision"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-network" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            Network
+                          </label>
+                          <input
+                            id="adv-network"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.network ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, network: e.target.value }))}
+                            placeholder="tcp / xhttp / ws / grpc"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-mode" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            XHTTP Mode
+                          </label>
+                          <input
+                            id="adv-mode"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.mode ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, mode: e.target.value }))}
+                            placeholder="auto / packet-up"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-wshost" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            http host / authority
+                          </label>
+                          <input
+                            id="adv-wshost"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.wsHost ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, wsHost: e.target.value }))}
+                            placeholder="cdn.example.com"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-path" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            path / serviceName
+                          </label>
+                          <input
+                            id="adv-path"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.path ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, path: e.target.value }))}
+                            placeholder="/xhttp"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label htmlFor="adv-extra" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            XHTTP Extra JSON
+                          </label>
+                          <input
+                            id="adv-extra"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.extra ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, extra: e.target.value }))}
+                            placeholder='{"xPaddingBytes":"100-1000"}'
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-finalmask" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            finalMask (raw JSON)
+                          </label>
+                          <input
+                            id="adv-finalmask"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.finalMask ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, finalMask: e.target.value }))}
+                            placeholder="{...}"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-dialmode" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            dialMode
+                          </label>
+                          <input
+                            id="adv-dialmode"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.dialMode ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, dialMode: e.target.value }))}
+                            placeholder="direct"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-security" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            security
+                          </label>
+                          <input
+                            id="adv-security"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.security ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, security: e.target.value }))}
+                            placeholder="tls / reality / none"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-sni" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            SNI
+                          </label>
+                          <input
+                            id="adv-sni"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.sni ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, sni: e.target.value }))}
+                            placeholder="sni.example.com"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-alpn" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            ALPN
+                          </label>
+                          <input
+                            id="adv-alpn"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.alpn ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, alpn: e.target.value }))}
+                            placeholder="h2,http/1.1"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-fp" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            Fingerprint
+                          </label>
+                          <input
+                            id="adv-fp"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.fp ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, fp: e.target.value }))}
+                            placeholder="chrome"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-pcs" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            pcs (pinnedPeerCertSha256)
+                          </label>
+                          <input
+                            id="adv-pcs"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.pcs ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, pcs: e.target.value }))}
+                            placeholder="sha256"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-vcn" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            vcn (verifyPeerCertByName)
+                          </label>
+                          <input
+                            id="adv-vcn"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.vcn ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, vcn: e.target.value }))}
+                            placeholder="peer.example.com"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-ech" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            ech (echConfigList)
+                          </label>
+                          <input
+                            id="adv-ech"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.ech ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, ech: e.target.value }))}
+                            placeholder="cloudflare-ech.com"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-echfq" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            echForceQuery
+                          </label>
+                          <input
+                            id="adv-echfq"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.echForceQuery ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, echForceQuery: e.target.value }))}
+                            placeholder="full / half / none"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-curve" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            curvePreferences
+                          </label>
+                          <input
+                            id="adv-curve"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.curve ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, curve: e.target.value }))}
+                            placeholder="X25519MLKEM768"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-pbk" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            REALITY pbk
+                          </label>
+                          <input
+                            id="adv-pbk"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.pbk ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, pbk: e.target.value }))}
+                            placeholder="Public Key"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-sid" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            shortId (sid)
+                          </label>
+                          <input
+                            id="adv-sid"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.sid ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, sid: e.target.value }))}
+                            placeholder="a1b2"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="adv-spx" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            spiderX (spx)
+                          </label>
+                          <input
+                            id="adv-spx"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.spx ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, spx: e.target.value }))}
+                            placeholder="/"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label htmlFor="adv-pqv" className="block text-[10px] font-medium text-slate-600 mb-0.5">
+                            mldsa65Verify (pqv)
+                          </label>
+                          <input
+                            id="adv-pqv"
+                            type="text"
+                            dir="ltr"
+                            value={advFields.pqv ?? ''}
+                            onChange={(e) => setAdvFields((p) => ({ ...p, pqv: e.target.value }))}
+                            placeholder="ML-DSA-65 Verify Key"
+                            className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
+                          />
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(advFields.browserDialer)}
+                          onChange={(e) => setAdvFields((p) => ({ ...p, browserDialer: e.target.checked }))}
+                          className="h-3.5 w-3.5 accent-teal-700 rounded"
+                        />
+                        <span>Enable Browser Dialer</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleApplyAdvancedFields}
+                        className="w-full rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                      >
+                        اعمال فیلدهای کامل به لینک کانفیگ
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div>
                   <label htmlFor="hardener-mode" className="block text-xs font-medium text-slate-700 mb-1.5">
                     روش ضد DPI خروجی
                   </label>
@@ -1188,6 +1689,15 @@ export function ProtocolHardener({
                       className="h-4 w-4 accent-teal-700 rounded"
                     />
                     <span>عبور مستقیم دامنه‌های داخلی (.ir و شاپرک)</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adBlocker}
+                      onChange={(e) => setAdBlocker(e.target.checked)}
+                      className="h-4 w-4 accent-teal-700 rounded"
+                    />
+                    <span>مسدودکننده تبلیغات و ردیاب‌ها (AdBlocker — پیش‌فرض خاموش)</span>
                   </label>
                 </div>
 

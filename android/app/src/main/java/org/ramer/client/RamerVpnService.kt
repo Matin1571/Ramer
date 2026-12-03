@@ -41,6 +41,8 @@ class RamerVpnService : VpnService() {
         const val EXTRA_ERROR = "error"
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
+        private const val PREFS_NAME = "ramvpn_prefs_v5"
+        private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
         private val nativeLifecycleLock = Any()
@@ -64,6 +66,34 @@ class RamerVpnService : VpnService() {
         @Volatile
         var currentConnectionState: String = "disconnected"
 
+        @Volatile
+        var connectedSinceEpochMs: Long = 0L
+
+        fun getConnectedSinceEpochMs(context: Context): Long {
+            val mem = connectedSinceEpochMs
+            if (mem > 0L) return mem
+            if (!isServiceRunning) return 0L
+            return try {
+                val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong(KEY_CONNECTED_SINCE_MS, 0L)
+                if (saved > 0L) connectedSinceEpochMs = saved
+                saved
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+
+        private fun persistConnectedSinceMs(context: Context, epochMs: Long) {
+            connectedSinceEpochMs = epochMs
+            try {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_CONNECTED_SINCE_MS, epochMs)
+                    .apply()
+            } catch (_: Throwable) {
+            }
+        }
+
         fun requestDisconnectFromUi(context: Context) {
             cancelledBeforeStart = true
             val wasPending = pendingStartRequest
@@ -76,6 +106,7 @@ class RamerVpnService : VpnService() {
             }
             isServiceRunning = false
             currentConnectionState = "disconnected"
+            persistConnectedSinceMs(context, 0L)
             try {
                 nativeExecutor.execute {
                     synchronized(nativeLifecycleLock) {
@@ -165,6 +196,9 @@ class RamerVpnService : VpnService() {
         if (tok == 0L || serviceDestroyed || !isServiceRunning || currentConnectionState == "connected") {
             return
         }
+        if (connectedSinceEpochMs <= 0L) {
+            persistConnectedSinceMs(this, System.currentTimeMillis())
+        }
         currentConnectionState = "connected"
         val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode.trim())
         updateLiveNotification(
@@ -216,6 +250,7 @@ class RamerVpnService : VpnService() {
         var tunnelRegime = "auto"
         var psiphonViaAether = true
         var ikev2ViaAether = true
+        var killSwitch = false
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -225,6 +260,7 @@ class RamerVpnService : VpnService() {
             tunnelRegime = obj.optString("regime", "auto")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
+            killSwitch = obj.optBoolean("kill_switch", false)
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
@@ -235,6 +271,7 @@ class RamerVpnService : VpnService() {
         } catch (_: Throwable) {
         }
 
+        persistConnectedSinceMs(this, 0L)
         val myToken = System.nanoTime()
         sessionToken = myToken
         lastCompletedSessionToken = -1L
@@ -261,11 +298,12 @@ class RamerVpnService : VpnService() {
         }
 
         val tunMtu = when {
+            tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http") -> 1400
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
-            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
-            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1200
+            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1240
+            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1360
             else -> 1280
         }
 
@@ -276,6 +314,16 @@ class RamerVpnService : VpnService() {
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
             .addRoute("0.0.0.0", 0)
+        if (killSwitch) {
+            try {
+                builder.addRoute("::", 0)
+            } catch (_: Throwable) {
+            }
+            try {
+                builder.setBlocking(true)
+            } catch (_: Throwable) {
+            }
+        }
 
         // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
         if (tunnelMode == "blackout-dns") {
@@ -409,6 +457,9 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
+                            if (connectedSinceEpochMs <= 0L) {
+                                persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
+                            }
                             currentConnectionState = "connected"
                             updateLiveNotification(
                                 expectedToken = myToken,
@@ -504,6 +555,7 @@ class RamerVpnService : VpnService() {
         isServiceRunning = false
         foregroundPromoted = false
         currentConnectionState = "disconnected"
+        persistConnectedSinceMs(this, 0L)
         try {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
         } catch (_: Throwable) {
@@ -530,6 +582,7 @@ class RamerVpnService : VpnService() {
             lastCompletedSessionToken = prevToken
             isServiceRunning = false
             currentConnectionState = finalState
+            persistConnectedSinceMs(this@RamerVpnService, 0L)
             watchdogThread?.interrupt()
             watchdogThread = null
             notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
@@ -693,10 +746,19 @@ class RamerVpnService : VpnService() {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, actionLabel, disconnectIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(onlyAlertOnce)
-            .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+
+        val sinceMs = connectedSinceEpochMs
+        if (isConnected && sinceMs > 0L) {
+            builder.setShowWhen(true)
+                .setWhen(sinceMs)
+                .setUsesChronometer(true)
+        } else {
+            builder.setShowWhen(false)
+                .setUsesChronometer(false)
+        }
 
         if (isConnected) {
             builder.setSubText("متصل")

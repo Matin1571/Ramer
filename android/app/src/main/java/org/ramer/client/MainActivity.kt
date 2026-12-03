@@ -81,6 +81,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_AETHER_TRANSPORT = "aether_transport"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
+        private const val KEY_AD_BLOCKER = "opt_ad_blocker"
+        private const val KEY_GUARDRAILS_DEFAULT_OFF_V110 = "opt_guardrails_default_off_v110"
         private const val KEY_LEGACY_HOST = "legacy_host"
         private const val KEY_LEGACY_PORT = "legacy_port"
         private const val KEY_LEGACY_USER = "legacy_user"
@@ -129,6 +131,8 @@ class MainActivity : AppCompatActivity() {
     private var activeFreeRepoId = ""
     private var activeV2rayGroup = "manual" // "manual" | "free" | subscription id
     private var v2rayManualEditorOpen = false
+    private var v2rayAdvancedFieldsOpen = false
+    private var isSyncingV2rayFields = false
     @Volatile
     private var v2raySubFetchInFlight = false
     @Volatile
@@ -280,6 +284,37 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
     private lateinit var proxyUriInput: EditText
+    private lateinit var btnToggleV2rayAdvancedFields: Button
+    private lateinit var v2rayAdvancedFieldsBox: LinearLayout
+    private lateinit var v2rayAdvRemarksInput: EditText
+    private lateinit var v2rayAdvAddressInput: EditText
+    private lateinit var v2rayAdvPortInput: EditText
+    private lateinit var v2rayAdvIdInput: EditText
+    private lateinit var v2rayAdvEncryptionInput: EditText
+    private lateinit var v2rayAdvFlowInput: EditText
+    private lateinit var v2rayAdvNetworkInput: EditText
+    private lateinit var v2rayAdvXhttpModeInput: EditText
+    private lateinit var v2rayAdvHttpHostInput: EditText
+    private lateinit var v2rayAdvXhttpPathInput: EditText
+    private lateinit var v2rayAdvXhttpExtraInput: EditText
+    private lateinit var v2rayAdvFinalMaskInput: EditText
+    private lateinit var v2rayAdvDialModeInput: EditText
+    private lateinit var v2rayAdvTargetStrategyInput: EditText
+    private lateinit var chkV2rayBrowserDialer: CheckBox
+    private lateinit var v2rayAdvSecurityInput: EditText
+    private lateinit var v2rayAdvSniInput: EditText
+    private lateinit var v2rayAdvAlpnInput: EditText
+    private lateinit var v2rayAdvFpInput: EditText
+    private lateinit var v2rayAdvPcsInput: EditText
+    private lateinit var v2rayAdvVcnInput: EditText
+    private lateinit var v2rayAdvEchInput: EditText
+    private lateinit var v2rayAdvEchForceQueryInput: EditText
+    private lateinit var v2rayAdvCurveInput: EditText
+    private lateinit var v2rayAdvPbkInput: EditText
+    private lateinit var v2rayAdvSidInput: EditText
+    private lateinit var v2rayAdvSpxInput: EditText
+    private lateinit var v2rayAdvPqvInput: EditText
+    private lateinit var btnApplyAdvancedFieldsToUri: Button
     private lateinit var parsedSummaryText: TextView
     private lateinit var customSniInput: EditText
     private lateinit var btnSaveV2rayConfig: Button
@@ -377,6 +412,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
     private lateinit var chkKillSwitch: CheckBox
+    private lateinit var chkAdBlocker: CheckBox
     private lateinit var coreVersionText: TextView
     private lateinit var btnToggleRawProfile: Button
     private lateinit var rawProfileBox: LinearLayout
@@ -399,7 +435,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     "connected" -> {
                         connectionState = "connected"
-                        if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                        val svcSince = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
+                        if (svcSince > 0L) {
+                            connectedSinceMs = svcSince
+                        } else if (connectedSinceMs == 0L) {
+                            connectedSinceMs = System.currentTimeMillis()
+                        }
                         hideHomeError()
                         renderHeroState()
                         uiHandler.removeCallbacks(statsTicker)
@@ -488,7 +529,12 @@ class MainActivity : AppCompatActivity() {
 
                                 if (cstate == "connected" && connectionState != "connected") {
                                     connectionState = "connected"
-                                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                                    val svcSince = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
+                                    if (svcSince > 0L) {
+                                        connectedSinceMs = svcSince
+                                    } else if (connectedSinceMs == 0L) {
+                                        connectedSinceMs = System.currentTimeMillis()
+                                    }
                                     hideHomeError()
                                     renderHeroState()
                                     RamerVpnService.syncConnectedNotificationFromUi(countryCode, bytesUp, bytesDown)
@@ -510,6 +556,10 @@ class MainActivity : AppCompatActivity() {
                                     transportChipText.text = "در حال اتصال"
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
+                                    if (connectedSinceMs == 0L) {
+                                        connectedSinceMs = RamerVpnService.getConnectedSinceEpochMs(this@MainActivity)
+                                            .takeIf { it > 0L } ?: System.currentTimeMillis()
+                                    }
                                     val secTotal = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
                                     val hh = secTotal / 3600
                                     val mm = (secTotal % 3600) / 60
@@ -572,6 +622,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             "disconnected"
         }
+        if (connectionState == "connected") {
+            val svcSince = RamerVpnService.getConnectedSinceEpochMs(this)
+            if (svcSince > 0L) connectedSinceMs = svcSince
+        }
 
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
         updatePickerValueLabels()
@@ -615,8 +669,13 @@ class MainActivity : AppCompatActivity() {
             renderHeroState()
         } else if (serviceActiveOrPending) {
             connectionState = if (RamerVpnService.isServiceRunning && RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
-            if (connectionState == "connected" && connectedSinceMs == 0L) {
-                connectedSinceMs = System.currentTimeMillis()
+            if (connectionState == "connected") {
+                val svcSince = RamerVpnService.getConnectedSinceEpochMs(this)
+                if (svcSince > 0L) {
+                    connectedSinceMs = svcSince
+                } else if (connectedSinceMs == 0L) {
+                    connectedSinceMs = System.currentTimeMillis()
+                }
             }
             renderHeroState()
             uiHandler.removeCallbacks(statsTicker)
@@ -768,6 +827,37 @@ class MainActivity : AppCompatActivity() {
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
         proxyUriInput = findViewById(R.id.proxyUriInput)
+        btnToggleV2rayAdvancedFields = findViewById(R.id.btnToggleV2rayAdvancedFields)
+        v2rayAdvancedFieldsBox = findViewById(R.id.v2rayAdvancedFieldsBox)
+        v2rayAdvRemarksInput = findViewById(R.id.v2rayAdvRemarksInput)
+        v2rayAdvAddressInput = findViewById(R.id.v2rayAdvAddressInput)
+        v2rayAdvPortInput = findViewById(R.id.v2rayAdvPortInput)
+        v2rayAdvIdInput = findViewById(R.id.v2rayAdvIdInput)
+        v2rayAdvEncryptionInput = findViewById(R.id.v2rayAdvEncryptionInput)
+        v2rayAdvFlowInput = findViewById(R.id.v2rayAdvFlowInput)
+        v2rayAdvNetworkInput = findViewById(R.id.v2rayAdvNetworkInput)
+        v2rayAdvXhttpModeInput = findViewById(R.id.v2rayAdvXhttpModeInput)
+        v2rayAdvHttpHostInput = findViewById(R.id.v2rayAdvHttpHostInput)
+        v2rayAdvXhttpPathInput = findViewById(R.id.v2rayAdvXhttpPathInput)
+        v2rayAdvXhttpExtraInput = findViewById(R.id.v2rayAdvXhttpExtraInput)
+        v2rayAdvFinalMaskInput = findViewById(R.id.v2rayAdvFinalMaskInput)
+        v2rayAdvDialModeInput = findViewById(R.id.v2rayAdvDialModeInput)
+        v2rayAdvTargetStrategyInput = findViewById(R.id.v2rayAdvTargetStrategyInput)
+        chkV2rayBrowserDialer = findViewById(R.id.chkV2rayBrowserDialer)
+        v2rayAdvSecurityInput = findViewById(R.id.v2rayAdvSecurityInput)
+        v2rayAdvSniInput = findViewById(R.id.v2rayAdvSniInput)
+        v2rayAdvAlpnInput = findViewById(R.id.v2rayAdvAlpnInput)
+        v2rayAdvFpInput = findViewById(R.id.v2rayAdvFpInput)
+        v2rayAdvPcsInput = findViewById(R.id.v2rayAdvPcsInput)
+        v2rayAdvVcnInput = findViewById(R.id.v2rayAdvVcnInput)
+        v2rayAdvEchInput = findViewById(R.id.v2rayAdvEchInput)
+        v2rayAdvEchForceQueryInput = findViewById(R.id.v2rayAdvEchForceQueryInput)
+        v2rayAdvCurveInput = findViewById(R.id.v2rayAdvCurveInput)
+        v2rayAdvPbkInput = findViewById(R.id.v2rayAdvPbkInput)
+        v2rayAdvSidInput = findViewById(R.id.v2rayAdvSidInput)
+        v2rayAdvSpxInput = findViewById(R.id.v2rayAdvSpxInput)
+        v2rayAdvPqvInput = findViewById(R.id.v2rayAdvPqvInput)
+        btnApplyAdvancedFieldsToUri = findViewById(R.id.btnApplyAdvancedFieldsToUri)
         parsedSummaryText = findViewById(R.id.parsedSummaryText)
         customSniInput = findViewById(R.id.customSniInput)
         btnSaveV2rayConfig = findViewById(R.id.btnSaveV2rayConfig)
@@ -860,6 +950,7 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
         chkKillSwitch = findViewById(R.id.chkKillSwitch)
+        chkAdBlocker = findViewById(R.id.chkAdBlocker)
         coreVersionText = findViewById(R.id.coreVersionText)
         btnToggleRawProfile = findViewById(R.id.btnToggleRawProfile)
         rawProfileBox = findViewById(R.id.rawProfileBox)
@@ -893,7 +984,18 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
         switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
-        chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
+        if (!prefs.getBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, false)) {
+            prefs.edit()
+                .putBoolean(KEY_KILL_SWITCH, false)
+                .putBoolean(KEY_AD_BLOCKER, false)
+                .putBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, true)
+                .apply()
+            chkKillSwitch.isChecked = false
+            chkAdBlocker.isChecked = false
+        } else {
+            chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, false)
+            chkAdBlocker.isChecked = prefs.getBoolean(KEY_AD_BLOCKER, false)
+        }
 
         val lastUri = prefs.getString(KEY_LAST_V2RAY_URI, "") ?: ""
         if (lastUri.isNotEmpty()) {
@@ -1050,6 +1152,7 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
+            .putBoolean(KEY_AD_BLOCKER, chkAdBlocker.isChecked)
             .apply()
     }
 
@@ -1439,9 +1542,11 @@ class MainActivity : AppCompatActivity() {
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
-            val raw = proxyUriInput.text.toString()
-            updateV2rayParsedBanner(raw)
-            updateProtocolUI()
+            if (!isSyncingV2rayFields) {
+                val raw = proxyUriInput.text.toString()
+                updateV2rayParsedBanner(raw)
+                updateProtocolUI()
+            }
         })
 
         btnPasteV2rayUri.setOnClickListener { pasteV2rayFromClipboard(autoSelect = true) }
@@ -1450,6 +1555,87 @@ class MainActivity : AppCompatActivity() {
             v2rayManualEditorOpen = !v2rayManualEditorOpen
             v2rayManualEditorBox.visibility = if (v2rayManualEditorOpen) View.VISIBLE else View.GONE
             btnToggleV2rayManualEditor.text = if (v2rayManualEditorOpen) "بستن ویرایشگر ▴" else "ویرایش دستی ▾"
+        }
+
+        btnToggleV2rayAdvancedFields.setOnClickListener {
+            v2rayAdvancedFieldsOpen = !v2rayAdvancedFieldsOpen
+            v2rayAdvancedFieldsBox.visibility = if (v2rayAdvancedFieldsOpen) View.VISIBLE else View.GONE
+            btnToggleV2rayAdvancedFields.text = if (v2rayAdvancedFieldsOpen) {
+                "بستن تنظیمات کامل V2Ray / Xray ▴"
+            } else {
+                "تنظیمات کامل V2Ray / Xray ▾"
+            }
+        }
+
+        btnApplyAdvancedFieldsToUri.setOnClickListener {
+            val baseRaw = proxyUriInput.text.toString().trim()
+            val (existing, _) = RamerConfigEngine.parseProxyUri(baseRaw)
+            val advHost = v2rayAdvAddressInput.text.toString().trim().ifEmpty { existing?.host.orEmpty() }
+            val advPort = v2rayAdvPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535)
+                ?: (existing?.port ?: 443)
+            val advId = v2rayAdvIdInput.text.toString().trim().ifEmpty { existing?.idOrPassword.orEmpty() }
+            if (advHost.isEmpty() || advId.isEmpty()) {
+                Toast.makeText(this, "آدرس سرور و شناسه (UUID یا پسورد) الزامی است.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val netVal = v2rayAdvNetworkInput.text.toString().trim().ifEmpty { existing?.network ?: "tcp" }
+            val pathOrSvc = v2rayAdvXhttpPathInput.text.toString().trim()
+            val hostOrAuth = v2rayAdvHttpHostInput.text.toString().trim()
+            val isGrpc = netVal.equals("grpc", ignoreCase = true)
+            val fmVal = v2rayAdvFinalMaskInput.text.toString().trim()
+            val cleanFm = if (fmVal.equals("default", ignoreCase = true)) "" else fmVal
+            val updated = ParsedProxy(
+                scheme = existing?.scheme ?: "vless",
+                tag = v2rayAdvRemarksInput.text.toString().trim().ifEmpty { existing?.tag ?: "RAM-V2Ray" },
+                host = advHost,
+                port = advPort,
+                idOrPassword = advId,
+                sni = v2rayAdvSniInput.text.toString().trim(),
+                network = netVal,
+                security = v2rayAdvSecurityInput.text.toString().trim().ifEmpty { existing?.security ?: "none" },
+                path = if (isGrpc) (existing?.path ?: "/") else pathOrSvc.ifEmpty { "/" },
+                wsHost = if (isGrpc) (existing?.wsHost ?: "") else hostOrAuth,
+                fp = v2rayAdvFpInput.text.toString().trim(),
+                alpn = v2rayAdvAlpnInput.text.toString().trim(),
+                flow = v2rayAdvFlowInput.text.toString().trim(),
+                pbk = v2rayAdvPbkInput.text.toString().trim(),
+                sid = v2rayAdvSidInput.text.toString().trim(),
+                spx = v2rayAdvSpxInput.text.toString().trim(),
+                serviceName = if (isGrpc) pathOrSvc else existing?.serviceName.orEmpty(),
+                authority = if (isGrpc) hostOrAuth else existing?.authority.orEmpty(),
+                extra = v2rayAdvXhttpExtraInput.text.toString().trim(),
+                seed = existing?.seed.orEmpty(),
+                ech = v2rayAdvEchInput.text.toString().trim(),
+                mtu = existing?.mtu ?: 1280,
+                reserved = existing?.reserved.orEmpty(),
+                localIp = existing?.localIp.orEmpty(),
+                mode = v2rayAdvXhttpModeInput.text.toString().trim(),
+                headerType = existing?.headerType.orEmpty(),
+                allowInsecure = false,
+                aid = existing?.aid ?: 0,
+                method = existing?.method,
+                peerPublicKey = existing?.peerPublicKey.orEmpty(),
+                rawXrayJson = existing?.rawXrayJson,
+                encryption = v2rayAdvEncryptionInput.text.toString().trim().ifEmpty { "none" },
+                finalMask = cleanFm,
+                dialMode = v2rayAdvDialModeInput.text.toString().trim(),
+                browserDialer = chkV2rayBrowserDialer.isChecked,
+                targetStrategy = v2rayAdvTargetStrategyInput.text.toString().trim().ifEmpty { "AsIs" },
+                pcs = v2rayAdvPcsInput.text.toString().trim(),
+                vcn = v2rayAdvVcnInput.text.toString().trim(),
+                curve = v2rayAdvCurveInput.text.toString().trim(),
+                echForceQuery = v2rayAdvEchForceQueryInput.text.toString().trim(),
+                pqv = v2rayAdvPqvInput.text.toString().trim()
+            )
+            val rebuilt = RamerConfigEngine.buildProxyUriFromParsed(updated)
+            if (rebuilt.isNotEmpty()) {
+                isSyncingV2rayFields = true
+                proxyUriInput.setText(rebuilt)
+                isSyncingV2rayFields = false
+                updateV2rayParsedBanner(rebuilt)
+                updateProtocolUI()
+                Toast.makeText(this, "تنظیمات کامل V2Ray روی کانفیگ اعمال شد.", Toast.LENGTH_SHORT).show()
+            }
         }
 
         btnLoadSampleUri.setOnClickListener {
@@ -2043,6 +2229,7 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
         chkDomesticSplit.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
         chkKillSwitch.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
+        chkAdBlocker.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
 
         btnToggleRawProfile.setOnClickListener {
             rawProfileVisible = !rawProfileVisible
@@ -2107,11 +2294,50 @@ class MainActivity : AppCompatActivity() {
         updateProtocolUI()
     }
 
+    private fun populateV2rayAdvancedFields(p: ParsedProxy?) {
+        if (isSyncingV2rayFields) return
+        isSyncingV2rayFields = true
+        try {
+            v2rayAdvRemarksInput.setText(p?.tag ?: "")
+            v2rayAdvAddressInput.setText(p?.host ?: "")
+            v2rayAdvPortInput.setText(if (p != null && p.port > 0) p.port.toString() else "")
+            v2rayAdvIdInput.setText(p?.idOrPassword ?: "")
+            v2rayAdvEncryptionInput.setText(p?.encryption ?: "")
+            v2rayAdvFlowInput.setText(p?.flow ?: "")
+            v2rayAdvNetworkInput.setText(p?.network ?: "")
+            v2rayAdvXhttpModeInput.setText(p?.mode ?: "")
+            val isGrpc = p?.network?.equals("grpc", ignoreCase = true) == true
+            v2rayAdvHttpHostInput.setText(if (isGrpc) p?.authority.orEmpty() else p?.wsHost.orEmpty())
+            v2rayAdvXhttpPathInput.setText(if (isGrpc) p?.serviceName.orEmpty() else p?.path.orEmpty())
+            v2rayAdvXhttpExtraInput.setText(p?.extra ?: "")
+            v2rayAdvFinalMaskInput.setText(p?.finalMask ?: "")
+            v2rayAdvDialModeInput.setText(p?.dialMode ?: "")
+            v2rayAdvTargetStrategyInput.setText(p?.targetStrategy ?: "")
+            chkV2rayBrowserDialer.isChecked = p?.browserDialer == true
+            v2rayAdvSecurityInput.setText(p?.security ?: "")
+            v2rayAdvSniInput.setText(p?.sni ?: "")
+            v2rayAdvAlpnInput.setText(p?.alpn ?: "")
+            v2rayAdvFpInput.setText(p?.fp ?: "")
+            v2rayAdvPcsInput.setText(p?.pcs ?: "")
+            v2rayAdvVcnInput.setText(p?.vcn ?: "")
+            v2rayAdvEchInput.setText(p?.ech ?: "")
+            v2rayAdvEchForceQueryInput.setText(p?.echForceQuery ?: "")
+            v2rayAdvCurveInput.setText(p?.curve ?: "")
+            v2rayAdvPbkInput.setText(p?.pbk ?: "")
+            v2rayAdvSidInput.setText(p?.sid ?: "")
+            v2rayAdvSpxInput.setText(p?.spx ?: "")
+            v2rayAdvPqvInput.setText(p?.pqv ?: "")
+        } finally {
+            isSyncingV2rayFields = false
+        }
+    }
+
     private fun updateV2rayParsedBanner(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             parsedSummaryText.text = "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
             parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            populateV2rayAdvancedFields(null)
             return
         }
         val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
@@ -2125,6 +2351,7 @@ class MainActivity : AppCompatActivity() {
         val net = parsed.network.uppercase(Locale.US)
         parsedSummaryText.text = "✓ ${parsed.tag} | $proto · $net · $sec | ${parsed.host}:${parsed.port}"
         parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+        populateV2rayAdvancedFields(parsed)
     }
 
     private fun testSingleV2rayDelay(uriStr: String) {
@@ -2145,7 +2372,8 @@ class MainActivity : AppCompatActivity() {
             customSni = customSniInput.text.toString(),
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList
+            resolvers = resolversList,
+            adBlocker = chkAdBlocker.isChecked
         )
         val payload = JSONObject().put("xray_config_json", xrayJson).toString()
         if (delayTestExecutor.isShutdown) return
@@ -3049,6 +3277,7 @@ class MainActivity : AppCompatActivity() {
                 domesticSplitTunnel = chkDomesticSplit.isChecked,
                 enforceE2eEncryption = true,
                 killSwitch = chkKillSwitch.isChecked,
+                adBlocker = chkAdBlocker.isChecked,
                 dnsLeakProtection = chkKillSwitch.isChecked
             ),
             qpsPerResolver,
@@ -3152,7 +3381,9 @@ class MainActivity : AppCompatActivity() {
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
-            psiphonDataDir = mciDataDir
+            psiphonDataDir = mciDataDir,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -3207,7 +3438,9 @@ class MainActivity : AppCompatActivity() {
             psiphonViaAether = viaAether,
             psiphonSshUser = "",
             psiphonSshPass = "",
-            psiphonDataDir = psiphonDataDir
+            psiphonDataDir = psiphonDataDir,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -3252,7 +3485,8 @@ class MainActivity : AppCompatActivity() {
             customSni = effectiveCustomSni,
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList
+            resolvers = resolversList,
+            adBlocker = chkAdBlocker.isChecked
         )
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
@@ -3272,7 +3506,9 @@ class MainActivity : AppCompatActivity() {
             proxyPassword = parsed.idOrPassword,
             proxyNetwork = parsed.network,
             proxyPath = parsed.path,
-            proxySecurity = parsed.security
+            proxySecurity = parsed.security,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -3303,7 +3539,8 @@ class MainActivity : AppCompatActivity() {
                     customSni = "",
                     enableFragment = chkV2rayFragment.isChecked,
                     domesticSplit = chkDomesticSplit.isChecked,
-                    resolvers = resolversList
+                    resolvers = resolversList,
+                    adBlocker = chkAdBlocker.isChecked
                 )
                 val payload = JSONObject()
                     .put("xray_config_json", xrayJson)
@@ -3545,7 +3782,9 @@ class MainActivity : AppCompatActivity() {
             ikev2User = user,
             ikev2Pass = pass,
             ikev2ViaAether = viaAether,
-            ikev2AutoCa = switchIkev2AutoCa.isChecked
+            ikev2AutoCa = switchIkev2AutoCa.isChecked,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -3563,7 +3802,9 @@ class MainActivity : AppCompatActivity() {
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
-            connectTimeoutSec = connectTimeoutSec
+            connectTimeoutSec = connectTimeoutSec,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -4687,7 +4928,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
-                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnToggleV2rayManualEditor, btnSaveV2rayConfig, btnTestAllV2rayDelay,
+                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
@@ -4701,13 +4942,13 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
-                            v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
+                            v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {

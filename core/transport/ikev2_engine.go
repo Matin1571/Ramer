@@ -1857,11 +1857,11 @@ func (sa *espSA) encryptPacket(ipPkt []byte) ([]byte, error) {
 		binary.BigEndian.PutUint32(espHdr[0:4], sa.SPI)
 		binary.BigEndian.PutUint32(espHdr[4:8], seq)
 
-		nonce := make([]byte, 12)
+		var nonce [12]byte
 		copy(nonce[0:4], sa.Salt)
 		copy(nonce[4:12], iv)
 
-		ct := sa.AEAD.Seal(nil, nonce, plain, espHdr[:])
+		ct := sa.AEAD.Seal(nil, nonce[:], plain, espHdr[:])
 		out := make([]byte, 16+len(ct))
 		copy(out[0:8], espHdr[:])
 		copy(out[8:16], iv)
@@ -1942,11 +1942,11 @@ func (sa *espSA) decryptPacket(pkt []byte) ([]byte, uint8, error) {
 		if len(pkt) < 16+sa.AEAD.Overhead()+2 {
 			return nil, 0, errors.New("short AEAD ESP packet")
 		}
-		nonce := make([]byte, 12)
+		var nonce [12]byte
 		copy(nonce[0:4], sa.Salt)
 		copy(nonce[4:12], pkt[8:16])
 		var err error
-		plain, err = sa.AEAD.Open(nil, nonce, pkt[16:], pkt[0:8])
+		plain, err = sa.AEAD.Open(nil, nonce[:], pkt[16:], pkt[0:8])
 		if err != nil {
 			return nil, 0, err
 		}
@@ -2093,8 +2093,8 @@ func openIkev2UdpTransport(ctx context.Context, host string, port int, aetherNet
 		natTActive: port != 500,
 		aetherNet:  aetherNet,
 		remoteIP:   remoteIP,
-		ikeRxCh:    make(chan []byte, 64),
-		espRxCh:    make(chan []byte, 512),
+		ikeRxCh:    make(chan []byte, 128),
+		espRxCh:    make(chan []byte, 2048),
 	}
 	if err := t.dialPort(ctx, port); err != nil {
 		return nil, err
@@ -2144,6 +2144,8 @@ func (t *ikev2UdpTransport) dialPort(ctx context.Context, port int) error {
 		t.mu.Unlock()
 		return err
 	}
+	_ = uc.SetReadBuffer(4 * 1024 * 1024)
+	_ = uc.SetWriteBuffer(4 * 1024 * 1024)
 	t.directConn = uc
 	if la, ok := uc.LocalAddr().(*net.UDPAddr); ok && la != nil {
 		t.localIP = la.IP
@@ -3321,8 +3323,8 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 func (s *ikev2Session) keepaliveLoop() {
 	defer func() { _ = recover() }()
-	ka := time.NewTicker(25 * time.Second)
-	dpd := time.NewTicker(42 * time.Second)
+	ka := time.NewTicker(15 * time.Second)
+	dpd := time.NewTicker(35 * time.Second)
 	defer ka.Stop()
 	defer dpd.Stop()
 	for {
@@ -3437,9 +3439,9 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
-	mtu := 1200
+	mtu := 1360
 	if viaAether {
-		mtu = 1140
+		mtu = 1240
 	}
 	return ikev2ClientConfig{
 		Host:           host,
@@ -3464,11 +3466,11 @@ func selectAutoIkev2NetworkPlan(edgeReachable bool, viaAether bool, deepScan boo
 	}
 	altPorts = []int{4500, 500}
 	if viaAether {
-		fragLimits = []int{1080, 920, 780}
+		fragLimits = []int{1220, 1080, 920}
 	} else if edgeReachable {
-		fragLimits = []int{1160, 980, 820}
+		fragLimits = []int{1320, 1180, 980}
 	} else {
-		fragLimits = []int{960, 820, 720}
+		fragLimits = []int{1080, 920, 780}
 	}
 	return aetherSubRegime, altPorts, fragLimits
 }

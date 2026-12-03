@@ -1216,6 +1216,543 @@
                                 android:textDirection="ltr"
                                 android:textSize="12sp" />
 
+                            <Button
+                                android:id="@+id/btnToggleV2rayAdvancedFields"
+                                android:layout_width="match_parent"
+                                android:layout_height="36dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="تنظیمات کامل V2Ray / Xray ▾"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <LinearLayout
+                                android:id="@+id/v2rayAdvancedFieldsBox"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="vertical"
+                                android:visibility="gone">
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvRemarksInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="نام کانفیگ (remarks)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvAddressInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1.8"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="آدرس سرور (address)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvPortInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="0.8"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="پورت"
+                                        android:inputType="number"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvIdInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="شناسه یا رمز عبور (id / password)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvEncryptionInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="encryption (none / PQ)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvFlowInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="flow (xtls-rprx-vision)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvNetworkInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="Network (tcp/xhttp/ws/grpc/kcp)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvXhttpModeInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="XHTTP Mode (auto/stream-up/packet-up)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvHttpHostInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="http host / authority"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvXhttpPathInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="path / serviceName"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvXhttpExtraInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="XHTTP Extra JSON (e.g. {&quot;xPaddingBytes&quot;:&quot;100-1000&quot;})"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvFinalMaskInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="finalMask raw JSON (اختیاری)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvDialModeInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="dialMode (default)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvTargetStrategyInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="targetStrategy (AsIs / IPIfNonMatch)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <CheckBox
+                                    android:id="@+id/chkV2rayBrowserDialer"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:checked="false"
+                                    android:text="Enable Browser Dialer"
+                                    android:textColor="#CBD5E1"
+                                    android:textSize="11.5sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSecurityInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="security (tls / reality / none)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSniInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="SNI (serverName)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvAlpnInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="alpn (h2,http/1.1)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvFpInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="fingerprint (chrome)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvPcsInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="pcs (pinnedPeerCertSha256)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvVcnInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="vcn (verifyPeerCertByName)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvEchInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1.3"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="ech (echConfigList)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvEchForceQueryInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="0.7"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="echForceQuery"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvCurveInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="curvePreferences"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvPbkInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="REALITY pbk (publicKey)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="horizontal">
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSidInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_marginEnd="6dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="shortId (sid)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+
+                                    <EditText
+                                        android:id="@+id/v2rayAdvSpxInput"
+                                        android:layout_width="0dp"
+                                        android:layout_height="38dp"
+                                        android:layout_weight="1"
+                                        android:background="@drawable/bg_input"
+                                        android:hint="spiderX (spx)"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+
+                                <EditText
+                                    android:id="@+id/v2rayAdvPqvInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="6dp"
+                                    android:background="@drawable/bg_input"
+                                    android:hint="mldsa65Verify (pqv)"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="11.5sp" />
+
+                                <Button
+                                    android:id="@+id/btnApplyAdvancedFieldsToUri"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="38dp"
+                                    android:layout_marginTop="8dp"
+                                    android:background="@drawable/bg_btn_tile_idle"
+                                    android:stateListAnimator="@null"
+                                    android:text="اعمال فیلدهای کامل به لینک کانفیگ"
+                                    android:textAllCaps="false"
+                                    android:textColor="#34D399"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
                             <EditText
                                 android:id="@+id/customSniInput"
                                 android:layout_width="match_parent"
@@ -3306,8 +3843,28 @@
                             android:id="@+id/chkKillSwitch"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:checked="true"
+                            android:checked="false"
                             android:text="جلوگیری از نشت DNS و Kill Switch"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
+
+                        <CheckBox
+                            android:id="@+id/chkAdBlocker"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="مسدودکننده تبلیغات و ردیاب‌ها (AdBlocker)"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
                     </LinearLayout>

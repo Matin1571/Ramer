@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,6 +92,8 @@ type ClientProfile struct {
 	Ikev2ViaAether      *bool    `json:"ikev2_via_aether"`
 	Ikev2AutoCA         *bool    `json:"ikev2_auto_ca"`
 	Ikev2CaHashesHex    string   `json:"ikev2_ca_hashes_hex"`
+	KillSwitch          bool     `json:"kill_switch"`
+	AdBlocker           bool     `json:"ad_blocker"`
 }
 
 func isAetherMode(mode string) bool {
@@ -303,8 +306,25 @@ func closeAllTunRouterConns() {
 	}
 }
 
+var tunCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 64*1024)
+		return &b
+	},
+}
+
+func tuneTcpConnForSpeed(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(4 * 1024 * 1024)
+		_ = tc.SetWriteBuffer(4 * 1024 * 1024)
+	}
+}
+
 func pipeTunRouterPair(a, b net.Conn) {
 	defer func() { _ = recover() }()
+	tuneTcpConnForSpeed(a)
+	tuneTcpConnForSpeed(b)
 	trackTunRouterConn(a)
 	trackTunRouterConn(b)
 	defer func() {
@@ -318,8 +338,9 @@ func pipeTunRouterPair(a, b net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		_, _ = io.CopyBuffer(b, a, buf)
+		bp := tunCopyBufPool.Get().(*[]byte)
+		defer tunCopyBufPool.Put(bp)
+		_, _ = io.CopyBuffer(b, a, *bp)
 		if wc, ok := b.(interface{ CloseWrite() error }); ok {
 			_ = wc.CloseWrite()
 		} else {
@@ -329,8 +350,9 @@ func pipeTunRouterPair(a, b net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
-		_, _ = io.CopyBuffer(a, b, buf)
+		bp := tunCopyBufPool.Get().(*[]byte)
+		defer tunCopyBufPool.Put(bp)
+		_, _ = io.CopyBuffer(a, b, *bp)
 		if wc, ok := a.(interface{ CloseWrite() error }); ok {
 			_ = wc.CloseWrite()
 		} else {
@@ -338,6 +360,27 @@ func pipeTunRouterPair(a, b net.Conn) {
 		}
 	}()
 	wg.Wait()
+}
+
+func writeNonBlockWithRetry(f *os.File, data []byte) {
+	if f == nil || len(data) == 0 {
+		return
+	}
+	for retry := 0; retry < 160; retry++ {
+		_, err := f.Write(data)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
+			if retry < 20 {
+				runtime.Gosched()
+			} else {
+				time.Sleep(150 * time.Microsecond)
+			}
+			continue
+		}
+		return
+	}
 }
 
 // ensurePersistentTunRouter starts tun2socks AT MOST ONCE per process over an AF_UNIX SOCK_DGRAM
@@ -358,8 +401,8 @@ func ensurePersistentTunRouter() error {
 			return
 		}
 		for _, fd := range fds {
-			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 2*1024*1024)
-			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2*1024*1024)
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_SNDBUF, 4*1024*1024)
+			_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4*1024*1024)
 		}
 		_ = syscall.SetNonblock(fds[0], true)
 		clientFile := os.NewFile(uintptr(fds[0]), "ramer-tun-bridge")
@@ -404,16 +447,17 @@ func ensurePersistentTunRouter() error {
 		// Permanent single-instance downlink reader: tun2socks -> activeTunFile
 		go func() {
 			defer func() { _ = recover() }()
-			buf := make([]byte, 4096)
+			buf := make([]byte, 65536)
 			for {
 				n, rErr := clientFile.Read(buf)
 				if n > 0 {
 					if tf := activeTunFile.Load(); tf != nil {
-						_, _ = tf.Write(buf[:n])
+						writeNonBlockWithRetry(tf, buf[:n])
 					}
 				}
 				if rErr != nil {
-					if errors.Is(rErr, os.ErrDeadlineExceeded) {
+					if errors.Is(rErr, os.ErrDeadlineExceeded) || errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
+						time.Sleep(150 * time.Microsecond)
 						continue
 					}
 					time.Sleep(5 * time.Millisecond)
@@ -424,7 +468,7 @@ func ensurePersistentTunRouter() error {
 		key := &engine.Key{
 			Device:   fmt.Sprintf("fd://%d", fds[1]),
 			Proxy:    "socks5://" + tunRouterAddr,
-			MTU:      1280,
+			MTU:      1400,
 			LogLevel: "error",
 		}
 		tunMu.Lock()
@@ -721,7 +765,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = ap.String()
 			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
-		preparedJSON := prepareXrayConfigForEngine(prof.XrayConfigJSON, overridePort)
+		preparedJSON := prepareXrayConfigForEngineWithOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			clearActiveOnErr()
@@ -821,13 +865,17 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		go func(tf *os.File, done chan struct{}) {
 			defer func() { _ = recover() }()
 			defer close(done)
-			buf := make([]byte, 4096)
+			buf := make([]byte, 65536)
 			for {
 				n, rErr := tf.Read(buf)
 				if n > 0 && tunBridgeClient != nil {
-					_, _ = tunBridgeClient.Write(buf[:n])
+					writeNonBlockWithRetry(tunBridgeClient, buf[:n])
 				}
 				if rErr != nil {
+					if errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
+						time.Sleep(150 * time.Microsecond)
+						continue
+					}
 					return
 				}
 			}
@@ -1185,7 +1233,7 @@ func TestProxyDelayJSON(profileJSON string) string {
 		return encodeResp(true, delayMs, 0, true, "")
 	}
 
-	speedKBps := measureSocks5DownloadKBps(socksAddr, 131072, 3800*time.Millisecond)
+	speedKBps := measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
 	stable := probeSocks5Target(socksAddr, "www.gstatic.com", 80, "", 3500*time.Millisecond) == nil
 	if !stable {
 		stable = probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 3500*time.Millisecond) == nil
@@ -1193,14 +1241,27 @@ func TestProxyDelayJSON(profileJSON string) string {
 	return encodeResp(true, delayMs, speedKBps, stable, "")
 }
 
-func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
-	c, err := dialViaSocks5(socksAddr, "speed.cloudflare.com:80", 2500*time.Millisecond)
+func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
+	rawConn, err := dialViaSocks5(socksAddr, dialAddr, 2800*time.Millisecond)
 	if err != nil {
 		return 0
 	}
+	var c net.Conn = rawConn
+	if useTLS {
+		tConn := tls.Client(rawConn, &tls.Config{
+			ServerName: hostHdr,
+			MinVersion: tls.VersionTLS12,
+		})
+		_ = tConn.SetDeadline(time.Now().Add(timeout))
+		if hErr := tConn.Handshake(); hErr != nil {
+			_ = tConn.Close()
+			return 0
+		}
+		c = tConn
+	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	req := fmt.Sprintf("GET /__down?bytes=%d HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: RAMVPN\r\nConnection: close\r\n\r\n", maxBytes)
+	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: RAMVPN\r\nConnection: close\r\n\r\n", path, hostHdr)
 	if _, err := io.WriteString(c, req); err != nil {
 		return 0
 	}
@@ -1217,7 +1278,7 @@ func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Du
 				headerBuf = append(headerBuf, chunk...)
 				if idx := bytes.Index(headerBuf, []byte("\r\n\r\n")); idx >= 0 {
 					headerStr := string(headerBuf[:idx])
-					if !strings.Contains(headerStr, " 200 ") {
+					if !strings.Contains(headerStr, " 200 ") && !strings.Contains(headerStr, " 206 ") {
 						return 0
 					}
 					headerDone = true
@@ -1250,6 +1311,29 @@ func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Du
 		kbps = 1
 	}
 	return kbps
+}
+
+func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
+	if kbps := measureSocks5DownloadFromHost(
+		socksAddr,
+		"speed.cloudflare.com:80",
+		"speed.cloudflare.com",
+		fmt.Sprintf("/__down?bytes=%d", maxBytes),
+		false,
+		maxBytes,
+		timeout,
+	); kbps > 0 {
+		return kbps
+	}
+	return measureSocks5DownloadFromHost(
+		socksAddr,
+		"speed.cloudflare.com:443",
+		"speed.cloudflare.com",
+		fmt.Sprintf("/__down?bytes=%d", maxBytes),
+		true,
+		maxBytes,
+		timeout,
+	)
 }
 
 // sanitizeXrayJSONText strips UTF-8 BOM, JSONC comments (// and /* */), and trailing commas outside string literals.
@@ -1567,6 +1651,31 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	return xrayOut, true
 }
 
+func isValidVlessEncryption(enc string) bool {
+	trimmed := strings.TrimSpace(enc)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return trimmed == "none"
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "mlkem768x25519plus.") {
+		parts := strings.Split(trimmed, ".")
+		return len(parts) >= 4
+	}
+	return false
+}
+
+func parseJSONObjectString(raw string) (map[string]any, bool) {
+	cleaned := strings.TrimSpace(raw)
+	if !strings.HasPrefix(cleaned, "{") {
+		return nil, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(cleaned), &m); err != nil || len(m) == 0 {
+		return nil, false
+	}
+	return m, true
+}
+
 func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 	if ob == nil {
 		return ob
@@ -1590,16 +1699,152 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 				netName = "tcp"
 			case "splithttp":
 				netName = "xhttp"
-			case "h2":
-				netName = "http"
 			case "mkcp":
 				netName = "kcp"
+			case "http", "h2":
+				// Xray v26 removed legacy http/h2 transports; migrate seamlessly to xhttp stream-one.
+				netName = "xhttp"
+				httpSet, _ := stream["httpSettings"].(map[string]any)
+				if _, hasXhttp := stream["xhttpSettings"]; !hasXhttp {
+					xhSet := map[string]any{"mode": "stream-one"}
+					if httpSet != nil {
+						if p, _ := httpSet["path"].(string); strings.TrimSpace(p) != "" {
+							xhSet["path"] = p
+						}
+						if hosts, okH := httpSet["host"].([]any); okH && len(hosts) > 0 {
+							if hs, _ := hosts[0].(string); hs != "" {
+								xhSet["host"] = hs
+							}
+						} else if hs, okS := httpSet["host"].(string); okS && hs != "" {
+							xhSet["host"] = hs
+						}
+					}
+					stream["xhttpSettings"] = xhSet
+				}
+				delete(stream, "httpSettings")
 			}
 			stream["network"] = netName
 		}
 		if s, _ := stream["security"].(string); strings.TrimSpace(s) != "" {
 			secName = strings.ToLower(strings.TrimSpace(s))
 			stream["security"] = secName
+		}
+
+		// Migrate kcpSettings.header / kcpSettings.seed removed in Xray v26 -> finalmask.udp
+		if kcpSet, okK := stream["kcpSettings"].(map[string]any); okK && kcpSet != nil {
+			var udpMasks []any
+			if seedStr, _ := kcpSet["seed"].(string); strings.TrimSpace(seedStr) != "" {
+				udpMasks = append(udpMasks, map[string]any{
+					"type":     "mkcp-aes128gcm",
+					"settings": map[string]any{"password": strings.TrimSpace(seedStr)},
+				})
+			}
+			if hdrMap, okH := kcpSet["header"].(map[string]any); okH && hdrMap != nil {
+				if hType, _ := hdrMap["type"].(string); strings.TrimSpace(hType) != "" && !strings.EqualFold(hType, "none") {
+					udpMasks = append(udpMasks, map[string]any{"type": strings.TrimSpace(hType)})
+				}
+			}
+			delete(kcpSet, "header")
+			delete(kcpSet, "seed")
+			if len(udpMasks) > 0 {
+				if _, hasFm := stream["finalmask"]; !hasFm {
+					stream["finalmask"] = map[string]any{"udp": udpMasks}
+				}
+			}
+		}
+
+		// Clean finalmask: omit "default"/empty string; parse raw JSON object string cleanly
+		if fmVal, hasFm := stream["finalmask"]; hasFm {
+			switch tv := fmVal.(type) {
+			case string:
+				cleanFm := strings.TrimSpace(tv)
+				if cleanFm == "" || strings.EqualFold(cleanFm, "default") || strings.EqualFold(cleanFm, "none") {
+					delete(stream, "finalmask")
+				} else if fmObj, okObj := parseJSONObjectString(cleanFm); okObj {
+					stream["finalmask"] = fmObj
+				} else {
+					delete(stream, "finalmask")
+				}
+			case map[string]any:
+				if len(tv) == 0 {
+					delete(stream, "finalmask")
+				}
+			default:
+				if tv == nil {
+					delete(stream, "finalmask")
+				}
+			}
+		}
+
+		// Normalize xhttpSettings.extra if passed as raw JSON string
+		if xhSet, okX := stream["xhttpSettings"].(map[string]any); okX && xhSet != nil {
+			if exVal, hasEx := xhSet["extra"]; hasEx {
+				if exStr, okS := exVal.(string); okS {
+					if exObj, okObj := parseJSONObjectString(exStr); okObj {
+						xhSet["extra"] = exObj
+					} else {
+						delete(xhSet, "extra")
+					}
+				} else if exVal == nil {
+					delete(xhSet, "extra")
+				}
+			}
+		}
+
+		// Xray v26 removed allowInsecure (error after 2026-06-01) and verifyPeerCertInNames
+		if tlsSet, okT := stream["tlsSettings"].(map[string]any); okT && tlsSet != nil {
+			delete(tlsSet, "allowInsecure")
+			if vNames, hasOld := tlsSet["verifyPeerCertInNames"]; hasOld {
+				if arr, okArr := vNames.([]any); okArr && len(arr) > 0 {
+					var joined []string
+					for _, item := range arr {
+						if s, okS := item.(string); okS && strings.TrimSpace(s) != "" {
+							joined = append(joined, strings.TrimSpace(s))
+						}
+					}
+					if len(joined) > 0 {
+						if _, hasNew := tlsSet["verifyPeerCertByName"]; !hasNew {
+							tlsSet["verifyPeerCertByName"] = strings.Join(joined, ",")
+						}
+					}
+				}
+				delete(tlsSet, "verifyPeerCertInNames")
+			}
+			if fq, _ := tlsSet["echForceQuery"].(string); fq != "half" && fq != "full" {
+				delete(tlsSet, "echForceQuery")
+			}
+			if cpStr, okCp := tlsSet["curvePreferences"].(string); okCp {
+				parts := strings.Split(cpStr, ",")
+				var arr []any
+				for _, p := range parts {
+					if tr := strings.TrimSpace(p); tr != "" {
+						arr = append(arr, tr)
+					}
+				}
+				if len(arr) > 0 {
+					tlsSet["curvePreferences"] = arr
+				} else {
+					delete(tlsSet, "curvePreferences")
+				}
+			}
+		}
+
+		// Strip custom UI-only browserDialer / dialMode metadata if leaked into streamSettings
+		delete(stream, "browserDialer")
+		delete(stream, "dialMode")
+
+		if normProto != "freedom" && normProto != "blackhole" && normProto != "dns" {
+			sockopt, _ := stream["sockopt"].(map[string]any)
+			if sockopt == nil {
+				sockopt = map[string]any{}
+				stream["sockopt"] = sockopt
+			}
+			if _, ok := sockopt["tcpNoDelay"]; !ok {
+				sockopt["tcpNoDelay"] = true
+			}
+			if _, ok := sockopt["tcpKeepAliveInterval"]; !ok {
+				sockopt["tcpKeepAliveInterval"] = 15
+			}
 		}
 	}
 
@@ -1624,9 +1869,12 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 						continue
 					}
 					if normProto == "vless" {
-						// Xray v1.250803 strictly requires "encryption":"none" for every VLESS user.
+						// Xray v26 accepts "none" OR valid PQ mlkem768x25519plus.* encryption; blank/auto -> "none".
 						enc, _ := uMap["encryption"].(string)
-						if strings.TrimSpace(enc) != "none" {
+						trimmedEnc := strings.TrimSpace(enc)
+						if isValidVlessEncryption(trimmedEnc) {
+							uMap["encryption"] = trimmedEnc
+						} else {
 							uMap["encryption"] = "none"
 						}
 						if flow, _ := uMap["flow"].(string); flow != "" {
@@ -1723,6 +1971,10 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 }
 
 func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
+	return prepareXrayConfigForEngineWithOptions(rawJSON, overridePort, false)
+}
+
+func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adBlocker bool) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
 		return rawJSON
@@ -1735,6 +1987,32 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 		if _, hasLvl := logMap["loglevel"]; !hasLvl {
 			logMap["loglevel"] = "error"
 		}
+	}
+
+	// Ensure high-throughput Xray bufferSize (512 KB instead of 16 KB default) and clean timeouts.
+	policyMap, _ := cfg["policy"].(map[string]any)
+	if policyMap == nil {
+		policyMap = map[string]any{}
+		cfg["policy"] = policyMap
+	}
+	levelsMap, _ := policyMap["levels"].(map[string]any)
+	if levelsMap == nil {
+		levelsMap = map[string]any{}
+		policyMap["levels"] = levelsMap
+	}
+	lvl0, _ := levelsMap["0"].(map[string]any)
+	if lvl0 == nil {
+		lvl0 = map[string]any{}
+		levelsMap["0"] = lvl0
+	}
+	if _, hasHs := lvl0["handshake"]; !hasHs {
+		lvl0["handshake"] = 8
+	}
+	if _, hasIdle := lvl0["connIdle"]; !hasIdle {
+		lvl0["connIdle"] = 300
+	}
+	if _, hasBuf := lvl0["bufferSize"]; !hasBuf || jsonToInt(lvl0["bufferSize"], 0) < 512 {
+		lvl0["bufferSize"] = 512
 	}
 
 	targetPort := 10808
@@ -1926,6 +2204,17 @@ func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 			"type":        "field",
 			"inboundTag":  []any{"dns-internal"},
 			"outboundTag": primaryTag,
+		}}, rulesList...)
+	}
+	if adBlocker {
+		adXrayDomains := make([]any, 0, len(adDomainsSuffixes))
+		for _, dom := range adDomainsSuffixes {
+			adXrayDomains = append(adXrayDomains, "domain:"+dom)
+		}
+		rulesList = append([]any{map[string]any{
+			"type":        "field",
+			"domain":      adXrayDomains,
+			"outboundTag": "block",
 		}}, rulesList...)
 	}
 	if !hasCatchAllProxy {
@@ -5737,7 +6026,12 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 
 	targetAddr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", port))
 
-	if isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
+	if e.profile.AdBlocker && isAdDomain(targetHost) {
+		_, _ = conn.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	if !e.profile.KillSwitch && isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
 		upstream, err := net.DialTimeout("tcp", targetAddr, 7*time.Second)
 		if err != nil {
 			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -5805,14 +6099,26 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 	}
 }
 
+var socksCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 128*1024)
+		return &b
+	},
+}
+
 func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
+	tuneTcpConnForSpeed(client)
+	if rc, ok := remote.(net.Conn); ok {
+		tuneTcpConnForSpeed(rc)
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 64*1024)
-		n, _ := io.CopyBuffer(remote, client, buf)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		n, _ := io.CopyBuffer(remote, client, *bp)
 		e.bytesUp.Add(n)
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
@@ -5828,8 +6134,9 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 64*1024)
-		n, _ := io.CopyBuffer(client, remote, buf)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		n, _ := io.CopyBuffer(client, remote, *bp)
 		e.bytesDown.Add(n)
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
@@ -5929,6 +6236,21 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	payload := pkt[offset:]
 	e.bytesUp.Add(int64(len(payload)))
 
+	if e.profile.AdBlocker {
+		if port == 53 {
+			if qDom := extractDNSQueryDomain(payload); qDom != "" && isAdDomain(qDom) {
+				if nx := buildDNSNXDomainResponse(payload); len(nx) > 0 {
+					e.bytesDown.Add(int64(len(nx)))
+					out := append(append([]byte(nil), hdr...), nx...)
+					_, _ = udpConn.WriteToUDP(out, clientAddr)
+				}
+				return
+			}
+		} else if isAdDomain(host) {
+			return
+		}
+	}
+
 	if port == 53 && isAetherMode(e.profile.Mode) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
@@ -5982,6 +6304,10 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 				}
 			}
 		}
+	}
+
+	if e.profile.KillSwitch && e.profile.Mode != "blackout-dns" {
+		return
 	}
 
 	if port == 53 {
@@ -6481,6 +6807,114 @@ func (w *wsNetConn) RemoteAddr() net.Addr               { return w.ws.RemoteAddr
 func (w *wsNetConn) SetDeadline(t time.Time) error      { return w.ws.UnderlyingConn().SetDeadline(t) }
 func (w *wsNetConn) SetReadDeadline(t time.Time) error  { return w.ws.SetReadDeadline(t) }
 func (w *wsNetConn) SetWriteDeadline(t time.Time) error { return w.ws.SetWriteDeadline(t) }
+
+var adDomainsSuffixes = []string{
+	"doubleclick.net",
+	"googlesyndication.com",
+	"googleadservices.com",
+	"adservice.google.com",
+	"app-measurement.com",
+	"analytics.google.com",
+	"adnxs.com",
+	"adsrvr.org",
+	"advertising.com",
+	"taboola.com",
+	"outbrain.com",
+	"criteo.com",
+	"pubmatic.com",
+	"rubiconproject.com",
+	"openx.net",
+	"applovin.com",
+	"unityads.unity3d.com",
+	"inmobi.com",
+	"vungle.com",
+	"ironsrc.com",
+	"chartboost.com",
+	"adjust.com",
+	"appsflyer.com",
+	"flurry.com",
+	"scorecardresearch.com",
+	"quantserve.com",
+	"mc.yandex.ru",
+	"an.facebook.com",
+	"ads.facebook.com",
+	"ads-twitter.com",
+	"ads.tiktok.com",
+	"analytics.tiktok.com",
+	"yektanet.com",
+	"tapsell.ir",
+	"adivery.com",
+	"sanjagh.com",
+	"mediaad.org",
+	"anetwork.ir",
+	"sabavision.com",
+	"clickyab.com",
+}
+
+func isAdDomain(host string) bool {
+	clean := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if clean == "" {
+		return false
+	}
+	for _, suf := range adDomainsSuffixes {
+		if clean == suf || strings.HasSuffix(clean, "."+suf) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractDNSQueryDomain(query []byte) string {
+	if len(query) <= 12 {
+		return ""
+	}
+	off := 12
+	var labels []string
+	for off < len(query) {
+		l := int(query[off])
+		off++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || off+l > len(query) {
+			return ""
+		}
+		labels = append(labels, string(query[off:off+l]))
+		off += l
+	}
+	return strings.ToLower(strings.Join(labels, "."))
+}
+
+func buildDNSNXDomainResponse(query []byte) []byte {
+	if len(query) < 12 {
+		return nil
+	}
+	off := 12
+	for off < len(query) {
+		l := int(query[off])
+		off++
+		if l == 0 {
+			break
+		}
+		if l&0xc0 != 0 || off+l > len(query) {
+			return nil
+		}
+		off += l
+	}
+	if off+4 > len(query) {
+		return nil
+	}
+	endQ := off + 4
+	resp := make([]byte, endQ)
+	copy(resp, query[:endQ])
+	resp[2] = (query[2] & 0x01) | 0x80 // QR=1, preserve RD
+	resp[3] = 0x83                      // RA=1, RCODE=3 (NXDOMAIN)
+	binary.BigEndian.PutUint16(resp[4:6], 1)
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
+	binary.BigEndian.PutUint16(resp[10:12], 0)
+	return resp
+}
 
 func isDomesticDomain(host string, suffixes []string) bool {
 	lower := strings.ToLower(host)

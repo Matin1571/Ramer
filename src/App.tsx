@@ -26,14 +26,17 @@ interface PersistedState {
   activeV2raySubId?: string | null;
 }
 
+const GUARDRAILS_OFF_MIGRATION_KEY = 'ramer_guardrails_default_off_v110';
+
 const DEFAULT_GUARDRAILS: SafetyGuardrails = {
   domesticSplitTunnel: true,
   batterySafeQpsCap: 10,
   enforceE2eEncryption: true,
   nonRootVpnService: true,
-  killSwitch: true,
+  killSwitch: false,
+  adBlocker: false,
   antiAmplification: true,
-  dnsLeakProtection: true,
+  dnsLeakProtection: false,
 };
 
 const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
@@ -72,7 +75,26 @@ export default function App() {
         setRegime(REMOVED_AETHER_REGIMES.includes(parsed.regime) ? 'auto' : parsed.regime);
       }
       if (parsed.credentials) setCredentials(parsed.credentials);
-      if (parsed.guardrails) setGuardrails(parsed.guardrails);
+      if (parsed.guardrails) {
+        const migratedOff = localStorage.getItem(GUARDRAILS_OFF_MIGRATION_KEY) === '1';
+        if (!migratedOff) {
+          localStorage.setItem(GUARDRAILS_OFF_MIGRATION_KEY, '1');
+          setGuardrails({
+            ...DEFAULT_GUARDRAILS,
+            ...parsed.guardrails,
+            killSwitch: false,
+            adBlocker: false,
+            dnsLeakProtection: false,
+          });
+        } else {
+          setGuardrails({
+            ...DEFAULT_GUARDRAILS,
+            ...parsed.guardrails,
+          });
+        }
+      } else {
+        localStorage.setItem(GUARDRAILS_OFF_MIGRATION_KEY, '1');
+      }
       if (Array.isArray(parsed.v2raySubscriptions)) {
         setV2raySubscriptions(parsed.v2raySubscriptions);
         const foundActive = parsed.activeV2raySubId

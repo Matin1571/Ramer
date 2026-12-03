@@ -6,6 +6,7 @@ import {
   buildBlackoutDnsBundle,
   buildHardenedProxyConfig,
   buildLegacyIkev2EapProfile,
+  buildProxyUriFromParsed,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
   computeSubscriptionMetrics,
@@ -14,7 +15,9 @@ import {
   evaluateSafetyGuardrails,
   formatBytesCompact,
   FREE_V2RAY_REPOS,
+  isValidVlessEncryption,
   normalizeRegimeForProtocol,
+  normalizeVlessEncryption,
   parseProxyUri,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
@@ -222,7 +225,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
   assert.equal(profile.clientConfig.ikev2_server_identity, 'id.example.org');
   assert.equal(profile.clientConfig.ikev2_via_aether, true);
   assert.equal(profile.clientConfig.ikev2_auto_ca, true);
-  assert.equal(profile.clientConfig.mtu, 1140);
+  assert.equal(profile.clientConfig.mtu, 1240);
   assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge|VpnManager/i);
 
   const directProfile = buildLegacyIkev2EapProfile({
@@ -234,7 +237,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
   assert.equal(directProfile.clientConfig.ikev2_server_identity, '');
   assert.equal(directProfile.clientConfig.ikev2_via_aether, false);
   assert.equal(directProfile.clientConfig.ikev2_auto_ca, false);
-  assert.equal(directProfile.clientConfig.mtu, 1200);
+  assert.equal(directProfile.clientConfig.mtu, 1360);
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
@@ -408,7 +411,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.ok(workflow);
   assert.match(workflow.content, /name: Build Android APK/);
   assert.match(workflow.content, /actions\/setup-java@v5/);
-  assert.match(workflow.content, /go-version: '1\.24\.4'/);
+  assert.match(workflow.content, /go-version: '1\.26\.x'/);
   assert.match(workflow.content, /go test -v -ldflags="-checklinkname=0" \.\/transport/);
   assert.match(workflow.content, /buildmode=c-shared/);
   assert.match(workflow.content, /max-page-size=16384/);
@@ -459,9 +462,10 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tunnel-core v1\.0\.11-0\.20250122170852-4ba6e22a08f1/);
   assert.match(goMod.content, /github\.com\/bepass-org\/warp-plus/);
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
-  assert.match(goMod.content, /^go 1\.24\.0$/m);
+  assert.match(goMod.content, /^go 1\.26\.0$/m);
   assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tls v0\.0\.0-20250318183125-2a2fae2db378/);
-  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.250803\.0/);
+  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.260327\.0/);
+  assert.match(goMod.content, /github\.com\/quic-go\/quic-go v0\.63\.0/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20250521234502-f333402bd9cb/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.6\.0/);
 
@@ -722,7 +726,9 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(vpnServiceKt.content, /startFinished/);
   assert.match(vpnServiceKt.content, /onlyAlertOnce/);
   assert.match(vpnServiceKt.content, /"connect_timeout_sec":300/);
-  assert.doesNotMatch(vpnServiceKt.content, /setUsesChronometer/);
+  assert.match(vpnServiceKt.content, /setUsesChronometer\(true\)/);
+  assert.match(vpnServiceKt.content, /getConnectedSinceEpochMs/);
+  assert.match(vpnServiceKt.content, /KEY_CONNECTED_SINCE_MS/);
   assert.doesNotMatch(vpnServiceKt.content, /setLargeIcon/);
 
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt');
@@ -1299,5 +1305,197 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
     updateProtocolBlock,
     /homeV2raySubCard\.visibility = if \(normalizedProto == "v2ray" && savedV2raySubscriptions\.isNotEmpty\(\)\) View\.VISIBLE else View\.GONE/
   );
+});
+
+test('PQ VLESS encryption, full Xray v26 fields round-trip, AdBlocker & Kill Switch defaults, and timer persistence', () => {
+  // 1. VLESS PQ encryption vs empty/auto
+  const pqEnc = 'mlkem768x25519plus.native.0rtt.TESTKEY123';
+  assert.equal(isValidVlessEncryption('none'), true);
+  assert.equal(isValidVlessEncryption(pqEnc), true);
+  assert.equal(isValidVlessEncryption('auto'), false);
+  assert.equal(normalizeVlessEncryption('auto'), 'none');
+  assert.equal(normalizeVlessEncryption(''), 'none');
+  assert.equal(normalizeVlessEncryption(pqEnc), pqEnc);
+
+  // 2. Full Xray v26 parameters + URI round-trip + finalmask "default" omission + allowInsecure stripping
+  const fullVlessUri =
+    `vless://11111111-2222-3333-4444-555555555555@edge.v26.example:8443` +
+    `?encryption=${encodeURIComponent(pqEnc)}` +
+    `&flow=xtls-rprx-vision` +
+    `&type=xhttp` +
+    `&mode=packet-up` +
+    `&host=cdn.v26.example` +
+    `&path=%2Fxhttp-api` +
+    `&extra=${encodeURIComponent('{"scMaxEachPostBytes":1000000}')}` +
+    `&fm=default` +
+    `&dialMode=direct` +
+    `&browserDialer=1` +
+    `&targetStrategy=UseIPv4v6` +
+    `&security=reality` +
+    `&sni=www.cloudflare.com` +
+    `&alpn=h2,http/1.1` +
+    `&fp=chrome` +
+    `&pcs=deadbeef` +
+    `&vcn=cdn.v26.example` +
+    `&ech=cloudflare-ech.com` +
+    `&echForceQuery=full` +
+    `&curve=X25519MLKEM768` +
+    `&pbk=pubKey123` +
+    `&sid=ab12` +
+    `&spx=%2Fspider` +
+    `&pqv=pqVerifyKey` +
+    `#Full-V26-Node`;
+
+  const parsedFull = parseProxyUri(fullVlessUri);
+  assert.equal(parsedFull.ok, true);
+  if (parsedFull.ok) {
+    assert.equal(parsedFull.parsed.encryption, pqEnc);
+    assert.equal(parsedFull.parsed.network, 'xhttp');
+    assert.equal(parsedFull.parsed.mode, 'packet-up');
+    assert.equal(parsedFull.parsed.pcs, 'deadbeef');
+    assert.equal(parsedFull.parsed.vcn, 'cdn.v26.example');
+    assert.equal(parsedFull.parsed.ech, 'cloudflare-ech.com');
+    assert.equal(parsedFull.parsed.echForceQuery, 'full');
+    assert.equal(parsedFull.parsed.curve, 'X25519MLKEM768');
+    assert.equal(parsedFull.parsed.pqv, 'pqVerifyKey');
+    assert.equal(parsedFull.parsed.browserDialer, true);
+    assert.equal(parsedFull.parsed.targetStrategy, 'UseIPv4v6');
+
+    const roundTripUri = buildProxyUriFromParsed(parsedFull.parsed);
+    assert.doesNotMatch(roundTripUri, /[?&]fm=default/);
+    const reParsed = parseProxyUri(roundTripUri);
+    assert.equal(reParsed.ok, true);
+    if (reParsed.ok) {
+      assert.equal(reParsed.parsed.encryption, pqEnc);
+      assert.equal(reParsed.parsed.pqv, 'pqVerifyKey');
+      assert.equal(reParsed.parsed.ech, 'cloudflare-ech.com');
+    }
+
+    // AdBlocker OFF vs ON in buildHardenedProxyConfig
+    const noAdCfg = buildHardenedProxyConfig(parsedFull.parsed, {
+      regime: 'auto',
+      mode: 'xhttp-reality',
+      fragmentPackets: false,
+      randomizeSessionPath: false,
+      domesticSplitTunnel: false,
+      customSni: '',
+      adBlocker: false,
+    });
+    assert.equal((noAdCfg as Record<string, unknown>).ad_blocker, undefined);
+
+    const adCfg = buildHardenedProxyConfig(parsedFull.parsed, {
+      regime: 'auto',
+      mode: 'xhttp-reality',
+      fragmentPackets: false,
+      randomizeSessionPath: false,
+      domesticSplitTunnel: false,
+      customSni: '',
+      adBlocker: true,
+    });
+    const serializedAdCfg = JSON.stringify(adCfg);
+    assert.doesNotMatch(serializedAdCfg, /geosite:/);
+    assert.match(serializedAdCfg, /domain:doubleclick\.net/);
+    const adRouting = (adCfg.route as Record<string, unknown>) || {};
+    const adRules = (adRouting.rules as Array<Record<string, unknown>>) || [];
+    assert.ok(adRules.some((r) => r.outbound === 'block'));
+  }
+
+  // 3. Custom Xray JSON preserves PQ encryption, strips allowInsecure/dialMode/browserDialer/"default" finalmask, converts h2->xhttp
+  const dirtyCustomXray = JSON.stringify({
+    remarks: 'Dirty-H2-PQ',
+    protocol: 'vless',
+    settings: {
+      vnext: [
+        {
+          address: '198.51.100.77',
+          port: 443,
+          users: [{ id: '11111111-2222-3333-4444-555555555555', encryption: pqEnc }],
+        },
+      ],
+    },
+    streamSettings: {
+      network: 'h2',
+      security: 'tls',
+      dialMode: 'direct',
+      browserDialer: true,
+      finalmask: 'default',
+      tlsSettings: { serverName: 'h2.example.com', allowInsecure: true },
+      httpSettings: { host: ['h2.example.com'], path: '/h2p' },
+    },
+  });
+  const parsedDirty = parseProxyUri(dirtyCustomXray);
+  assert.equal(parsedDirty.ok, true);
+  if (parsedDirty.ok) {
+    const cleanRoot = buildHardenedProxyConfig(parsedDirty.parsed, {
+      regime: 'auto',
+      mode: 'asymmetric-split',
+      fragmentPackets: false,
+      randomizeSessionPath: false,
+      domesticSplitTunnel: false,
+      customSni: '',
+      adBlocker: false,
+    }) as Record<string, unknown>;
+    const serializedClean = JSON.stringify(cleanRoot);
+    assert.doesNotMatch(serializedClean, /allowInsecure|dialMode|browserDialer|"finalmask":"default"/);
+    const out0 = (cleanRoot.outbounds as Array<Record<string, unknown>>)[0];
+    const user0 = (((out0.settings as Record<string, unknown>).vnext as Array<Record<string, unknown>>)[0].users as Array<Record<string, unknown>>)[0];
+    assert.equal(user0.encryption, pqEnc);
+    const stream0 = out0.streamSettings as Record<string, unknown>;
+    assert.equal(stream0.network, 'xhttp');
+  }
+
+  // 4. Blackout DNS bundle includes ad_blocker when enabled
+  const adDnsBundle = buildBlackoutDnsBundle({
+    tunnelDomain: 't.example.org',
+    resolvers: ['178.22.122.100'],
+    qpsPerResolver: 6,
+    maxConcurrentPaths: 3,
+    fallbackTurnRelay: '',
+    guardrails: {
+      domesticSplitTunnel: true,
+      batterySafeQpsCap: 8,
+      enforceE2eEncryption: true,
+      nonRootVpnService: true,
+      killSwitch: false,
+      antiAmplification: true,
+      dnsLeakProtection: false,
+      adBlocker: true,
+    },
+  });
+  const adDeviceSafety = adDnsBundle.device_safety as Record<string, unknown>;
+  assert.equal(adDeviceSafety.ad_blocker, true);
+
+  // 5. Android templates & Go templates enforce AdBlocker + Kill Switch default OFF, domain-only AdBlocker (no geosite), full V2Ray fields UI, and persistent timer
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!;
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!;
+
+  assert.match(layoutXml.content, /android:id="@\+id\/chkKillSwitch"[\s\S]{0,220}android:checked="false"/);
+  assert.match(layoutXml.content, /android:id="@\+id\/chkAdBlocker"[\s\S]{0,220}android:checked="false"/);
+  assert.match(layoutXml.content, /id\/btnToggleV2rayAdvancedFields/);
+  assert.match(layoutXml.content, /id\/v2rayAdvancedFieldsBox/);
+  assert.match(layoutXml.content, /id\/btnApplyAdvancedFieldsToUri/);
+
+  assert.match(mainActivityKt.content, /KEY_AD_BLOCKER/);
+  assert.match(mainActivityKt.content, /KEY_GUARDRAILS_DEFAULT_OFF_V110/);
+  assert.match(mainActivityKt.content, /populateV2rayAdvancedFields/);
+  assert.match(mainActivityKt.content, /getConnectedSinceEpochMs/);
+
+  assert.match(ramerConfigKt.content, /normalizeVlessEncryption/);
+  assert.match(ramerConfigKt.content, /ADBLOCKER_DOMAINS/);
+  assert.doesNotMatch(ramerConfigKt.content, /geosite:/);
+  assert.doesNotMatch(transportGo.content, /geosite:/);
+  assert.match(transportGo.content, /isAdDomain/);
+  assert.match(transportGo.content, /buildDNSNXDomainResponse/);
 });
 

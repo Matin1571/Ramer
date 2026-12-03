@@ -89,13 +89,30 @@ export interface ParsedProxyUri {
   network: string;
   security: string;
   path: string;
+  wsHost?: string;
   method?: string;
   pbk?: string;
+  sid?: string;
+  spx?: string;
+  serviceName?: string;
   authority?: string;
   extra?: string;
+  seed?: string;
+  flow?: string;
+  mode?: string;
+  encryption?: string;
+  finalMask?: string;
+  dialMode?: string;
+  browserDialer?: boolean;
+  targetStrategy?: string;
+  pcs?: string;
+  vcn?: string;
+  curve?: string;
   ech?: string;
+  echForceQuery?: string;
   fp?: string;
   alpn?: string;
+  pqv?: string;
   rawXrayJson?: string;
 }
 
@@ -130,6 +147,7 @@ export interface HardenerOptions {
   randomizeSessionPath: boolean;
   domesticSplitTunnel: boolean;
   customSni: string;
+  adBlocker?: boolean;
 }
 
 export type SubscriptionStatus = 'active' | 'warning' | 'depleted' | 'expired' | 'unlimited';
@@ -183,6 +201,7 @@ export interface SafetyGuardrails {
   enforceE2eEncryption: boolean;
   nonRootVpnService: boolean;
   killSwitch: boolean;
+  adBlocker?: boolean;
   antiAmplification: boolean;
   dnsLeakProtection: boolean;
 }
