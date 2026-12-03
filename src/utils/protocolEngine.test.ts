@@ -412,8 +412,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /name: Build Android APK/);
   assert.match(workflow.content, /actions\/setup-java@v5/);
   assert.match(workflow.content, /go-version: '1\.26\.x'/);
-  assert.match(workflow.content, /go test -v -ldflags="-checklinkname=0" \.\/transport/);
-  assert.match(workflow.content, /buildmode=c-shared/);
+  assert.match(workflow.content, /go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" \.\/transport/);
+  assert.match(workflow.content, /go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath/);
   assert.match(workflow.content, /max-page-size=16384/);
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
@@ -459,15 +459,15 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
 
   const goMod = files.find((f) => f.path === 'core/go.mod');
   assert.ok(goMod);
-  assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tunnel-core v1\.0\.11-0\.20250122170852-4ba6e22a08f1/);
-  assert.match(goMod.content, /github\.com\/bepass-org\/warp-plus/);
+  assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tunnel-core v1\.0\.11-0\.20261126215730-97c7eb11de4e/);
+  assert.doesNotMatch(goMod.content, /github\.com\/bepass-org\/warp-plus/);
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
-  assert.match(goMod.content, /^go 1\.26\.0$/m);
-  assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tls v0\.0\.0-20250318183125-2a2fae2db378/);
+  assert.match(goMod.content, /^go 1\.26\.3$/m);
+  assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tls v0\.0\.0-20261019151451-3e697502354d/);
   assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.260327\.0/);
   assert.match(goMod.content, /github\.com\/quic-go\/quic-go v0\.63\.0/);
-  assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20250521234502-f333402bd9cb/);
-  assert.match(goMod.content, /tun2socks\/v2 v2\.6\.0/);
+  assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20260522210424-ecfc5a8d5446/);
+  assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);
 
   const aetherEngineGo = files.find((f) => f.path === 'core/transport/aether_engine.go');
   assert.ok(aetherEngineGo);

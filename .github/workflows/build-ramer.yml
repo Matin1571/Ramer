@@ -30,7 +30,7 @@ jobs:
         run: |
           go mod tidy
           go mod download
-          go test -v -ldflags="-checklinkname=0" ./transport
+          go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport
 
       - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)
         working-directory: core
@@ -52,7 +52,7 @@ jobs:
           mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CLANG" \
             CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-            go build -v -buildmode=c-shared -trimpath \
+            go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \
             -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \
             -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .
           "$TOOLCHAIN/llvm-objdump" -p ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so | grep LOAD || true
