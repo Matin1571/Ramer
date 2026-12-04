@@ -239,6 +239,32 @@
                         android:textStyle="bold"
                         android:visibility="gone" />
 
+                    <LinearLayout
+                        android:id="@+id/homeLivePingBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_pill_badge"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="14dp"
+                        android:paddingTop="4dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="4dp"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:id="@+id/homeLivePingText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="در حال تست پینگ..."
+                            android:textColor="#38BDF8"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
                     <TextView
                         android:id="@+id/statsSubText"
                         android:layout_width="wrap_content"
@@ -1036,10 +1062,26 @@
                             android:textStyle="bold" />
 
                         <EditText
-                            android:id="@+id/v2raySubUrlInput"
+                            android:id="@+id/v2raySubNameInput"
                             android:layout_width="match_parent"
                             android:layout_height="40dp"
                             android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_input"
+                            android:hint="نام دلخواه اشتراک (اختیاری)"
+                            android:inputType="text"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="rtl"
+                            android:textSize="12sp" />
+
+                        <EditText
+                            android:id="@+id/v2raySubUrlInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
                             android:hint="https://example.com/sub/..."
                             android:inputType="textUri|textNoSuggestions"

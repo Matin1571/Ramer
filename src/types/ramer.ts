@@ -177,6 +177,7 @@ export interface V2raySubscriptionMetrics {
 export interface V2raySubscriptionItem {
   id: string;
   title: string;
+  hasCustomTitle?: boolean;
   url: string;
   uploadBytes: number;
   downloadBytes: number;

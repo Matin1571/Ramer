@@ -266,10 +266,10 @@ async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-async function fetchSafeSubscriptionUrl(initialUrl: string) {
+async function fetchSafeSubscriptionUrl(initialUrl: string, customTitle?: string) {
   let currentUrl = await validatePublicHttpUrl(initialUrl);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 11000);
+  const timeout = setTimeout(() => controller.abort(), 16000);
   try {
     let response: Response | null = null;
     for (let hop = 0; hop <= 3; hop++) {
@@ -293,17 +293,19 @@ async function fetchSafeSubscriptionUrl(initialUrl: string) {
     if (!response || !response.ok) {
       throw new Error(`سرور اشتراک خطای HTTP ${response?.status || 'نامشخص'} برگرداند.`);
     }
+    const maxBytes = 12 * 1024 * 1024;
     const contentLen = Number(response.headers.get('content-length') || '0');
-    if (Number.isFinite(contentLen) && contentLen > 2 * 1024 * 1024) {
-      throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز (۲ مگابایت) است.');
+    if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+      throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز (۱۲ مگابایت) است.');
     }
     const text = await response.text();
-    if (Buffer.byteLength(text, 'utf8') > 2 * 1024 * 1024) {
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
       throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز است.');
     }
     const parsed = parseV2raySubscriptionPayload({
       url: initialUrl,
       body: text,
+      customTitle,
       userinfoHeader: response.headers.get('subscription-userinfo'),
       profileTitleHeader: response.headers.get('profile-title'),
       updateIntervalHeader: response.headers.get('profile-update-interval'),
@@ -356,12 +358,14 @@ async function startServer() {
 
   app.post('/api/subscription/fetch', async (req, res) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const customTitle =
+      typeof req.body?.customTitle === 'string' ? req.body.customTitle.trim().slice(0, 80) : '';
     if (!rawUrl || rawUrl.length > 2048) {
       res.status(400).json({ error: 'لینک اشتراک (Subscription URL) معتبر نیست.' });
       return;
     }
     try {
-      const payload = await fetchSafeSubscriptionUrl(rawUrl);
+      const payload = await fetchSafeSubscriptionUrl(rawUrl, customTitle || undefined);
       res.json(payload);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'خطا در دریافت لینک اشتراک';

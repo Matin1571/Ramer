@@ -1735,4 +1735,15 @@ func TestXrayV26AndAdBlockerKillSwitch(t *testing.T) {
 	if len(nx) < 12 || (nx[3]&0x0f) != 3 {
 		t.Fatalf("expected NXDOMAIN (RCODE=3) response, got %x", nx)
 	}
+
+	// 4. MeasureLivePingJSON safely handles idle state without panicking
+	StopTunnel()
+	livePingRaw := MeasureLivePingJSON()
+	var livePingObj map[string]any
+	if err := json.Unmarshal([]byte(livePingRaw), &livePingObj); err != nil {
+		t.Fatalf("MeasureLivePingJSON returned invalid JSON: %s (%v)", livePingRaw, err)
+	}
+	if okVal, _ := livePingObj["ok"].(bool); okVal {
+		t.Fatalf("expected MeasureLivePingJSON ok=false when tunnel is stopped, got %s", livePingRaw)
+	}
 }

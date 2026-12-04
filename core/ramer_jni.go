@@ -159,6 +159,16 @@ func Java_org_ramer_client_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclas
 	return returnCStringToJava(env, transport.ScanPsiphonCdnDeepJSON(provStr, sniStr, deepJ != 0))
 }
 
+//export Java_org_ramer_client_RamerNative_measureLivePing
+func Java_org_ramer_client_RamerNative_measureLivePing(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"delay_ms":-1,"error":"panic recovered"}`)
+		}
+	}()
+	return returnCStringToJava(env, transport.MeasureLivePingJSON())
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {

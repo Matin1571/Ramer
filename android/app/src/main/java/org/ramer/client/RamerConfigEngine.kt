@@ -131,7 +131,8 @@ data class V2raySubscriptionData(
     val expireUnixSec: Long,
     val updateIntervalHours: Int,
     val updatedAtMs: Long,
-    val uris: List<String>
+    val uris: List<String>,
+    val customTitle: Boolean = false
 )
 
 data class V2raySubscriptionMetrics(
@@ -159,10 +160,28 @@ data class FreeV2rayRepo(
 object RamerConfigEngine {
     val FREE_V2RAY_REPOS = listOf(
         FreeV2rayRepo(
-            id = "patterniha",
-            title = "پترنیها (Patterniha)",
-            subtitle = "مخزن منتخب کانفیگ‌های رایگان VLESS / Trojan / VMess با بروزرسانی مستمر",
-            url = "https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt"
+            id = "0xradikal-top100",
+            title = "0xRadikal (۱۰۰ کانفیگ برتر)",
+            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
+            url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
+        ),
+        FreeV2rayRepo(
+            id = "ebrasha-public",
+            title = "EbraSha (لیست عمومی اصلی)",
+            subtitle = "مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)",
+            url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
+        ),
+        FreeV2rayRepo(
+            id = "morpheusadam-iran",
+            title = "MorpheusAdam (شبکه‌های محدودشده)",
+            subtitle = "بسته اختصاصی بهینه‌شده برای شبکه‌های محدودشده ایران (iran.txt)",
+            url = "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt"
+        ),
+        FreeV2rayRepo(
+            id = "0xradikal-all",
+            title = "0xRadikal (کل کانفیگ‌ها / Base64)",
+            subtitle = "مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs",
+            url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt"
         ),
         FreeV2rayRepo(
             id = "barry-far",
@@ -2690,7 +2709,8 @@ object RamerConfigEngine {
         userinfoHeader: String? = null,
         profileTitleHeader: String? = null,
         dispositionHeader: String? = null,
-        updateIntervalHeader: String? = null
+        updateIntervalHeader: String? = null,
+        customTitle: String? = null
     ): Pair<V2raySubscriptionData?, String?> {
         val rawBody = body.trim().trimStart('\uFEFF')
         if (rawBody.isEmpty()) {
@@ -2784,7 +2804,10 @@ object RamerConfigEngine {
         } catch (_: Throwable) {
             "اشتراک V2Ray"
         }
-        val title = hdrTitle.ifEmpty { bodyTitle.ifEmpty { dispTitle.ifEmpty { fallbackHost } } }
+        val cleanCustomTitle = customTitle?.trim()?.take(80).orEmpty()
+        val title = cleanCustomTitle.ifEmpty {
+            hdrTitle.ifEmpty { bodyTitle.ifEmpty { dispTitle.ifEmpty { fallbackHost } } }
+        }
         val hdrHrs = updateIntervalHeader?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val updateHrs = if (hdrHrs > 0) hdrHrs else bodyUpdateHrs
 
@@ -2798,7 +2821,8 @@ object RamerConfigEngine {
             expireUnixSec = infoArr[3],
             updateIntervalHours = updateHrs,
             updatedAtMs = System.currentTimeMillis(),
-            uris = validUris
+            uris = validUris,
+            customTitle = cleanCustomTitle.isNotEmpty()
         )
         return Pair(sub, null)
     }
@@ -2812,7 +2836,7 @@ object RamerConfigEngine {
         return (h and 0x7FFFFFFFL).toString(36)
     }
 
-    fun fetchV2raySubscription(rawUrl: String): Pair<V2raySubscriptionData?, String?> {
+    fun fetchV2raySubscription(rawUrl: String, customTitle: String? = null): Pair<V2raySubscriptionData?, String?> {
         val cleanUrl = rawUrl.trim()
         if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
             return Pair(null, "آدرس لینک اشتراک باید با https:// یا http:// شروع شود.")
@@ -2827,8 +2851,8 @@ object RamerConfigEngine {
                 conn = (urlObj.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = false
-                    connectTimeout = 12000
-                    readTimeout = 12000
+                    connectTimeout = 14000
+                    readTimeout = 18000
                     setRequestProperty("User-Agent", "v2rayNG/1.9.16")
                     setRequestProperty("Accept", "text/plain, application/json, */*")
                 }
@@ -2850,7 +2874,7 @@ object RamerConfigEngine {
                     return Pair(null, "سرور اشتراک کد خطای HTTP $status برگرداند.")
                 }
 
-                val maxBytes = 2 * 1024 * 1024
+                val maxBytes = 12 * 1024 * 1024
                 val baos = ByteArrayOutputStream()
                 conn.inputStream.use { input ->
                     val buf = ByteArray(8192)
@@ -2860,7 +2884,7 @@ object RamerConfigEngine {
                         if (n <= 0) break
                         totalRead += n
                         if (totalRead > maxBytes) {
-                            return Pair(null, "حجم پاسخ اشتراک بیش از حد مجاز (۲ مگابایت) است.")
+                            return Pair(null, "حجم پاسخ اشتراک بیش از حد مجاز (۱۲ مگابایت) است.")
                         }
                         baos.write(buf, 0, n)
                     }
@@ -2882,7 +2906,8 @@ object RamerConfigEngine {
                     userinfoHeader = headerIgnoreCase("Subscription-Userinfo"),
                     profileTitleHeader = headerIgnoreCase("Profile-Title"),
                     dispositionHeader = headerIgnoreCase("Content-Disposition"),
-                    updateIntervalHeader = headerIgnoreCase("Profile-Update-Interval")
+                    updateIntervalHeader = headerIgnoreCase("Profile-Update-Interval"),
+                    customTitle = customTitle
                 )
             } catch (t: Throwable) {
                 return Pair(null, "دریافت لینک اشتراک ناموفق بود: ${t.message ?: "خطای شبکه"}")
@@ -2899,6 +2924,7 @@ object RamerConfigEngine {
     fun subscriptionToJson(sub: V2raySubscriptionData): JSONObject = JSONObject().apply {
         put("id", sub.id)
         put("title", sub.title)
+        put("custom_title", sub.customTitle)
         put("url", sub.url)
         put("upload_bytes", sub.uploadBytes)
         put("download_bytes", sub.downloadBytes)
@@ -2929,7 +2955,8 @@ object RamerConfigEngine {
             expireUnixSec = obj.optLong("expire_unix_sec", 0L),
             updateIntervalHours = obj.optInt("update_interval_hours", 0),
             updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
-            uris = uris
+            uris = uris,
+            customTitle = obj.optBoolean("custom_title", false)
         )
     }
 }

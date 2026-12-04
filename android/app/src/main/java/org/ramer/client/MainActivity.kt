@@ -137,6 +137,15 @@ class MainActivity : AppCompatActivity() {
     private var v2raySubFetchInFlight = false
     @Volatile
     private var freeRepoResolvingInFlight = false
+    @Volatile
+    private var homeLivePingInFlight = false
+    private var lastConnectedPingAttemptId = -1L
+    private var lastLivePingMs: Long = -1L
+    private var lastLivePingError: Boolean = false
+    @Volatile
+    private var v2rayDelayBatchId = 0L
+    @Volatile
+    private var ikev2DelayBatchId = 0L
     private val v2rayDelayCache = mutableMapOf<String, String>()
     private var savedIkev2Servers = mutableListOf<JSONObject>()
     private var selectedIkev2Id = ""
@@ -203,6 +212,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectedFlagText: TextView
     private lateinit var connectedCountryNameText: TextView
     private lateinit var connectionTimerText: TextView
+    private lateinit var homeLivePingBadge: LinearLayout
+    private lateinit var homeLivePingText: TextView
     private lateinit var statsSubText: TextView
     private lateinit var homeErrorBanner: LinearLayout
     private lateinit var homeErrorText: TextView
@@ -255,6 +266,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomeV2raySubManage: Button
 
     // Tab 1A: V2Ray & Subscriptions
+    private lateinit var v2raySubNameInput: EditText
     private lateinit var v2raySubUrlInput: EditText
     private lateinit var btnPasteV2raySub: Button
     private lateinit var btnAddV2raySub: Button
@@ -748,6 +760,8 @@ class MainActivity : AppCompatActivity() {
         connectedFlagText = findViewById(R.id.connectedFlagText)
         connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
         connectionTimerText = findViewById(R.id.connectionTimerText)
+        homeLivePingBadge = findViewById(R.id.homeLivePingBadge)
+        homeLivePingText = findViewById(R.id.homeLivePingText)
         statsSubText = findViewById(R.id.statsSubText)
         homeErrorBanner = findViewById(R.id.homeErrorBanner)
         homeErrorText = findViewById(R.id.homeErrorText)
@@ -797,6 +811,7 @@ class MainActivity : AppCompatActivity() {
         btnHomeV2raySubRefresh = findViewById(R.id.btnHomeV2raySubRefresh)
         btnHomeV2raySubManage = findViewById(R.id.btnHomeV2raySubManage)
 
+        v2raySubNameInput = findViewById(R.id.v2raySubNameInput)
         v2raySubUrlInput = findViewById(R.id.v2raySubUrlInput)
         btnPasteV2raySub = findViewById(R.id.btnPasteV2raySub)
         btnAddV2raySub = findViewById(R.id.btnAddV2raySub)
@@ -1464,6 +1479,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnDismissError.setOnClickListener { hideHomeError() }
+        homeLivePingBadge.setOnClickListener {
+            if (connectionState == "connected") {
+                runHomeLivePingTest(force = true)
+            }
+        }
 
         val pickProto = { proto: String ->
             val changed = selectedProtocol != proto
@@ -1497,7 +1517,12 @@ class MainActivity : AppCompatActivity() {
             val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
                 ?: savedV2raySubscriptions.firstOrNull()
             if (activeSub != null && activeSub.url.isNotEmpty()) {
-                addOrRefreshV2raySubscription(activeSub.url, fromHome = true)
+                addOrRefreshV2raySubscription(
+                    rawUrl = activeSub.url,
+                    fromHome = true,
+                    customName = if (activeSub.customTitle) activeSub.title else "",
+                    clearInputs = false
+                )
             } else {
                 switchMainTab(1)
                 switchConfigSubTab("v2ray")
@@ -1706,12 +1731,20 @@ class MainActivity : AppCompatActivity() {
             v2raySubUrlInput.setText(clipText)
             v2raySubFeedbackText.visibility = View.GONE
             if (clipText.startsWith("http://", ignoreCase = true) || clipText.startsWith("https://", ignoreCase = true)) {
-                addOrRefreshV2raySubscription(clipText)
+                addOrRefreshV2raySubscription(
+                    rawUrl = clipText,
+                    customName = v2raySubNameInput.text.toString().trim(),
+                    clearInputs = true
+                )
             }
         }
 
         btnAddV2raySub.setOnClickListener {
-            addOrRefreshV2raySubscription(v2raySubUrlInput.text.toString())
+            addOrRefreshV2raySubscription(
+                rawUrl = v2raySubUrlInput.text.toString(),
+                customName = v2raySubNameInput.text.toString().trim(),
+                clearInputs = true
+            )
         }
 
         btnRefreshActiveV2raySub.setOnClickListener {
@@ -1721,7 +1754,11 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "این اشتراک آدرس بروزرسانی ندارد.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            addOrRefreshV2raySubscription(activeSub.url)
+            addOrRefreshV2raySubscription(
+                rawUrl = activeSub.url,
+                customName = if (activeSub.customTitle) activeSub.title else "",
+                clearInputs = false
+            )
         }
 
         btnTestSubNodesDelay.setOnClickListener {
@@ -1731,7 +1768,8 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "نودی در اشتراک فعال وجود ندارد.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            activeSub.uris.forEach { uri -> testSingleV2rayDelay(uri) }
+            pingV2rayUrisInBatchesOfThree(activeSub.uris)
+            Toast.makeText(this, "تست پینگ ${activeSub.uris.size} نود (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnSelectFastestSubV2ray.setOnClickListener {
@@ -1758,7 +1796,8 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "لیست کانفیگ‌های دستی خالی است.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            savedV2rayUris.forEach { uri -> testSingleV2rayDelay(uri) }
+            pingV2rayUrisInBatchesOfThree(savedV2rayUris)
+            Toast.makeText(this, "تست پینگ ${savedV2rayUris.size} نود (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
         }
 
         // Aether Config Manager (Custom Modal Picker replacing native Spinner)
@@ -2133,7 +2172,8 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            savedIkev2Servers.forEach { item -> testSingleIkev2Delay(item) }
+            pingIkev2ServersInBatchesOfThree(savedIkev2Servers.toList())
+            Toast.makeText(this, "تست پینگ ${savedIkev2Servers.size} سرور IKEv2 (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnApplyLegacy.setOnClickListener {
@@ -2354,6 +2394,37 @@ class MainActivity : AppCompatActivity() {
         populateV2rayAdvancedFields(parsed)
     }
 
+    private fun measureSingleV2rayDelayLabel(
+        uriStr: String,
+        customSni: String,
+        enableFragment: Boolean,
+        domesticSplit: Boolean,
+        resolvers: List<String>,
+        adBlocker: Boolean
+    ): String {
+        val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+        if (parsed == null) return "نامعتبر"
+        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+            parsed = parsed,
+            regime = currentRegime,
+            customSni = customSni,
+            enableFragment = enableFragment,
+            domesticSplit = domesticSplit,
+            resolvers = resolvers,
+            adBlocker = adBlocker
+        )
+        val payload = JSONObject().put("xray_config_json", xrayJson).toString()
+        return try {
+            val resRaw = RamerNative.testProxyDelay(payload)
+            val obj = JSONObject(resRaw)
+            val ok = obj.optBoolean("ok", false)
+            val ms = obj.optLong("delay_ms", -1L)
+            if (ok && ms > 0L) "$ms ms" else "خطا"
+        } catch (_: Throwable) {
+            "خطا"
+        }
+    }
+
     private fun testSingleV2rayDelay(uriStr: String) {
         val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
         if (parsed == null) {
@@ -2366,29 +2437,16 @@ class MainActivity : AppCompatActivity() {
         renderSavedV2rayList()
         renderV2raySubNodesOnly()
 
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
-            parsed = parsed,
-            regime = currentRegime,
-            customSni = customSniInput.text.toString(),
-            enableFragment = chkV2rayFragment.isChecked,
-            domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList,
-            adBlocker = chkAdBlocker.isChecked
-        )
-        val payload = JSONObject().put("xray_config_json", xrayJson).toString()
+        val snapSni = customSniInput.text.toString()
+        val snapFrag = chkV2rayFragment.isChecked
+        val snapSplit = chkDomesticSplit.isChecked
+        val snapResolvers = resolversList.toList()
+        val snapAdBlocker = chkAdBlocker.isChecked
+
         if (delayTestExecutor.isShutdown) return
         try {
             delayTestExecutor.execute {
-                var label = "خطا"
-                try {
-                    val resRaw = RamerNative.testProxyDelay(payload)
-                    val obj = JSONObject(resRaw)
-                    val ok = obj.optBoolean("ok", false)
-                    val ms = obj.optLong("delay_ms", -1L)
-                    label = if (ok && ms > 0L) "$ms ms" else "خطا"
-                } catch (_: Throwable) {
-                    label = "خطا"
-                }
+                val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
                 v2rayDelayCache[uriStr] = label
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
@@ -2399,6 +2457,64 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Throwable) {
         }
+    }
+
+    private fun pingV2rayUrisInBatchesOfThree(uris: List<String>) {
+        val queue = uris.distinct()
+        if (queue.isEmpty()) return
+        val batchId = ++v2rayDelayBatchId
+        val snapSni = customSniInput.text.toString()
+        val snapFrag = chkV2rayFragment.isChecked
+        val snapSplit = chkDomesticSplit.isChecked
+        val snapResolvers = resolversList.toList()
+        val snapAdBlocker = chkAdBlocker.isChecked
+
+        Thread({
+            val batchPool = Executors.newFixedThreadPool(3)
+            try {
+                for (chunk in queue.chunked(3)) {
+                    if (batchId != v2rayDelayBatchId || isFinishing || isDestroyed) break
+                    runOnUiThread {
+                        if (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
+                            chunk.forEach { v2rayDelayCache[it] = "..." }
+                            renderSavedV2rayList()
+                            renderV2raySubNodesOnly()
+                        }
+                    }
+                    val futures = chunk.map { uriStr ->
+                        batchPool.submit {
+                            if (batchId != v2rayDelayBatchId || isFinishing || isDestroyed) return@submit
+                            val label = measureSingleV2rayDelayLabel(
+                                uriStr,
+                                snapSni,
+                                snapFrag,
+                                snapSplit,
+                                snapResolvers,
+                                snapAdBlocker
+                            )
+                            v2rayDelayCache[uriStr] = label
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    renderSavedV2rayList()
+                                    renderV2raySubNodesOnly()
+                                }
+                            }
+                        }
+                    }
+                    futures.forEach { fut ->
+                        try {
+                            fut.get()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } finally {
+                try {
+                    batchPool.shutdownNow()
+                } catch (_: Throwable) {
+                }
+            }
+        }, "ramvpn-v2ray-batch3-ping").start()
     }
 
     private fun parseDelayMsValue(label: String?): Long? {
@@ -2427,8 +2543,8 @@ class MainActivity : AppCompatActivity() {
             .mapNotNull { u -> parseDelayMsValue(v2rayDelayCache[u])?.let { ms -> u to ms } }
             .minByOrNull { it.second }
         if (best == null) {
-            pool.forEach { testSingleV2rayDelay(it) }
-            Toast.makeText(this, "در حال تست پینگ نودها؛ پس از اتمام دوباره بزنید یا نود سبز را لمس کنید.", Toast.LENGTH_SHORT).show()
+            pingV2rayUrisInBatchesOfThree(pool)
+            Toast.makeText(this, "در حال تست پینگ ۳ به ۳ نودها؛ پس از اتمام دوباره بزنید یا نود سبز را لمس کنید.", Toast.LENGTH_SHORT).show()
             return
         }
         val (bestUri, bestMs) = best
@@ -2447,7 +2563,12 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "سریع‌ترین نود انتخاب شد (${parsed?.tag ?: "V2Ray"} · $bestMs ms) — از بخش اتصال متصل شوید.", Toast.LENGTH_SHORT).show()
     }
 
-    private fun addOrRefreshV2raySubscription(rawUrl: String, fromHome: Boolean = false) {
+    private fun addOrRefreshV2raySubscription(
+        rawUrl: String,
+        fromHome: Boolean = false,
+        customName: String = "",
+        clearInputs: Boolean = false
+    ) {
         val cleanUrl = rawUrl.trim()
         if (cleanUrl.isEmpty()) {
             v2raySubFeedbackText.text = "لطفاً آدرس لینک اشتراک را وارد کنید."
@@ -2457,6 +2578,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (v2raySubFetchInFlight) return
         v2raySubFetchInFlight = true
+        val existingSub = savedV2raySubscriptions.firstOrNull { it.url.equals(cleanUrl, ignoreCase = true) }
+        val requestedCustomTitle = customName.trim().ifEmpty {
+            if (existingSub != null && existingSub.customTitle) existingSub.title else ""
+        }
         btnAddV2raySub.isEnabled = false
         btnRefreshActiveV2raySub.isEnabled = false
         btnHomeV2raySubRefresh.isEnabled = false
@@ -2469,7 +2594,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         Thread({
-            val (fetched, err) = RamerConfigEngine.fetchV2raySubscription(cleanUrl)
+            val (fetched, err) = RamerConfigEngine.fetchV2raySubscription(
+                rawUrl = cleanUrl,
+                customTitle = requestedCustomTitle.ifEmpty { null }
+            )
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 v2raySubFetchInFlight = false
@@ -2490,8 +2618,12 @@ class MainActivity : AppCompatActivity() {
 
                 val existingIdx = savedV2raySubscriptions.indexOfFirst { it.url.equals(cleanUrl, ignoreCase = true) }
                 val finalSub = if (existingIdx >= 0) {
-                    val keepId = savedV2raySubscriptions[existingIdx].id
-                    val merged = fetched.copy(id = keepId)
+                    val prev = savedV2raySubscriptions[existingIdx]
+                    val merged = fetched.copy(
+                        id = prev.id,
+                        title = if (requestedCustomTitle.isNotEmpty()) requestedCustomTitle else fetched.title,
+                        customTitle = requestedCustomTitle.isNotEmpty() || fetched.customTitle
+                    )
                     savedV2raySubscriptions[existingIdx] = merged
                     merged
                 } else {
@@ -2512,7 +2644,10 @@ class MainActivity : AppCompatActivity() {
                     saveV2rayUrisToPrefs()
                 }
 
-                v2raySubUrlInput.setText(cleanUrl)
+                if (clearInputs || (!fromHome && v2raySubUrlInput.text.toString().trim().equals(cleanUrl, ignoreCase = true))) {
+                    v2raySubUrlInput.setText("")
+                    v2raySubNameInput.setText("")
+                }
                 v2raySubFeedbackText.text = "✓ اشتراک «${finalSub.title}» با ${finalSub.uris.size} نود بروزرسانی شد."
                 v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 v2raySubFeedbackText.visibility = View.VISIBLE
@@ -2673,9 +2808,6 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     activeV2rayGroup = item.id
                     activeV2raySubId = item.id
-                    if (item.url.isNotEmpty()) {
-                        v2raySubUrlInput.setText(item.url)
-                    }
                     saveV2raySubscriptionsToPrefs()
                     renderV2raySubscriptionsUI()
                 }
@@ -3055,7 +3187,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun testSingleIkev2Delay(item: JSONObject) {
+    private fun buildIkev2DelayPayload(item: JSONObject): Pair<String, String?> {
         val id = item.optString("id", item.optString("host"))
         val host = item.optString("host", "").trim()
         val port = item.optInt("port", 4500).coerceIn(1, 65535)
@@ -3063,12 +3195,8 @@ class MainActivity : AppCompatActivity() {
         val user = item.optString("user", "").trim()
         val pass = item.optString("pass", "")
         if (host.isEmpty() || user.isEmpty() || pass.isEmpty()) {
-            ikev2DelayCache[id] = "ناقص"
-            renderSavedIkev2List()
-            return
+            return id to null
         }
-        ikev2DelayCache[id] = "..."
-        renderSavedIkev2List()
 
         val viaAether = switchIkev2ViaAether.isChecked
         val autoCa = if (item.has("auto_ca")) item.optBoolean("auto_ca", true) else switchIkev2AutoCa.isChecked
@@ -3108,6 +3236,18 @@ class MainActivity : AppCompatActivity() {
             ikev2ViaAether = viaAether,
             ikev2AutoCa = autoCa
         )
+        return id to payload
+    }
+
+    private fun testSingleIkev2Delay(item: JSONObject) {
+        val (id, payload) = buildIkev2DelayPayload(item)
+        if (payload == null) {
+            ikev2DelayCache[id] = "ناقص"
+            renderSavedIkev2List()
+            return
+        }
+        ikev2DelayCache[id] = "..."
+        renderSavedIkev2List()
         if (delayTestExecutor.isShutdown) return
         try {
             delayTestExecutor.execute {
@@ -3130,6 +3270,61 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Throwable) {
         }
+    }
+
+    private fun pingIkev2ServersInBatchesOfThree(items: List<JSONObject>) {
+        if (items.isEmpty()) return
+        val prepared = items.map { buildIkev2DelayPayload(it) }
+        val batchId = ++ikev2DelayBatchId
+        Thread({
+            val batchPool = Executors.newFixedThreadPool(3)
+            try {
+                for (chunk in prepared.chunked(3)) {
+                    if (batchId != ikev2DelayBatchId || isFinishing || isDestroyed) break
+                    runOnUiThread {
+                        if (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
+                            chunk.forEach { (id, payload) ->
+                                ikev2DelayCache[id] = if (payload == null) "ناقص" else "..."
+                            }
+                            renderSavedIkev2List()
+                        }
+                    }
+                    val futures = chunk.mapNotNull { (id, payload) ->
+                        if (payload == null) return@mapNotNull null
+                        batchPool.submit {
+                            if (batchId != ikev2DelayBatchId || isFinishing || isDestroyed) return@submit
+                            var label = "خطا"
+                            try {
+                                val resRaw = RamerNative.testProxyDelay(payload)
+                                val obj = JSONObject(resRaw)
+                                val ok = obj.optBoolean("ok", false)
+                                val ms = obj.optLong("delay_ms", -1L)
+                                label = if (ok && ms > 0L) "$ms ms" else "خطا"
+                            } catch (_: Throwable) {
+                                label = "خطا"
+                            }
+                            ikev2DelayCache[id] = label
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    renderSavedIkev2List()
+                                }
+                            }
+                        }
+                    }
+                    futures.forEach { fut ->
+                        try {
+                            fut.get()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            } finally {
+                try {
+                    batchPool.shutdownNow()
+                } catch (_: Throwable) {
+                }
+            }
+        }, "ramvpn-ikev2-batch3-ping").start()
     }
 
     private fun renderSavedIkev2List() {
@@ -3624,7 +3819,7 @@ class MainActivity : AppCompatActivity() {
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
-                    .take(48)
+                    .take(200)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
                 val probePool = Executors.newFixedThreadPool(8)
@@ -3632,8 +3827,8 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val chunks = candidates.chunked(8)
                     var checkedCount = 0
-                    for ((batchIdx, batch) in chunks.withIndex()) {
-                        if (attemptId != connectAttemptId) break
+                    for (batch in chunks) {
+                        if (attemptId != connectAttemptId || stage1Working.size >= 10) break
                         val futures = batch.map { uri ->
                             probePool.submit<FreeRepoProbeResult?> {
                                 if (attemptId != connectAttemptId) return@submit null
@@ -3648,36 +3843,43 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         checkedCount += batch.size
-                        stage1Working.addAll(workingBatch)
+                        for (item in workingBatch) {
+                            if (stage1Working.size >= 10) break
+                            stage1Working.add(item)
+                        }
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "پایش اولیه سرورها ($checkedCount/${candidates.size}) · ${stage1Working.size} سرور فعال"
+                                statsSubText.text = "پایش اولیه سرورها ($checkedCount/${candidates.size}) · ${stage1Working.size}/10 سرور سالم"
                             }
                         }
-                        if (stage1Working.size >= 8 || (batchIdx >= 2 && stage1Working.size >= 4)) {
+                        if (stage1Working.size >= 10) {
                             break
                         }
                     }
 
-                    // 3. Benchmark real download speed & multi-target stability on the top lowest-latency finalists
+                    // 3. Benchmark real download speed & multi-target stability across up to 10 healthy finalists (3 at a time to avoid bandwidth contention)
                     if (attemptId == connectAttemptId && stage1Working.isNotEmpty()) {
-                        val finalists = stage1Working.sortedBy { it.delayMs }.take(6)
+                        val finalists = stage1Working.take(10)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "سنجش سرعت دانلود و پایداری ${finalists.size} سرور برتر..."
+                                statsSubText.text = "سنجش سرعت دانلود و پایداری ${finalists.size} سرور سالم..."
                             }
                         }
-                        val speedFutures = finalists.map { cand ->
-                            probePool.submit<FreeRepoProbeResult?> {
-                                if (attemptId != connectAttemptId) return@submit null
-                                probeFreeUri(cand.uri, speedTest = true) ?: cand.copy(speedKBps = 0L, stable = false)
+                        val benchmarked = mutableListOf<FreeRepoProbeResult>()
+                        for (speedChunk in finalists.chunked(3)) {
+                            if (attemptId != connectAttemptId) break
+                            val speedFutures = speedChunk.map { cand ->
+                                probePool.submit<FreeRepoProbeResult?> {
+                                    if (attemptId != connectAttemptId) return@submit null
+                                    probeFreeUri(cand.uri, speedTest = true) ?: cand.copy(speedKBps = 0L, stable = false)
+                                }
                             }
-                        }
-                        val benchmarked = speedFutures.mapNotNull { fut ->
-                            try {
-                                fut.get()
-                            } catch (_: Throwable) {
-                                null
+                            speedFutures.mapNotNullTo(benchmarked) { fut ->
+                                try {
+                                    fut.get()
+                                } catch (_: Throwable) {
+                                    null
+                                }
                             }
                         }
                         winner = benchmarked.maxByOrNull { scoreFreeCandidate(it) }
@@ -4208,6 +4410,15 @@ class MainActivity : AppCompatActivity() {
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#065F46" else "#F8FAFC"))
                 statusText.text = "متصل و ایمن ($protoTitle)"
                 connectionTimerText.visibility = View.VISIBLE
+                homeLivePingBadge.visibility = View.VISIBLE
+                if (stateChanged || lastConnectedPingAttemptId != connectAttemptId) {
+                    lastConnectedPingAttemptId = connectAttemptId
+                    lastLivePingMs = -1L
+                    lastLivePingError = false
+                    runHomeLivePingTest(force = true)
+                } else {
+                    refreshHomeLivePingDisplay()
+                }
                 transportChipText.text = "متصل"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 if (stateChanged && canAnimate) {
@@ -4224,6 +4435,8 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "در حال اتصال به $protoTitle..."
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
+                homeLivePingInFlight = false
+                homeLivePingBadge.visibility = View.GONE
                 if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
                     statsSubText.text = "در حال آماده‌سازی هسته اتصال..."
                 }
@@ -4243,6 +4456,11 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "آماده اتصال ($protoTitle)"
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
+                homeLivePingInFlight = false
+                lastConnectedPingAttemptId = -1L
+                lastLivePingMs = -1L
+                lastLivePingError = false
+                homeLivePingBadge.visibility = View.GONE
                 statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
                 transportChipText.text = "آماده"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
@@ -4260,6 +4478,71 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun refreshHomeLivePingDisplay() {
+        if (!::homeLivePingBadge.isInitialized || connectionState != "connected") return
+        homeLivePingBadge.visibility = View.VISIBLE
+        when {
+            homeLivePingInFlight -> {
+                homeLivePingText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+                homeLivePingText.text = "در حال تست پینگ..."
+            }
+            lastLivePingMs > 0L -> {
+                val colorHex = when {
+                    lastLivePingMs <= 350L -> if (isDayTheme) "#047857" else "#34D399"
+                    lastLivePingMs <= 900L -> if (isDayTheme) "#B45309" else "#FBBF24"
+                    else -> if (isDayTheme) "#DC2626" else "#F87171"
+                }
+                homeLivePingText.setTextColor(Color.parseColor(colorHex))
+                homeLivePingText.text = "پینگ: $lastLivePingMs ms · تست مجدد ↻"
+            }
+            lastLivePingError -> {
+                homeLivePingText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+                homeLivePingText.text = "خطای پینگ · تلاش مجدد ↻"
+            }
+            else -> {
+                homeLivePingText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+                homeLivePingText.text = "تست پینگ ↻"
+            }
+        }
+    }
+
+    private fun runHomeLivePingTest(force: Boolean = false) {
+        if (isFinishing || isDestroyed || connectionState != "connected") return
+        if (homeLivePingInFlight && !force) return
+        if (homeLivePingInFlight) return
+        val attempt = connectAttemptId
+        homeLivePingInFlight = true
+        lastLivePingError = false
+        refreshHomeLivePingDisplay()
+
+        Thread({
+            var ok = false
+            var delayMs = -1L
+            try {
+                val resRaw = RamerNative.measureLivePing()
+                val obj = JSONObject(resRaw)
+                ok = obj.optBoolean("ok", false)
+                delayMs = obj.optLong("delay_ms", -1L)
+            } catch (_: Throwable) {
+                ok = false
+                delayMs = -1L
+            }
+            runOnUiThread {
+                homeLivePingInFlight = false
+                if (isFinishing || isDestroyed || connectionState != "connected" || attempt != connectAttemptId) {
+                    return@runOnUiThread
+                }
+                if (ok && delayMs > 0L) {
+                    lastLivePingMs = delayMs
+                    lastLivePingError = false
+                } else {
+                    lastLivePingError = true
+                }
+                refreshHomeLivePingDisplay()
+            }
+        }, "ramvpn-home-live-ping").start()
     }
 
     private fun updateProtocolUI() {

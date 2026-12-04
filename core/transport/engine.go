@@ -5783,6 +5783,100 @@ func GetStatsJSON() string {
 	)
 }
 
+// MeasureLivePingJSON measures end-to-end RTT through the currently running VPN session without disrupting the tunnel.
+func MeasureLivePingJSON() string {
+	type livePingResp struct {
+		Ok      bool   `json:"ok"`
+		DelayMs int64  `json:"delay_ms"`
+		Error   string `json:"error"`
+	}
+	encodeResp := func(ok bool, ms int64, errStr string) string {
+		b, _ := json.Marshal(livePingResp{Ok: ok, DelayMs: ms, Error: errStr})
+		return string(b)
+	}
+
+	defer func() { _ = recover() }()
+
+	activeMu.Lock()
+	eng := activeEngine
+	activeMu.Unlock()
+	if eng == nil || eng.stopping.Load() || !eng.running.Load() {
+		return encodeResp(false, -1, "tunnel not connected")
+	}
+	cstate, _ := eng.connectState.Load().(string)
+	if cstate != "connected" {
+		return encodeResp(false, -1, "tunnel not ready")
+	}
+
+	if strings.EqualFold(strings.TrimSpace(eng.profile.Mode), "blackout-dns") {
+		dnsQuery := []byte{
+			0x12, 0x35, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			10, 'c', 'l', 'o', 'u', 'd', 'f', 'l', 'a', 'r', 'e', 3, 'c', 'o', 'm', 0,
+			0x00, 0x01, 0x00, 0x01,
+		}
+		start := time.Now()
+		if _, err := eng.resolveViaDoH(dnsQuery); err == nil {
+			ms := time.Since(start).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			return encodeResp(true, ms, "")
+		}
+		startUdp := time.Now()
+		if _, err := eng.resolveViaUDPResolvers(dnsQuery); err == nil {
+			ms := time.Since(startUdp).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			return encodeResp(true, ms, "")
+		}
+		return encodeResp(false, -1, "dns resolver timeout")
+	}
+
+	socksAddr := strings.TrimSpace(eng.profile.LocalSocksAddr)
+	if socksAddr == "" {
+		if activeTarget, ok := activeSocksTarget.Load().(string); ok {
+			socksAddr = strings.TrimSpace(activeTarget)
+		}
+	}
+	if socksAddr == "" {
+		return encodeResp(false, -1, "active proxy address unavailable")
+	}
+
+	type pingTarget struct {
+		host string
+		port uint16
+		sni  string
+	}
+	targets := []pingTarget{
+		{host: "cp.cloudflare.com", port: 80, sni: ""},
+		{host: "www.gstatic.com", port: 80, sni: ""},
+		{host: "1.1.1.1", port: 443, sni: "cloudflare-dns.com"},
+	}
+
+	var lastErr error
+	for _, tgt := range targets {
+		if eng.stopping.Load() || !eng.running.Load() {
+			return encodeResp(false, -1, "tunnel stopped")
+		}
+		start := time.Now()
+		if err := probeSocks5Target(socksAddr, tgt.host, tgt.port, tgt.sni, 4500*time.Millisecond); err == nil {
+			ms := time.Since(start).Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			return encodeResp(true, ms, "")
+		} else {
+			lastErr = err
+		}
+	}
+	errMsg := "timeout"
+	if lastErr != nil {
+		errMsg = lastErr.Error()
+	}
+	return encodeResp(false, -1, errMsg)
+}
+
 func (e *Engine) getSshClient() *ssh.Client {
 	e.mu.Lock()
 	defer e.mu.Unlock()

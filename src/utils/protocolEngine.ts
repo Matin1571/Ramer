@@ -18,10 +18,28 @@ import type {
 
 export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
   {
-    id: 'patterniha',
-    title: 'پترنیها (Patterniha)',
-    subtitle: 'مخزن منتخب کانفیگ‌های رایگان VLESS / Trojan / VMess با بروزرسانی مستمر',
-    url: 'https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt',
+    id: '0xradikal-top100',
+    title: '0xRadikal (۱۰۰ کانفیگ برتر)',
+    subtitle: '۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs',
+    url: 'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
+  },
+  {
+    id: 'ebrasha-public',
+    title: 'EbraSha (لیست عمومی اصلی)',
+    subtitle: 'مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)',
+    url: 'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
+  },
+  {
+    id: 'morpheusadam-iran',
+    title: 'MorpheusAdam (شبکه‌های محدودشده)',
+    subtitle: 'بسته اختصاصی بهینه‌شده برای شبکه‌های محدودشده ایران (iran.txt)',
+    url: 'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
+  },
+  {
+    id: '0xradikal-all',
+    title: '0xRadikal (کل کانفیگ‌ها / Base64)',
+    subtitle: 'مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs',
+    url: 'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt',
   },
   {
     id: 'barry-far',
@@ -1802,6 +1820,7 @@ const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|
 export function parseV2raySubscriptionPayload(params: {
   url: string;
   body: string;
+  customTitle?: string | null;
   userinfoHeader?: string | null;
   profileTitleHeader?: string | null;
   updateIntervalHeader?: string | null;
@@ -1930,7 +1949,8 @@ export function parseV2raySubscriptionPayload(params: {
   } catch {
     // Keep fallback title
   }
-  const title = headerTitle || bodyTitle || fileTitle || fallbackHostTitle;
+  const cleanCustomTitle = (params.customTitle || '').trim();
+  const title = cleanCustomTitle || headerTitle || bodyTitle || fileTitle || fallbackHostTitle;
   const headerHours = Number((params.updateIntervalHeader || '').trim());
   const updateIntervalHours = Number.isFinite(headerHours) && headerHours > 0 ? Math.round(headerHours) : bodyUpdateHours || undefined;
 
@@ -1940,6 +1960,7 @@ export function parseV2raySubscriptionPayload(params: {
     subscription: {
       id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       title,
+      hasCustomTitle: Boolean(cleanCustomTitle),
       url: params.url.trim(),
       uploadBytes: userinfo.uploadBytes,
       downloadBytes: userinfo.downloadBytes,

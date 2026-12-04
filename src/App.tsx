@@ -156,7 +156,12 @@ export default function App() {
         ? prev.find((s) => s.url === item.url)
         : prev.find((s) => s.id === item.id);
       if (match) {
-        const updated: V2raySubscriptionItem = { ...item, id: match.id };
+        const updated: V2raySubscriptionItem = {
+          ...item,
+          id: match.id,
+          title: item.hasCustomTitle ? item.title : match.hasCustomTitle ? match.title : item.title,
+          hasCustomTitle: item.hasCustomTitle || match.hasCustomTitle,
+        };
         setActiveV2raySubId(match.id);
         return prev.map((s) => (s.id === match.id ? updated : s));
       }
@@ -183,7 +188,10 @@ export default function App() {
       const res = await fetch('/api/subscription/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: sub.url }),
+        body: JSON.stringify({
+          url: sub.url,
+          customTitle: sub.hasCustomTitle ? sub.title : undefined,
+        }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -192,7 +200,12 @@ export default function App() {
       if (!res.ok || !data.subscription) {
         throw new Error(data.error || 'خطا در به‌روزرسانی لینک اشتراک V2Ray');
       }
-      const merged: V2raySubscriptionItem = { ...data.subscription, id: sub.id };
+      const merged: V2raySubscriptionItem = {
+        ...data.subscription,
+        id: sub.id,
+        title: sub.hasCustomTitle ? sub.title : data.subscription.title,
+        hasCustomTitle: sub.hasCustomTitle || data.subscription.hasCustomTitle,
+      };
       setV2raySubscriptions((prev) => prev.map((s) => (s.id === sub.id ? merged : s)));
       setActiveV2raySubId(sub.id);
     } catch (err) {

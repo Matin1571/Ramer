@@ -1033,9 +1033,22 @@ test('parseSubscriptionUserinfo, computeSubscriptionMetrics, and parseV2raySubsc
   assert.equal(parsedSub.ok, true);
   if (parsedSub.ok) {
     assert.equal(parsedSub.subscription.title, 'German-Pro');
+    assert.equal(parsedSub.subscription.hasCustomTitle, false);
     assert.equal(parsedSub.subscription.uris.length, 2);
     assert.equal(parsedSub.subscription.totalBytes, 21474836480);
     assert.equal(parsedSub.skippedCount, 1);
+  }
+
+  const parsedCustomSub = parseV2raySubscriptionPayload({
+    url: 'https://panel.example.com/sub/token123',
+    body: b64Body,
+    profileTitleHeader: 'Header-Title-Ignored',
+    customTitle: 'اشتراک شخصی من',
+  });
+  assert.equal(parsedCustomSub.ok, true);
+  if (parsedCustomSub.ok) {
+    assert.equal(parsedCustomSub.subscription.title, 'اشتراک شخصی من');
+    assert.equal(parsedCustomSub.subscription.hasCustomTitle, true);
   }
 });
 
@@ -1178,10 +1191,22 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
   assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
 
-  // 5. Verify Free GitHub V2Ray repos (with patterniha + memory cache + hidden nodes) and select-only behavior
-  assert.equal(FREE_V2RAY_REPOS.length, 4);
-  assert.equal(FREE_V2RAY_REPOS[0].id, 'patterniha');
-  assert.match(FREE_V2RAY_REPOS[0].url, /patterniha\/Free-Configs/);
+  // 5. Verify Free GitHub V2Ray repos (7 repos without patterniha + memory cache + hidden nodes) and select-only behavior
+  assert.equal(FREE_V2RAY_REPOS.length, 7);
+  assert.equal(
+    FREE_V2RAY_REPOS.some((r) => r.id === 'patterniha' || r.url.includes('patterniha')),
+    false
+  );
+  const expectedNewFreeUrls = [
+    'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
+    'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
+    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
+    'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt',
+  ];
+  for (const url of expectedNewFreeUrls) {
+    assert.ok(FREE_V2RAY_REPOS.some((r) => r.url === url), `Missing expected Free repo URL: ${url}`);
+  }
+  assert.doesNotMatch(ramerConfigKt.content, /patterniha\/Free-Configs/);
   for (const repo of FREE_V2RAY_REPOS) {
     assert.ok(ramerConfigKt.content.includes(repo.url), `Missing Free repo URL in Kotlin: ${repo.url}`);
   }
@@ -1509,4 +1534,52 @@ test('PQ VLESS encryption, full Xray v26 fields round-trip, AdBlocker & Kill Swi
   assert.match(transportGo.content, /isAdDomain/);
   assert.match(transportGo.content, /buildDNSNXDomainResponse/);
 });
+
+test('templates implement live Home ping, custom subscription name, cleared inputs, 3x3 batched ping, and cap-10 Free repo scan', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!;
+  const ramerNativeKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')!;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!;
+  const jniGo = files.find((f) => f.path === 'core/ramer_jni.go')!;
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!;
+  const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go')!;
+
+  // 1. Live ping JNI + Go engine + Android UI badge (only shown when connected & tappable)
+  assert.match(jniGo.content, /Java_org_ramer_client_RamerNative_measureLivePing/);
+  assert.match(transportGo.content, /func MeasureLivePingJSON\(\) string/);
+  assert.match(transportTestGo.content, /MeasureLivePingJSON\(\)/);
+  assert.match(ramerNativeKt.content, /external fun measureLivePing\(\): String/);
+  assert.match(layoutXml.content, /id\/homeLivePingBadge/);
+  assert.match(layoutXml.content, /id\/homeLivePingText/);
+  assert.match(mainActivityKt.content, /fun runHomeLivePingTest/);
+  assert.match(mainActivityKt.content, /homeLivePingBadge\.setOnClickListener/);
+  assert.match(mainActivityKt.content, /RamerNative\.measureLivePing\(\)/);
+
+  // 2. Custom subscription name input & cleared inputs after adding / selecting chip
+  assert.match(layoutXml.content, /id\/v2raySubNameInput/);
+  assert.match(ramerConfigKt.content, /val customTitle: Boolean = false/);
+  assert.match(ramerConfigKt.content, /12 \* 1024 \* 1024/);
+  assert.match(mainActivityKt.content, /v2raySubNameInput\.setText\(""\)/);
+  assert.doesNotMatch(mainActivityKt.content, /v2raySubUrlInput\.setText\(cleanUrl\)/);
+  assert.doesNotMatch(mainActivityKt.content, /v2raySubUrlInput\.setText\(item\.url\)/);
+
+  // 3. 3-by-3 batched ping all + Free repo cap-10 healthy scan & 3-by-3 speed benchmark
+  assert.match(mainActivityKt.content, /fun pingV2rayUrisInBatchesOfThree/);
+  assert.match(mainActivityKt.content, /fun pingIkev2ServersInBatchesOfThree/);
+  assert.match(mainActivityKt.content, /queue\.chunked\(3\)/);
+  assert.match(mainActivityKt.content, /prepared\.chunked\(3\)/);
+  assert.match(mainActivityKt.content, /stage1Working\.size >= 10/);
+  assert.match(mainActivityKt.content, /val finalists = stage1Working\.take\(10\)/);
+  assert.match(mainActivityKt.content, /for \(speedChunk in finalists\.chunked\(3\)\)/);
+});
+
 

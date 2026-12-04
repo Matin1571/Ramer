@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Activity, Check, ChevronDown, ClipboardPaste, Code2, Copy, Link2, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
 import type {
   HardenerOptions,
@@ -138,8 +138,11 @@ export function ProtocolHardener({
     }
   });
   const [nodePingResults, setNodePingResults] = useState<Record<string, string>>({});
+  const [pingProgress, setPingProgress] = useState<{ done: number; total: number } | null>(null);
+  const pingBatchRunIdRef = useRef<number>(0);
 
   // V2Ray Subscription state
+  const [subTitleInput, setSubTitleInput] = useState<string>('');
   const [subUrlInput, setSubUrlInput] = useState<string>('');
   const [isAddingSub, setIsAddingSub] = useState<boolean>(false);
   const [subError, setSubError] = useState<string | null>(null);
@@ -429,14 +432,32 @@ export function ProtocolHardener({
     }
   };
 
-  const handlePingGroupNodes = (uris: string[]) => {
-    uris.slice(0, 15).forEach((u) => {
-      void testV2rayNodePing(u);
-    });
+  const handlePingGroupNodes = async (uris: string[]) => {
+    const queue = Array.from(new Set(uris));
+    if (queue.length === 0) return;
+    const runId = ++pingBatchRunIdRef.current;
+    setPingProgress({ done: 0, total: queue.length });
+    let done = 0;
+    try {
+      for (let i = 0; i < queue.length; i += 3) {
+        if (pingBatchRunIdRef.current !== runId) return;
+        const chunk = queue.slice(i, i + 3);
+        await Promise.all(chunk.map((u) => testV2rayNodePing(u)));
+        done += chunk.length;
+        if (pingBatchRunIdRef.current === runId) {
+          setPingProgress({ done, total: queue.length });
+        }
+      }
+    } finally {
+      if (pingBatchRunIdRef.current === runId) {
+        setPingProgress(null);
+      }
+    }
   };
 
   const handleAddSubscriptionUrl = async () => {
     const cleanUrl = subUrlInput.trim();
+    const cleanTitle = subTitleInput.trim();
     if (!cleanUrl) {
       setSubError('آدرس لینک اشتراک (http:// یا https://) را وارد کنید.');
       return;
@@ -448,7 +469,10 @@ export function ProtocolHardener({
       const res = await fetch('/api/subscription/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: cleanUrl }),
+        body: JSON.stringify({
+          url: cleanUrl,
+          customTitle: cleanTitle || undefined,
+        }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -461,6 +485,7 @@ export function ProtocolHardener({
       onSaveSubscription(data.subscription);
       setActiveV2rayGroup(data.subscription.id);
       setSubUrlInput('');
+      setSubTitleInput('');
       setSubNotice(
         `اشتراک «${data.subscription.title}» با ${data.subscription.uris.length} سرور اضافه شد.`
       );
@@ -479,11 +504,13 @@ export function ProtocolHardener({
   const handleImportManualSubscription = () => {
     setSubError(null);
     setSubNotice(null);
+    const chosenTitle = manualSubTitle.trim() || subTitleInput.trim();
     const parsed = parseV2raySubscriptionPayload({
       url: '',
       body: manualSubBody,
+      customTitle: chosenTitle || undefined,
       userinfoHeader: manualUserinfo.trim() || undefined,
-      profileTitleHeader: manualSubTitle.trim() || undefined,
+      profileTitleHeader: chosenTitle || undefined,
     });
     if (!parsed.ok) {
       setSubError(parsed.error);
@@ -494,6 +521,7 @@ export function ProtocolHardener({
     setManualSubBody('');
     setManualUserinfo('');
     setManualSubTitle('');
+    setSubTitleInput('');
     setShowManualSubDrawer(false);
     setSubNotice(
       `اشتراک «${parsed.subscription.title}» با ${parsed.subscription.uris.length} سرور ثبت شد.`
@@ -744,36 +772,52 @@ export function ProtocolHardener({
                 </button>
               </div>
 
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <label htmlFor="v2ray-sub-url-input" className="sr-only">
-                  آدرس لینک اشتراک V2Ray
-                </label>
-                <input
-                  id="v2ray-sub-url-input"
-                  type="url"
-                  dir="ltr"
-                  value={subUrlInput}
-                  onChange={(e) => setSubUrlInput(e.target.value)}
-                  placeholder="https://sub.example.com/api/v1/client/subscribe?token=..."
-                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handlePasteSubUrl}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
-                >
-                  <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>چسباندن</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddSubscriptionUrl}
-                  disabled={isAddingSub}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isAddingSub ? 'دریافت...' : 'افزودن'}</span>
-                </button>
+              <div className="space-y-2">
+                <div>
+                  <label htmlFor="v2ray-sub-title-input" className="sr-only">
+                    نام دلخواه اشتراک V2Ray
+                  </label>
+                  <input
+                    id="v2ray-sub-title-input"
+                    type="text"
+                    value={subTitleInput}
+                    onChange={(e) => setSubTitleInput(e.target.value)}
+                    placeholder="نام دلخواه اشتراک (اختیاری)"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <label htmlFor="v2ray-sub-url-input" className="sr-only">
+                    آدرس لینک اشتراک V2Ray
+                  </label>
+                  <input
+                    id="v2ray-sub-url-input"
+                    type="url"
+                    dir="ltr"
+                    value={subUrlInput}
+                    onChange={(e) => setSubUrlInput(e.target.value)}
+                    placeholder="https://sub.example.com/api/v1/client/subscribe?token=..."
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePasteSubUrl}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>چسباندن</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddSubscriptionUrl}
+                    disabled={isAddingSub}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isAddingSub ? 'دریافت...' : 'افزودن'}</span>
+                  </button>
+                </div>
               </div>
 
               {showManualSubDrawer && (
@@ -996,11 +1040,13 @@ export function ProtocolHardener({
                   {manualConfigs.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => handlePingGroupNodes(manualConfigs)}
+                      onClick={() => void handlePingGroupNodes(manualConfigs)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
                     >
                       <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>تست پینگ</span>
+                      <span>
+                        {pingProgress ? `تست پینگ (${pingProgress.done}/${pingProgress.total})` : 'تست پینگ'}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -1135,11 +1181,13 @@ export function ProtocolHardener({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handlePingGroupNodes(activeSubscription.uris)}
+                      onClick={() => void handlePingGroupNodes(activeSubscription.uris)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
                     >
                       <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>تست پینگ</span>
+                      <span>
+                        {pingProgress ? `تست پینگ (${pingProgress.done}/${pingProgress.total})` : 'تست پینگ'}
+                      </span>
                     </button>
                   </div>
 

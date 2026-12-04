@@ -27,5 +27,8 @@ object RamerNative {
     external fun testProxyDelay(profileJson: String): String
 
     @JvmStatic
+    external fun measureLivePing(): String
+
+    @JvmStatic
     external fun version(): String
 }
