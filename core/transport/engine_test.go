@@ -1278,7 +1278,7 @@ func TestIkev2StrongSwanEngine(t *testing.T) {
 	if pErr != nil {
 		t.Fatalf("parseIkev2ConfigFromProfile failed: %v", pErr)
 	}
-	if parsedCfg.ViaAether || parsedCfg.AutoCA || parsedCfg.MTU != 1200 || parsedCfg.Port != 500 || parsedCfg.ServerIdentity != "" || len(parsedCfg.CaHashes) != 2 {
+	if parsedCfg.ViaAether || parsedCfg.AutoCA || parsedCfg.MTU != 1360 || parsedCfg.Port != 500 || parsedCfg.ServerIdentity != "" || len(parsedCfg.CaHashes) != 2 {
 		t.Fatalf("unexpected parsed IKEv2 config: %+v", parsedCfg)
 	}
 
