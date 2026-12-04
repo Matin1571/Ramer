@@ -469,7 +469,14 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20260522210424-ecfc5a8d5446/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);
   assert.match(goMod.content, /github\.com\/vishvananda\/netlink v1\.3\.1/);
-  assert.match(goMod.content, /replace github\.com\/tailscale\/netlink => github\.com\/vishvananda\/netlink v1\.3\.1/);
+  assert.match(goMod.content, /replace github\.com\/tailscale\/netlink => \.\/replace\/tailscale-netlink/);
+
+  const tailscaleNetlinkMod = files.find((f) => f.path === 'core/replace/tailscale-netlink/go.mod');
+  assert.ok(tailscaleNetlinkMod);
+  assert.match(tailscaleNetlinkMod.content, /module github\.com\/tailscale\/netlink/);
+  const tailscaleNetlinkGo = files.find((f) => f.path === 'core/replace/tailscale-netlink/netlink.go');
+  assert.ok(tailscaleNetlinkGo);
+  assert.match(tailscaleNetlinkGo.content, /ConntrackDeleteFilter/);
 
   const aetherEngineGo = files.find((f) => f.path === 'core/transport/aether_engine.go');
   assert.ok(aetherEngineGo);
@@ -599,7 +606,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 96);
+  assert.equal(files.length, 98);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -885,6 +892,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   // Byte-for-byte parity between repository disk files and template generator output
   assert.equal(workflow.content, fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8'));
   assert.equal(goMod.content, fs.readFileSync('core/go.mod', 'utf8'));
+  assert.equal(tailscaleNetlinkMod.content, fs.readFileSync('core/replace/tailscale-netlink/go.mod', 'utf8'));
+  assert.equal(tailscaleNetlinkGo.content, fs.readFileSync('core/replace/tailscale-netlink/netlink.go', 'utf8'));
   assert.equal(jniGo.content, fs.readFileSync('core/ramer_jni.go', 'utf8'));
   assert.equal(aetherEngineGo.content, fs.readFileSync('core/transport/aether_engine.go', 'utf8'));
   assert.equal(transportGo.content, fs.readFileSync('core/transport/engine.go', 'utf8'));

@@ -18,4 +18,4 @@ require (
 	github.com/vishvananda/netlink v1.3.1 // indirect
 )
 
-replace github.com/tailscale/netlink => github.com/vishvananda/netlink v1.3.1
+replace github.com/tailscale/netlink => ./replace/tailscale-netlink
