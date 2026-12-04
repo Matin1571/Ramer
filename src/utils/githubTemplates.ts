@@ -199,7 +199,10 @@ require (
 
 require (
 	github.com/Psiphon-Labs/psiphon-tls v0.0.0-20261019151451-3e697502354d // indirect
+	github.com/vishvananda/netlink v1.3.1 // indirect
 )
+
+replace github.com/tailscale/netlink => github.com/vishvananda/netlink v1.3.1
 `;
 
   const goJniMain = `package main

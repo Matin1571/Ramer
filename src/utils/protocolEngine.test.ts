@@ -468,6 +468,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(goMod.content, /github\.com\/quic-go\/quic-go v0\.63\.0/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20260522210424-ecfc5a8d5446/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);
+  assert.match(goMod.content, /github\.com\/vishvananda\/netlink v1\.3\.1/);
+  assert.match(goMod.content, /replace github\.com\/tailscale\/netlink => github\.com\/vishvananda\/netlink v1\.3\.1/);
 
   const aetherEngineGo = files.find((f) => f.path === 'core/transport/aether_engine.go');
   assert.ok(aetherEngineGo);
