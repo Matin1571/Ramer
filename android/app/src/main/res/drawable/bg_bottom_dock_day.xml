@@ -1,32 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Translucent crystal milk-glass base over live blurred backdrop + crisp white Fresnel rim -->
     <item>
         <shape android:shape="rectangle">
             <gradient
-                android:angle="270"
-                android:endColor="#ADEEF4FC"
-                android:startColor="#C9FFFFFF" />
+                android:angle="315"
+                android:centerColor="#61F8FBFF"
+                android:endColor="#54E2ECF9"
+                android:startColor="#78FFFFFF" />
             <stroke
-                android:width="1.2dp"
-                android:color="#C0FFFFFF" />
-            <corners android:radius="32dp" />
+                android:width="1.3dp"
+                android:color="#F2FFFFFF" />
+            <corners android:radius="33dp" />
         </shape>
     </item>
+    <!-- Specular curved top bevel + subtle icy bottom refraction -->
     <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
+        android:bottom="1.3dp"
+        android:left="1.3dp"
+        android:right="1.3dp"
+        android:top="1.3dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#24FFFFFF"
-                android:endColor="#18CBD5E1"
-                android:startColor="#D6FFFFFF" />
+                android:centerColor="#14FFFFFF"
+                android:endColor="#38BAE6FD"
+                android:startColor="#CCFFFFFF" />
             <stroke
                 android:width="0.6dp"
-                android:color="#4094A3B8" />
-            <corners android:radius="31dp" />
+                android:color="#3894A3B8" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
 </layer-list>

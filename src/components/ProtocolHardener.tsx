@@ -1140,10 +1140,10 @@ export function ProtocolHardener({
                           <span className="text-sm font-semibold text-slate-900">{repo.title}</span>
                           <span
                             className={`text-[11px] font-semibold shrink-0 ${
-                              isSelected ? 'text-teal-700' : 'text-slate-400'
+                              isSelected ? 'text-teal-700' : repo.id === 'homayoun' ? 'text-emerald-700' : 'text-slate-400'
                             }`}
                           >
-                            {isSelected ? '✓ انتخاب‌شده' : 'انتخاب'}
+                            {isSelected ? '✓ انتخاب‌شده' : repo.id === 'homayoun' ? 'پیشنهادی' : 'انتخاب'}
                           </span>
                         </div>
                         <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{repo.subtitle}</p>

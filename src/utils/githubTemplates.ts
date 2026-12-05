@@ -1,6 +1,7 @@
 import type { GithubBuildConfig, RepoFileEntry } from '../types/ramer';
 import { ANDROID_BRAND_PNG_BASE64 } from './androidBrandIcons';
 import { ANDROID_DEBUG_KEYSTORE_BASE64 } from './androidDebugKeystore';
+import { TOSSFACE_FLAG_VECTORS } from './tossfaceFlags';
 
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
@@ -19979,30 +19980,36 @@ dependencies {
 
   const bgBottomDockXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer translucent liquid tint + luminous Fresnel rim -->
     <item>
         <shape android:shape="rectangle">
             <gradient
-                android:angle="270"
-                android:endColor="#B5050B18"
-                android:startColor="#C4101D38" />
+                android:angle="315"
+                android:centerColor="#450A142B"
+                android:endColor="#610E1E3C"
+                android:startColor="#5717284B" />
             <stroke
-                android:width="1.2dp"
-                android:color="#4D93C5FD" />
-            <corners android:radius="32dp" />
+                android:width="1.3dp"
+                android:color="#80E0F2FE" />
+            <corners android:radius="33dp" />
         </shape>
     </item>
+    <!-- Upper specular curved highlight + lower chromatic caustic bounce -->
     <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
+        android:bottom="1.3dp"
+        android:left="1.3dp"
+        android:right="1.3dp"
+        android:top="1.3dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
                 android:centerColor="#08FFFFFF"
-                android:endColor="#1238BDF8"
-                android:startColor="#28FFFFFF" />
-            <corners android:radius="31dp" />
+                android:endColor="#2938BDF8"
+                android:startColor="#48FFFFFF" />
+            <stroke
+                android:width="0.6dp"
+                android:color="#40FFFFFF" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
 </layer-list>
@@ -20096,34 +20103,19 @@ dependencies {
 `;
 
   const bgHeaderGlassXml = `<?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:endColor="#94070E1F"
-                android:startColor="#B812203E" />
-            <stroke
-                android:width="1.2dp"
-                android:color="#4793C5FD" />
-            <corners android:radius="28dp" />
-        </shape>
-    </item>
-    <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="270"
-                android:centerColor="#08FFFFFF"
-                android:endColor="#1038BDF8"
-                android:startColor="#26FFFFFF" />
-            <corners android:radius="27dp" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#F2070D1D"
+        android:startColor="#EB0F1932" />
+    <stroke
+        android:width="1dp"
+        android:color="#2E38BDF8" />
+    <corners
+        android:bottomLeftRadius="20dp"
+        android:bottomRightRadius="20dp" />
+</shape>
 `;
 
   const bgTelemetryDownXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -20380,11 +20372,11 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:endColor="#E60284C7"
-                android:startColor="#EB14B8A6" />
+                android:endColor="#380284C7"
+                android:startColor="#4D38BDF8" />
             <stroke
                 android:width="1dp"
-                android:color="#80BAE6FD" />
+                android:color="#99BAE6FD" />
             <corners android:radius="26dp" />
         </shape>
     </item>
@@ -20396,9 +20388,43 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#08FFFFFF"
-                android:endColor="#00FFFFFF"
-                android:startColor="#38FFFFFF" />
+                android:centerColor="#0AFFFFFF"
+                android:endColor="#0838BDF8"
+                android:startColor="#42FFFFFF" />
+            <corners android:radius="25dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgNavActiveDayXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="#B8EBF3FC"
+                android:startColor="#E6FFFFFF" />
+            <stroke
+                android:width="1dp"
+                android:color="#FFFFFFFF" />
+            <corners android:radius="26dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#1AFFFFFF"
+                android:endColor="#29BAE6FD"
+                android:startColor="#80FFFFFF" />
+            <stroke
+                android:width="0.6dp"
+                android:color="#2E0284C7" />
             <corners android:radius="25dp" />
         </shape>
     </item>
@@ -20425,68 +20451,53 @@ dependencies {
 `;
 
   const bgHeaderGlassDayXml = `<?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:endColor="#A6EEF4FC"
-                android:startColor="#C4FFFFFF" />
-            <stroke
-                android:width="1.2dp"
-                android:color="#B3FFFFFF" />
-            <corners android:radius="28dp" />
-        </shape>
-    </item>
-    <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="270"
-                android:centerColor="#24FFFFFF"
-                android:endColor="#14CBD5E1"
-                android:startColor="#CCFFFFFF" />
-            <stroke
-                android:width="0.6dp"
-                android:color="#4094A3B8" />
-            <corners android:radius="27dp" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#F0EBF2FC"
+        android:startColor="#FAFFFFFF" />
+    <stroke
+        android:width="1dp"
+        android:color="#CBD5E1" />
+    <corners
+        android:bottomLeftRadius="20dp"
+        android:bottomRightRadius="20dp" />
+</shape>
 `;
 
   const bgBottomDockDayXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Translucent crystal milk-glass base over live blurred backdrop + crisp white Fresnel rim -->
     <item>
         <shape android:shape="rectangle">
             <gradient
-                android:angle="270"
-                android:endColor="#ADEEF4FC"
-                android:startColor="#C9FFFFFF" />
+                android:angle="315"
+                android:centerColor="#61F8FBFF"
+                android:endColor="#54E2ECF9"
+                android:startColor="#78FFFFFF" />
             <stroke
-                android:width="1.2dp"
-                android:color="#C0FFFFFF" />
-            <corners android:radius="32dp" />
+                android:width="1.3dp"
+                android:color="#F2FFFFFF" />
+            <corners android:radius="33dp" />
         </shape>
     </item>
+    <!-- Specular curved top bevel + subtle icy bottom refraction -->
     <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
+        android:bottom="1.3dp"
+        android:left="1.3dp"
+        android:right="1.3dp"
+        android:top="1.3dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#24FFFFFF"
-                android:endColor="#18CBD5E1"
-                android:startColor="#D6FFFFFF" />
+                android:centerColor="#14FFFFFF"
+                android:endColor="#38BAE6FD"
+                android:startColor="#CCFFFFFF" />
             <stroke
                 android:width="0.6dp"
-                android:color="#4094A3B8" />
-            <corners android:radius="31dp" />
+                android:color="#3894A3B8" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
 </layer-list>
@@ -21113,14 +21124,85 @@ dependencies {
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-<FrameLayout
+<LinearLayout
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_app_gradient"
-    android:layoutDirection="rtl">
+    android:layoutDirection="rtl"
+    android:orientation="vertical">
 
-    <!-- Scrollable Screen Workspace (flows behind floating Liquid Glass header and dock) -->
+    <!-- Docked Branded Header Bar -->
+    <LinearLayout
+        android:id="@+id/headerGlassBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_header_glass"
+        android:elevation="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp">
+
+        <ImageView
+            android:id="@+id/brandLogoImage"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="لوگوی RAM VPN"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_brand_logo" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/headerTitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.04"
+                android:text="RAM VPN"
+                android:textColor="#F8FAFC"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/headerSubtitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Matin Zero · Aether رایگان"
+                android:textColor="#38BDF8"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/transportChipText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_badge"
+            android:paddingStart="14dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="6dp"
+            android:text="آماده"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Scrollable Workspace + Floating True Liquid Glass Bottom Dock -->
+    <FrameLayout
+        android:id="@+id/workspaceFrame"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
     <ScrollView
         android:id="@+id/mainWorkspaceScroll"
         android:layout_width="match_parent"
@@ -21134,9 +21216,9 @@ dependencies {
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="86dp"
+            android:paddingTop="12dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="98dp">
+            android:paddingBottom="100dp">
 
             <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
@@ -21247,6 +21329,16 @@ dependencies {
                         android:paddingEnd="14dp"
                         android:paddingBottom="5dp"
                         android:visibility="gone">
+
+                        <ImageView
+                            android:id="@+id/connectedFlagImage"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_marginEnd="6dp"
+                            android:contentDescription="پرچم کشور متصل"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/ic_flag_globe"
+                            android:visibility="gone" />
 
                         <TextView
                             android:id="@+id/connectedFlagText"
@@ -23968,6 +24060,15 @@ dependencies {
                             android:paddingStart="14dp"
                             android:paddingEnd="14dp">
 
+                            <ImageView
+                                android:id="@+id/psiphonRegionFlagImage"
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:layout_marginEnd="8dp"
+                                android:contentDescription="پرچم منطقه سرور"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_flag_globe" />
+
                             <TextView
                                 android:id="@+id/psiphonRegionValueText"
                                 android:layout_width="0dp"
@@ -23975,7 +24076,7 @@ dependencies {
                                 android:layout_weight="1"
                                 android:ellipsize="end"
                                 android:singleLine="true"
-                                android:text="🌐 سریع‌ترین کشور (Auto · تست همه کشورها)"
+                                android:text="سریع‌ترین کشور (Auto · تست همه کشورها)"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12.5sp"
                                 android:textStyle="bold" />
@@ -25261,144 +25362,91 @@ dependencies {
         </LinearLayout>
     </ScrollView>
 
-    <!-- Floating Liquid Glass Branded Top Bar with RAM VPN Logo -->
-    <LinearLayout
-        android:id="@+id/headerGlassBar"
+    <!-- Floating True Liquid Glass 3-Tab Bottom Navigation Dock (blurred live backdrop + specular glass lens) -->
+    <FrameLayout
+        android:id="@+id/bottomDockGlassShell"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top"
-        android:layout_marginStart="14dp"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="14dp"
-        android:background="@drawable/bg_header_glass"
-        android:elevation="12dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="10dp">
-
-        <ImageView
-            android:id="@+id/brandLogoImage"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="10dp"
-            android:contentDescription="لوگوی RAM VPN"
-            android:scaleType="centerCrop"
-            android:src="@drawable/ic_brand_logo" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/headerTitleText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.04"
-                android:text="RAM VPN"
-                android:textColor="#F8FAFC"
-                android:textSize="19sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/headerSubtitleText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Matin Zero · Aether رایگان"
-                android:textColor="#38BDF8"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/transportChipText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_pill_badge"
-            android:paddingStart="14dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="6dp"
-            android:text="آماده"
-            android:textColor="#38BDF8"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Floating Liquid Glass 3-Tab Bottom Navigation Dock -->
-    <LinearLayout
-        android:id="@+id/bottomNavDock"
-        android:layout_width="match_parent"
-        android:layout_height="64dp"
+        android:layout_height="66dp"
         android:layout_gravity="bottom"
         android:layout_marginStart="16dp"
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="12dp"
-        android:background="@drawable/bg_bottom_dock"
-        android:elevation="14dp"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:padding="6dp">
+        android:clipChildren="true"
+        android:elevation="14dp">
 
-        <Button
-            android:id="@+id/navConnect"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_margin="2dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_nav_active"
-            android:drawablePadding="5dp"
-            android:drawableStart="@drawable/ic_nav_connect"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:stateListAnimator="@null"
-            android:text="اتصال"
-            android:textAllCaps="false"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+        <ImageView
+            android:id="@+id/bottomDockBlurBackdrop"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="fitXY" />
 
-        <Button
-            android:id="@+id/navConfigs"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_margin="2dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_nav_idle"
-            android:drawablePadding="5dp"
-            android:drawableStart="@drawable/ic_nav_configs"
+        <LinearLayout
+            android:id="@+id/bottomNavDock"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_bottom_dock"
             android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:stateListAnimator="@null"
-            android:text="کانفیگ‌ها"
-            android:textAllCaps="false"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:orientation="horizontal"
+            android:padding="6dp">
 
-        <Button
-            android:id="@+id/navSettings"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_margin="2dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_nav_idle"
-            android:drawablePadding="5dp"
-            android:drawableStart="@drawable/ic_nav_settings"
-            android:gravity="center"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:stateListAnimator="@null"
-            android:text="تنظیمات"
-            android:textAllCaps="false"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-</FrameLayout>
+            <Button
+                android:id="@+id/navConnect"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_nav_active"
+                android:drawablePadding="5dp"
+                android:drawableStart="@drawable/ic_nav_connect"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:stateListAnimator="@null"
+                android:text="اتصال"
+                android:textAllCaps="false"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/navConfigs"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_nav_idle"
+                android:drawablePadding="5dp"
+                android:drawableStart="@drawable/ic_nav_configs"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:stateListAnimator="@null"
+                android:text="کانفیگ‌ها"
+                android:textAllCaps="false"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/navSettings"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_margin="2dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_nav_idle"
+                android:drawablePadding="5dp"
+                android:drawableStart="@drawable/ic_nav_settings"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:stateListAnimator="@null"
+                android:text="تنظیمات"
+                android:textAllCaps="false"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
+    </FrameLayout>
+</LinearLayout>
 
     <!-- Branded Animated Launch Splash Overlay -->
     <FrameLayout
@@ -25764,6 +25812,12 @@ object RamerConfigEngine {
 
     val FREE_V2RAY_REPOS = listOf(
         FreeV2rayRepo(
+            id = "homayoun",
+            title = "Homayoun (همایون · پیشنهادی)",
+            subtitle = "مخزن پیشنهادی · کانفیگ‌های بروز و پرسرعت گیت‌هاب از HomayounConfigs",
+            url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
             id = "ebrasha-public",
             title = "EbraSha (لیست عمومی اصلی)",
             subtitle = "مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)",
@@ -25786,12 +25840,6 @@ object RamerConfigEngine {
             title = "متین قنبری (MatinGhanbari)",
             subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
             url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
-        ),
-        FreeV2rayRepo(
-            id = "homayoun",
-            title = "Homayoun (همایون)",
-            subtitle = "کانفیگ‌های بروز و پرسرعت گیت‌هاب از مخزن HomayounConfigs",
-            url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -26030,6 +26078,17 @@ object RamerConfigEngine {
         "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل DNS (فقط تلگرام)"
         else -> "Aether رایگان"
+    }
+
+    const val IRAN_CUSTOM_FLAG_SVG_URL =
+        "https://flagofiran.com/files/flag-of-iran-emoji-toss-face.svg"
+
+    fun flagDrawableName(rawCode: String): String {
+        val norm = rawCode.trim().lowercase(Locale.US)
+        if (norm == "auto") return "ic_flag_globe"
+        val iso = if (norm == "uk") "gb" else norm
+        if (iso.length != 2 || iso[0] !in 'a'..'z' || iso[1] !in 'a'..'z') return "ic_flag_globe"
+        return "ic_flag_$iso"
     }
 
     fun countryFlagEmoji(rawCode: String): String {
@@ -28633,8 +28692,11 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -28649,6 +28711,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
@@ -28816,6 +28879,12 @@ class MainActivity : AppCompatActivity() {
     private var lastMainTabIdx: Int = -1
     private val themeBgMap = WeakHashMap<View, String>()
     private val themeTextBaseColors = WeakHashMap<TextView, Int>()
+    private var dockBlurBitmap: Bitmap? = null
+    private var dockBlurCanvas: Canvas? = null
+    private var dockBlurPixels: IntArray? = null
+    private var dockBlurWork: IntArray? = null
+    private var dockBlurScheduled = false
+    private var isUpdatingDockBlur = false
 
     // Launch Splash Overlay
     private lateinit var splashOverlay: FrameLayout
@@ -28827,7 +28896,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splashProgressBar: ProgressBar
 
     // Header & Containers
-    private lateinit var rootContainer: FrameLayout
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var workspaceFrame: FrameLayout
+    private lateinit var mainWorkspaceScroll: ScrollView
     private lateinit var headerGlassBar: LinearLayout
     private lateinit var headerTitleText: TextView
     private lateinit var headerSubtitleText: TextView
@@ -28837,6 +28908,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabConnect: LinearLayout
     private lateinit var tabConfigs: LinearLayout
     private lateinit var tabSettings: LinearLayout
+    private lateinit var bottomDockGlassShell: FrameLayout
+    private lateinit var bottomDockBlurBackdrop: ImageView
     private lateinit var bottomNavDock: LinearLayout
     private lateinit var navConnect: Button
     private lateinit var navConfigs: Button
@@ -28852,6 +28925,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectButtonLabel: TextView
     private lateinit var statusText: TextView
     private lateinit var connectedCountryBadge: LinearLayout
+    private lateinit var connectedFlagImage: ImageView
     private lateinit var connectedFlagText: TextView
     private lateinit var connectedCountryNameText: TextView
     private lateinit var connectionTimerText: TextView
@@ -29015,6 +29089,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonDirectProtoBtn: LinearLayout
     private lateinit var psiphonDirectProtoValueText: TextView
     private lateinit var psiphonRegionPickerBtn: LinearLayout
+    private lateinit var psiphonRegionFlagImage: ImageView
     private lateinit var psiphonRegionValueText: TextView
     private lateinit var psiphonCdnSection: LinearLayout
     private lateinit var psiphonCdnProviderBtn: LinearLayout
@@ -29340,11 +29415,13 @@ class MainActivity : AppCompatActivity() {
                         }
                         splashAnimator = null
                         splashOverlay.visibility = View.GONE
+                        scheduleBottomDockBlurUpdate()
                     }
                 })
                 .start()
         } catch (_: Throwable) {
             splashOverlay.visibility = View.GONE
+            scheduleBottomDockBlurUpdate()
         }
     }
 
@@ -29376,6 +29453,7 @@ class MainActivity : AppCompatActivity() {
             initThemeBaseline()
             restoreState()
             setupBottomNav()
+            setupBottomDockLiquidGlass()
             setupConnectTab()
             setupConfigsTab()
             setupSettingsTab()
@@ -29477,6 +29555,12 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(statsTicker)
         activeFreeServerSwitcherRefreshUi = null
         try {
+            dockBlurBitmap?.recycle()
+        } catch (_: Throwable) {
+        }
+        dockBlurBitmap = null
+        dockBlurCanvas = null
+        try {
             delayTestExecutor.shutdownNow()
         } catch (_: Throwable) {
         }
@@ -29503,6 +29587,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         rootContainer = findViewById(R.id.rootContainer)
+        workspaceFrame = findViewById(R.id.workspaceFrame)
+        mainWorkspaceScroll = findViewById(R.id.mainWorkspaceScroll)
         headerGlassBar = findViewById(R.id.headerGlassBar)
         headerTitleText = findViewById(R.id.headerTitleText)
         headerSubtitleText = findViewById(R.id.headerSubtitleText)
@@ -29511,6 +29597,8 @@ class MainActivity : AppCompatActivity() {
         tabConnect = findViewById(R.id.tabConnect)
         tabConfigs = findViewById(R.id.tabConfigs)
         tabSettings = findViewById(R.id.tabSettings)
+        bottomDockGlassShell = findViewById(R.id.bottomDockGlassShell)
+        bottomDockBlurBackdrop = findViewById(R.id.bottomDockBlurBackdrop)
         bottomNavDock = findViewById(R.id.bottomNavDock)
         navConnect = findViewById(R.id.navConnect)
         navConfigs = findViewById(R.id.navConfigs)
@@ -29525,6 +29613,7 @@ class MainActivity : AppCompatActivity() {
         connectButtonLabel = findViewById(R.id.connectButtonLabel)
         statusText = findViewById(R.id.statusText)
         connectedCountryBadge = findViewById(R.id.connectedCountryBadge)
+        connectedFlagImage = findViewById(R.id.connectedFlagImage)
         connectedFlagText = findViewById(R.id.connectedFlagText)
         connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
         connectionTimerText = findViewById(R.id.connectionTimerText)
@@ -29684,6 +29773,7 @@ class MainActivity : AppCompatActivity() {
         psiphonDirectProtoBtn = findViewById(R.id.psiphonDirectProtoBtn)
         psiphonDirectProtoValueText = findViewById(R.id.psiphonDirectProtoValueText)
         psiphonRegionPickerBtn = findViewById(R.id.psiphonRegionPickerBtn)
+        psiphonRegionFlagImage = findViewById(R.id.psiphonRegionFlagImage)
         psiphonRegionValueText = findViewById(R.id.psiphonRegionValueText)
         psiphonCdnSection = findViewById(R.id.psiphonCdnSection)
         psiphonCdnProviderBtn = findViewById(R.id.psiphonCdnProviderBtn)
@@ -30149,9 +30239,9 @@ class MainActivity : AppCompatActivity() {
             val active = i == idx
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_nav_active else navIdleBgRes(),
-                textColorHex = if (active) "#FFFFFF" else navIdleTextHex(),
-                iconColorHex = if (active) "#FFFFFF" else navIdleTextHex()
+                bgRes = if (active) navActiveBgRes() else navIdleBgRes(),
+                textColorHex = if (active) navActiveColorHex() else navIdleTextHex(),
+                iconColorHex = if (active) navActiveColorHex() else navIdleTextHex()
             )
         }
         if (idx == 1) {
@@ -30175,6 +30265,7 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Throwable) {
             }
         }
+        scheduleBottomDockBlurUpdate()
     }
 
     private fun switchConfigSubTab(proto: String) {
@@ -30216,6 +30307,7 @@ class MainActivity : AppCompatActivity() {
                 textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
             )
         }
+        scheduleBottomDockBlurUpdate()
     }
 
     @Suppress("ClickableViewAccessibility")
@@ -32147,11 +32239,16 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(titleColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
+            val isRecommended = repo.id == "homayoun"
             val badgeTv = TextView(this).apply {
-                text = if (isSelected) "انتخاب‌شده" else "انتخاب مخزن"
+                text = when {
+                    isSelected -> "انتخاب‌شده"
+                    isRecommended -> "★ پیشنهادی"
+                    else -> "انتخاب مخزن"
+                }
                 textSize = 10.5f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(Color.parseColor(if (isSelected) okColor else infoColor))
+                setTextColor(Color.parseColor(if (isSelected || isRecommended) okColor else infoColor))
             }
             topRow.addView(titleTv)
             topRow.addView(badgeTv)
@@ -33701,14 +33798,15 @@ class MainActivity : AppCompatActivity() {
             connectedCountryBadge.visibility = View.GONE
             return
         }
-        val flag = RamerConfigEngine.countryFlagEmoji(code)
         val name = RamerConfigEngine.countryPersianName(code)
-        if (flag.isEmpty() || name.isEmpty()) {
+        val hasAsset = resolveFlagDrawableRes(code) != 0
+        val emoji = RamerConfigEngine.countryFlagEmoji(code)
+        if (name.isEmpty() || (!hasAsset && emoji.isEmpty())) {
             connectedCountryBadge.animate().cancel()
             connectedCountryBadge.visibility = View.GONE
             return
         }
-        connectedFlagText.text = flag
+        bindFlagToViews(code, connectedFlagImage, connectedFlagText)
         connectedCountryNameText.text = name
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
@@ -34952,6 +35050,173 @@ class MainActivity : AppCompatActivity() {
 
     private fun navIdleTextHex(): String = if (isDayTheme) "#334155" else "#94A3B8"
 
+    private fun navActiveBgRes(): Int = if (isDayTheme) R.drawable.bg_nav_active_day else R.drawable.bg_nav_active
+
+    private fun navActiveColorHex(): String = if (isDayTheme) "#0284C7" else "#FFFFFF"
+
+    private fun resolveFlagDrawableRes(rawCode: String): Int {
+        val resName = RamerConfigEngine.flagDrawableName(rawCode)
+        return resources.getIdentifier(resName, "drawable", packageName)
+    }
+
+    private fun bindFlagToViews(rawCode: String, imageView: ImageView?, fallbackTextView: TextView?) {
+        val code = rawCode.trim().uppercase(Locale.US)
+        val resId = resolveFlagDrawableRes(code)
+        if (resId != 0 && imageView != null) {
+            imageView.setImageResource(resId)
+            imageView.visibility = View.VISIBLE
+            fallbackTextView?.visibility = View.GONE
+        } else if (fallbackTextView != null) {
+            imageView?.visibility = View.GONE
+            fallbackTextView.visibility = View.VISIBLE
+            fallbackTextView.text = if (code.equals("AUTO", ignoreCase = true)) "🌐" else RamerConfigEngine.countryFlagEmoji(code)
+        } else if (imageView != null) {
+            imageView.setImageResource(R.drawable.ic_flag_globe)
+            imageView.visibility = View.VISIBLE
+        }
+    }
+
+    private fun setupBottomDockLiquidGlass() {
+        val radiusPx = 33f * resources.displayMetrics.density
+        val capsuleOutline = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+            }
+        }
+        bottomDockGlassShell.outlineProvider = capsuleOutline
+        bottomDockGlassShell.clipToOutline = true
+        bottomDockBlurBackdrop.outlineProvider = capsuleOutline
+        bottomDockBlurBackdrop.clipToOutline = true
+
+        mainWorkspaceScroll.viewTreeObserver.addOnScrollChangedListener {
+            scheduleBottomDockBlurUpdate()
+        }
+        mainWorkspaceScroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            scheduleBottomDockBlurUpdate()
+        }
+        bottomDockGlassShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            scheduleBottomDockBlurUpdate()
+        }
+        scheduleBottomDockBlurUpdate()
+    }
+
+    private fun scheduleBottomDockBlurUpdate() {
+        if (isFinishing || isDestroyed || !::bottomDockGlassShell.isInitialized) return
+        if (dockBlurScheduled) return
+        dockBlurScheduled = true
+        bottomDockGlassShell.postOnAnimation {
+            dockBlurScheduled = false
+            updateBottomDockLiquidBackdrop()
+        }
+    }
+
+    private fun updateBottomDockLiquidBackdrop() {
+        if (isUpdatingDockBlur || isFinishing || isDestroyed) return
+        if (!::workspaceFrame.isInitialized || !::mainWorkspaceScroll.isInitialized || !::bottomDockGlassShell.isInitialized) return
+        val dockW = bottomDockGlassShell.width
+        val dockH = bottomDockGlassShell.height
+        if (dockW <= 0 || dockH <= 0 || mainWorkspaceScroll.width <= 0 || mainWorkspaceScroll.height <= 0) return
+
+        val scale = 0.22f
+        val bmpW = (dockW * scale).toInt().coerceIn(32, 320)
+        val bmpH = (dockH * scale).toInt().coerceIn(12, 80)
+
+        var bmp = dockBlurBitmap
+        if (bmp == null || bmp.isRecycled || bmp.width != bmpW || bmp.height != bmpH) {
+            try {
+                bmp?.recycle()
+            } catch (_: Throwable) {
+            }
+            bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            dockBlurBitmap = bmp
+            dockBlurCanvas = Canvas(bmp)
+        }
+        val canvas = dockBlurCanvas ?: Canvas(bmp).also { dockBlurCanvas = it }
+
+        isUpdatingDockBlur = true
+        try {
+            canvas.drawColor(Color.parseColor(if (isDayTheme) "#DCE6F4" else "#070E1E"))
+            val saveCount = canvas.save()
+            val sx = bmpW.toFloat() / dockW.toFloat()
+            val sy = bmpH.toFloat() / dockH.toFloat()
+            canvas.scale(sx, sy)
+            canvas.translate(-bottomDockGlassShell.left.toFloat(), -bottomDockGlassShell.top.toFloat())
+            mainWorkspaceScroll.draw(canvas)
+            canvas.restoreToCount(saveCount)
+
+            fastSeparableBlur(bmp, radius = 9)
+            bottomDockBlurBackdrop.setImageBitmap(bmp)
+            bottomDockBlurBackdrop.invalidate()
+        } catch (_: Throwable) {
+        } finally {
+            isUpdatingDockBlur = false
+        }
+    }
+
+    private fun fastSeparableBlur(bmp: Bitmap, radius: Int) {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 2 || h <= 2 || radius <= 0) return
+        val total = w * h
+        var pixels = dockBlurPixels
+        if (pixels == null || pixels.size != total) {
+            pixels = IntArray(total)
+            dockBlurPixels = pixels
+        }
+        var temp = dockBlurWork
+        if (temp == null || temp.size != total) {
+            temp = IntArray(total)
+            dockBlurWork = temp
+        }
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val r = radius.coerceAtMost(minOf(w, h))
+        val window = r * 2 + 1
+
+        // Horizontal + vertical separable box passes (2 iterations approximate silky Gaussian frost)
+        for (pass in 0 until 2) {
+            for (y in 0 until h) {
+                val rowOff = y * w
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (kx in -r..r) {
+                    val p = pixels[rowOff + kx.coerceIn(0, w - 1)]
+                    sumR += (p ushr 16) and 0xFF
+                    sumG += (p ushr 8) and 0xFF
+                    sumB += p and 0xFF
+                }
+                for (x in 0 until w) {
+                    temp[rowOff + x] = (0xFF shl 24) or ((sumR / window) shl 16) or ((sumG / window) shl 8) or (sumB / window)
+                    val prev = pixels[rowOff + (x - r).coerceIn(0, w - 1)]
+                    val next = pixels[rowOff + (x + r + 1).coerceIn(0, w - 1)]
+                    sumR += ((next ushr 16) and 0xFF) - ((prev ushr 16) and 0xFF)
+                    sumG += ((next ushr 8) and 0xFF) - ((prev ushr 8) and 0xFF)
+                    sumB += (next and 0xFF) - (prev and 0xFF)
+                }
+            }
+            for (x in 0 until w) {
+                var sumR = 0
+                var sumG = 0
+                var sumB = 0
+                for (ky in -r..r) {
+                    val p = temp[ky.coerceIn(0, h - 1) * w + x]
+                    sumR += (p ushr 16) and 0xFF
+                    sumG += (p ushr 8) and 0xFF
+                    sumB += p and 0xFF
+                }
+                for (y in 0 until h) {
+                    pixels[y * w + x] = (0xFF shl 24) or ((sumR / window) shl 16) or ((sumG / window) shl 8) or (sumB / window)
+                    val prev = temp[(y - r).coerceIn(0, h - 1) * w + x]
+                    val next = temp[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                    sumR += ((next ushr 16) and 0xFF) - ((prev ushr 16) and 0xFF)
+                    sumG += ((next ushr 8) and 0xFF) - ((prev ushr 8) and 0xFF)
+                    sumB += (next and 0xFF) - (prev and 0xFF)
+                }
+            }
+        }
+        bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
     private fun updatePickerValueLabels() {
         aetherProtoValueText.text = RamerConfigEngine.AETHER_PROTOCOLS.firstOrNull { it.first == aetherProto }?.second
             ?: RamerConfigEngine.AETHER_PROTOCOLS.first().second
@@ -34978,8 +35243,8 @@ class MainActivity : AppCompatActivity() {
             ?: RamerConfigEngine.PSIPHON_DIRECT_PROTOS.first().second
         val regionLabel = RamerConfigEngine.PSIPHON_REGIONS.firstOrNull { it.first == psiphonRegion }?.second
             ?: RamerConfigEngine.PSIPHON_REGIONS.first().second
-        val regionFlag = if (psiphonRegion == "auto") "🌐" else RamerConfigEngine.countryFlagEmoji(psiphonRegion)
-        psiphonRegionValueText.text = "$regionFlag $regionLabel".trim()
+        bindFlagToViews(psiphonRegion, psiphonRegionFlagImage, null)
+        psiphonRegionValueText.text = regionLabel
         psiphonCdnProviderValueText.text = RamerConfigEngine.PSIPHON_CDN_PROVIDERS.firstOrNull { it.first == psiphonCdnProvider }?.second
             ?: RamerConfigEngine.PSIPHON_CDN_PROVIDERS.first().second
         psiphonCdnProtoValueText.text = RamerConfigEngine.PSIPHON_CDN_PROTOS.firstOrNull { it.first == psiphonCdnProto }?.second
@@ -35106,18 +35371,22 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (withCountryFlags) {
-                    val flag = if (key == "auto") "🌐" else RamerConfigEngine.countryFlagEmoji(key)
-                    if (flag.isNotEmpty()) {
-                        val flagTv = TextView(this).apply {
-                            text = flag
-                            textSize = 18f
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                                LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { marginEnd = dp(10) }
+                    val flagIv = ImageView(this).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                            marginEnd = dp(10)
                         }
-                        itemRow.addView(flagTv)
                     }
+                    val flagTv = TextView(this).apply {
+                        textSize = 18f
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { marginEnd = dp(10) }
+                    }
+                    bindFlagToViews(key, flagIv, flagTv)
+                    itemRow.addView(flagIv)
+                    itemRow.addView(flagTv)
                 }
                 val labelTv = TextView(this).apply {
                     text = label
@@ -35400,9 +35669,9 @@ class MainActivity : AppCompatActivity() {
             val active = i == currentTab
             applyLayeredTileStyle(
                 btn = btn,
-                bgRes = if (active) R.drawable.bg_nav_active else navIdleBgRes(),
-                textColorHex = if (active) "#FFFFFF" else navIdleTextHex(),
-                iconColorHex = if (active) "#FFFFFF" else navIdleTextHex()
+                bgRes = if (active) navActiveBgRes() else navIdleBgRes(),
+                textColorHex = if (active) navActiveColorHex() else navIdleTextHex(),
+                iconColorHex = if (active) navActiveColorHex() else navIdleTextHex()
             )
         }
 
@@ -35421,6 +35690,7 @@ class MainActivity : AppCompatActivity() {
         renderSavedIkev2List()
         refreshDnsConfigSection()
         renderHeroState()
+        scheduleBottomDockBlurUpdate()
     }
 
     private fun updateSavedWarpBanner() {
@@ -36748,6 +37018,12 @@ class RamerVpnService : VpnService() {
             content: bgNavActiveXml,
           },
           {
+            path: "android/app/src/main/res/drawable/bg_nav_active_day.xml",
+            language: "xml",
+            description: "کپسول شیشه مایع تب فعال تم روز",
+            content: bgNavActiveDayXml,
+          },
+          {
             path: "android/app/src/main/res/drawable/bg_nav_idle.xml",
             language: "xml",
             description: "کپسول تب غیرفعال نوار پایین",
@@ -36945,6 +37221,15 @@ class RamerVpnService : VpnService() {
             description: "آیکون فلش سرعت ارسال",
             content: icSpeedUpXml,
           },
+          ...Object.entries(TOSSFACE_FLAG_VECTORS).map(([code, xmlContent]) => ({
+            path: `android/app/src/main/res/drawable/ic_flag_${code}.xml`,
+            language: "xml" as const,
+            description:
+              code === "ir"
+                ? "پرچم شیر و خورشید ایران (TossFace)"
+                : `پرچم کشور (${code.toUpperCase()}) با استایل TossFace`,
+            content: xmlContent,
+          })),
           {
             path: "android/app/src/main/res/layout/activity_main.xml",
             language: "xml",

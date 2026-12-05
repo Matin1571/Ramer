@@ -1,29 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Outer translucent liquid tint + luminous Fresnel rim -->
     <item>
         <shape android:shape="rectangle">
             <gradient
-                android:angle="270"
-                android:endColor="#B5050B18"
-                android:startColor="#C4101D38" />
+                android:angle="315"
+                android:centerColor="#450A142B"
+                android:endColor="#610E1E3C"
+                android:startColor="#5717284B" />
             <stroke
-                android:width="1.2dp"
-                android:color="#4D93C5FD" />
-            <corners android:radius="32dp" />
+                android:width="1.3dp"
+                android:color="#80E0F2FE" />
+            <corners android:radius="33dp" />
         </shape>
     </item>
+    <!-- Upper specular curved highlight + lower chromatic caustic bounce -->
     <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
+        android:bottom="1.3dp"
+        android:left="1.3dp"
+        android:right="1.3dp"
+        android:top="1.3dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
                 android:centerColor="#08FFFFFF"
-                android:endColor="#1238BDF8"
-                android:startColor="#28FFFFFF" />
-            <corners android:radius="31dp" />
+                android:endColor="#2938BDF8"
+                android:startColor="#48FFFFFF" />
+            <stroke
+                android:width="0.6dp"
+                android:color="#40FFFFFF" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
 </layer-list>

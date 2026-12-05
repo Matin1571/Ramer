@@ -243,6 +243,12 @@ object RamerConfigEngine {
 
     val FREE_V2RAY_REPOS = listOf(
         FreeV2rayRepo(
+            id = "homayoun",
+            title = "Homayoun (همایون · پیشنهادی)",
+            subtitle = "مخزن پیشنهادی · کانفیگ‌های بروز و پرسرعت گیت‌هاب از HomayounConfigs",
+            url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
             id = "ebrasha-public",
             title = "EbraSha (لیست عمومی اصلی)",
             subtitle = "مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)",
@@ -265,12 +271,6 @@ object RamerConfigEngine {
             title = "متین قنبری (MatinGhanbari)",
             subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
             url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
-        ),
-        FreeV2rayRepo(
-            id = "homayoun",
-            title = "Homayoun (همایون)",
-            subtitle = "کانفیگ‌های بروز و پرسرعت گیت‌هاب از مخزن HomayounConfigs",
-            url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -509,6 +509,17 @@ object RamerConfigEngine {
         "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل DNS (فقط تلگرام)"
         else -> "Aether رایگان"
+    }
+
+    const val IRAN_CUSTOM_FLAG_SVG_URL =
+        "https://flagofiran.com/files/flag-of-iran-emoji-toss-face.svg"
+
+    fun flagDrawableName(rawCode: String): String {
+        val norm = rawCode.trim().lowercase(Locale.US)
+        if (norm == "auto") return "ic_flag_globe"
+        val iso = if (norm == "uk") "gb" else norm
+        if (iso.length != 2 || iso[0] !in 'a'..'z' || iso[1] !in 'a'..'z') return "ic_flag_globe"
+        return "ic_flag_$iso"
     }
 
     fun countryFlagEmoji(rawCode: String): String {

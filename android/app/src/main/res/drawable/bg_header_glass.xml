@@ -1,29 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:endColor="#94070E1F"
-                android:startColor="#B812203E" />
-            <stroke
-                android:width="1.2dp"
-                android:color="#4793C5FD" />
-            <corners android:radius="28dp" />
-        </shape>
-    </item>
-    <item
-        android:bottom="1.2dp"
-        android:left="1.2dp"
-        android:right="1.2dp"
-        android:top="1.2dp">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="270"
-                android:centerColor="#08FFFFFF"
-                android:endColor="#1038BDF8"
-                android:startColor="#26FFFFFF" />
-            <corners android:radius="27dp" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:endColor="#F2070D1D"
+        android:startColor="#EB0F1932" />
+    <stroke
+        android:width="1dp"
+        android:color="#2E38BDF8" />
+    <corners
+        android:bottomLeftRadius="20dp"
+        android:bottomRightRadius="20dp" />
+</shape>

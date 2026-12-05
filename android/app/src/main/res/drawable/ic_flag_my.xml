@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="40"
+    android:viewportHeight="40">
+    <path android:fillColor="#E3E7EA" android:pathData="M6,8h28a4,4 0 0 1 4,4v16a4,4 0 0 1 -4,4h-28a4,4 0 0 1 -4,-4v-16a4,4 0 0 1 4,-4Z" />
+    <path android:fillColor="#ED002C" android:pathData="m34.005,8h-7.71v1.715h10.985c-.722-1.035-1.917-1.715-3.274-1.715Z" />
+    <path android:fillColor="#ED002C" android:pathData="m37.943,11.428h-11.648v1.715h11.706v-1.147c0-.194-.03-.38-.057-.567Z" />
+    <path android:fillColor="#ED002C" android:pathData="M26.294,14.858h11.706v1.714h-11.706Z" />
+    <path android:fillColor="#ED002C" android:pathData="M26.294,18.286h11.706v1.714h-11.706Z" />
+    <path android:fillColor="#ED002C" android:pathData="M2,21.715L2,23.428L38,23.428L38,21.715L26.294,21.715L2,21.715Z" />
+    <path android:fillColor="#ED002C" android:pathData="M2,25.143h36v1.715h-36Z" />
+    <path android:fillColor="#ED002C" android:pathData="m2.722,30.286h34.556c.349-.5.574-1.084.665-1.715H2.057c.09.631.316,1.215.665,1.715Z" />
+    <path android:fillColor="#303C9D" android:pathData="m5.995,8c-1.357,0-2.552.68-3.274,1.715-.349.499-.573,1.083-.664,1.714h-.057v10.286h24.294v-13.715H5.995Z" />
+    <path android:fillColor="#FBCE00" android:pathData="m8.507,14.858c0-2.485,2.041-4.501,4.556-4.501.872,0,1.688.243,2.381.665-.921-.812-2.136-1.307-3.467-1.307-2.873,0-5.205,2.304-5.205,5.143s2.332,5.142,5.205,5.142c1.331,0,2.545-.494,3.467-1.307-.693.421-1.509.665-2.381.665-2.515,0-4.556-2.016-4.556-4.5" />
+    <path android:fillColor="#FBCE00" android:pathData="M18.919,14.858L21.413,13.903L18.747,14.114L20.576,12.186L18.265,13.517L19.066,10.996L17.57,13.186L17.183,10.572L16.907,12.445L16.828,12.985L16.797,13.186L15.301,10.996L16.102,13.517L13.792,12.186L15.62,14.114L12.954,13.903L15.449,14.858L12.954,15.811L15.62,15.602L13.792,17.53L16.102,16.198L15.301,18.719L16.797,16.529L16.828,16.73L16.907,17.27L17.183,19.143L17.57,16.529L19.066,18.719L18.265,16.198L20.576,17.53L18.747,15.602L21.413,15.811L18.919,14.858Z" />
+</vector>

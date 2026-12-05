@@ -613,7 +613,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 100);
+  assert.equal(files.length, 168);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -669,6 +669,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     'android/app/src/main/res/drawable/bg_btn_cta_emerald.xml',
     'android/app/src/main/res/drawable/bg_btn_cta_indigo.xml',
     'android/app/src/main/res/drawable/bg_nav_active.xml',
+    'android/app/src/main/res/drawable/bg_nav_active_day.xml',
     'android/app/src/main/res/drawable/bg_nav_idle.xml',
     'android/app/src/main/res/drawable/bg_app_gradient_day.xml',
     'android/app/src/main/res/drawable/bg_header_glass_day.xml',
@@ -1198,21 +1199,22 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
   assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
 
-  // 5. Verify Free GitHub V2Ray repos (8 repos in exact order: EbraSha -> Morpheus -> Mahsa -> Matin -> Homayoun -> others)
+  // 5. Verify Free GitHub V2Ray repos (8 repos in exact order: Homayoun [پیشنهادی] -> EbraSha -> Morpheus -> Mahsa -> Matin -> others)
   assert.equal(FREE_V2RAY_REPOS.length, 8);
   assert.deepEqual(
     FREE_V2RAY_REPOS.map((r) => r.id),
     [
+      'homayoun',
       'ebrasha-public',
       'morpheusadam-iran',
       'mahsanet',
       'matinghanbari',
-      'homayoun',
       '0xradikal-top100',
       '0xradikal-all',
       'barry-far',
     ]
   );
+  assert.match(FREE_V2RAY_REPOS[0].title, /Homayoun.*پیشنهادی/);
   assert.equal(
     FREE_V2RAY_REPOS.some((r) => r.id === 'patterniha' || r.url.includes('patterniha')),
     false
@@ -1692,7 +1694,8 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
   assert.match(layoutXml, /id\/splitModeIncludeBtn/);
   assert.match(layoutXml, /id\/splitModeExcludeBtn/);
   assert.match(layoutXml, /id\/btnSelectSplitApps/);
-  assert.match(layoutXml, /<FrameLayout[\s\S]{0,120}android:id="@\+id\/rootContainer"/);
+  assert.match(layoutXml, /<LinearLayout[\s\S]{0,120}android:id="@\+id\/rootContainer"/);
+  assert.match(layoutXml, /id\/workspaceFrame/);
   assert.match(layoutXml, /id\/mainWorkspaceScroll/);
   assert.match(ramerConfigKt, /IRANIAN_ANDROID_PACKAGES/);
   assert.match(ramerConfigKt, /IRANIAN_DIRECT_DOMAINS/);
@@ -1708,6 +1711,68 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
   assert.match(mainActivityKt, /fun restartActiveVpnSession/);
   assert.match(mainActivityKt, /تأیید و اتصال مجدد/);
 });
+
+test('templates & disk implement reverted docked header, live-blurred Liquid Glass bottom dock, Homayoun first + پیشنهادی, and TossFace + custom Iran flags', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+
+  const extraParity = [
+    'android/app/src/main/res/drawable/bg_nav_active_day.xml',
+    'android/app/src/main/res/drawable/ic_flag_ir.xml',
+    'android/app/src/main/res/drawable/ic_flag_globe.xml',
+    'android/app/src/main/res/drawable/ic_flag_de.xml',
+    'android/app/src/main/res/drawable/ic_flag_us.xml',
+    'android/app/src/main/res/drawable/ic_flag_nl.xml',
+  ];
+  for (const relPath of extraParity) {
+    const entry = files.find((f) => f.path === relPath);
+    assert.ok(entry, `Missing template entry for ${relPath}`);
+    assert.equal(entry.content, fs.readFileSync(relPath, 'utf8'), `Disk vs template mismatch for ${relPath}`);
+  }
+
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!.content;
+  const headerXml = files.find((f) => f.path === 'android/app/src/main/res/drawable/bg_header_glass.xml')!.content;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+  const irFlagXml = files.find((f) => f.path === 'android/app/src/main/res/drawable/ic_flag_ir.xml')!.content;
+
+  // 1. Reverted docked top header + floating true Liquid Glass bottom dock with live blur backdrop
+  assert.match(headerXml, /android:bottomLeftRadius="20dp"/);
+  const headerIdx = layoutXml.indexOf('android:id="@+id/headerGlassBar"');
+  const scrollIdx = layoutXml.indexOf('android:id="@+id/mainWorkspaceScroll"');
+  assert.ok(headerIdx >= 0 && scrollIdx > headerIdx, 'Docked headerGlassBar should precede mainWorkspaceScroll');
+  assert.match(layoutXml, /id\/bottomDockGlassShell/);
+  assert.match(layoutXml, /id\/bottomDockBlurBackdrop/);
+  assert.match(mainActivityKt, /fun setupBottomDockLiquidGlass/);
+  assert.match(mainActivityKt, /fun updateBottomDockLiquidBackdrop/);
+  assert.match(mainActivityKt, /fun fastSeparableBlur/);
+  assert.match(mainActivityKt, /bg_nav_active_day/);
+
+  // 2. Homayoun first with پیشنهادی
+  const homayounPos = ramerConfigKt.indexOf('id = "homayoun"');
+  const ebrashaPos = ramerConfigKt.indexOf('id = "ebrasha-public"');
+  assert.ok(homayounPos >= 0 && ebrashaPos > homayounPos);
+  assert.match(ramerConfigKt, /Homayoun \(همایون · پیشنهادی\)/);
+  assert.match(mainActivityKt, /★ پیشنهادی/);
+
+  // 3. TossFace country flags + custom Iran Lion-and-Sun SVG flag
+  assert.match(ramerConfigKt, /https:\/\/flagofiran\.com\/files\/flag-of-iran-emoji-toss-face\.svg/);
+  assert.match(ramerConfigKt, /fun flagDrawableName/);
+  assert.match(layoutXml, /id\/connectedFlagImage/);
+  assert.match(layoutXml, /id\/psiphonRegionFlagImage/);
+  assert.match(mainActivityKt, /fun bindFlagToViews/);
+  assert.match(irFlagXml, /android:viewportWidth="36"/);
+  assert.match(irFlagXml, /#DA0001/);
+  assert.match(irFlagXml, /#239F40/);
+});
+
 
 
 
