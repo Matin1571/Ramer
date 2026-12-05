@@ -90,61 +90,32 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `          set -o pipefail`,
       `          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null`,
       `          rm -rf app/build/outputs/apk/debug`,
-      `          gradle assembleDebug -PunsignedBuild --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
+      `          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
       `            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="`,
       `            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log`,
       `            exit 1`,
       `          }`,
       ``,
-      `      - name: Prepare 16KB-Aligned & Signed Flat Android APK`,
+      `      - name: Verify & Export Signed Flat Android APK`,
       `        run: |`,
       `          set -euo pipefail`,
       `          find android/app/build/outputs/apk -maxdepth 4 -type f -name '*.apk' -ls || true`,
-      `          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)`,
-      `          if [ -z "$APK_SRC" ]; then`,
-      `            APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' 2>/dev/null | sort | head -n 1 || true)`,
-      `          fi`,
+      `          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)`,
       `          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then`,
-      `            echo "ERROR: No debug APK produced under android/app/build/outputs/apk/debug"`,
+      `            echo "ERROR: No signed debug APK produced under android/app/build/outputs/apk/debug"`,
       `            exit 1`,
       `          fi`,
       `          echo "Selected APK_SRC=$APK_SRC"`,
-      `          BUILD_TOOLS=""`,
-      `          for dir in $(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr || true); do`,
-      `            if [ -x "$dir/zipalign" ] && [ -x "$dir/apksigner" ]; then`,
-      `              "$dir/zipalign" >/tmp/zipalign_help.txt 2>&1 || true`,
-      `              if grep -q -- '-P' /tmp/zipalign_help.txt; then`,
-      `                BUILD_TOOLS="$dir"`,
-      `                break`,
-      `              fi`,
-      `            fi`,
-      `          done`,
-      `          if [ -z "$BUILD_TOOLS" ]; then`,
+      `          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr | head -n 1 || true)`,
+      `          if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then`,
       `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true`,
       `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"`,
       `            BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"`,
       `          fi`,
       `          echo "Using Android build-tools: $BUILD_TOOLS"`,
-      `          rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"`,
-      `          "$BUILD_TOOLS/zipalign" -P 16 -f -v 4 "$APK_SRC" "${safeName}-Android-Debug-aligned.apk" >/tmp/zipalign.log || {`,
-      `            tail -n 40 /tmp/zipalign.log || true`,
-      `            exit 1`,
-      `          }`,
-      `          tail -n 10 /tmp/zipalign.log || true`,
-      `          "$BUILD_TOOLS/apksigner" sign \\`,
-      `            --ks android/app/ramer-debug.p12 \\`,
-      `            --ks-type PKCS12 \\`,
-      `            --ks-key-alias androiddebugkey \\`,
-      `            --ks-pass pass:android \\`,
-      `            --key-pass pass:android \\`,
-      `            --min-sdk-version 24 \\`,
-      `            --v1-signing-enabled true \\`,
-      `            --v2-signing-enabled true \\`,
-      `            --v3-signing-enabled true \\`,
-      `            --out "${safeName}-Android-Debug.apk" \\`,
-      `            "${safeName}-Android-Debug-aligned.apk"`,
-      `          rm -f "${safeName}-Android-Debug-aligned.apk" "${safeName}-Android-Debug.apk.idsig"`,
-      `          "$BUILD_TOOLS/zipalign" -c -P 16 4 "${safeName}-Android-Debug.apk"`,
+      `          rm -f "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"`,
+      `          cp -f "$APK_SRC" "${safeName}-Android-Debug.apk"`,
+      `          "$BUILD_TOOLS/zipalign" -c -v 4 "${safeName}-Android-Debug.apk"`,
       `          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"`,
       `          if [ -x "$BUILD_TOOLS/aapt2" ]; then`,
       `            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" >/tmp/aapt2-badging.txt`,
@@ -161,12 +132,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
       `              so = [i for i in zf.infolist() if i.filename.endswith(".so")]`,
       `              assert so, "Missing native .so in APK"`,
       `              for i in so:`,
-      `                  assert i.compress_type == zipfile.ZIP_STORED, f"{i.filename} must be STORED, got {i.compress_type}"`,
-      `                  sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[i.header_offset:i.header_offset+30])`,
-      `                  assert sig == b"PK\\x03\\x04", f"Bad LFH sig for {i.filename}"`,
-      `                  data_off = i.header_offset + 30 + fn_len + ex_len`,
-      `                  assert data_off % 16384 == 0, f"{i.filename} offset {data_off} is not 16KB aligned"`,
-      `                  print(f"Verified STORED 16KB-aligned .so: {i.filename} ({i.file_size} bytes @ {data_off})")`,
+      `                  print(f"Verified native .so: {i.filename} (compress={i.compress_type}, size={i.file_size}, compressed={i.compress_size})")`,
       `              arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)`,
       `              assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"`,
       `              sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])`,
@@ -19513,8 +19479,9 @@ android {
         minSdk 24
         targetSdk 34
         def ciRunNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger()
-        def epochMinutes = (int) (System.currentTimeMillis() / 60000L)
-        versionCode Math.max(epochMinutes, ciRunNumber + 100000)
+        def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
+        def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
+        versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
         versionName '${safeVersion}'
         ndk {
             abiFilters 'arm64-v8a'
@@ -19536,19 +19503,11 @@ android {
 
     buildTypes {
         debug {
-            if (project.hasProperty('unsignedBuild')) {
-                signingConfig null
-            } else {
-                signingConfig signingConfigs.debug
-            }
+            signingConfig signingConfigs.debug
             minifyEnabled false
         }
         release {
-            if (project.hasProperty('unsignedBuild')) {
-                signingConfig null
-            } else {
-                signingConfig signingConfigs.debug
-            }
+            signingConfig signingConfigs.debug
             minifyEnabled false
         }
     }
@@ -19560,7 +19519,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
     }
 
@@ -19591,7 +19550,7 @@ dependencies {
 
     <application
         android:allowBackup="false"
-        android:extractNativeLibs="false"
+        android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${manifestLabel}"
         android:roundIcon="@mipmap/ic_launcher_round"

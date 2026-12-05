@@ -424,21 +424,21 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /max-page-size=16384/);
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
-  assert.match(workflow.content, /gradle assembleDebug -PunsignedBuild --no-daemon/);
-  assert.match(workflow.content, /apksigner/);
+  assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
+  assert.doesNotMatch(workflow.content, /-PunsignedBuild/);
+  assert.match(workflow.content, /apksigner" verify/);
   assert.match(workflow.content, /--min-sdk-version 24/);
   assert.doesNotMatch(workflow.content, /zip -qd/);
-  assert.match(workflow.content, /ZIP_STORED/);
+  assert.match(workflow.content, /ZIP_STORED, "resources\.arsc must be STORED"/);
   assert.match(workflow.content, /aapt2.*dump badging/);
   assert.match(workflow.content, /ramer-debug\.p12/);
   assert.match(workflow.content, /grep -v -- '-rc'/);
   assert.match(workflow.content, /find android\/app\/build\/outputs\/apk\/debug/);
   assert.doesNotMatch(workflow.content, /ls -1 android\/app\/build\/outputs\/apk/);
   assert.doesNotMatch(workflow.content, /dump badging.*\| head/);
-  assert.match(workflow.content, /zipalign" -P 16 -f -v 4/);
-  assert.match(workflow.content, /zipalign" -c -P 16 4/);
+  assert.match(workflow.content, /zipalign" -c -v 4/);
+  assert.doesNotMatch(workflow.content, /zipalign" -P 16 -f -v 4/);
   assert.doesNotMatch(workflow.content, /zipalign" -p -f -v 4/);
-  assert.match(workflow.content, /data_off % 16384 == 0/);
   assert.match(workflow.content, /resources\.arsc/);
   assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
   assert.match(workflow.content, /archive: false/);
@@ -619,12 +619,12 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
   const appBuildGradle = files.find((f) => f.path === 'android/app/build.gradle');
   assert.ok(appBuildGradle);
-  assert.match(appBuildGradle.content, /epochMinutes = \(int\) \(System\.currentTimeMillis\(\) \/ 60000L\)/);
-  assert.match(appBuildGradle.content, /Math\.max\(epochMinutes, ciRunNumber \+ 100000\)/);
-  assert.match(appBuildGradle.content, /unsignedBuild/);
+  assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
+  assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
+  assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
   assert.match(appBuildGradle.content, /versionName '1\.1\.0'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
-  assert.match(appBuildGradle.content, /useLegacyPackaging = false/);
+  assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
   const keystoreEntry = files.find((f) => f.path === 'android/app/ramer-debug.p12');
   assert.ok(keystoreEntry && keystoreEntry.isBase64);
@@ -634,7 +634,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.ok(manifestXml);
   assert.match(manifestXml.content, /@mipmap\/ic_launcher/);
   assert.match(manifestXml.content, /android:label="RAM VPN"/);
-  assert.match(manifestXml.content, /android:extractNativeLibs="false"/);
+  assert.match(manifestXml.content, /android:extractNativeLibs="true"/);
   assert.match(manifestXml.content, /android:testOnly="false"/);
 
   const drawablePaths = [
@@ -1602,6 +1602,8 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
 
   // 1. Exact byte-for-byte parity between generated template files and workspace disk files
   const parityPaths = [
+    '.github/workflows/build-ramer.yml',
+    'android/app/build.gradle',
     'core/transport/engine.go',
     'core/transport/ikev2_engine.go',
     'core/transport/engine_test.go',
