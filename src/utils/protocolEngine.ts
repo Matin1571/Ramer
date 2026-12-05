@@ -18,12 +18,6 @@ import type {
 
 export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
   {
-    id: '0xradikal-top100',
-    title: '0xRadikal (۱۰۰ کانفیگ برتر)',
-    subtitle: '۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs',
-    url: 'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
-  },
-  {
     id: 'ebrasha-public',
     title: 'EbraSha (لیست عمومی اصلی)',
     subtitle: 'مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)',
@@ -36,6 +30,30 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     url: 'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
   },
   {
+    id: 'mahsanet',
+    title: 'مهسانت (MahsaFreeConfig)',
+    subtitle: 'اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا',
+    url: 'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
+  },
+  {
+    id: 'matinghanbari',
+    title: 'متین قنبری (MatinGhanbari)',
+    subtitle: 'کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز',
+    url: 'https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt',
+  },
+  {
+    id: 'homayoun',
+    title: 'Homayoun (همایون)',
+    subtitle: 'کانفیگ‌های بروز و پرسرعت گیت‌هاب از مخزن HomayounConfigs',
+    url: 'https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt',
+  },
+  {
+    id: '0xradikal-top100',
+    title: '0xRadikal (۱۰۰ کانفیگ برتر)',
+    subtitle: '۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs',
+    url: 'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
+  },
+  {
     id: '0xradikal-all',
     title: '0xRadikal (کل کانفیگ‌ها / Base64)',
     subtitle: 'مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs',
@@ -46,18 +64,6 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     title: 'باری‌فار (Barry-Far)',
     subtitle: 'کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)',
     url: 'https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt',
-  },
-  {
-    id: 'matinghanbari',
-    title: 'متین قنبری (MatinGhanbari)',
-    subtitle: 'کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز',
-    url: 'https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt',
-  },
-  {
-    id: 'mahsanet',
-    title: 'مهسانت (MahsaFreeConfig)',
-    subtitle: 'اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا',
-    url: 'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
   },
 ];
 

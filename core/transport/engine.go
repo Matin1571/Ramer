@@ -6335,6 +6335,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
+	if port == 53 && !e.profile.KillSwitch && len(e.profile.DomesticSuffixes) > 0 {
+		if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
+			if resp, err := e.resolveViaUDPResolvers(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+				return
+			}
+		}
+	}
+
 	if port == 53 && isAetherMode(e.profile.Mode) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
@@ -7001,10 +7012,20 @@ func buildDNSNXDomainResponse(query []byte) []byte {
 }
 
 func isDomesticDomain(host string, suffixes []string) bool {
-	lower := strings.ToLower(host)
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == "" {
+		return false
+	}
 	for _, s := range suffixes {
-		sLower := strings.ToLower(s)
-		if len(lower) >= len(sLower) && lower[len(lower)-len(sLower):] == sLower {
+		sLower := strings.ToLower(strings.TrimSpace(s))
+		if sLower == "" {
+			continue
+		}
+		if strings.HasPrefix(sLower, ".") {
+			if strings.HasSuffix(lower, sLower) || lower == strings.TrimPrefix(sLower, ".") {
+				return true
+			}
+		} else if lower == sLower || strings.HasSuffix(lower, "."+sLower) {
 			return true
 		}
 	}

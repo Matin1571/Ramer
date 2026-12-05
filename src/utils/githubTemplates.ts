@@ -11335,6 +11335,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
+	if port == 53 && !e.profile.KillSwitch && len(e.profile.DomesticSuffixes) > 0 {
+		if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
+			if resp, err := e.resolveViaUDPResolvers(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+				return
+			}
+		}
+	}
+
 	if port == 53 && isAetherMode(e.profile.Mode) {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
@@ -12001,10 +12012,20 @@ func buildDNSNXDomainResponse(query []byte) []byte {
 }
 
 func isDomesticDomain(host string, suffixes []string) bool {
-	lower := strings.ToLower(host)
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if lower == "" {
+		return false
+	}
 	for _, s := range suffixes {
-		sLower := strings.ToLower(s)
-		if len(lower) >= len(sLower) && lower[len(lower)-len(sLower):] == sLower {
+		sLower := strings.ToLower(strings.TrimSpace(s))
+		if sLower == "" {
+			continue
+		}
+		if strings.HasPrefix(sLower, ".") {
+			if strings.HasSuffix(lower, sLower) || lower == strings.TrimPrefix(sLower, ".") {
+				return true
+			}
+		} else if lower == sLower || strings.HasSuffix(lower, "."+sLower) {
 			return true
 		}
 	}
@@ -19547,6 +19568,7 @@ dependencies {
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -19961,26 +19983,26 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:endColor="#FA050B18"
-                android:startColor="#F20E1932" />
+                android:endColor="#B5050B18"
+                android:startColor="#C4101D38" />
             <stroke
                 android:width="1.2dp"
-                android:color="#314878" />
-            <corners android:radius="28dp" />
+                android:color="#4D93C5FD" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
     <item
-        android:bottom="1dp"
-        android:left="1dp"
-        android:right="1dp"
-        android:top="1dp">
+        android:bottom="1.2dp"
+        android:left="1.2dp"
+        android:right="1.2dp"
+        android:top="1.2dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#00FFFFFF"
-                android:endColor="#00FFFFFF"
-                android:startColor="#12FFFFFF" />
-            <corners android:radius="27dp" />
+                android:centerColor="#08FFFFFF"
+                android:endColor="#1238BDF8"
+                android:startColor="#28FFFFFF" />
+            <corners android:radius="31dp" />
         </shape>
     </item>
 </layer-list>
@@ -20079,26 +20101,26 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:endColor="#99070D1D"
-                android:startColor="#CC111E3C" />
+                android:endColor="#94070E1F"
+                android:startColor="#B812203E" />
             <stroke
-                android:width="1dp"
-                android:color="#283F6B" />
-            <corners android:radius="20dp" />
+                android:width="1.2dp"
+                android:color="#4793C5FD" />
+            <corners android:radius="28dp" />
         </shape>
     </item>
     <item
-        android:bottom="1dp"
-        android:left="1dp"
-        android:right="1dp"
-        android:top="1dp">
+        android:bottom="1.2dp"
+        android:left="1.2dp"
+        android:right="1.2dp"
+        android:top="1.2dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#00FFFFFF"
-                android:endColor="#00FFFFFF"
-                android:startColor="#10FFFFFF" />
-            <corners android:radius="19dp" />
+                android:centerColor="#08FFFFFF"
+                android:endColor="#1038BDF8"
+                android:startColor="#26FFFFFF" />
+            <corners android:radius="27dp" />
         </shape>
     </item>
 </layer-list>
@@ -20358,12 +20380,12 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:endColor="#0D9488"
-                android:startColor="#14B8A6" />
+                android:endColor="#E60284C7"
+                android:startColor="#EB14B8A6" />
             <stroke
                 android:width="1dp"
-                android:color="#5EEAD4" />
-            <corners android:radius="22dp" />
+                android:color="#80BAE6FD" />
+            <corners android:radius="26dp" />
         </shape>
     </item>
     <item
@@ -20374,10 +20396,10 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#00FFFFFF"
+                android:centerColor="#08FFFFFF"
                 android:endColor="#00FFFFFF"
-                android:startColor="#22FFFFFF" />
-            <corners android:radius="21dp" />
+                android:startColor="#38FFFFFF" />
+            <corners android:radius="25dp" />
         </shape>
     </item>
 </layer-list>
@@ -20408,26 +20430,29 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:endColor="#F5F8FC"
-                android:startColor="#FFFFFF" />
+                android:endColor="#A6EEF4FC"
+                android:startColor="#C4FFFFFF" />
             <stroke
-                android:width="1.1dp"
-                android:color="#94A3B8" />
-            <corners android:radius="20dp" />
+                android:width="1.2dp"
+                android:color="#B3FFFFFF" />
+            <corners android:radius="28dp" />
         </shape>
     </item>
     <item
-        android:bottom="1dp"
-        android:left="1dp"
-        android:right="1dp"
-        android:top="1dp">
+        android:bottom="1.2dp"
+        android:left="1.2dp"
+        android:right="1.2dp"
+        android:top="1.2dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#00FFFFFF"
-                android:endColor="#00FFFFFF"
-                android:startColor="#60FFFFFF" />
-            <corners android:radius="19dp" />
+                android:centerColor="#24FFFFFF"
+                android:endColor="#14CBD5E1"
+                android:startColor="#CCFFFFFF" />
+            <stroke
+                android:width="0.6dp"
+                android:color="#4094A3B8" />
+            <corners android:radius="27dp" />
         </shape>
     </item>
 </layer-list>
@@ -20439,26 +20464,29 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:endColor="#F1F5F9"
-                android:startColor="#FFFFFF" />
+                android:endColor="#ADEEF4FC"
+                android:startColor="#C9FFFFFF" />
             <stroke
                 android:width="1.2dp"
-                android:color="#94A3B8" />
-            <corners android:radius="28dp" />
+                android:color="#C0FFFFFF" />
+            <corners android:radius="32dp" />
         </shape>
     </item>
     <item
-        android:bottom="1dp"
-        android:left="1dp"
-        android:right="1dp"
-        android:top="1dp">
+        android:bottom="1.2dp"
+        android:left="1.2dp"
+        android:right="1.2dp"
+        android:top="1.2dp">
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#00FFFFFF"
-                android:endColor="#00FFFFFF"
-                android:startColor="#80FFFFFF" />
-            <corners android:radius="27dp" />
+                android:centerColor="#24FFFFFF"
+                android:endColor="#18CBD5E1"
+                android:startColor="#D6FFFFFF" />
+            <stroke
+                android:width="0.6dp"
+                android:color="#4094A3B8" />
+            <corners android:radius="31dp" />
         </shape>
     </item>
 </layer-list>
@@ -21085,87 +21113,18 @@ dependencies {
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-<LinearLayout
+<FrameLayout
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_app_gradient"
-    android:layoutDirection="rtl"
-    android:orientation="vertical">
+    android:layoutDirection="rtl">
 
-    <!-- Floating Glass Branded Top Bar with RAM VPN Logo -->
-    <LinearLayout
-        android:id="@+id/headerGlassBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="14dp"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="14dp"
-        android:layout_marginBottom="6dp"
-        android:background="@drawable/bg_header_glass"
-        android:elevation="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="10dp">
-
-        <ImageView
-            android:id="@+id/brandLogoImage"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginEnd="10dp"
-            android:contentDescription="لوگوی RAM VPN"
-            android:scaleType="centerCrop"
-            android:src="@drawable/ic_brand_logo" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/headerTitleText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:letterSpacing="0.04"
-                android:text="RAM VPN"
-                android:textColor="#F8FAFC"
-                android:textSize="19sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/headerSubtitleText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Matin Zero · Aether رایگان"
-                android:textColor="#38BDF8"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/transportChipText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_pill_badge"
-            android:paddingStart="14dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="6dp"
-            android:text="آماده"
-            android:textColor="#38BDF8"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Scrollable Screen Workspace -->
+    <!-- Scrollable Screen Workspace (flows behind floating Liquid Glass header and dock) -->
     <ScrollView
+        android:id="@+id/mainWorkspaceScroll"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="match_parent"
         android:clipToPadding="false"
         android:fillViewport="true"
         android:scrollbars="none">
@@ -21175,9 +21134,9 @@ dependencies {
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="4dp"
+            android:paddingTop="86dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="18dp">
+            android:paddingBottom="98dp">
 
             <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
@@ -24917,6 +24876,193 @@ dependencies {
                     </LinearLayout>
                 </LinearLayout>
 
+                <!-- Dedicated Iranian Apps and Websites Bypass Section (Default ON) -->
+                <LinearLayout
+                    android:id="@+id/cardIranBypassSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="دور زدن برنامه‌ها و سایت‌های ایرانی"
+                            android:textColor="#F8FAFC"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/iranBypassBadgeText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_pill_badge"
+                            android:paddingStart="10dp"
+                            android:paddingTop="3dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="3dp"
+                            android:text="پیش‌فرض روشن"
+                            android:textColor="#34D399"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="با روشن بودن این بخش، تمام سایت‌های ایرانی (.ir، درگاه‌های شاپرک، دیجی‌کالا، آپارات و...) و اپلیکیشن‌های ایرانی (بانک‌ها، اسنپ، تپسی، دیوار، ایتا، روبیکا، بله، بازار و...) بدون فیلترشکن و با اینترنت مستقیم باز می‌شوند."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="6dp">
+
+                        <CheckBox
+                            android:id="@+id/chkDomesticSplit"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="true"
+                            android:text="فیلترشکن روی برنامه‌ها و سایت‌های ایرانی کار نکند (پیشنهادی)"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Per-App Split Tunneling Section -->
+                <LinearLayout
+                    android:id="@+id/cardSplitTunnelSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="تونل کردن برنامه‌ها (Per-App VPN)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:text="انتخاب کنید فیلترشکن روی همه برنامه‌ها فعال باشد، فقط روی برنامه‌های انتخابی کار کند، یا برنامه‌های دلخواه را دور بزند."
+                        android:textColor="#94A3B8"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="horizontal"
+                        android:padding="8dp">
+
+                        <Button
+                            android:id="@+id/splitModeAllBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_active_teal"
+                            android:stateListAnimator="@null"
+                            android:text="همه برنامه‌ها"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/splitModeIncludeBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="فقط انتخابی‌ها"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/splitModeExcludeBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="1.15"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="همه به جز انتخابی"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/splitAppsPickerRow"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="12dp"
+                        android:paddingTop="8dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="8dp">
+
+                        <TextView
+                            android:id="@+id/splitAppsSummaryText"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="حالت فعال: تمام برنامه‌های گوشی از فیلترشکن عبور می‌کنند."
+                            android:textColor="#CBD5E1"
+                            android:textSize="11.5sp" />
+
+                        <Button
+                            android:id="@+id/btnSelectSplitApps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:stateListAnimator="@null"
+                            android:text="انتخاب برنامه‌ها"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- Anti-DPI and Routing Toggles -->
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -24970,26 +25116,6 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:checked="true"
                             android:text="پکت گمراه‌کننده هوشمند UDP برای Aether در حالت اختلال"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_switch_card"
-                        android:paddingStart="10dp"
-                        android:paddingTop="6dp"
-                        android:paddingEnd="10dp"
-                        android:paddingBottom="6dp">
-
-                        <CheckBox
-                            android:id="@+id/chkDomesticSplit"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="true"
-                            android:text="عبور مستقیم سایت‌ها و بانک‌های داخلی (.ir و شاپرک)"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -25135,17 +25261,85 @@ dependencies {
         </LinearLayout>
     </ScrollView>
 
-    <!-- Floating Glass 3-Tab Bottom Navigation Dock -->
+    <!-- Floating Liquid Glass Branded Top Bar with RAM VPN Logo -->
+    <LinearLayout
+        android:id="@+id/headerGlassBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_header_glass"
+        android:elevation="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="10dp">
+
+        <ImageView
+            android:id="@+id/brandLogoImage"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="لوگوی RAM VPN"
+            android:scaleType="centerCrop"
+            android:src="@drawable/ic_brand_logo" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/headerTitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.04"
+                android:text="RAM VPN"
+                android:textColor="#F8FAFC"
+                android:textSize="19sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/headerSubtitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Matin Zero · Aether رایگان"
+                android:textColor="#38BDF8"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/transportChipText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_badge"
+            android:paddingStart="14dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="6dp"
+            android:text="آماده"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Floating Liquid Glass 3-Tab Bottom Navigation Dock -->
     <LinearLayout
         android:id="@+id/bottomNavDock"
         android:layout_width="match_parent"
         android:layout_height="64dp"
-        android:layout_marginStart="14dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginEnd="14dp"
-        android:layout_marginBottom="10dp"
+        android:layout_gravity="bottom"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="12dp"
         android:background="@drawable/bg_bottom_dock"
-        android:elevation="10dp"
+        android:elevation="14dp"
         android:gravity="center"
         android:orientation="horizontal"
         android:padding="6dp">
@@ -25204,7 +25398,7 @@ dependencies {
             android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
-</LinearLayout>
+</FrameLayout>
 
     <!-- Branded Animated Launch Splash Overlay -->
     <FrameLayout
@@ -25485,13 +25679,90 @@ data class FreeV2rayRepo(
 )
 
 object RamerConfigEngine {
+    val IRANIAN_ANDROID_PACKAGES = listOf(
+        "ir.eitaa.messenger",
+        "ir.nasim",
+        "app.rbmain.a",
+        "ir.rubika.app",
+        "ir.rubx.bapp",
+        "ir.medu.shad",
+        "net.igap.messenger",
+        "mobi.mmdt.ottplus",
+        "cab.snapp.passenger",
+        "cab.snapp.driver",
+        "com.zoodfood.android",
+        "com.iranian.snappbox",
+        "com.snapp.pay",
+        "ir.tapsi.passenger",
+        "ir.tapsi.driver",
+        "org.rajman.neshan.traffic.tehran.navigator",
+        "ir.balad",
+        "ir.divar",
+        "com.sheypoor.mobile",
+        "com.digikala",
+        "ir.torob",
+        "ir.basalam.app",
+        "ir.alibaba.app",
+        "com.mrbilit",
+        "com.aparat",
+        "com.telewebion",
+        "com.filimo",
+        "com.namava",
+        "com.farsitel.bazaar",
+        "ir.mservices.myket",
+        "ir.mci.ecareapp",
+        "com.myirancell",
+        "ir.rightel.myrightel",
+        "com.blubank.app",
+        "ir.blubank.app",
+        "com.bmi.bam",
+        "ir.bmi.bam",
+        "ir.mellatbank.mobilebank",
+        "com.mellat.mobile",
+        "ir.tejaratbank.mobile",
+        "ir.bsi.mobile",
+        "ir.bsi.hamrahbank",
+        "ir.banksepah.mobile",
+        "ir.bpi.mobilebank",
+        "com.samanpr.mobilebank",
+        "ir.refahbank.mobile",
+        "ir.parsian.mobilebank",
+        "ir.bki.mobile",
+        "ir.bank_maskan.mobile",
+        "com.tosan.mobilebank.shahr",
+        "ir.postbank.mobile",
+        "ir.enbank.mobile",
+        "ir.sina.mobilebank",
+        "ir.daybank.mobile",
+        "ir.karafarinbank.mobile",
+        "ir.dotin.wepod",
+        "ir.asanpardakht.android",
+        "com.fardapay.asanpardakht",
+        "com.fcp.up",
+        "ir.sep.app724"
+    )
+
+    val IRANIAN_DIRECT_DOMAINS = listOf(
+        ".ir",
+        ".shaparak.ir",
+        ".gov.ir",
+        "aparat.com",
+        "digikala.com",
+        "divar.ir",
+        "snapp.ir",
+        "tapsi.ir",
+        "torob.com",
+        "telewebion.com",
+        "filimo.com",
+        "namava.ir",
+        "zarinpal.com",
+        "zibal.ir",
+        "idpay.ir",
+        "arvancloud.com",
+        "varzesh3.com"
+    )
+
     val FREE_V2RAY_REPOS = listOf(
-        FreeV2rayRepo(
-            id = "0xradikal-top100",
-            title = "0xRadikal (۱۰۰ کانفیگ برتر)",
-            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
-            url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
-        ),
         FreeV2rayRepo(
             id = "ebrasha-public",
             title = "EbraSha (لیست عمومی اصلی)",
@@ -25505,6 +25776,30 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt"
         ),
         FreeV2rayRepo(
+            id = "mahsanet",
+            title = "مهسانت (MahsaFreeConfig)",
+            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
+            url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
+        ),
+        FreeV2rayRepo(
+            id = "matinghanbari",
+            title = "متین قنبری (MatinGhanbari)",
+            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
+            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
+        ),
+        FreeV2rayRepo(
+            id = "homayoun",
+            title = "Homayoun (همایون)",
+            subtitle = "کانفیگ‌های بروز و پرسرعت گیت‌هاب از مخزن HomayounConfigs",
+            url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
+            id = "0xradikal-top100",
+            title = "0xRadikal (۱۰۰ کانفیگ برتر)",
+            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
+            url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
+        ),
+        FreeV2rayRepo(
             id = "0xradikal-all",
             title = "0xRadikal (کل کانفیگ‌ها / Base64)",
             subtitle = "مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs",
@@ -25515,18 +25810,6 @@ object RamerConfigEngine {
             title = "باری‌فار (Barry-Far)",
             subtitle = "کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)",
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt"
-        ),
-        FreeV2rayRepo(
-            id = "matinghanbari",
-            title = "متین قنبری (MatinGhanbari)",
-            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
-            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
-        ),
-        FreeV2rayRepo(
-            id = "mahsanet",
-            title = "مهسانت (MahsaFreeConfig)",
-            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
-            url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         )
     )
 
@@ -27498,10 +27781,23 @@ object RamerConfigEngine {
                 put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
                 put("outboundTag", "direct")
             })
+            val xrayIranDomains = JSONArray().apply {
+                put("domain:ir")
+                put("domain:shaparak.ir")
+                put("domain:gov.ir")
+                put("domain:aparat.com")
+                put("domain:digikala.com")
+                put("domain:torob.com")
+                put("domain:telewebion.com")
+                put("domain:filimo.com")
+                put("domain:zarinpal.com")
+                put("domain:arvancloud.com")
+                put("domain:varzesh3.com")
+            }
             if (domesticSplit) {
                 put(JSONObject().apply {
                     put("type", "field")
-                    put("domain", JSONArray().put("domain:ir").put("domain:shaparak.ir").put("domain:gov.ir"))
+                    put("domain", xrayIranDomains)
                     put("outboundTag", "direct")
                 })
             }
@@ -27522,7 +27818,19 @@ object RamerConfigEngine {
                 val domIp = resolvers.firstOrNull { it != "1.1.1.1" && it != "8.8.8.8" } ?: "178.22.122.100"
                 put(JSONObject().apply {
                     put("address", domIp)
-                    put("domains", JSONArray().put("domain:ir").put("domain:shaparak.ir").put("domain:gov.ir"))
+                    put("domains", JSONArray().apply {
+                        put("domain:ir")
+                        put("domain:shaparak.ir")
+                        put("domain:gov.ir")
+                        put("domain:aparat.com")
+                        put("domain:digikala.com")
+                        put("domain:torob.com")
+                        put("domain:telewebion.com")
+                        put("domain:filimo.com")
+                        put("domain:zarinpal.com")
+                        put("domain:arvancloud.com")
+                        put("domain:varzesh3.com")
+                    })
                 })
             }
         }
@@ -27762,14 +28070,22 @@ object RamerConfigEngine {
         psiphonSshPass: String = "",
         psiphonDataDir: String = "",
         killSwitch: Boolean = false,
-        adBlocker: Boolean = false
+        adBlocker: Boolean = false,
+        splitTunnelMode: String = "all",
+        splitTunnelPackages: List<String> = emptyList()
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
         val suffixArr = JSONArray()
         if (domesticSplit) {
-            suffixArr.put(".ir").put(".shaparak.ir").put(".gov.ir")
+            IRANIAN_DIRECT_DOMAINS.forEach { suffixArr.put(it) }
         }
+        val splitPkgArr = JSONArray()
+        splitTunnelPackages
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .forEach { splitPkgArr.put(it) }
 
         return JSONObject().apply {
             put("mode", mode)
@@ -27782,6 +28098,9 @@ object RamerConfigEngine {
             put("max_qps_per_resolver", maxQps.coerceIn(1, 15))
             put("resolvers", resolverArr)
             put("domestic_suffixes", suffixArr)
+            put("bypass_iran", domesticSplit)
+            put("split_tunnel_mode", splitTunnelMode.ifEmpty { "all" })
+            put("split_tunnel_packages", splitPkgArr)
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
             put("kill_switch", killSwitch)
@@ -28311,8 +28630,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.drawable.Drawable
 import android.graphics.Color
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -28378,6 +28699,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_AETHER_PROTO = "aether_proto"
         private const val KEY_AETHER_TRANSPORT = "aether_transport"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
+        private const val KEY_SPLIT_TUNNEL_MODE = "opt_split_tunnel_mode"
+        private const val KEY_SPLIT_TUNNEL_PACKAGES = "opt_split_tunnel_packages"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_AD_BLOCKER = "opt_ad_blocker"
         private const val KEY_GUARDRAILS_DEFAULT_OFF_V110 = "opt_guardrails_default_off_v110"
@@ -28468,6 +28791,9 @@ class MainActivity : AppCompatActivity() {
     private var qpsPerResolver = 8
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
+    private var splitTunnelMode = "all" // "all" | "include" | "exclude"
+    private var splitTunnelPackages = LinkedHashSet<String>()
+    private var suppressSettingChangePrompt = false
 
     private var psiphonMode = "auto" // "auto" | "turbo-steady" | "direct" | "conduit" | "cdn-fronting"
     private var psiphonTurboProto = "auto"
@@ -28501,7 +28827,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var splashProgressBar: ProgressBar
 
     // Header & Containers
-    private lateinit var rootContainer: LinearLayout
+    private lateinit var rootContainer: FrameLayout
     private lateinit var headerGlassBar: LinearLayout
     private lateinit var headerTitleText: TextView
     private lateinit var headerSubtitleText: TextView
@@ -28739,6 +29065,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timeout90Btn: Button
     private lateinit var timeout120Btn: Button
     private lateinit var timeout300Btn: Button
+    private lateinit var iranBypassBadgeText: TextView
+    private lateinit var splitModeAllBtn: Button
+    private lateinit var splitModeIncludeBtn: Button
+    private lateinit var splitModeExcludeBtn: Button
+    private lateinit var splitAppsPickerRow: LinearLayout
+    private lateinit var splitAppsSummaryText: TextView
+    private lateinit var btnSelectSplitApps: Button
     private lateinit var chkV2rayFragment: CheckBox
     private lateinit var chkWarpJunk: CheckBox
     private lateinit var chkDomesticSplit: CheckBox
@@ -29063,6 +29396,8 @@ class MainActivity : AppCompatActivity() {
             updateProtocolUI()
             updateRegimeUI()
             updateTimeoutUI()
+            updateSplitTunnelUI()
+            updateIranBypassBadgeUI()
             updatePsiphonUI()
             updateSavedWarpBanner()
             renderSavedV2rayList()
@@ -29396,6 +29731,13 @@ class MainActivity : AppCompatActivity() {
         timeout90Btn = findViewById(R.id.timeout90Btn)
         timeout120Btn = findViewById(R.id.timeout120Btn)
         timeout300Btn = findViewById(R.id.timeout300Btn)
+        iranBypassBadgeText = findViewById(R.id.iranBypassBadgeText)
+        splitModeAllBtn = findViewById(R.id.splitModeAllBtn)
+        splitModeIncludeBtn = findViewById(R.id.splitModeIncludeBtn)
+        splitModeExcludeBtn = findViewById(R.id.splitModeExcludeBtn)
+        splitAppsPickerRow = findViewById(R.id.splitAppsPickerRow)
+        splitAppsSummaryText = findViewById(R.id.splitAppsSummaryText)
+        btnSelectSplitApps = findViewById(R.id.btnSelectSplitApps)
         chkV2rayFragment = findViewById(R.id.chkV2rayFragment)
         chkWarpJunk = findViewById(R.id.chkWarpJunk)
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
@@ -29434,6 +29776,19 @@ class MainActivity : AppCompatActivity() {
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
         switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
+        val rawSplitMode = (prefs.getString(KEY_SPLIT_TUNNEL_MODE, "all") ?: "all").lowercase(Locale.US)
+        splitTunnelMode = if (rawSplitMode in listOf("all", "include", "exclude")) rawSplitMode else "all"
+        splitTunnelPackages.clear()
+        try {
+            val spArr = JSONArray(prefs.getString(KEY_SPLIT_TUNNEL_PACKAGES, "[]") ?: "[]")
+            for (i in 0 until spArr.length()) {
+                val p = spArr.optString(i, "").trim()
+                if (p.isNotEmpty() && p != packageName) {
+                    splitTunnelPackages.add(p)
+                }
+            }
+        } catch (_: Throwable) {
+        }
         if (!prefs.getBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, false)) {
             prefs.edit()
                 .putBoolean(KEY_KILL_SWITCH, false)
@@ -29589,6 +29944,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveSelectionPrefs() {
+        val splitPkgJson = JSONArray().apply {
+            splitTunnelPackages.forEach { put(it) }
+        }.toString()
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PROTOCOL, selectedProtocol)
@@ -29601,6 +29959,8 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
+            .putString(KEY_SPLIT_TUNNEL_MODE, splitTunnelMode)
+            .putString(KEY_SPLIT_TUNNEL_PACKAGES, splitPkgJson)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
             .putBoolean(KEY_AD_BLOCKER, chkAdBlocker.isChecked)
             .apply()
@@ -29927,14 +30287,23 @@ class MainActivity : AppCompatActivity() {
 
         val pickProto = { proto: String ->
             val changed = selectedProtocol != proto
-            selectedProtocol = proto
-            // Dynamically enforce valid threat regimes for the selected protocol!
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            if (changed && connectionState != "disconnected") {
-                connectSelectedProtocol()
+            if (!changed) {
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
+                saveSelectionPrefs()
+                updateProtocolUI()
+                updateRegimeUI()
+            } else {
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر پروتکل به \${RamerConfigEngine.protocolTitle(proto)}، اتصال فعال باید دوباره برقرار شود.",
+                    onConfirmApply = {
+                        selectedProtocol = proto
+                        // Dynamically enforce valid threat regimes for the selected protocol!
+                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
+                        saveSelectionPrefs()
+                        updateProtocolUI()
+                        updateRegimeUI()
+                    }
+                )
             }
         }
 
@@ -29978,11 +30347,18 @@ class MainActivity : AppCompatActivity() {
             val allowed = RamerConfigEngine.allowedRegimesForProtocol(selectedProtocol)
             if (key in allowed) {
                 val changed = currentRegime != key
-                currentRegime = key
-                saveSelectionPrefs()
-                updateRegimeUI()
-                if (changed && connectionState != "disconnected") {
-                    connectSelectedProtocol()
+                if (!changed) {
+                    saveSelectionPrefs()
+                    updateRegimeUI()
+                } else {
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر حالت شبکه به «\${RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, key)}»، اتصال فعال باید دوباره برقرار شود.",
+                        onConfirmApply = {
+                            currentRegime = key
+                            saveSelectionPrefs()
+                            updateRegimeUI()
+                        }
+                    )
                 }
             }
         }
@@ -30143,14 +30519,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyV2ray.setOnClickListener {
-            activeFreeRepoId = ""
-            selectedProtocol = "v2ray"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            Toast.makeText(this, "کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+            confirmApplyWhileConnected(
+                detail = "برای اعمال پیکربندی V2Ray، اتصال فعلی باید مجدداً برقرار شود.",
+                onConfirmApply = {
+                    activeFreeRepoId = ""
+                    selectedProtocol = "v2ray"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                    saveSelectionPrefs()
+                    renderFreeV2rayRepos()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    if (connectionState == "disconnected") {
+                        Toast.makeText(this, "کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
         }
 
         btnPasteV2raySub.setOnClickListener {
@@ -30249,10 +30633,16 @@ class MainActivity : AppCompatActivity() {
                 selectedKey = aetherProto,
                 searchable = false
             ) { _, key ->
-                aetherProto = key
-                saveSelectionPrefs()
-                updatePickerValueLabels()
-                updateProtocolUI()
+                if (key == aetherProto) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر پروتکل داخلی Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        aetherProto = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                        updateProtocolUI()
+                    }
+                )
             }
         }
 
@@ -30263,10 +30653,16 @@ class MainActivity : AppCompatActivity() {
                 selectedKey = aetherTransport,
                 searchable = false
             ) { _, key ->
-                aetherTransport = key
-                saveSelectionPrefs()
-                updatePickerValueLabels()
-                updateProtocolUI()
+                if (key == aetherTransport) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر بستر انتقال Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        aetherTransport = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                        updateProtocolUI()
+                    }
+                )
             }
         }
 
@@ -30282,24 +30678,34 @@ class MainActivity : AppCompatActivity() {
                 searchable = true
             ) { idx, _ ->
                 if (idx in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) {
-                    selectedWarpEndpointIdx = idx
                     val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[idx]
-                    warpIpInput.setText(chosen.ip)
-                    warpPortInput.setText(chosen.port.toString())
-                    updatePickerValueLabels()
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر آی‌پی کلودفلر Aether باید اتصال دوباره برقرار شود.",
+                        onConfirmApply = {
+                            selectedWarpEndpointIdx = idx
+                            warpIpInput.setText(chosen.ip)
+                            warpPortInput.setText(chosen.port.toString())
+                            updatePickerValueLabels()
+                        }
+                    )
                 }
             }
         }
 
         btnClearSavedWarpIp.setOnClickListener {
-            savedWarpEndpoint = ""
-            warpIpInput.setText("")
-            warpPortInput.setText("")
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
-            updatePickerValueLabels()
-            updateSavedWarpBanner()
-            updateProtocolUI()
-            Toast.makeText(this, "IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.", Toast.LENGTH_SHORT).show()
+            confirmApplyWhileConnected(
+                detail = "برای بازگشت به رنج خودکار آی‌پی کلودفلر باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    savedWarpEndpoint = ""
+                    warpIpInput.setText("")
+                    warpPortInput.setText("")
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                    updatePickerValueLabels()
+                    updateSavedWarpBanner()
+                    updateProtocolUI()
+                    Toast.makeText(this, "IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.", Toast.LENGTH_SHORT).show()
+                }
+            )
         }
 
         btnGenerateWarp.setOnClickListener {
@@ -30324,7 +30730,18 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-warp-reg").start()
         }
 
-        switchWarpDeepScan.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
+        switchWarpDeepScan.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت Deep Scan در Aether باید اتصال دوباره برقرار شود.",
+                onConfirmApply = { saveSelectionPrefs() },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchWarpDeepScan.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
+        }
 
         btnScanIps.setOnClickListener {
             val isDeep = switchWarpDeepScan.isChecked
@@ -30357,41 +30774,88 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyWarp.setOnClickListener {
-            selectedProtocol = "aether"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("aether", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            Toast.makeText(this, "پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+            confirmApplyWhileConnected(
+                detail = "برای اعمال تنظیمات پروتکل Aether باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    selectedProtocol = "aether"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("aether", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    if (connectionState == "disconnected") {
+                        Toast.makeText(this, "پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
         }
 
         // Psiphon Config Manager
         val pickPsiphonMode = { m: String ->
-            psiphonMode = m
-            savePsiphonPrefs()
-            updatePsiphonUI()
-            updateProtocolUI()
+            if (psiphonMode != m) {
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر حالت اتصال Psiphon باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        psiphonMode = m
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    }
+                )
+            }
         }
         psiphonModeAutoBtn.setOnClickListener { pickPsiphonMode("auto") }
         psiphonModeTurboBtn.setOnClickListener { pickPsiphonMode("turbo-steady") }
         psiphonModeDirectBtn.setOnClickListener { pickPsiphonMode("direct") }
         psiphonModeConduitBtn.setOnClickListener { pickPsiphonMode("conduit") }
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
-        switchPsiphonViaAether.setOnCheckedChangeListener { _, _ ->
-            savePsiphonPrefs()
-            updatePsiphonUI()
-            updateProtocolUI()
+        switchPsiphonViaAether.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر مسیر تونل Psiphon باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    savePsiphonPrefs()
+                    updatePsiphonUI()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchPsiphonViaAether.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
         }
-        switchPsiphonBeastMode.setOnCheckedChangeListener { _, _ ->
-            savePsiphonPrefs()
-            updatePsiphonUI()
-            updateProtocolUI()
+        switchPsiphonBeastMode.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت حالت قدرتمند Psiphon باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    savePsiphonPrefs()
+                    updatePsiphonUI()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchPsiphonBeastMode.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
         }
-        switchPsiphonDeepScan.setOnCheckedChangeListener { _, _ ->
-            savePsiphonPrefs()
-            updatePsiphonUI()
-            updateProtocolUI()
+        switchPsiphonDeepScan.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت Deep Scan در Psiphon باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    savePsiphonPrefs()
+                    updatePsiphonUI()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchPsiphonDeepScan.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
         }
 
         psiphonTurboProtoBtn.setOnClickListener {
@@ -30401,11 +30865,17 @@ class MainActivity : AppCompatActivity() {
                 selectedKey = psiphonTurboProto,
                 searchable = false
             ) { _, key ->
-                psiphonTurboProto = key
-                savePsiphonPrefs()
-                updatePickerValueLabels()
-                updatePsiphonUI()
-                updateProtocolUI()
+                if (key == psiphonTurboProto) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر موتور ضدافت سرعت Psiphon باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        psiphonTurboProto = key
+                        savePsiphonPrefs()
+                        updatePickerValueLabels()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    }
+                )
             }
         }
 
@@ -30416,11 +30886,17 @@ class MainActivity : AppCompatActivity() {
                 selectedKey = psiphonDirectProto,
                 searchable = false
             ) { _, key ->
-                psiphonDirectProto = key
-                savePsiphonPrefs()
-                updatePickerValueLabels()
-                updatePsiphonUI()
-                updateProtocolUI()
+                if (key == psiphonDirectProto) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر زیرپروتکل Psiphon باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        psiphonDirectProto = key
+                        savePsiphonPrefs()
+                        updatePickerValueLabels()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    }
+                )
             }
         }
 
@@ -30432,11 +30908,17 @@ class MainActivity : AppCompatActivity() {
                 searchable = true,
                 withCountryFlags = true
             ) { _, key ->
-                psiphonRegion = key
-                savePsiphonPrefs()
-                updatePickerValueLabels()
-                updatePsiphonUI()
-                updateProtocolUI()
+                if (key == psiphonRegion) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر کشور سرور Psiphon باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        psiphonRegion = key
+                        savePsiphonPrefs()
+                        updatePickerValueLabels()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    }
+                )
             }
         }
 
@@ -30447,26 +30929,32 @@ class MainActivity : AppCompatActivity() {
                 selectedKey = psiphonCdnProvider,
                 searchable = false
             ) { _, key ->
-                psiphonCdnProvider = key
-                val currentSni = psiphonCdnHostInput.text.toString().trim()
-                val standardSnis = setOf(
-                    "",
-                    "pypi.org",
-                    "digikala.com",
-                    "aparat.com",
-                    "cloudflare-dns.com",
-                    "d1.cloudfront.net",
-                    "global.fastly.net",
-                    "ajax.aspnetcdn.com",
-                    "fonts.googleapis.com"
+                if (key == psiphonCdnProvider) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر شبکه CDN Fronting باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        psiphonCdnProvider = key
+                        val currentSni = psiphonCdnHostInput.text.toString().trim()
+                        val standardSnis = setOf(
+                            "",
+                            "pypi.org",
+                            "digikala.com",
+                            "aparat.com",
+                            "cloudflare-dns.com",
+                            "d1.cloudfront.net",
+                            "global.fastly.net",
+                            "ajax.aspnetcdn.com",
+                            "fonts.googleapis.com"
+                        )
+                        if (currentSni in standardSnis) {
+                            psiphonCdnHostInput.setText(RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider))
+                        }
+                        savePsiphonPrefs()
+                        updatePickerValueLabels()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    }
                 )
-                if (currentSni in standardSnis) {
-                    psiphonCdnHostInput.setText(RamerConfigEngine.defaultSniForPsiphonProvider(psiphonCdnProvider))
-                }
-                savePsiphonPrefs()
-                updatePickerValueLabels()
-                updatePsiphonUI()
-                updateProtocolUI()
             }
         }
 
@@ -30477,11 +30965,17 @@ class MainActivity : AppCompatActivity() {
                 selectedKey = psiphonCdnProto,
                 searchable = false
             ) { _, key ->
-                psiphonCdnProto = key
-                savePsiphonPrefs()
-                updatePickerValueLabels()
-                updatePsiphonUI()
-                updateProtocolUI()
+                if (key == psiphonCdnProto) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر پروتکل CDN Fronting باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        psiphonCdnProto = key
+                        savePsiphonPrefs()
+                        updatePickerValueLabels()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    }
+                )
             }
         }
 
@@ -30545,24 +31039,53 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyPsiphon.setOnClickListener {
-            savePsiphonPrefs()
-            selectedProtocol = "psiphon"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("psiphon", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            Toast.makeText(this, "پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+            confirmApplyWhileConnected(
+                detail = "برای اعمال تنظیمات پروتکل Psiphon باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    savePsiphonPrefs()
+                    selectedProtocol = "psiphon"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("psiphon", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    if (connectionState == "disconnected") {
+                        Toast.makeText(this, "پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
         }
 
         // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2 + Auto CA)
-        switchIkev2ViaAether.setOnCheckedChangeListener { _, _ ->
-            saveLegacyInputs()
-            updateProtocolUI()
+        switchIkev2ViaAether.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر مسیر Aether در IKEv2 باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    saveLegacyInputs()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchIkev2ViaAether.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
         }
-        switchIkev2AutoCa.setOnCheckedChangeListener { _, _ ->
-            saveLegacyInputs()
-            updateProtocolUI()
+        switchIkev2AutoCa.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر تنظیم Auto CA در IKEv2 باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    saveLegacyInputs()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchIkev2AutoCa.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
         }
 
         btnLoadSampleLegacy.setOnClickListener {
@@ -30629,14 +31152,21 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             legacyErrorText.visibility = View.GONE
-            upsertCurrentIkev2Server()
-            selectedProtocol = "relay"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            Toast.makeText(this, "سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+            confirmApplyWhileConnected(
+                detail = "برای اعمال تنظیمات سرور IKEv2 باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    upsertCurrentIkev2Server()
+                    selectedProtocol = "relay"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    if (connectionState == "disconnected") {
+                        Toast.makeText(this, "سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
         }
 
         // Blackout DNS Section (Telegram Only)
@@ -30671,13 +31201,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyDns.setOnClickListener {
-            selectedProtocol = "dns"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("dns", currentRegime)
-            saveSelectionPrefs()
-            updateProtocolUI()
-            updateRegimeUI()
-            switchMainTab(0)
-            Toast.makeText(this, "تونل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+            confirmApplyWhileConnected(
+                detail = "برای اعمال تونل DNS (فقط تلگرام) باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    selectedProtocol = "dns"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("dns", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    switchMainTab(0)
+                    if (connectionState == "disconnected") {
+                        Toast.makeText(this, "تونل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
         }
     }
 
@@ -30696,9 +31233,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         val setTimeout = { sec: Int ->
-            connectTimeoutSec = sec
-            saveSelectionPrefs()
-            updateTimeoutUI()
+            if (connectTimeoutSec != sec) {
+                confirmApplyWhileConnected(
+                    detail = "برای اعمال حداکثر زمان تلاش اتصال جدید باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        connectTimeoutSec = sec
+                        saveSelectionPrefs()
+                        updateTimeoutUI()
+                    }
+                )
+            }
         }
         timeout30Btn.setOnClickListener { setTimeout(30) }
         timeout60Btn.setOnClickListener { setTimeout(60) }
@@ -30706,11 +31250,72 @@ class MainActivity : AppCompatActivity() {
         timeout120Btn.setOnClickListener { setTimeout(120) }
         timeout300Btn.setOnClickListener { setTimeout(300) }
 
-        chkV2rayFragment.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
-        chkWarpJunk.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs() }
-        chkDomesticSplit.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
-        chkKillSwitch.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
-        chkAdBlocker.setOnCheckedChangeListener { _, _ -> saveSelectionPrefs(); refreshDnsConfigSection() }
+        val pickSplitMode = { mode: String ->
+            if ((mode == "include" || mode == "exclude") && splitTunnelPackages.isEmpty()) {
+                showSplitTunnelAppsPickerDialog(targetModeOverride = mode)
+            } else if (splitTunnelMode != mode) {
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر حالت تونل کردن برنامه‌ها باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        splitTunnelMode = mode
+                        saveSelectionPrefs()
+                        updateSplitTunnelUI()
+                    }
+                )
+            }
+        }
+        splitModeAllBtn.setOnClickListener { pickSplitMode("all") }
+        splitModeIncludeBtn.setOnClickListener { pickSplitMode("include") }
+        splitModeExcludeBtn.setOnClickListener { pickSplitMode("exclude") }
+        btnSelectSplitApps.setOnClickListener {
+            showSplitTunnelAppsPickerDialog()
+        }
+
+        fun bindRestartableCheckBox(cb: CheckBox, detail: String, onCommitted: () -> Unit = {}) {
+            cb.setOnCheckedChangeListener { _, isChecked ->
+                if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+                confirmApplyWhileConnected(
+                    detail = detail,
+                    onConfirmApply = {
+                        saveSelectionPrefs()
+                        onCommitted()
+                    },
+                    onCancelRevert = {
+                        suppressSettingChangePrompt = true
+                        cb.isChecked = !isChecked
+                        suppressSettingChangePrompt = false
+                    }
+                )
+            }
+        }
+
+        bindRestartableCheckBox(
+            chkV2rayFragment,
+            "برای تغییر تنظیم تقطیع TLS Hello در V2Ray باید اتصال دوباره برقرار شود."
+        )
+        bindRestartableCheckBox(
+            chkWarpJunk,
+            "برای تغییر تنظیم پکت گمراه‌کننده UDP در Aether باید اتصال دوباره برقرار شود."
+        )
+        bindRestartableCheckBox(
+            chkDomesticSplit,
+            "برای تغییر وضعیت دور زدن برنامه‌ها و سایت‌های ایرانی باید اتصال دوباره برقرار شود."
+        ) {
+            updateIranBypassBadgeUI()
+            refreshDnsConfigSection()
+        }
+        bindRestartableCheckBox(
+            chkKillSwitch,
+            "برای تغییر وضعیت جلوگیری از نشت DNS و Kill Switch باید اتصال دوباره برقرار شود."
+        ) {
+            refreshDnsConfigSection()
+        }
+        bindRestartableCheckBox(
+            chkAdBlocker,
+            "برای تغییر وضعیت مسدودکننده تبلیغات باید اتصال دوباره برقرار شود."
+        ) {
+            refreshDnsConfigSection()
+        }
 
         btnToggleRawProfile.setOnClickListener {
             rawProfileVisible = !rawProfileVisible
@@ -31507,18 +32112,27 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
                 setOnClickListener {
-                    activeFreeRepoId = repo.id
-                    selectedProtocol = "v2ray"
-                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
-                    saveSelectionPrefs()
-                    renderFreeV2rayRepos()
-                    updateProtocolUI()
-                    updateRegimeUI()
-                    Toast.makeText(
-                        this@MainActivity,
-                        "مخزن «\${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val changingSelection = selectedProtocol != "v2ray" || activeFreeRepoId != repo.id
+                    if (!changingSelection) return@setOnClickListener
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر مخزن فعال به «\${repo.title}»، اتصال فعلی باید دوباره برقرار شود.",
+                        onConfirmApply = {
+                            activeFreeRepoId = repo.id
+                            selectedProtocol = "v2ray"
+                            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                            saveSelectionPrefs()
+                            renderFreeV2rayRepos()
+                            updateProtocolUI()
+                            updateRegimeUI()
+                            if (connectionState == "disconnected") {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "مخزن «\${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
                 }
             }
 
@@ -31645,22 +32259,29 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
-                    activeFreeRepoId = ""
-                    proxyUriInput.setText(uriStr)
-                    updateV2rayParsedBanner(uriStr)
-                    saveV2rayUrisToPrefs()
-                    selectedProtocol = "v2ray"
-                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
-                    saveSelectionPrefs()
-                    updateProtocolUI()
-                    updateRegimeUI()
-                    renderV2raySubNodesOnly(activeSub)
-                    renderFreeV2rayRepos()
-                    Toast.makeText(
-                        this@MainActivity,
-                        "سرور «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    confirmApplyWhileConnected(
+                        detail = "برای اتصال به کانفیگ «\${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
+                        onConfirmApply = {
+                            activeFreeRepoId = ""
+                            proxyUriInput.setText(uriStr)
+                            updateV2rayParsedBanner(uriStr)
+                            saveV2rayUrisToPrefs()
+                            selectedProtocol = "v2ray"
+                            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                            saveSelectionPrefs()
+                            updateProtocolUI()
+                            updateRegimeUI()
+                            renderV2raySubNodesOnly(activeSub)
+                            renderFreeV2rayRepos()
+                            if (connectionState == "disconnected") {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "سرور «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
                 }
             }
             val pingBtn = Button(this).apply {
@@ -31725,22 +32346,29 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
-                    activeFreeRepoId = ""
-                    proxyUriInput.setText(uriStr)
-                    updateV2rayParsedBanner(uriStr)
-                    saveV2rayUrisToPrefs()
-                    selectedProtocol = "v2ray"
-                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
-                    saveSelectionPrefs()
-                    updateProtocolUI()
-                    updateRegimeUI()
-                    renderSavedV2rayList()
-                    renderFreeV2rayRepos()
-                    Toast.makeText(
-                        this@MainActivity,
-                        "کانفیگ «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر کانفیگ V2Ray به «\${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
+                        onConfirmApply = {
+                            activeFreeRepoId = ""
+                            proxyUriInput.setText(uriStr)
+                            updateV2rayParsedBanner(uriStr)
+                            saveV2rayUrisToPrefs()
+                            selectedProtocol = "v2ray"
+                            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                            saveSelectionPrefs()
+                            updateProtocolUI()
+                            updateRegimeUI()
+                            renderSavedV2rayList()
+                            renderFreeV2rayRepos()
+                            if (connectionState == "disconnected") {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "کانفیگ «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
                 }
             }
             val pingBtn = Button(this).apply {
@@ -31964,28 +32592,37 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
-                    selectedIkev2Id = id
-                    ikev2ServerNameInput.setText(name)
-                    legacyHostInput.setText(host)
-                    legacyPortInput.setText(port.toString())
-                    ikev2ServerIdentityInput.setText(srvId)
-                    legacyUserInput.setText(user)
-                    legacyPskInput.setText(pass)
-                    switchIkev2AutoCa.isChecked = autoCa
-                    legacyErrorText.visibility = View.GONE
-                    saveLegacyInputs()
-                    renderSavedIkev2List()
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر سرور IKEv2 به «$name» باید اتصال فعلی دوباره برقرار شود.",
+                        onConfirmApply = {
+                            selectedIkev2Id = id
+                            ikev2ServerNameInput.setText(name)
+                            legacyHostInput.setText(host)
+                            legacyPortInput.setText(port.toString())
+                            ikev2ServerIdentityInput.setText(srvId)
+                            legacyUserInput.setText(user)
+                            legacyPskInput.setText(pass)
+                            suppressSettingChangePrompt = true
+                            switchIkev2AutoCa.isChecked = autoCa
+                            suppressSettingChangePrompt = false
+                            legacyErrorText.visibility = View.GONE
+                            saveLegacyInputs()
+                            renderSavedIkev2List()
 
-                    selectedProtocol = "relay"
-                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
-                    saveSelectionPrefs()
-                    updateProtocolUI()
-                    updateRegimeUI()
-                    Toast.makeText(
-                        this@MainActivity,
-                        "سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                            selectedProtocol = "relay"
+                            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
+                            saveSelectionPrefs()
+                            updateProtocolUI()
+                            updateRegimeUI()
+                            if (connectionState == "disconnected") {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    )
                 }
             }
             val pingBtn = Button(this).apply {
@@ -32078,6 +32715,12 @@ class MainActivity : AppCompatActivity() {
     // Strict protocol-isolated connection entry point
     private fun connectSelectedProtocol() {
         hideHomeError()
+        if (selectedProtocol != "dns" && splitTunnelMode == "include" && splitTunnelPackages.isEmpty()) {
+            showHomeError("در حالت «فقط برنامه‌های انتخابی» باید حداقل یک برنامه را در تنظیمات انتخاب کنید.")
+            switchMainTab(2)
+            updateSplitTunnelUI()
+            return
+        }
         val attemptId = ++connectAttemptId
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
         updateRegimeUI()
@@ -32171,7 +32814,9 @@ class MainActivity : AppCompatActivity() {
             aetherTransport = aetherTransport,
             psiphonDataDir = mciDataDir,
             killSwitch = chkKillSwitch.isChecked,
-            adBlocker = chkAdBlocker.isChecked
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -32228,7 +32873,9 @@ class MainActivity : AppCompatActivity() {
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir,
             killSwitch = chkKillSwitch.isChecked,
-            adBlocker = chkAdBlocker.isChecked
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -32296,7 +32943,9 @@ class MainActivity : AppCompatActivity() {
             proxyPath = parsed.path,
             proxySecurity = parsed.security,
             killSwitch = chkKillSwitch.isChecked,
-            adBlocker = chkAdBlocker.isChecked
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -32600,7 +33249,9 @@ class MainActivity : AppCompatActivity() {
             ikev2ViaAether = viaAether,
             ikev2AutoCa = switchIkev2AutoCa.isChecked,
             killSwitch = chkKillSwitch.isChecked,
-            adBlocker = chkAdBlocker.isChecked
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -32690,6 +33341,113 @@ class MainActivity : AppCompatActivity() {
             }
             renderHeroState()
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun restartActiveVpnSession() {
+        if (isFinishing || isDestroyed) return
+        if (connectionState == "disconnected") return
+        connectSelectedProtocol()
+    }
+
+    private fun confirmApplyWhileConnected(
+        detail: String = "برای اعمال تغییرات جدید، اتصال فعلی باید مجدداً برقرار شود.",
+        onConfirmApply: () -> Unit,
+        onCancelRevert: () -> Unit = {}
+    ) {
+        if (connectionState == "disconnected") {
+            onConfirmApply()
+            return
+        }
+        if (isFinishing || isDestroyed) {
+            onCancelRevert()
+            return
+        }
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        var resolved = false
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "نیاز به اتصال مجدد"
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+        }
+        val bodyTv = TextView(this).apply {
+            text = "$detail\\nآیا مایلید فیلترشکن برای اعمال تنظیمات جدید ری‌استارت شود؟"
+            textSize = 13f
+            setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8); bottomMargin = dp(16) }
+        }
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnCancel = Button(this).apply {
+            text = "لغو"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        }
+        val btnConfirm = Button(this).apply {
+            text = "تأیید و اتصال مجدد"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.parseColor("#FFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginStart = dp(6) }
+        }
+        actionsRow.addView(btnCancel)
+        actionsRow.addView(btnConfirm)
+        rootCard.addView(titleTv)
+        rootCard.addView(bodyTv)
+        rootCard.addView(actionsRow)
+
+        val dialog = AlertDialog.Builder(this).setView(rootCard).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnCancelListener {
+            if (!resolved) {
+                resolved = true
+                onCancelRevert()
+            }
+        }
+        btnCancel.setOnClickListener {
+            if (!resolved) {
+                resolved = true
+                onCancelRevert()
+            }
+            dialog.dismiss()
+        }
+        btnConfirm.setOnClickListener {
+            if (!resolved) {
+                resolved = true
+                dialog.dismiss()
+                onConfirmApply()
+                restartActiveVpnSession()
+            }
+        }
+        dialog.show()
+        dialog.window?.let { w ->
+            val widthPx = (resources.displayMetrics.widthPixels * 0.90f).toInt()
+            w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -33759,6 +34517,433 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateIranBypassBadgeUI() {
+        if (!::iranBypassBadgeText.isInitialized) return
+        val enabled = chkDomesticSplit.isChecked
+        iranBypassBadgeText.text = if (enabled) "فعال · پیش‌فرض روشن" else "غیرفعال"
+        iranBypassBadgeText.setTextColor(
+            Color.parseColor(
+                when {
+                    enabled && isDayTheme -> "#047857"
+                    enabled -> "#34D399"
+                    isDayTheme -> "#D97706"
+                    else -> "#FBBF24"
+                }
+            )
+        )
+    }
+
+    private fun updateSplitTunnelUI() {
+        if (!::splitModeAllBtn.isInitialized) return
+        val modeBtns = listOf(
+            "all" to splitModeAllBtn,
+            "include" to splitModeIncludeBtn,
+            "exclude" to splitModeExcludeBtn
+        )
+        modeBtns.forEach { (modeKey, btn) ->
+            val active = splitTunnelMode == modeKey
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+            )
+        }
+        val count = splitTunnelPackages.size
+        when (splitTunnelMode) {
+            "include" -> {
+                btnSelectSplitApps.visibility = View.VISIBLE
+                btnSelectSplitApps.text = "انتخاب برنامه‌ها ▾"
+                splitAppsSummaryText.text = if (count == 0) {
+                    "هنوز برنامه‌ای انتخاب نشده است؛ برای انتخاب کلیک کنید."
+                } else {
+                    "فقط \${toPersianDigits(count)} برنامه انتخابی از فیلترشکن عبور می‌کنند."
+                }
+            }
+            "exclude" -> {
+                btnSelectSplitApps.visibility = View.VISIBLE
+                btnSelectSplitApps.text = "انتخاب برنامه‌ها ▾"
+                splitAppsSummaryText.text = if (count == 0) {
+                    "برنامه‌ای برای دور زدن انتخاب نشده (همه از VPN عبور می‌کنند)."
+                } else {
+                    "\${toPersianDigits(count)} برنامه انتخابی بدون فیلترشکن باز می‌شوند."
+                }
+            }
+            else -> {
+                btnSelectSplitApps.visibility = View.GONE
+                splitAppsSummaryText.text = if (chkDomesticSplit.isChecked) {
+                    "تمام برنامه‌ها از VPN عبور می‌کنند (به‌جز برنامه‌ها و سایت‌های ایرانی)."
+                } else {
+                    "حالت فعال: تمام برنامه‌های گوشی از فیلترشکن عبور می‌کنند."
+                }
+            }
+        }
+    }
+
+    private data class InstalledAppEntry(
+        val pkg: String,
+        val label: String,
+        val isSystem: Boolean,
+        val icon: Drawable?
+    )
+
+    private fun showSplitTunnelAppsPickerDialog(targetModeOverride: String? = null) {
+        if (isFinishing || isDestroyed) return
+        val effectiveMode = targetModeOverride ?: if (splitTunnelMode == "all") "include" else splitTunnelMode
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val workingSelected = LinkedHashSet<String>(splitTunnelPackages)
+        var showSystemApps = false
+        var allApps: List<InstalledAppEntry> = emptyList()
+        var loading = true
+
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+        }
+        val titleTv = TextView(this).apply {
+            text = if (effectiveMode == "exclude") {
+                "برنامه‌هایی که از فیلترشکن عبور نکنند"
+            } else {
+                "برنامه‌هایی که فقط از فیلترشکن عبور کنند"
+            }
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 13f
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            setPadding(0, 0, 0, 0)
+        }
+        headerRow.addView(titleTv)
+        headerRow.addView(closeBtn)
+        rootCard.addView(headerRow)
+
+        val countTv = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        rootCard.addView(countTv)
+
+        val searchEt = EditText(this).apply {
+            hint = "جستجوی نام برنامه یا پکیج..."
+            textSize = 12.5f
+            isSingleLine = true
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42)
+            ).apply { bottomMargin = dp(8) }
+        }
+        rootCard.addView(searchEt)
+
+        val filterBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val chkSystem = CheckBox(this).apply {
+            text = "نمایش برنامه‌های سیستمی"
+            textSize = 11.5f
+            isChecked = false
+            setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnClearAll = Button(this).apply {
+            text = "پاک کردن انتخاب‌ها"
+            textSize = 11f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32))
+        }
+        filterBar.addView(chkSystem)
+        filterBar.addView(btnClearAll)
+        rootCard.addView(filterBar)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val maxListPx = minOf(dp(340), (resources.displayMetrics.heightPixels * 0.48f).toInt())
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                maxListPx
+            )
+            addView(listContainer)
+        }
+        rootCard.addView(scroll)
+
+        val footerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val btnCancel = Button(this).apply {
+            text = "انصراف"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        }
+        val btnConfirm = Button(this).apply {
+            text = "تأیید و ذخیره"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.parseColor("#FFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.35f).apply { marginStart = dp(6) }
+        }
+        footerRow.addView(btnCancel)
+        footerRow.addView(btnConfirm)
+        rootCard.addView(footerRow)
+
+        val dialog = AlertDialog.Builder(this).setView(rootCard).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        fun updateCounter() {
+            countTv.text = "تعداد انتخاب‌شده: \${toPersianDigits(workingSelected.size)} برنامه"
+        }
+
+        fun renderApps() {
+            updateCounter()
+            listContainer.removeAllViews()
+            if (loading) {
+                val loadTv = TextView(this).apply {
+                    text = "در حال دریافت لیست برنامه‌های نصب‌شده..."
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#64748B"))
+                    setPadding(dp(12), dp(28), dp(12), dp(28))
+                }
+                listContainer.addView(loadTv)
+                return
+            }
+            val q = searchEt.text.toString().trim().lowercase(Locale.US)
+            val filtered = allApps.filter { app ->
+                (showSystemApps || !app.isSystem || app.pkg in workingSelected) &&
+                    (q.isEmpty() || app.label.lowercase(Locale.US).contains(q) || app.pkg.lowercase(Locale.US).contains(q))
+            }
+            if (filtered.isEmpty()) {
+                val emptyTv = TextView(this).apply {
+                    text = "برنامه‌ای با این مشخصات یافت نشد."
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#64748B"))
+                    setPadding(dp(12), dp(24), dp(12), dp(24))
+                }
+                listContainer.addView(emptyTv)
+                return
+            }
+            filtered.forEach { app ->
+                val isCheckedNow = app.pkg in workingSelected
+                val itemRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setBackgroundResource(
+                        when {
+                            isCheckedNow && isDayTheme -> R.drawable.bg_picker_item_active_day
+                            isCheckedNow -> R.drawable.bg_picker_item_active
+                            isDayTheme -> R.drawable.bg_picker_item_day
+                            else -> R.drawable.bg_picker_item
+                        }
+                    )
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                val iconIv = ImageView(this).apply {
+                    if (app.icon != null) setImageDrawable(app.icon)
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
+                }
+                val textCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val nameTv = TextView(this).apply {
+                    text = app.label
+                    textSize = 12.5f
+                    setTypeface(typeface, if (isCheckedNow) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+                    maxLines = 1
+                }
+                val pkgTv = TextView(this).apply {
+                    text = app.pkg
+                    textSize = 10f
+                    setTextColor(Color.parseColor("#64748B"))
+                    maxLines = 1
+                }
+                textCol.addView(nameTv)
+                textCol.addView(pkgTv)
+                val checkTv = TextView(this).apply {
+                    text = if (isCheckedNow) "✓" else ""
+                    textSize = 14f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.parseColor(if (isDayTheme) "#047857" else "#34D399"))
+                    layoutParams = LinearLayout.LayoutParams(dp(24), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = dp(8)
+                    }
+                    gravity = Gravity.CENTER
+                }
+                itemRow.addView(iconIv)
+                itemRow.addView(textCol)
+                itemRow.addView(checkTv)
+
+                itemRow.setOnClickListener {
+                    val nowSelected = if (app.pkg in workingSelected) {
+                        workingSelected.remove(app.pkg)
+                        false
+                    } else {
+                        workingSelected.add(app.pkg)
+                        true
+                    }
+                    itemRow.setBackgroundResource(
+                        when {
+                            nowSelected && isDayTheme -> R.drawable.bg_picker_item_active_day
+                            nowSelected -> R.drawable.bg_picker_item_active
+                            isDayTheme -> R.drawable.bg_picker_item_day
+                            else -> R.drawable.bg_picker_item
+                        }
+                    )
+                    checkTv.text = if (nowSelected) "✓" else ""
+                    nameTv.setTypeface(null, if (nowSelected) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    updateCounter()
+                }
+                listContainer.addView(itemRow)
+            }
+        }
+
+        searchEt.addTextChangedListener(simpleWatcher { renderApps() })
+        chkSystem.setOnCheckedChangeListener { _, checked ->
+            showSystemApps = checked
+            renderApps()
+        }
+        btnClearAll.setOnClickListener {
+            workingSelected.clear()
+            renderApps()
+        }
+        closeBtn.setOnClickListener { dialog.dismiss() }
+        btnCancel.setOnClickListener { dialog.dismiss() }
+        btnConfirm.setOnClickListener {
+            if (effectiveMode == "include" && workingSelected.isEmpty()) {
+                Toast.makeText(this, "در حالت «فقط انتخابی‌ها» حداقل یک برنامه را انتخاب کنید.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val changed = splitTunnelMode != effectiveMode || splitTunnelPackages != workingSelected
+            dialog.dismiss()
+            if (!changed) {
+                updateSplitTunnelUI()
+                return@setOnClickListener
+            }
+            confirmApplyWhileConnected(
+                detail = "برای اعمال لیست برنامه‌های تونل‌شده باید اتصال فعلی دوباره برقرار شود.",
+                onConfirmApply = {
+                    splitTunnelMode = effectiveMode
+                    splitTunnelPackages.clear()
+                    splitTunnelPackages.addAll(workingSelected)
+                    saveSelectionPrefs()
+                    updateSplitTunnelUI()
+                }
+            )
+        }
+
+        renderApps()
+        dialog.show()
+        dialog.window?.let { w ->
+            val widthPx = (resources.displayMetrics.widthPixels * 0.94f).toInt()
+            w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        Thread({
+            val pm = packageManager
+            val installed = try {
+                pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            val loaded = installed
+                .filter { it.packageName != packageName }
+                .mapNotNull { info ->
+                    try {
+                        val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                            (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+                        val label = pm.getApplicationLabel(info)?.toString()?.trim().orEmpty().ifEmpty { info.packageName }
+                        val icon = try {
+                            pm.getApplicationIcon(info)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        InstalledAppEntry(
+                            pkg = info.packageName,
+                            label = label,
+                            isSystem = isSys,
+                            icon = icon
+                        )
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                .sortedWith(compareBy<InstalledAppEntry> { it.pkg !in workingSelected }.thenBy { it.label.lowercase(Locale.US) })
+            runOnUiThread {
+                if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
+                allApps = loaded
+                loading = false
+                renderApps()
+            }
+        }, "ramvpn-load-apps").start()
+    }
+
     private fun idleTileBgRes(): Int = if (isDayTheme) R.drawable.bg_btn_tile_idle_day else R.drawable.bg_btn_tile_idle
 
     private fun idleTileTextHex(): String = if (isDayTheme) "#1E293B" else "#CBD5E1"
@@ -34177,7 +35362,7 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
-                    btnToggleRawProfile, btnCopyRawProfile, btnDismissError
+                    btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
@@ -34195,7 +35380,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
@@ -34226,6 +35411,8 @@ class MainActivity : AppCompatActivity() {
         updateProtocolUI()
         updateRegimeUI()
         updateTimeoutUI()
+        updateIranBypassBadgeUI()
+        updateSplitTunnelUI()
         updatePsiphonUI()
         updateV2rayParsedBanner(proxyUriInput.text.toString())
         renderSavedV2rayList()
@@ -34528,6 +35715,9 @@ class RamerVpnService : VpnService() {
         var psiphonViaAether = true
         var ikev2ViaAether = true
         var killSwitch = false
+        var bypassIran = true
+        var splitTunnelMode = "all"
+        val splitTunnelPackages = LinkedHashSet<String>()
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -34538,6 +35728,21 @@ class RamerVpnService : VpnService() {
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
             killSwitch = obj.optBoolean("kill_switch", false)
+            val domArr = obj.optJSONArray("domestic_suffixes")
+            bypassIran = obj.optBoolean("bypass_iran", domArr == null || domArr.length() > 0)
+            splitTunnelMode = obj.optString("split_tunnel_mode", "all").lowercase(java.util.Locale.US)
+            if (splitTunnelMode !in listOf("all", "include", "exclude")) {
+                splitTunnelMode = "all"
+            }
+            val pkgArr = obj.optJSONArray("split_tunnel_packages")
+            if (pkgArr != null) {
+                for (i in 0 until pkgArr.length()) {
+                    val pkg = pkgArr.optString(i, "").trim()
+                    if (pkg.isNotEmpty() && pkg != packageName) {
+                        splitTunnelPackages.add(pkg)
+                    }
+                }
+            }
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
@@ -34619,9 +35824,47 @@ class RamerVpnService : VpnService() {
                 }
             }
         } else {
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Throwable) {
+            val iranianSet = if (bypassIran) RamerConfigEngine.IRANIAN_ANDROID_PACKAGES.toSet() else emptySet()
+            val effectiveIncluded = if (splitTunnelMode == "include") {
+                splitTunnelPackages.filter { pkg ->
+                    pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
+                }
+            } else {
+                emptyList()
+            }
+
+            if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
+                effectiveIncluded.forEach { pkg ->
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (_: Throwable) {
+                    }
+                }
+            } else {
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: Throwable) {
+                }
+                if (splitTunnelMode == "exclude") {
+                    splitTunnelPackages.forEach { pkg ->
+                        if (pkg != packageName && isPackageInstalled(pkg)) {
+                            try {
+                                builder.addDisallowedApplication(pkg)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+                if (bypassIran) {
+                    iranianSet.forEach { pkg ->
+                        if (isPackageInstalled(pkg)) {
+                            try {
+                                builder.addDisallowedApplication(pkg)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -34790,21 +36033,23 @@ class RamerVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun findInstalledTelegramPackages(): List<String> {
-        val pm = packageManager
-        return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { pkg ->
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageInfo(pkg, 0)
-                }
-                true
-            } catch (_: Throwable) {
-                false
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            val pm = packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
             }
+            true
+        } catch (_: Throwable) {
+            false
         }
+    }
+
+    private fun findInstalledTelegramPackages(): List<String> {
+        return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { isPackageInstalled(it) }
     }
 
     override fun onRevoke() {

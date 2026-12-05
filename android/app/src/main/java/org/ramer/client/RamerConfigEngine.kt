@@ -158,13 +158,90 @@ data class FreeV2rayRepo(
 )
 
 object RamerConfigEngine {
+    val IRANIAN_ANDROID_PACKAGES = listOf(
+        "ir.eitaa.messenger",
+        "ir.nasim",
+        "app.rbmain.a",
+        "ir.rubika.app",
+        "ir.rubx.bapp",
+        "ir.medu.shad",
+        "net.igap.messenger",
+        "mobi.mmdt.ottplus",
+        "cab.snapp.passenger",
+        "cab.snapp.driver",
+        "com.zoodfood.android",
+        "com.iranian.snappbox",
+        "com.snapp.pay",
+        "ir.tapsi.passenger",
+        "ir.tapsi.driver",
+        "org.rajman.neshan.traffic.tehran.navigator",
+        "ir.balad",
+        "ir.divar",
+        "com.sheypoor.mobile",
+        "com.digikala",
+        "ir.torob",
+        "ir.basalam.app",
+        "ir.alibaba.app",
+        "com.mrbilit",
+        "com.aparat",
+        "com.telewebion",
+        "com.filimo",
+        "com.namava",
+        "com.farsitel.bazaar",
+        "ir.mservices.myket",
+        "ir.mci.ecareapp",
+        "com.myirancell",
+        "ir.rightel.myrightel",
+        "com.blubank.app",
+        "ir.blubank.app",
+        "com.bmi.bam",
+        "ir.bmi.bam",
+        "ir.mellatbank.mobilebank",
+        "com.mellat.mobile",
+        "ir.tejaratbank.mobile",
+        "ir.bsi.mobile",
+        "ir.bsi.hamrahbank",
+        "ir.banksepah.mobile",
+        "ir.bpi.mobilebank",
+        "com.samanpr.mobilebank",
+        "ir.refahbank.mobile",
+        "ir.parsian.mobilebank",
+        "ir.bki.mobile",
+        "ir.bank_maskan.mobile",
+        "com.tosan.mobilebank.shahr",
+        "ir.postbank.mobile",
+        "ir.enbank.mobile",
+        "ir.sina.mobilebank",
+        "ir.daybank.mobile",
+        "ir.karafarinbank.mobile",
+        "ir.dotin.wepod",
+        "ir.asanpardakht.android",
+        "com.fardapay.asanpardakht",
+        "com.fcp.up",
+        "ir.sep.app724"
+    )
+
+    val IRANIAN_DIRECT_DOMAINS = listOf(
+        ".ir",
+        ".shaparak.ir",
+        ".gov.ir",
+        "aparat.com",
+        "digikala.com",
+        "divar.ir",
+        "snapp.ir",
+        "tapsi.ir",
+        "torob.com",
+        "telewebion.com",
+        "filimo.com",
+        "namava.ir",
+        "zarinpal.com",
+        "zibal.ir",
+        "idpay.ir",
+        "arvancloud.com",
+        "varzesh3.com"
+    )
+
     val FREE_V2RAY_REPOS = listOf(
-        FreeV2rayRepo(
-            id = "0xradikal-top100",
-            title = "0xRadikal (۱۰۰ کانفیگ برتر)",
-            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
-            url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
-        ),
         FreeV2rayRepo(
             id = "ebrasha-public",
             title = "EbraSha (لیست عمومی اصلی)",
@@ -178,6 +255,30 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt"
         ),
         FreeV2rayRepo(
+            id = "mahsanet",
+            title = "مهسانت (MahsaFreeConfig)",
+            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
+            url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
+        ),
+        FreeV2rayRepo(
+            id = "matinghanbari",
+            title = "متین قنبری (MatinGhanbari)",
+            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
+            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
+        ),
+        FreeV2rayRepo(
+            id = "homayoun",
+            title = "Homayoun (همایون)",
+            subtitle = "کانفیگ‌های بروز و پرسرعت گیت‌هاب از مخزن HomayounConfigs",
+            url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
+            id = "0xradikal-top100",
+            title = "0xRadikal (۱۰۰ کانفیگ برتر)",
+            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
+            url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
+        ),
+        FreeV2rayRepo(
             id = "0xradikal-all",
             title = "0xRadikal (کل کانفیگ‌ها / Base64)",
             subtitle = "مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs",
@@ -188,18 +289,6 @@ object RamerConfigEngine {
             title = "باری‌فار (Barry-Far)",
             subtitle = "کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)",
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt"
-        ),
-        FreeV2rayRepo(
-            id = "matinghanbari",
-            title = "متین قنبری (MatinGhanbari)",
-            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
-            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
-        ),
-        FreeV2rayRepo(
-            id = "mahsanet",
-            title = "مهسانت (MahsaFreeConfig)",
-            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
-            url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         )
     )
 
@@ -2171,10 +2260,23 @@ object RamerConfigEngine {
                 put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
                 put("outboundTag", "direct")
             })
+            val xrayIranDomains = JSONArray().apply {
+                put("domain:ir")
+                put("domain:shaparak.ir")
+                put("domain:gov.ir")
+                put("domain:aparat.com")
+                put("domain:digikala.com")
+                put("domain:torob.com")
+                put("domain:telewebion.com")
+                put("domain:filimo.com")
+                put("domain:zarinpal.com")
+                put("domain:arvancloud.com")
+                put("domain:varzesh3.com")
+            }
             if (domesticSplit) {
                 put(JSONObject().apply {
                     put("type", "field")
-                    put("domain", JSONArray().put("domain:ir").put("domain:shaparak.ir").put("domain:gov.ir"))
+                    put("domain", xrayIranDomains)
                     put("outboundTag", "direct")
                 })
             }
@@ -2195,7 +2297,19 @@ object RamerConfigEngine {
                 val domIp = resolvers.firstOrNull { it != "1.1.1.1" && it != "8.8.8.8" } ?: "178.22.122.100"
                 put(JSONObject().apply {
                     put("address", domIp)
-                    put("domains", JSONArray().put("domain:ir").put("domain:shaparak.ir").put("domain:gov.ir"))
+                    put("domains", JSONArray().apply {
+                        put("domain:ir")
+                        put("domain:shaparak.ir")
+                        put("domain:gov.ir")
+                        put("domain:aparat.com")
+                        put("domain:digikala.com")
+                        put("domain:torob.com")
+                        put("domain:telewebion.com")
+                        put("domain:filimo.com")
+                        put("domain:zarinpal.com")
+                        put("domain:arvancloud.com")
+                        put("domain:varzesh3.com")
+                    })
                 })
             }
         }
@@ -2435,14 +2549,22 @@ object RamerConfigEngine {
         psiphonSshPass: String = "",
         psiphonDataDir: String = "",
         killSwitch: Boolean = false,
-        adBlocker: Boolean = false
+        adBlocker: Boolean = false,
+        splitTunnelMode: String = "all",
+        splitTunnelPackages: List<String> = emptyList()
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
         val suffixArr = JSONArray()
         if (domesticSplit) {
-            suffixArr.put(".ir").put(".shaparak.ir").put(".gov.ir")
+            IRANIAN_DIRECT_DOMAINS.forEach { suffixArr.put(it) }
         }
+        val splitPkgArr = JSONArray()
+        splitTunnelPackages
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .forEach { splitPkgArr.put(it) }
 
         return JSONObject().apply {
             put("mode", mode)
@@ -2455,6 +2577,9 @@ object RamerConfigEngine {
             put("max_qps_per_resolver", maxQps.coerceIn(1, 15))
             put("resolvers", resolverArr)
             put("domestic_suffixes", suffixArr)
+            put("bypass_iran", domesticSplit)
+            put("split_tunnel_mode", splitTunnelMode.ifEmpty { "all" })
+            put("split_tunnel_packages", splitPkgArr)
             put("enforce_e2e_encryption", enforceE2E)
             put("anti_amplification_lock", antiAmp)
             put("kill_switch", killSwitch)

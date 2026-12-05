@@ -1198,17 +1198,34 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
   assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
 
-  // 5. Verify Free GitHub V2Ray repos (7 repos without patterniha + memory cache + hidden nodes) and select-only behavior
-  assert.equal(FREE_V2RAY_REPOS.length, 7);
+  // 5. Verify Free GitHub V2Ray repos (8 repos in exact order: EbraSha -> Morpheus -> Mahsa -> Matin -> Homayoun -> others)
+  assert.equal(FREE_V2RAY_REPOS.length, 8);
+  assert.deepEqual(
+    FREE_V2RAY_REPOS.map((r) => r.id),
+    [
+      'ebrasha-public',
+      'morpheusadam-iran',
+      'mahsanet',
+      'matinghanbari',
+      'homayoun',
+      '0xradikal-top100',
+      '0xradikal-all',
+      'barry-far',
+    ]
+  );
   assert.equal(
     FREE_V2RAY_REPOS.some((r) => r.id === 'patterniha' || r.url.includes('patterniha')),
     false
   );
   const expectedNewFreeUrls = [
-    'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
     'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
     'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
+    'https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt',
+    'https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt',
+    'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt',
+    'https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt',
   ];
   for (const url of expectedNewFreeUrls) {
     assert.ok(FREE_V2RAY_REPOS.some((r) => r.url === url), `Missing expected Free repo URL: ${url}`);
@@ -1609,9 +1626,15 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
     'core/transport/engine_test.go',
     'android/app/src/main/AndroidManifest.xml',
     'android/app/src/main/res/drawable/bg_splash_window.xml',
+    'android/app/src/main/res/drawable/bg_header_glass.xml',
+    'android/app/src/main/res/drawable/bg_header_glass_day.xml',
+    'android/app/src/main/res/drawable/bg_bottom_dock.xml',
+    'android/app/src/main/res/drawable/bg_bottom_dock_day.xml',
+    'android/app/src/main/res/drawable/bg_nav_active.xml',
     'android/app/src/main/res/values/styles.xml',
     'android/app/src/main/res/layout/activity_main.xml',
     'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
+    'android/app/src/main/java/org/ramer/client/RamerVpnService.kt',
     'android/app/src/main/java/org/ramer/client/MainActivity.kt',
   ];
   for (const relPath of parityPaths) {
@@ -1625,6 +1648,7 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
   const stylesXml = files.find((f) => f.path === 'android/app/src/main/res/values/styles.xml')!.content;
   const bgSplashXml = files.find((f) => f.path === 'android/app/src/main/res/drawable/bg_splash_window.xml')!.content;
   const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const ramerServiceKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt')!.content;
   const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
   const ikev2Go = files.find((f) => f.path === 'core/transport/ikev2_engine.go')!.content;
@@ -1658,6 +1682,31 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
   assert.match(mainActivityKt, /fun persianFreeServerLabel/);
   assert.match(mainActivityKt, /fun switchActiveFreeRepoServer/);
   assert.match(mainActivityKt, /"سرور \$\{toPersianDigits\(indexZeroBased \+ 1\)\}"/);
+
+  // 6. Per-App Split Tunneling, Iranian Bypass default ON, Liquid Glass Header/Dock, and Connected-State Confirm+Restart
+  assert.match(manifestXml, /android\.permission\.QUERY_ALL_PACKAGES/);
+  assert.match(layoutXml, /id\/cardIranBypassSection/);
+  assert.match(layoutXml, /android:id="@\+id\/chkDomesticSplit"[\s\S]{0,220}android:checked="true"/);
+  assert.match(layoutXml, /id\/cardSplitTunnelSection/);
+  assert.match(layoutXml, /id\/splitModeAllBtn/);
+  assert.match(layoutXml, /id\/splitModeIncludeBtn/);
+  assert.match(layoutXml, /id\/splitModeExcludeBtn/);
+  assert.match(layoutXml, /id\/btnSelectSplitApps/);
+  assert.match(layoutXml, /<FrameLayout[\s\S]{0,120}android:id="@\+id\/rootContainer"/);
+  assert.match(layoutXml, /id\/mainWorkspaceScroll/);
+  assert.match(ramerConfigKt, /IRANIAN_ANDROID_PACKAGES/);
+  assert.match(ramerConfigKt, /IRANIAN_DIRECT_DOMAINS/);
+  assert.match(ramerConfigKt, /HnCgs\/HomayounConfigs\/main\/configs\.txt/);
+  assert.match(ramerServiceKt, /split_tunnel_mode/);
+  assert.match(ramerServiceKt, /split_tunnel_packages/);
+  assert.match(ramerServiceKt, /bypass_iran/);
+  assert.match(transportGo, /isDomesticDomain/);
+  assert.match(mainActivityKt, /KEY_SPLIT_TUNNEL_MODE/);
+  assert.match(mainActivityKt, /KEY_SPLIT_TUNNEL_PACKAGES/);
+  assert.match(mainActivityKt, /fun showSplitTunnelAppsPickerDialog/);
+  assert.match(mainActivityKt, /fun confirmApplyWhileConnected/);
+  assert.match(mainActivityKt, /fun restartActiveVpnSession/);
+  assert.match(mainActivityKt, /تأیید و اتصال مجدد/);
 });
 
 

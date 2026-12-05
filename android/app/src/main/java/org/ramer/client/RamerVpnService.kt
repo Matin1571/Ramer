@@ -251,6 +251,9 @@ class RamerVpnService : VpnService() {
         var psiphonViaAether = true
         var ikev2ViaAether = true
         var killSwitch = false
+        var bypassIran = true
+        var splitTunnelMode = "all"
+        val splitTunnelPackages = LinkedHashSet<String>()
         var modeLabel = "Aether رایگان"
         var timeoutSec = 300
         try {
@@ -261,6 +264,21 @@ class RamerVpnService : VpnService() {
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
             killSwitch = obj.optBoolean("kill_switch", false)
+            val domArr = obj.optJSONArray("domestic_suffixes")
+            bypassIran = obj.optBoolean("bypass_iran", domArr == null || domArr.length() > 0)
+            splitTunnelMode = obj.optString("split_tunnel_mode", "all").lowercase(java.util.Locale.US)
+            if (splitTunnelMode !in listOf("all", "include", "exclude")) {
+                splitTunnelMode = "all"
+            }
+            val pkgArr = obj.optJSONArray("split_tunnel_packages")
+            if (pkgArr != null) {
+                for (i in 0 until pkgArr.length()) {
+                    val pkg = pkgArr.optString(i, "").trim()
+                    if (pkg.isNotEmpty() && pkg != packageName) {
+                        splitTunnelPackages.add(pkg)
+                    }
+                }
+            }
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
@@ -342,9 +360,47 @@ class RamerVpnService : VpnService() {
                 }
             }
         } else {
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Throwable) {
+            val iranianSet = if (bypassIran) RamerConfigEngine.IRANIAN_ANDROID_PACKAGES.toSet() else emptySet()
+            val effectiveIncluded = if (splitTunnelMode == "include") {
+                splitTunnelPackages.filter { pkg ->
+                    pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
+                }
+            } else {
+                emptyList()
+            }
+
+            if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
+                effectiveIncluded.forEach { pkg ->
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (_: Throwable) {
+                    }
+                }
+            } else {
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: Throwable) {
+                }
+                if (splitTunnelMode == "exclude") {
+                    splitTunnelPackages.forEach { pkg ->
+                        if (pkg != packageName && isPackageInstalled(pkg)) {
+                            try {
+                                builder.addDisallowedApplication(pkg)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+                if (bypassIran) {
+                    iranianSet.forEach { pkg ->
+                        if (isPackageInstalled(pkg)) {
+                            try {
+                                builder.addDisallowedApplication(pkg)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -513,21 +569,23 @@ class RamerVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun findInstalledTelegramPackages(): List<String> {
-        val pm = packageManager
-        return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { pkg ->
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageInfo(pkg, 0)
-                }
-                true
-            } catch (_: Throwable) {
-                false
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            val pm = packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
             }
+            true
+        } catch (_: Throwable) {
+            false
         }
+    }
+
+    private fun findInstalledTelegramPackages(): List<String> {
+        return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { isPackageInstalled(it) }
     }
 
     override fun onRevoke() {
