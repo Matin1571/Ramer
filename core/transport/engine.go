@@ -1041,7 +1041,6 @@ func (e *Engine) verifyXrayConnectivity() {
 	for e.running.Load() && time.Now().Before(deadline) {
 		tgt := targets[attempt%len(targets)]
 		attempt++
-		start := time.Now()
 		stepTimeout := time.Until(deadline)
 		maxStep := 6500 * time.Millisecond
 		if isAutoRegime && len(candidates) > 1 && attempt <= primaryProbesLimit {
@@ -1051,15 +1050,11 @@ func (e *Engine) verifyXrayConnectivity() {
 			stepTimeout = maxStep
 		}
 		if dialErr := probeSocks5Target(e.profile.LocalSocksAddr, tgt.host, tgt.port, tgt.sni, stepTimeout); dialErr == nil {
-			ms := time.Since(start).Milliseconds()
-			if ms < 1 {
-				ms = 1
-			}
 			label := "V2Ray متصل"
 			if isAutoRegime {
 				label = "V2Ray خودکار/مستقیم متصل"
 			}
-			e.markConnected(fmt.Sprintf("%s (%dms)", label, ms), false)
+			e.markConnected(label, false)
 			return
 		}
 
@@ -1091,17 +1086,12 @@ func (e *Engine) verifyXrayConnectivity() {
 						_ = probeSrv.Close()
 						continue
 					}
-					pStart := time.Now()
 					pErr := probeSocks5Target(ap.String(), "cp.cloudflare.com", 80, "", 4500*time.Millisecond)
 					if pErr != nil && e.running.Load() {
 						pErr = probeSocks5Target(ap.String(), "1.1.1.1", 443, "cloudflare-dns.com", 4500*time.Millisecond)
 					}
 					_ = probeSrv.Close()
 					if pErr == nil && e.running.Load() {
-						ms := time.Since(pStart).Milliseconds()
-						if ms < 1 {
-							ms = 1
-						}
 						// Hot-swap active Xray listener on original LocalSocksAddr port
 						e.mu.Lock()
 						oldSrv := e.xrayServer
@@ -1118,7 +1108,7 @@ func (e *Engine) verifyXrayConnectivity() {
 									if e.running.Load() {
 										e.xrayServer = fSrv
 										e.mu.Unlock()
-										e.markConnected(fmt.Sprintf("V2Ray خودکار/%s (%dms)", cand.Label, ms), false)
+										e.markConnected(fmt.Sprintf("V2Ray خودکار/%s", cand.Label), false)
 										return
 									}
 									e.mu.Unlock()

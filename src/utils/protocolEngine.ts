@@ -107,6 +107,13 @@ export const REGIME_PROFILES: Record<
     transportStrategy: 'Aether Diversified Multi-Subnet Race (MASQUE H2/H3 + WireGuard)',
     expectedThroughput: 'سرعت بالا و اتصال مستقیم روی همه شبکه‌ها بدون زنجیره‌سازی بین هسته‌ها',
   },
+  'anti-throttle': {
+    id: 'anti-throttle',
+    title: 'ضد افت سرعت (Anti-Throttle)',
+    summary: 'مخصوص پروتکل IKEv2: جلوگیری از افت سرعت تدریجی اپراتور در حین اتصال با قفل PMTU ضدتکه‌شدن، نگهداشت پیوسته NAT-T و پایش جریان بدون دستکاری در تست پینگ.',
+    transportStrategy: 'IKEv2 Anti-Throttling ESP Pacing + NAT-T Keepalive + PMTU Lock',
+    expectedThroughput: 'پایداری مداوم سرعت در طول اتصال بدون افت ناگهانی',
+  },
   masque: {
     id: 'masque',
     title: 'MASQUE (HTTP/2 & HTTP/3 ضدتراتل)',
@@ -177,6 +184,9 @@ export function allowedRegimesForProtocol(
   if (protocol === 'dns') {
     return ['severe', 'blackout'];
   }
+  if (protocol === 'ikev2') {
+    return ['auto', 'anti-throttle', 'standard', 'normal', 'severe', 'blackout'];
+  }
   return ['auto', 'standard', 'normal', 'severe', 'blackout'];
 }
 
@@ -200,6 +210,9 @@ export function regimeTitleForProtocol(
     if (protocol === 'v2ray') return 'خودکار V2Ray (انتخاب هوشمند بهترین مسیر شبکه)';
     if (protocol === 'ikev2') return 'خودکار IKEv2 (انتخاب هوشمند بهترین مسیر شبکه)';
     if (protocol === 'psiphon') return 'خودکار هوشمند Psiphon (Auto)';
+  }
+  if (regime === 'anti-throttle' && protocol === 'ikev2') {
+    return 'ضد افت سرعت IKEv2 (جلوگیری از افت سرعت حین اتصال)';
   }
   return REGIME_PROFILES[regime]?.title || REGIME_PROFILES.auto.title;
 }

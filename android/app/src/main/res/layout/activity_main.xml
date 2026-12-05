@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/windowRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+<LinearLayout
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -243,16 +248,16 @@
                         android:id="@+id/homeLivePingBadge"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_marginTop="8dp"
                         android:background="@drawable/bg_pill_badge"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:paddingStart="14dp"
-                        android:paddingTop="4dp"
-                        android:paddingEnd="14dp"
-                        android:paddingBottom="4dp"
+                        android:paddingStart="16dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="16dp"
+                        android:paddingBottom="6dp"
                         android:visibility="gone">
 
                         <TextView
@@ -265,12 +270,32 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
+                    <Button
+                        android:id="@+id/btnHomeSwitchFreeServer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:minHeight="34dp"
+                        android:paddingStart="16dp"
+                        android:paddingEnd="16dp"
+                        android:stateListAnimator="@null"
+                        android:text="تغییر سرور (۱ تا ۱۰) ⇄"
+                        android:textAllCaps="false"
+                        android:textColor="#38BDF8"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
                     <TextView
                         android:id="@+id/statsSubText"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_marginTop="8dp"
                         android:gravity="center"
+                        android:lineSpacingExtra="2dp"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
                         android:text="پروتکل موردنظر را انتخاب کرده و دکمه بالا را لمس کنید"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
@@ -779,6 +804,23 @@
                             android:text="خودکار مستقیم (Auto)"
                             android:textAllCaps="false"
                             android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <Button
+                            android:id="@+id/regimeAntiThrottleBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="ضد افت سرعت"
+                            android:textAllCaps="false"
+                            android:textSize="10.5sp"
                             android:textStyle="bold"
                             android:visibility="gone" />
 
@@ -4082,3 +4124,85 @@
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>
+
+    <!-- Branded Animated Launch Splash Overlay -->
+    <FrameLayout
+        android:id="@+id/splashOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_app_gradient"
+        android:clickable="true"
+        android:elevation="24dp"
+        android:focusable="true"
+        android:visibility="visible">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <FrameLayout
+                android:layout_width="180dp"
+                android:layout_height="180dp">
+
+                <View
+                    android:id="@+id/splashPulseRing"
+                    android:layout_width="172dp"
+                    android:layout_height="172dp"
+                    android:layout_gravity="center"
+                    android:alpha="0.45"
+                    android:background="@drawable/bg_orb_pulse_ring" />
+
+                <View
+                    android:id="@+id/splashHaloSpinner"
+                    android:layout_width="148dp"
+                    android:layout_height="148dp"
+                    android:layout_gravity="center"
+                    android:alpha="0.85"
+                    android:background="@drawable/bg_orb_halo" />
+
+                <ImageView
+                    android:id="@+id/splashLogoImage"
+                    android:layout_width="104dp"
+                    android:layout_height="104dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="لوگوی RAM VPN"
+                    android:scaleType="centerCrop"
+                    android:src="@drawable/ic_brand_logo" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/splashTitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:letterSpacing="0.06"
+                android:text="RAM VPN"
+                android:textColor="#F8FAFC"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/splashSubtitleText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:text="Matin Zero · در حال آماده‌سازی هسته امن..."
+                android:textColor="#38BDF8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <ProgressBar
+                android:id="@+id/splashProgressBar"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="160dp"
+                android:layout_height="6dp"
+                android:layout_marginTop="18dp"
+                android:indeterminate="true"
+                android:indeterminateTint="#38BDF8" />
+        </LinearLayout>
+    </FrameLayout>
+</FrameLayout>

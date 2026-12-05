@@ -38,6 +38,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -74,6 +75,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_ACTIVE_V2RAY_SUB_ID = "active_v2ray_sub_id"
         private const val KEY_ACTIVE_FREE_REPO_ID = "active_v2ray_free_repo_id"
         private const val KEY_FREE_REPO_LAST_PREFIX = "free_v2ray_last_uri_"
+        private const val KEY_FREE_REPO_POOL_PREFIX = "free_v2ray_pool_uris_"
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
@@ -138,12 +140,20 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var freeRepoResolvingInFlight = false
     @Volatile
+    private var freeRepoPoolRefreshInFlight = false
+    @Volatile
     private var homeLivePingInFlight = false
     private var lastConnectedPingAttemptId = -1L
     private var lastLivePingMs: Long = -1L
     private var lastLivePingError: Boolean = false
+    private var activeFreeRepoServerUri = ""
+    private var activeFreeRepoServers = mutableListOf<String>()
+    private val freeRepoPingCache = mutableMapOf<String, String>()
+    private var activeFreeServerSwitcherRefreshUi: (() -> Unit)? = null
     @Volatile
     private var v2rayDelayBatchId = 0L
+    @Volatile
+    private var freeRepoModalBatchId = 0L
     @Volatile
     private var ikev2DelayBatchId = 0L
     private val v2rayDelayCache = mutableMapOf<String, String>()
@@ -178,10 +188,21 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private var activeOrbAnimator: Animator? = null
+    private var splashAnimator: Animator? = null
+    private var splashDismissed = false
     private var lastAnimatedState: String = ""
     private var lastMainTabIdx: Int = -1
     private val themeBgMap = WeakHashMap<View, String>()
     private val themeTextBaseColors = WeakHashMap<TextView, Int>()
+
+    // Launch Splash Overlay
+    private lateinit var splashOverlay: FrameLayout
+    private lateinit var splashPulseRing: View
+    private lateinit var splashHaloSpinner: View
+    private lateinit var splashLogoImage: ImageView
+    private lateinit var splashTitleText: TextView
+    private lateinit var splashSubtitleText: TextView
+    private lateinit var splashProgressBar: ProgressBar
 
     // Header & Containers
     private lateinit var rootContainer: LinearLayout
@@ -214,6 +235,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectionTimerText: TextView
     private lateinit var homeLivePingBadge: LinearLayout
     private lateinit var homeLivePingText: TextView
+    private lateinit var btnHomeSwitchFreeServer: Button
     private lateinit var statsSubText: TextView
     private lateinit var homeErrorBanner: LinearLayout
     private lateinit var homeErrorText: TextView
@@ -231,6 +253,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeAutoBtn: Button
+    private lateinit var regimeAntiThrottleBtn: Button
     private lateinit var regimeMasqueBtn: Button
     private lateinit var regimeMciBtn: Button
     private lateinit var regimeHyperBtn: Button
@@ -579,7 +602,7 @@ class MainActivity : AppCompatActivity() {
                                     connectionTimerText.visibility = View.VISIBLE
                                     connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
                                     updateHeroCountryBadge(countryCode)
-                                    statsSubText.text = transport
+                                    statsSubText.text = sanitizeConnectedTransportLabel(transport)
                                     transportChipText.text = "متصل"
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 }
@@ -611,52 +634,160 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private fun sanitizeConnectedTransportLabel(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("\\s*\\(\\s*\\d+\\s*ms\\s*\\)"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+        return cleaned.ifEmpty { RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime) }
+    }
+
+    private fun startSplashAnimation() {
+        if (splashDismissed || !::splashOverlay.isInitialized) return
+        splashOverlay.visibility = View.VISIBLE
+        splashOverlay.alpha = 1f
+        splashOverlay.scaleX = 1f
+        splashOverlay.scaleY = 1f
+        if (isDayTheme) {
+            splashOverlay.setBackgroundResource(R.drawable.bg_app_gradient_day)
+            splashTitleText.setTextColor(Color.parseColor("#0F172A"))
+            splashSubtitleText.setTextColor(Color.parseColor("#0284C7"))
+            splashProgressBar.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+        } else {
+            splashOverlay.setBackgroundResource(R.drawable.bg_app_gradient)
+            splashTitleText.setTextColor(Color.parseColor("#F8FAFC"))
+            splashSubtitleText.setTextColor(Color.parseColor("#38BDF8"))
+            splashProgressBar.indeterminateTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+        }
+        splashLogoImage.scaleX = 0.86f
+        splashLogoImage.scaleY = 0.86f
+        splashLogoImage.alpha = 0.7f
+        splashLogoImage.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(420L)
+            .setInterpolator(OvershootInterpolator(1.4f))
+            .start()
+
+        val haloSpin = ObjectAnimator.ofFloat(splashHaloSpinner, View.ROTATION, 0f, 360f).apply {
+            duration = 2400L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+        }
+        val ringPulse = ObjectAnimator.ofPropertyValuesHolder(
+            splashPulseRing,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 0.90f, 1.18f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.90f, 1.18f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0.14f)
+        ).apply {
+            duration = 1200L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+        }
+        splashAnimator = AnimatorSet().apply {
+            playTogether(haloSpin, ringPulse)
+            start()
+        }
+    }
+
+    private fun dismissSplashAnimated() {
+        if (splashDismissed || !::splashOverlay.isInitialized) return
+        splashDismissed = true
+        try {
+            splashOverlay.animate().cancel()
+            splashOverlay.animate()
+                .alpha(0f)
+                .scaleX(1.04f)
+                .scaleY(1.04f)
+                .setDuration(360L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        try {
+                            splashAnimator?.cancel()
+                        } catch (_: Throwable) {
+                        }
+                        splashAnimator = null
+                        splashOverlay.visibility = View.GONE
+                    }
+                })
+                .start()
+        } catch (_: Throwable) {
+            splashOverlay.visibility = View.GONE
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#050B18")
-        window.navigationBarColor = Color.parseColor("#040812")
+        val launchPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        isDayTheme = (launchPrefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
+        window.statusBarColor = Color.parseColor(if (isDayTheme) "#E8F0FA" else "#050B18")
+        window.navigationBarColor = Color.parseColor(if (isDayTheme) "#CFDCEF" else "#040812")
         setContentView(R.layout.activity_main)
 
-        bindViews()
-        initThemeBaseline()
-        restoreState()
-        setupBottomNav()
-        setupConnectTab()
-        setupConfigsTab()
-        setupSettingsTab()
-        requestNotificationPermissionIfNeeded()
+        splashOverlay = findViewById(R.id.splashOverlay)
+        splashPulseRing = findViewById(R.id.splashPulseRing)
+        splashHaloSpinner = findViewById(R.id.splashHaloSpinner)
+        splashLogoImage = findViewById(R.id.splashLogoImage)
+        splashTitleText = findViewById(R.id.splashTitleText)
+        splashSubtitleText = findViewById(R.id.splashSubtitleText)
+        splashProgressBar = findViewById(R.id.splashProgressBar)
+        startSplashAnimation()
 
+        bindViews()
         val filter = IntentFilter(RamerVpnService.ACTION_STATE_CHANGED)
         ContextCompat.registerReceiver(this, stateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        connectionState = if (RamerVpnService.isServiceRunning) {
-            if (RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
-        } else {
-            "disconnected"
-        }
-        if (connectionState == "connected") {
-            val svcSince = RamerVpnService.getConnectedSinceEpochMs(this)
-            if (svcSince > 0L) connectedSinceMs = svcSince
-        }
+        // Defer heavy view-tree walking and tab rendering past first frame so the animated splash paints immediately
+        window.decorView.post {
+            if (isFinishing || isDestroyed) return@post
+            val startedMs = android.os.SystemClock.elapsedRealtime()
+            initThemeBaseline()
+            restoreState()
+            setupBottomNav()
+            setupConnectTab()
+            setupConfigsTab()
+            setupSettingsTab()
+            requestNotificationPermissionIfNeeded()
 
-        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
-        updatePickerValueLabels()
-        updateProtocolUI()
-        updateRegimeUI()
-        updateTimeoutUI()
-        updatePsiphonUI()
-        updateSavedWarpBanner()
-        renderSavedV2rayList()
-        renderV2raySubscriptionsUI()
-        renderSavedIkev2List()
-        refreshDnsConfigSection()
-        applyAppTheme(isDayTheme, persist = false)
-        renderHeroState()
-        switchMainTab(0)
-        switchConfigSubTab(selectedProtocol)
+            connectionState = if (RamerVpnService.isServiceRunning) {
+                if (RamerVpnService.currentConnectionState == "connected") "connected" else "connecting"
+            } else {
+                "disconnected"
+            }
+            if (connectionState == "connected") {
+                val svcSince = RamerVpnService.getConnectedSinceEpochMs(this)
+                if (svcSince > 0L) connectedSinceMs = svcSince
+            }
 
-        if (connectionState != "disconnected") {
-            uiHandler.post(statsTicker)
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
+            updatePickerValueLabels()
+            updateProtocolUI()
+            updateRegimeUI()
+            updateTimeoutUI()
+            updatePsiphonUI()
+            updateSavedWarpBanner()
+            renderSavedV2rayList()
+            renderV2raySubscriptionsUI()
+            renderSavedIkev2List()
+            refreshDnsConfigSection()
+            applyAppTheme(isDayTheme, persist = false)
+            renderHeroState()
+            switchMainTab(0)
+            switchConfigSubTab(selectedProtocol)
+
+            if (connectionState != "disconnected") {
+                uiHandler.post(statsTicker)
+            }
+            val elapsed = android.os.SystemClock.elapsedRealtime() - startedMs
+            val remainingSplashMs = (750L - elapsed).coerceAtLeast(180L)
+            uiHandler.postDelayed({
+                if (!isFinishing && !isDestroyed) {
+                    dismissSplashAnimated()
+                }
+            }, remainingSplashMs)
         }
     }
 
@@ -706,8 +837,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            splashAnimator?.cancel()
+        } catch (_: Throwable) {
+        }
+        splashAnimator = null
         cancelOrbAnimations()
         uiHandler.removeCallbacks(statsTicker)
+        activeFreeServerSwitcherRefreshUi = null
         try {
             delayTestExecutor.shutdownNow()
         } catch (_: Throwable) {
@@ -762,6 +899,7 @@ class MainActivity : AppCompatActivity() {
         connectionTimerText = findViewById(R.id.connectionTimerText)
         homeLivePingBadge = findViewById(R.id.homeLivePingBadge)
         homeLivePingText = findViewById(R.id.homeLivePingText)
+        btnHomeSwitchFreeServer = findViewById(R.id.btnHomeSwitchFreeServer)
         statsSubText = findViewById(R.id.statsSubText)
         homeErrorBanner = findViewById(R.id.homeErrorBanner)
         homeErrorText = findViewById(R.id.homeErrorText)
@@ -779,6 +917,7 @@ class MainActivity : AppCompatActivity() {
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
+        regimeAntiThrottleBtn = findViewById(R.id.regimeAntiThrottleBtn)
         regimeMasqueBtn = findViewById(R.id.regimeMasqueBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
         regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
@@ -1484,6 +1623,11 @@ class MainActivity : AppCompatActivity() {
                 runHomeLivePingTest(force = true)
             }
         }
+        btnHomeSwitchFreeServer.setOnClickListener {
+            if (connectionState == "connected" && selectedProtocol == "v2ray" && activeFreeRepoId.isNotEmpty()) {
+                showFreeServerSwitcherDialog()
+            }
+        }
 
         val pickProto = { proto: String ->
             val changed = selectedProtocol != proto
@@ -1548,6 +1692,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         regimeAutoBtn.setOnClickListener { pickRegime("auto") }
+        regimeAntiThrottleBtn.setOnClickListener { pickRegime("anti-throttle") }
         regimeMasqueBtn.setOnClickListener { pickRegime("masque") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
         regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
@@ -2888,6 +3033,158 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun getFreeRepoServerPool(repoId: String): List<String> {
+        if (repoId.isEmpty()) return emptyList()
+        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("$KEY_FREE_REPO_POOL_PREFIX$repoId", "[]")
+            ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val u = arr.optString(i, "").trim()
+                if (u.isNotEmpty() && u !in out) {
+                    out.add(u)
+                    if (out.size >= 10) break
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun saveFreeRepoServerPool(repoId: String, uris: List<String>) {
+        if (repoId.isEmpty()) return
+        val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+        val arr = JSONArray()
+        distinct.forEach { arr.put(it) }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("$KEY_FREE_REPO_POOL_PREFIX$repoId", arr.toString())
+            .apply()
+    }
+
+    private fun toPersianDigits(num: Int): String {
+        val map = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
+        return num.toString().map { ch ->
+            if (ch in '0'..'9') map[ch - '0'] else ch
+        }.joinToString("")
+    }
+
+    private fun persianFreeServerLabel(indexZeroBased: Int): String =
+        "سرور ${toPersianDigits(indexZeroBased + 1)}"
+
+    private fun probeFreeUriDelayOnly(uriStr: String): Pair<Boolean, Long> {
+        val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
+        if (err != null || parsed == null) return Pair(false, -1L)
+        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+            parsed = parsed,
+            regime = currentRegime,
+            customSni = "",
+            enableFragment = chkV2rayFragment.isChecked,
+            domesticSplit = chkDomesticSplit.isChecked,
+            resolvers = resolversList,
+            adBlocker = chkAdBlocker.isChecked
+        )
+        val payload = JSONObject()
+            .put("xray_config_json", xrayJson)
+            .put("speed_test", false)
+            .toString()
+        return try {
+            val resRaw = RamerNative.testProxyDelay(payload)
+            val obj = JSONObject(resRaw)
+            val ok = obj.optBoolean("ok", false)
+            val ms = obj.optLong("delay_ms", -1L)
+            Pair(ok && ms > 0L, ms)
+        } catch (_: Throwable) {
+            Pair(false, -1L)
+        }
+    }
+
+    private fun startFreeRepoPoolBackfillIfNeeded(repo: FreeV2rayRepo, seedUri: String) {
+        if (freeRepoPoolRefreshInFlight) return
+        val currentSize = activeFreeRepoServers.size
+        if (currentSize >= 10) return
+        freeRepoPoolRefreshInFlight = true
+        val snapshotRepo = repo
+        val attemptSnapshot = connectAttemptId
+        Thread({
+            try {
+                val (fetched, _) = RamerConfigEngine.fetchV2raySubscription(snapshotRepo.url)
+                if (fetched != null && fetched.uris.isNotEmpty() && !isFinishing && !isDestroyed) {
+                    val discovered = mutableListOf<Pair<String, Long>>()
+                    if (seedUri.isNotEmpty()) {
+                        discovered.add(seedUri to 0L)
+                    }
+                    val existingSet = activeFreeRepoServers.toMutableSet()
+                    if (seedUri.isNotEmpty()) existingSet.add(seedUri)
+                    val remainingNeeded = (10 - existingSet.size).coerceAtLeast(0)
+                    if (remainingNeeded > 0) {
+                        val candidates = fetched.uris
+                            .filter { it !in existingSet }
+                            .shuffled()
+                            .take(140)
+                        val pool = Executors.newFixedThreadPool(8)
+                        try {
+                            for (batch in candidates.chunked(8)) {
+                                if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
+                                if (existingSet.size + (discovered.size - if (seedUri.isNotEmpty()) 1 else 0) >= 10) break
+                                val futures = batch.map { uri ->
+                                    pool.submit<Pair<String, Long>?> {
+                                        val (ok, ms) = probeFreeUriDelayOnly(uri)
+                                        if (ok) uri to ms else null
+                                    }
+                                }
+                                for (fut in futures) {
+                                    val res = try {
+                                        fut.get()
+                                    } catch (_: Throwable) {
+                                        null
+                                    }
+                                    if (res != null && res.first !in existingSet) {
+                                        existingSet.add(res.first)
+                                        discovered.add(res)
+                                        if (existingSet.size >= 10) break
+                                    }
+                                }
+                            }
+                        } finally {
+                            try {
+                                pool.shutdownNow()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (activeFreeRepoId == snapshotRepo.id && attemptSnapshot == connectAttemptId) {
+                            val merged = mutableListOf<String>()
+                            if (seedUri.isNotEmpty()) merged.add(seedUri)
+                            activeFreeRepoServers.forEach { u -> if (u !in merged && merged.size < 10) merged.add(u) }
+                            discovered.sortedBy { it.second }.forEach { (u, ms) ->
+                                if (u !in merged && merged.size < 10) merged.add(u)
+                                if (ms > 0L) freeRepoPingCache[u] = "$ms ms"
+                            }
+                            activeFreeRepoServers.clear()
+                            activeFreeRepoServers.addAll(merged.take(10))
+                            saveFreeRepoServerPool(snapshotRepo.id, activeFreeRepoServers)
+                            activeFreeServerSwitcherRefreshUi?.invoke()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                freeRepoPoolRefreshInFlight = false
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        activeFreeServerSwitcherRefreshUi?.invoke()
+                    }
+                }
+            }
+        }, "ramvpn-free-pool-backfill").start()
+    }
+
     private fun renderFreeV2rayRepos() {
         if (!::v2rayFreeReposContainer.isInitialized) return
         v2rayFreeReposContainer.removeAllViews()
@@ -3776,16 +4073,23 @@ class MainActivity : AppCompatActivity() {
                     val remFastAndStable = remRes != null && remRes.stable &&
                         (remRes.speedKBps >= 80L || (remRes.speedKBps == 0L && remRes.delayMs <= 900L))
                     if (remFastAndStable && remRes != null) {
-                        val perfText = if (remRes.speedKBps > 0L) {
-                            "${remRes.speedKBps} KB/s · ${remRes.delayMs} ms"
-                        } else {
-                            "${remRes.delayMs} ms · پایدار"
-                        }
+                        val existingPool = getFreeRepoServerPool(repo.id).toMutableList()
+                        existingPool.remove(remRes.uri)
+                        existingPool.add(0, remRes.uri)
+                        val boundedPool = existingPool.distinct().take(10)
+                        saveFreeRepoServerPool(repo.id, boundedPool)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
                                 freeRepoResolvingInFlight = false
-                                statsSubText.text = "سرور ذخیره‌شده پرسرعت فعال است ($perfText)"
+                                activeFreeRepoServerUri = remRes.uri
+                                activeFreeRepoServers.clear()
+                                activeFreeRepoServers.addAll(boundedPool)
+                                freeRepoPingCache[remRes.uri] = "${remRes.delayMs} ms"
+                                statsSubText.text = "سرور ذخیره‌شده پرسرعت فعال است"
                                 launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
+                                if (boundedPool.size < 10) {
+                                    startFreeRepoPoolBackfillIfNeeded(repo, remRes.uri)
+                                }
                             }
                         }
                         return@Thread
@@ -3898,21 +4202,35 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val chosen = winner
+                val orderedTopTen = if (stage1Working.isNotEmpty()) {
+                    val ranked = (stage1Working.sortedByDescending { item -> scoreFreeCandidate(item) }).map { it }
+                    val uris = mutableListOf<String>()
+                    if (chosen != null) uris.add(chosen.uri)
+                    ranked.forEach { item ->
+                        if (item.uri !in uris && uris.size < 10) uris.add(item.uri)
+                    }
+                    uris.take(10)
+                } else {
+                    emptyList()
+                }
                 runOnUiThread {
                     if (attemptId != connectAttemptId || isFinishing || isDestroyed) return@runOnUiThread
                     freeRepoResolvingInFlight = false
                     if (chosen != null) {
                         saveFreeRepoLastUri(repo.id, chosen.uri)
+                        saveFreeRepoServerPool(repo.id, orderedTopTen)
+                        activeFreeRepoServerUri = chosen.uri
+                        activeFreeRepoServers.clear()
+                        activeFreeRepoServers.addAll(orderedTopTen)
+                        stage1Working.forEach { item ->
+                            freeRepoPingCache[item.uri] = "${item.delayMs} ms"
+                        }
+                        freeRepoPingCache[chosen.uri] = "${chosen.delayMs} ms"
                         if (activeV2rayGroup == "free") {
                             renderFreeV2rayRepos()
                         }
                         updateProtocolUI()
-                        val perfLabel = if (chosen.speedKBps > 0L) {
-                            "${chosen.speedKBps} KB/s · ${chosen.delayMs} ms"
-                        } else {
-                            "${chosen.delayMs} ms · پایدار"
-                        }
-                        statsSubText.text = "پرسرعت‌ترین سرور مخزن انتخاب شد ($perfLabel)"
+                        statsSubText.text = "پرسرعت‌ترین سرور مخزن انتخاب شد"
                         launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
                     } else {
                         connectionState = "disconnected"
@@ -4433,10 +4751,11 @@ class MainActivity : AppCompatActivity() {
                 connectButtonLabel.text = "لغو"
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
                 statusText.text = "در حال اتصال به $protoTitle..."
-                updateHeroCountryBadge("")
+                    updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
                 homeLivePingBadge.visibility = View.GONE
+                updateHomeFreeServerSwitchVisibility()
                 if (statsSubText.text.isNullOrEmpty() || statsSubText.text == "قطع") {
                     statsSubText.text = "در حال آماده‌سازی هسته اتصال..."
                 }
@@ -4461,6 +4780,7 @@ class MainActivity : AppCompatActivity() {
                 lastLivePingMs = -1L
                 lastLivePingError = false
                 homeLivePingBadge.visibility = View.GONE
+                updateHomeFreeServerSwitchVisibility()
                 statsSubText.text = RamerConfigEngine.regimeTitleForProtocol(selectedProtocol, currentRegime)
                 transportChipText.text = "آماده"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
@@ -4477,6 +4797,347 @@ class MainActivity : AppCompatActivity() {
                     resetOrbTransforms()
                 }
             }
+        }
+        updateHomeFreeServerSwitchVisibility()
+    }
+
+    private fun updateHomeFreeServerSwitchVisibility() {
+        if (!::btnHomeSwitchFreeServer.isInitialized) return
+        val show = connectionState == "connected" && selectedProtocol == "v2ray" && activeFreeRepoId.isNotEmpty()
+        btnHomeSwitchFreeServer.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun switchActiveFreeRepoServer(repo: FreeV2rayRepo, targetUri: String) {
+        val (parsed, err) = RamerConfigEngine.parseProxyUri(targetUri)
+        if (err != null || parsed == null) {
+            Toast.makeText(this, "پیکربندی سرور انتخابی معتبر نیست.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        connectAttemptId++
+        activeFreeRepoServerUri = targetUri
+        saveFreeRepoLastUri(repo.id, targetUri)
+        if (targetUri !in activeFreeRepoServers) {
+            activeFreeRepoServers.add(targetUri)
+        }
+        statsSubText.text = "در حال تغییر اتصال به سرور انتخابی مخزن..."
+        launchV2rayParsedProfile(parsed, applyCustomSni = false)
+    }
+
+    private fun showFreeServerSwitcherDialog() {
+        if (isFinishing || isDestroyed) return
+        val repo = RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId } ?: return
+
+        if (activeFreeRepoServers.isEmpty()) {
+            val pool = getFreeRepoServerPool(repo.id).toMutableList()
+            val lastUri = getFreeRepoLastUri(repo.id)
+            if (lastUri.isNotEmpty() && lastUri !in pool) {
+                pool.add(0, lastUri)
+            }
+            activeFreeRepoServers.addAll(pool.distinct().take(10))
+            if (activeFreeRepoServerUri.isEmpty()) {
+                activeFreeRepoServerUri = activeFreeRepoServers.firstOrNull().orEmpty()
+            }
+        }
+        if (activeFreeRepoServers.size < 10) {
+            startFreeRepoPoolBackfillIfNeeded(repo, activeFreeRepoServerUri.ifEmpty { getFreeRepoLastUri(repo.id) })
+        }
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+        }
+        val titleTv = TextView(this).apply {
+            text = "تغییر سرور (${repo.title})"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = Button(this).apply {
+            text = "✕"
+            textSize = 13f
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            setPadding(0, 0, 0, 0)
+        }
+        headerRow.addView(titleTv)
+        headerRow.addView(closeBtn)
+        rootCard.addView(headerRow)
+
+        val subtitleTv = TextView(this).apply {
+            text = "از بین ۱۰ سرور سالم کشف‌شده انتخاب کنید یا پینگ هرکدام را بگیرید:"
+            textSize = 11.5f
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        rootCard.addView(subtitleTv)
+
+        val actionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val btnPingAll = Button(this).apply {
+            text = "تست پینگ همه (۳ تا ۳ تا) ↻"
+            textSize = 11.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+        }
+        actionBar.addView(btnPingAll)
+        rootCard.addView(actionBar)
+
+        val discoveryBannerTv = TextView(this).apply {
+            text = "در حال جستجوی سایر سرورهای سالم تا تکمیل ۱۰ سرور..."
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        rootCard.addView(discoveryBannerTv)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val builder = AlertDialog.Builder(this).setView(rootCard)
+        val dialog = builder.create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        fun renderServerRows() {
+            if (!dialog.isShowing && isFinishing) return
+            val servers = activeFreeRepoServers.take(10)
+            discoveryBannerTv.visibility = if (freeRepoPoolRefreshInFlight && servers.size < 10) View.VISIBLE else View.GONE
+            listContainer.removeAllViews()
+
+            if (servers.isEmpty()) {
+                val emptyTv = TextView(this).apply {
+                    text = "هنوز سروری آماده نشده است..."
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#64748B"))
+                    setPadding(dp(12), dp(20), dp(12), dp(20))
+                }
+                listContainer.addView(emptyTv)
+                return
+            }
+
+            servers.forEachIndexed { idx, uri ->
+                val isCurrent = uri == activeFreeRepoServerUri
+                val itemBg = when {
+                    isCurrent && isDayTheme -> R.drawable.bg_picker_item_active_day
+                    isCurrent -> R.drawable.bg_picker_item_active
+                    isDayTheme -> R.drawable.bg_picker_item_day
+                    else -> R.drawable.bg_picker_item
+                }
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setBackgroundResource(itemBg)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        switchActiveFreeRepoServer(repo, uri)
+                    }
+                }
+
+                val leftCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val nameTv = TextView(this).apply {
+                    text = persianFreeServerLabel(idx) + if (isCurrent) " · متصل فعلی ✓" else ""
+                    textSize = 13f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(
+                        Color.parseColor(
+                            when {
+                                isCurrent && isDayTheme -> "#047857"
+                                isCurrent -> "#34D399"
+                                isDayTheme -> "#0F172A"
+                                else -> "#F8FAFC"
+                            }
+                        )
+                    )
+                }
+                val pingVal = freeRepoPingCache[uri]
+                val pingTv = TextView(this).apply {
+                    text = pingVal ?: "پینگ: تست نشده"
+                    textSize = 11f
+                    setTextColor(
+                        Color.parseColor(
+                            when {
+                                pingVal == null -> if (isDayTheme) "#64748B" else "#94A3B8"
+                                pingVal.contains("تست") -> if (isDayTheme) "#D97706" else "#FBBF24"
+                                pingVal.contains("ناموفق") -> if (isDayTheme) "#DC2626" else "#F87171"
+                                else -> if (isDayTheme) "#047857" else "#34D399"
+                            }
+                        )
+                    )
+                }
+                leftCol.addView(nameTv)
+                leftCol.addView(pingTv)
+                row.addView(leftCol)
+
+                val btnPingOne = Button(this).apply {
+                    text = "پینگ"
+                    textSize = 11f
+                    isAllCaps = false
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    stateListAnimator = null
+                    backgroundTintList = null
+                    setBackgroundResource(idleTileBgRes())
+                    setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+                    setPadding(dp(10), 0, dp(10), 0)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(32)
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        freeRepoPingCache[uri] = "در حال تست..."
+                        renderServerRows()
+                        if (!delayTestExecutor.isShutdown) {
+                            delayTestExecutor.execute {
+                                val (ok, ms) = probeFreeUriDelayOnly(uri)
+                                runOnUiThread {
+                                    if (!isFinishing && !isDestroyed) {
+                                        freeRepoPingCache[uri] = if (ok) "$ms ms" else "ناموفق"
+                                        activeFreeServerSwitcherRefreshUi?.invoke()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val btnUse = Button(this).apply {
+                    text = if (isCurrent) "فعال" else "اتصال"
+                    textSize = 11f
+                    isAllCaps = false
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    stateListAnimator = null
+                    backgroundTintList = null
+                    setBackgroundResource(
+                        if (isCurrent) R.drawable.bg_btn_tile_active_teal else idleTileBgRes()
+                    )
+                    setTextColor(
+                        Color.parseColor(
+                            if (isCurrent) "#FFFFFF" else if (isDayTheme) "#047857" else "#34D399"
+                        )
+                    )
+                    setPadding(dp(10), 0, dp(10), 0)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(32)
+                    )
+                    setOnClickListener {
+                        dialog.dismiss()
+                        switchActiveFreeRepoServer(repo, uri)
+                    }
+                }
+                row.addView(btnPingOne)
+                row.addView(btnUse)
+                listContainer.addView(row)
+            }
+        }
+
+        btnPingAll.setOnClickListener {
+            val targets = activeFreeRepoServers.take(10)
+            if (targets.isEmpty() || delayTestExecutor.isShutdown) return@setOnClickListener
+            val batchId = ++freeRepoModalBatchId
+            targets.forEach { uri -> freeRepoPingCache[uri] = "در حال تست..." }
+            renderServerRows()
+            Thread({
+                for (chunk in targets.chunked(3)) {
+                    if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) break
+                    val futures = chunk.map { uri ->
+                        delayTestExecutor.submit<Pair<String, String>> {
+                            val (ok, ms) = probeFreeUriDelayOnly(uri)
+                            uri to (if (ok) "$ms ms" else "ناموفق")
+                        }
+                    }
+                    val results = futures.mapNotNull { fut ->
+                        try {
+                            fut.get()
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) return@runOnUiThread
+                        results.forEach { (u, lbl) -> freeRepoPingCache[u] = lbl }
+                        activeFreeServerSwitcherRefreshUi?.invoke()
+                    }
+                }
+            }, "ramvpn-free-modal-ping").start()
+        }
+
+        activeFreeServerSwitcherRefreshUi = {
+            if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                renderServerRows()
+            }
+        }
+        dialog.setOnDismissListener {
+            freeRepoModalBatchId++
+            activeFreeServerSwitcherRefreshUi = null
+        }
+
+        val maxListPx = minOf(dp(420), (resources.displayMetrics.heightPixels * 0.56f).toInt())
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                if (activeFreeRepoServers.size >= 5) maxListPx else LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            addView(listContainer)
+        }
+        rootCard.addView(scroll)
+        renderServerRows()
+
+        dialog.show()
+        dialog.window?.let { w ->
+            val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
+            w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -4673,6 +5334,8 @@ class MainActivity : AppCompatActivity() {
 
         if (connectionState == "disconnected") {
             renderHeroState()
+        } else {
+            updateHomeFreeServerSwitchVisibility()
         }
     }
 
@@ -4718,6 +5381,7 @@ class MainActivity : AppCompatActivity() {
         }
         val btns = listOf(
             "auto" to regimeAutoBtn,
+            "anti-throttle" to regimeAntiThrottleBtn,
             "masque" to regimeMasqueBtn,
             "mci" to regimeMciBtn,
             "hyper" to regimeHyperBtn,
@@ -4733,7 +5397,7 @@ class MainActivity : AppCompatActivity() {
                 val active = currentRegime == key
                 val activeBg = when (key) {
                     "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    "anti-throttle", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
                     else -> R.drawable.bg_btn_tile_active_sky
                 }
                 applyLayeredTileStyle(
@@ -4762,6 +5426,7 @@ class MainActivity : AppCompatActivity() {
             }
             "relay" -> when (currentRegime) {
                 "auto" -> "خودکار IKEv2 (Auto): انتخاب هوشمند مسیر مستقیم یا Aether + بهینه‌سازی خودکار تقطیع SKF و پورت‌های ۴۵۰۰/۵۰۰ متناسب با کیفیت شبکه."
+                "anti-throttle" -> "ضد افت سرعت IKEv2: جلوگیری از افت سرعت تدریجی اپراتور در حین اتصال با قفل PMTU و نگهداشت پیوسته تونل بدون دستکاری پینگ."
                 "standard" -> "عادی / مستقیم: اتصال استاندارد IKEv2 EAP با تنظیمات پایه بدون تقطیع اضافه."
                 "normal" -> "DPI عادی: تست و تطبیق بسته‌های IKEv2 با تقطیع متعادل در صورت وجود اختلال."
                 "severe" -> "اختلال شدید: تقطیع SKF قوی‌تر + چرخش پورت و مسیر Aether برای عبور از DPI سنگین."
@@ -5215,7 +5880,7 @@ class MainActivity : AppCompatActivity() {
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
-                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction,
+                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
                     btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
@@ -5234,7 +5899,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }

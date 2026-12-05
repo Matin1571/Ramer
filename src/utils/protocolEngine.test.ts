@@ -246,7 +246,14 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['auto', 'hyper', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['auto', 'standard', 'normal', 'severe', 'blackout']);
-  assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['auto', 'standard', 'normal', 'severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['auto', 'anti-throttle', 'standard', 'normal', 'severe', 'blackout']);
+  assert.equal(allowedRegimesForProtocol('v2ray').includes('anti-throttle'), false);
+  assert.equal(allowedRegimesForProtocol('aether').includes('anti-throttle'), false);
+  assert.equal(allowedRegimesForProtocol('psiphon').includes('anti-throttle'), false);
+  assert.equal(allowedRegimesForProtocol('dns').includes('anti-throttle'), false);
+  assert.equal(normalizeRegimeForProtocol('ikev2', 'anti-throttle'), 'anti-throttle');
+  assert.equal(normalizeRegimeForProtocol('v2ray', 'anti-throttle'), 'auto');
+  assert.equal(normalizeRegimeForProtocol('aether', 'anti-throttle'), 'auto');
 
   assert.equal(normalizeRegimeForProtocol('aether', 'standard'), 'auto');
   assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'auto');
@@ -606,7 +613,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 98);
+  assert.equal(files.length, 100);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -1581,5 +1588,75 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
   assert.match(mainActivityKt.content, /val finalists = stage1Working\.take\(10\)/);
   assert.match(mainActivityKt.content, /for \(speedChunk in finalists\.chunked\(3\)\)/);
 });
+
+test('templates & disk implement IKEv2-only anti-throttle, animated launch splash, no duplicate Home ping, and Free server 1-10 switcher modal', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+
+  // 1. Exact byte-for-byte parity between generated template files and workspace disk files
+  const parityPaths = [
+    'core/transport/engine.go',
+    'core/transport/ikev2_engine.go',
+    'core/transport/engine_test.go',
+    'android/app/src/main/AndroidManifest.xml',
+    'android/app/src/main/res/drawable/bg_splash_window.xml',
+    'android/app/src/main/res/values/styles.xml',
+    'android/app/src/main/res/layout/activity_main.xml',
+    'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
+    'android/app/src/main/java/org/ramer/client/MainActivity.kt',
+  ];
+  for (const relPath of parityPaths) {
+    const entry = files.find((f) => f.path === relPath);
+    assert.ok(entry, `Missing template entry for ${relPath}`);
+    assert.equal(entry.content, fs.readFileSync(relPath, 'utf8'), `Disk vs template mismatch for ${relPath}`);
+  }
+
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!.content;
+  const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml')!.content;
+  const stylesXml = files.find((f) => f.path === 'android/app/src/main/res/values/styles.xml')!.content;
+  const bgSplashXml = files.find((f) => f.path === 'android/app/src/main/res/drawable/bg_splash_window.xml')!.content;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const ikev2Go = files.find((f) => f.path === 'core/transport/ikev2_engine.go')!.content;
+
+  // 2. IKEv2-only anti-throttle regime (must not be offered for v2ray/aether/psiphon/dns; must not alter ping logic)
+  assert.match(ramerConfigKt, /"relay",\s*"ikev2",\s*"ikev2-eap"\s*->\s*listOf\("auto",\s*"anti-throttle",\s*"standard",\s*"normal",\s*"severe",\s*"blackout"\)/);
+  assert.match(layoutXml, /id\/regimeAntiThrottleBtn/);
+  assert.match(mainActivityKt, /"anti-throttle" to regimeAntiThrottleBtn/);
+  assert.match(ikev2Go, /AntiThrottle\s+bool/);
+  assert.match(ikev2Go, /func \(e \*Engine\) monitorIkev2AntiThrottle/);
+  assert.match(ikev2Go, /func \(e \*Engine\) pipeIkev2AntiThrottle/);
+  assert.match(ikev2Go, /func testIkev2DelayJSON\(profileJSON string\) string/);
+  assert.match(transportGo, /func MeasureLivePingJSON\(\) string/);
+
+  // 3. Cold-launch splash theme + animated splashOverlay
+  assert.match(manifestXml, /android:theme="@style\/Theme\.Ramer\.Launch"/);
+  assert.match(stylesXml, /<style name="Theme\.Ramer\.Launch"/);
+  assert.match(bgSplashXml, /@drawable\/ic_brand_logo/);
+  assert.match(layoutXml, /id\/splashOverlay/);
+  assert.match(mainActivityKt, /fun startSplashAnimation/);
+  assert.match(mainActivityKt, /fun dismissSplashAnimated/);
+
+  // 4. Duplicate ping removal in statsSubText
+  assert.match(mainActivityKt, /fun sanitizeConnectedTransportLabel/);
+  assert.doesNotMatch(ikev2Go, /e\.markConnected\([^)]*%dms/);
+  assert.doesNotMatch(transportGo, /e\.markConnected\([^)]*%dms/);
+
+  // 5. Home Free V2Ray server 1-10 switcher modal (no raw parsed.tag shown)
+  assert.match(layoutXml, /id\/btnHomeSwitchFreeServer/);
+  assert.match(mainActivityKt, /fun showFreeServerSwitcherDialog/);
+  assert.match(mainActivityKt, /fun persianFreeServerLabel/);
+  assert.match(mainActivityKt, /fun switchActiveFreeRepoServer/);
+  assert.match(mainActivityKt, /"سرور \$\{toPersianDigits\(indexZeroBased \+ 1\)\}"/);
+});
+
 
 

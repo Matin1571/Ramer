@@ -374,6 +374,7 @@ object RamerConfigEngine {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("severe", "blackout")
+        "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
 
@@ -390,6 +391,7 @@ object RamerConfigEngine {
 
     fun regimeTitle(regime: String): String = when (regime) {
         "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
+        "anti-throttle" -> "ضد افت سرعت IKEv2"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
@@ -405,6 +407,9 @@ object RamerConfigEngine {
                 "psiphon" -> "خودکار هوشمند Psiphon (Auto)"
                 else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
             }
+        }
+        if (regime == "anti-throttle" && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
+            return "ضد افت سرعت IKEv2"
         }
         return regimeTitle(regime)
     }

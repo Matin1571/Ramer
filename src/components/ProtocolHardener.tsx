@@ -62,6 +62,7 @@ const SAMPLE_XRAY_JSON = `{
 
 const REGIME_SHORT_LABELS: Record<ThreatRegime, string> = {
   auto: 'خودکار (Auto)',
+  'anti-throttle': 'ضد افت سرعت',
   standard: 'عادی / مستقیم',
   normal: 'فیلترینگ عادی DPI',
   severe: 'اختلال شدید / بستن UDP',
@@ -713,7 +714,9 @@ export function ProtocolHardener({
         </div>
 
         <div
-          className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5"
+          className={`grid grid-cols-2 gap-2 sm:grid-cols-3 ${
+            subMode === 'ikev2' ? 'lg:grid-cols-6' : 'lg:grid-cols-5'
+          }`}
           role="radiogroup"
           aria-label={`انتخاب وضعیت شبکه ${subMode === 'v2ray' ? 'V2Ray' : 'IKEv2'}`}
         >

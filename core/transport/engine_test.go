@@ -1561,8 +1561,16 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 	}
 	viaTrue := true
 	ikCfgAether, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || ikCfgAether.MTU != 1240 {
-		t.Fatalf("expected Aether IKEv2 MTU=1240, got mtu=%d err=%v", ikCfgAether.MTU, err)
+	if err != nil || ikCfgAether.MTU != 1240 || ikCfgAether.AntiThrottle {
+		t.Fatalf("expected Aether IKEv2 MTU=1240 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
+	}
+	ikCfgAnti, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1260 || ikCfgAnti.MaxWireIKE != 1200 {
+		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1260 MaxWireIKE=1200 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
+	}
+	ikCfgAntiAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
+	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1180 || ikCfgAntiAether.MaxWireIKE != 1200 {
+		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1180 MaxWireIKE=1200 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
 	}
 }
 

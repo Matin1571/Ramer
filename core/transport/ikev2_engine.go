@@ -2277,6 +2277,7 @@ type ikev2ClientConfig struct {
 	CaHashes       [][]byte
 	MTU            int
 	MaxWireIKE     int
+	AntiThrottle   bool
 }
 
 type ikev2Session struct {
@@ -3323,8 +3324,14 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 func (s *ikev2Session) keepaliveLoop() {
 	defer func() { _ = recover() }()
-	ka := time.NewTicker(15 * time.Second)
-	dpd := time.NewTicker(35 * time.Second)
+	kaInterval := 15 * time.Second
+	dpdInterval := 35 * time.Second
+	if s.cfg.AntiThrottle {
+		kaInterval = 5 * time.Second
+		dpdInterval = 18 * time.Second
+	}
+	ka := time.NewTicker(kaInterval)
+	dpd := time.NewTicker(dpdInterval)
 	defer ka.Stop()
 	defer dpd.Stop()
 	for {
@@ -3439,8 +3446,17 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
+	antiThrottle := strings.EqualFold(strings.TrimSpace(prof.Regime), "anti-throttle")
 	mtu := 1360
-	if viaAether {
+	maxWireIKE := 0
+	if antiThrottle {
+		if viaAether {
+			mtu = 1180
+		} else {
+			mtu = 1260
+		}
+		maxWireIKE = 1200
+	} else if viaAether {
 		mtu = 1240
 	}
 	return ikev2ClientConfig{
@@ -3453,6 +3469,8 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		AutoCA:         autoCA,
 		CaHashes:       parseIkev2CaHashesHex(prof.Ikev2CaHashesHex),
 		MTU:            mtu,
+		MaxWireIKE:     maxWireIKE,
+		AntiThrottle:   antiThrottle,
 	}, nil
 }
 
@@ -3626,10 +3644,19 @@ func (e *Engine) startIkev2Session() {
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 
 	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	isAntiThrottle := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "anti-throttle")
 	aetherOverride := ""
 	var autoFragLimits []int
 	var autoAltPorts []int
-	if isAutoRegime {
+	if isAntiThrottle {
+		cfg.AntiThrottle = true
+		if cfg.ViaAether {
+			aetherOverride = "masque"
+			e.activeTransport.Store("ضد افت سرعت IKEv2: تثبیت کانال ضدتراتل Aether...")
+		} else {
+			e.activeTransport.Store("ضد افت سرعت IKEv2: تثبیت PMTU و جریان ضدافت...")
+		}
+	} else if isAutoRegime {
 		e.activeTransport.Store("خودکار IKEv2: تشخیص وضعیت شبکه و انتخاب بهترین مسیر...")
 		edgeOk := probeIkev2AutoEdgeQuick(1500 * time.Millisecond)
 		aetherOverride, autoAltPorts, autoFragLimits = selectAutoIkev2NetworkPlan(edgeOk, cfg.ViaAether, e.profile.WarpDeepScan)
@@ -3701,7 +3728,7 @@ func (e *Engine) startIkev2Session() {
 			e.activeTransport.Store("IKEv2 EAP: تست واقعی تبادل داده از تونل ESP...")
 		}
 		probeCtx, probeCancel := context.WithTimeout(stepCtx, 7*time.Second)
-		ms, pErr := probeIkev2NetstackData(probeCtx, sess.tnet)
+		_, pErr := probeIkev2NetstackData(probeCtx, sess.tnet)
 		probeCancel()
 		cancel()
 
@@ -3730,17 +3757,24 @@ func (e *Engine) startIkev2Session() {
 		}
 
 		if attemptCfg.ViaAether {
-			if isAutoRegime {
-				e.markConnected(fmt.Sprintf("Aether ← IKEv2 خودکار متصل (%dms)", ms), false)
+			if isAntiThrottle {
+				e.markConnected("Aether ← IKEv2 ضد افت سرعت متصل", false)
+			} else if isAutoRegime {
+				e.markConnected("Aether ← IKEv2 خودکار متصل", false)
 			} else {
-				e.markConnected(fmt.Sprintf("Aether ← IKEv2 متصل (%dms)", ms), false)
+				e.markConnected("Aether ← IKEv2 متصل", false)
 			}
 		} else {
-			if isAutoRegime {
-				e.markConnected(fmt.Sprintf("IKEv2 خودکار متصل (%dms)", ms), false)
+			if isAntiThrottle {
+				e.markConnected("IKEv2 ضد افت سرعت متصل", false)
+			} else if isAutoRegime {
+				e.markConnected("IKEv2 خودکار متصل", false)
 			} else {
-				e.markConnected(fmt.Sprintf("IKEv2 EAP متصل (%dms)", ms), false)
+				e.markConnected("IKEv2 EAP متصل", false)
 			}
+		}
+		if isAntiThrottle {
+			go e.monitorIkev2AntiThrottle(sess, attemptCfg, aetherNet)
 		}
 		return
 	}
@@ -3752,6 +3786,154 @@ func (e *Engine) startIkev2Session() {
 		}
 		e.markFailed(msg, "خطای اتصال IKEv2")
 	}
+}
+
+func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
+	defer func() { _ = recover() }()
+	current := initialSess
+	stallStrikes := 0
+	lastUp := e.bytesUp.Load()
+	lastDown := e.bytesDown.Load()
+	ticker := time.NewTicker(22 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-e.stopCh:
+			return
+		case <-ticker.C:
+		}
+		if !e.running.Load() || e.getIkev2Sess() != current {
+			return
+		}
+
+		curUp := e.bytesUp.Load()
+		curDown := e.bytesDown.Load()
+		deltaUp := curUp - lastUp
+		deltaDown := curDown - lastDown
+		lastUp = curUp
+		lastDown = curDown
+
+		// Trigger active health check only when session looks stalled or heavily throttled
+		if current.closed.Load() || (deltaUp > 8*1024 && deltaDown < 2048) {
+			stallStrikes++
+		} else {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			rttMs, err := probeIkev2NetstackData(probeCtx, current.tnet)
+			cancel()
+			if err != nil || rttMs > 3000 {
+				stallStrikes++
+			} else {
+				stallStrikes = 0
+			}
+		}
+
+		if stallStrikes < 2 {
+			continue
+		}
+		stallStrikes = 0
+
+		// Refresh UDP 5-tuple & ESP SPIs seamlessly to break carrier stateful QoS throttling
+		reCfg := baseCfg
+		reCfg.AntiThrottle = true
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		freshSess, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
+		if err != nil {
+			dialCancel()
+			continue
+		}
+		pCtx, pCancel := context.WithTimeout(dialCtx, 5*time.Second)
+		_, pErr := probeIkev2NetstackData(pCtx, freshSess.tnet)
+		pCancel()
+		dialCancel()
+		if pErr != nil {
+			freshSess.Close()
+			continue
+		}
+
+		e.mu.Lock()
+		if !e.running.Load() || e.ikev2Sess != current {
+			e.mu.Unlock()
+			freshSess.Close()
+			return
+		}
+		e.ikev2Sess = freshSess
+		e.mu.Unlock()
+		oldSess := current
+		current = freshSess
+		go func(s *ikev2Session) {
+			time.Sleep(250 * time.Millisecond)
+			s.Close()
+		}(oldSess)
+	}
+}
+
+var ikev2AntiThrottleBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 24*1024)
+		return &b
+	},
+}
+
+func (e *Engine) pipeIkev2AntiThrottle(client net.Conn, remote io.ReadWriteCloser) {
+	tuneTcpConnForSpeed(client)
+	if rc, ok := remote.(net.Conn); ok {
+		tuneTcpConnForSpeed(rc)
+	}
+	pacedCopy := func(dst io.Writer, src io.Reader, counter *atomic.Int64) {
+		bp := ikev2AntiThrottleBufPool.Get().(*[]byte)
+		defer ikev2AntiThrottleBufPool.Put(bp)
+		buf := *bp
+		burstWrites := 0
+		for {
+			nr, rErr := src.Read(buf)
+			if nr > 0 {
+				nw, wErr := dst.Write(buf[:nr])
+				if nw > 0 {
+					counter.Add(int64(nw))
+					e.lastFlowNano.Store(time.Now().UnixNano())
+				}
+				if wErr != nil || nw != nr {
+					break
+				}
+				burstWrites++
+				if burstWrites >= 24 {
+					burstWrites = 0
+					time.Sleep(120 * time.Microsecond)
+				}
+			}
+			if rErr != nil {
+				break
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		pacedCopy(remote, client, &e.bytesUp)
+		if wc, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else if c, ok := remote.(net.Conn); ok {
+			_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
+		} else {
+			_ = remote.Close()
+		}
+	}()
+	go func() {
+		defer func() { _ = recover() }()
+		defer wg.Done()
+		pacedCopy(client, remote, &e.bytesDown)
+		if wc, ok := client.(interface{ CloseWrite() error }); ok {
+			_ = wc.CloseWrite()
+		} else {
+			_ = client.Close()
+		}
+	}()
+	wg.Wait()
+	_ = remote.Close()
+	_ = client.Close()
 }
 
 func (e *Engine) handleIkev2Stream(conn net.Conn, targetAddr string) {
@@ -3769,6 +3951,10 @@ func (e *Engine) handleIkev2Stream(conn net.Conn, targetAddr string) {
 	}
 	defer remote.Close()
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	if sess.cfg.AntiThrottle {
+		e.pipeIkev2AntiThrottle(conn, remote)
+		return
+	}
 	e.pipeBidirectional(conn, remote)
 }
 
