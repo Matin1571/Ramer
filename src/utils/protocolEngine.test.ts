@@ -1790,6 +1790,7 @@ test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, 
   });
 
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const transportTestGo = files.find((f) => f.path === 'core/transport/engine_test.go')!;
   const aetherGo = files.find((f) => f.path === 'core/transport/aether_engine.go')!.content;
   const ikev2Go = files.find((f) => f.path === 'core/transport/ikev2_engine.go')!.content;
   const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
@@ -1824,6 +1825,9 @@ test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, 
 
   // 4. Instant VpnService / TUN teardown on disconnect without fdsan double-close
   assert.match(transportGo, /func \(e \*Engine\) closeTunAndInterruptFast/);
+  assert.match(transportGo, /e\.tunActive\.Store\(false\)/);
+  assert.match(transportTestGo.content, /parsedCfg\.MTU != 1260/);
+  assert.doesNotMatch(transportTestGo.content, /parsedCfg\.MTU != 1360/);
   assert.match(ramerServiceKt, /fun fastInterruptNativeTunnelAsync/);
   assert.match(ramerServiceKt, /pendingEstablishedPfd/);
   assert.doesNotMatch(ramerServiceKt, /ParcelFileDescriptor\.adoptFd/);

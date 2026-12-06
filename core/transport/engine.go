@@ -584,6 +584,7 @@ func (e *Engine) closeTunAndInterruptFast() {
 		activeSocksTarget.Store("")
 		closeAllTunRouterConns()
 		e.closeSessionTunFile()
+		e.tunActive.Store(false)
 	}
 	e.closeAllClientConns()
 }
