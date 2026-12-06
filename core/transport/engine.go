@@ -130,6 +130,13 @@ func (p ClientProfile) hasDomesticBypassEnabled() bool {
 	return len(p.DomesticSuffixes) > 0
 }
 
+func (e *Engine) hasDomesticBypassEnabled() bool {
+	if e == nil {
+		return false
+	}
+	return e.profile.hasDomesticBypassEnabled()
+}
+
 func (p ClientProfile) isIkev2ViaAether() bool {
 	if p.Ikev2ViaAether == nil {
 		return true

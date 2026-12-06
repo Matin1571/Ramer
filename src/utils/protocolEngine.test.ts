@@ -1812,6 +1812,7 @@ test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, 
   assert.match(transportGo, /func extractTLSClientHelloSNI/);
   assert.match(transportGo, /func extractHTTPHostHeader/);
   assert.match(transportGo, /func isIranianStaticPrefix/);
+  assert.match(transportGo, /func \(e \*Engine\) hasDomesticBypassEnabled\(\) bool/);
   assert.match(transportGo, /func \(e \*Engine\) resolveDomesticDirectDNS/);
 
   // 3. Homayoun 20-server healthy pool + multi-ping stability evaluation
