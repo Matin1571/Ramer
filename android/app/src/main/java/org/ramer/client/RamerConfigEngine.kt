@@ -218,8 +218,58 @@ object RamerConfigEngine {
         "ir.asanpardakht.android",
         "com.fardapay.asanpardakht",
         "com.fcp.up",
-        "ir.sep.app724"
+        "ir.sep.app724",
+        "com.saderat.mobilebank",
+        "com.sadadpsp.eva",
+        "com.bpm.mobilebank",
+        "com.sib.mobile",
+        "com.citybank.mobilebank",
+        "com.keshavarzi.mobilebank",
+        "ir.resalat.mobilebank",
+        "ir.ayandehbank.mobilebank",
+        "ir.bankmellat.bm",
+        "ir.bankmelli.bmi",
+        "ir.tejarat.mobilebank",
+        "ir.parsian.parsianman",
+        "ir.fanap.pod",
+        "com.behsazan.mellat",
+        "com.fidibo.android",
+        "com.taaghche",
+        "com.sibapp",
+        "ir.takhfifan",
+        "ir.torob.app",
+        "com.jabama.android",
+        "com.okala",
+        "ir.snappfood.vendor",
+        "taxi.maxim",
+        "ir.alopeyk.app",
+        "com.digikala.digipay"
     )
+
+    fun isDynamicIranianPackageName(pkg: String): Boolean {
+        val p = pkg.trim().lowercase(Locale.US)
+        if (p.isEmpty()) return false
+        if (p == "org.ramer.client") return false
+        if (p in TELEGRAM_ANDROID_PACKAGES || p.contains("telegram") || p.contains("telegraph") || p.contains("vidogram") || p.contains("telegeram")) {
+            return false
+        }
+        if (p.contains("v2ray") || p.contains("xray") || p.contains("shadowsocks") || p.contains("strongswan") || p.contains("psiphon") || p.contains("warp")) {
+            return false
+        }
+        if (p.startsWith("ir.")) return true
+        val vendorPrefixes = listOf(
+            "cab.snapp.", "com.snapp.", "com.zoodfood.", "com.iranian.",
+            "com.digikala", "com.mydigipay", "com.aparat", "com.telewebion",
+            "com.filimo", "com.namava", "com.farsitel.bazaar", "com.myirancell",
+            "com.blubank", "com.bmi.", "com.mellat", "com.samanpr", "com.tosan.",
+            "com.sadadpsp", "com.behsazan", "com.fcp.up", "com.fardapay",
+            "com.sheypoor", "com.mrbilit", "com.saderat", "com.bpm.",
+            "com.keshavarzi", "com.citybank", "com.okala", "com.fidibo",
+            "com.taaghche", "com.jabama", "app.rbmain.", "net.igap.",
+            "mobi.mmdt.ottplus", "org.rajman.neshan", "taxi.maxim"
+        )
+        return vendorPrefixes.any { p.startsWith(it) } || p in IRANIAN_ANDROID_PACKAGES
+    }
 
     val IRANIAN_DIRECT_DOMAINS = listOf(
         ".ir",
@@ -227,18 +277,109 @@ object RamerConfigEngine {
         ".gov.ir",
         "aparat.com",
         "digikala.com",
+        "digistyle.com",
+        "digipay.ir",
+        "mydigipay.com",
         "divar.ir",
         "snapp.ir",
+        "snapp.market",
         "tapsi.ir",
         "torob.com",
+        "emalls.ir",
         "telewebion.com",
         "filimo.com",
         "namava.ir",
+        "filmnet.ir",
+        "rubika.ir",
+        "eitaa.com",
+        "bale.ai",
+        "gap.im",
+        "igap.net",
+        "neshan.org",
         "zarinpal.com",
         "zibal.ir",
         "idpay.ir",
+        "pay.ir",
+        "behpardakht.com",
+        "samanpr.com",
+        "blubank.com",
+        "fardapay.com",
         "arvancloud.com",
-        "varzesh3.com"
+        "varzesh3.com",
+        "tarafdari.com",
+        "tamasha.com",
+        "sheypoor.com",
+        "basalam.com",
+        "alibaba.ir",
+        "mrbilit.com",
+        "flytoday.ir",
+        "yasdl.com",
+        "downloadha.com",
+        "par30games.net",
+        "zoomit.ir",
+        "digiato.com"
+    )
+
+    // Curated Iranian RIPE/MCI/Irancell/TCI/Shatel/Asiatech/Arvan/IPM prefixes (strictly excludes Telegram DCs & Cloudflare)
+    val IRANIAN_DIRECT_CIDRS = listOf(
+        "2.176.0.0/12",
+        "5.22.0.0/16",
+        "5.52.0.0/14",
+        "5.74.0.0/15",
+        "5.112.0.0/12",
+        "5.144.0.0/15",
+        "5.160.0.0/16",
+        "5.200.0.0/14",
+        "31.2.128.0/17",
+        "31.14.80.0/20",
+        "31.24.200.0/21",
+        "31.47.32.0/19",
+        "31.56.0.0/14",
+        "37.98.0.0/16",
+        "37.137.0.0/16",
+        "37.156.0.0/14",
+        "37.255.0.0/16",
+        "46.100.0.0/16",
+        "46.209.0.0/16",
+        "46.224.0.0/14",
+        "78.38.0.0/15",
+        "79.127.0.0/16",
+        "79.132.192.0/18",
+        "79.175.128.0/17",
+        "80.191.0.0/16",
+        "81.12.0.0/16",
+        "85.15.0.0/16",
+        "85.133.128.0/17",
+        "85.185.0.0/16",
+        "87.107.0.0/16",
+        "89.165.0.0/16",
+        "91.92.184.0/21",
+        "91.98.0.0/15",
+        "91.251.0.0/16",
+        "94.182.0.0/15",
+        "95.38.0.0/16",
+        "95.80.128.0/17",
+        "109.122.192.0/18",
+        "109.162.128.0/17",
+        "151.232.0.0/13",
+        "178.131.0.0/16",
+        "185.4.28.0/22",
+        "185.10.72.0/22",
+        "185.55.224.0/22",
+        "185.79.156.0/22",
+        "185.81.96.0/22",
+        "185.94.96.0/22",
+        "185.105.100.0/22",
+        "185.110.188.0/22",
+        "185.120.220.0/22",
+        "185.143.232.0/22",
+        "185.166.104.0/22",
+        "185.206.92.0/22",
+        "185.211.88.0/22",
+        "185.231.180.0/22",
+        "194.225.0.0/16",
+        "213.233.160.0/19",
+        "217.218.0.0/15"
     )
 
     val FREE_V2RAY_REPOS = listOf(
@@ -2238,12 +2379,35 @@ object RamerConfigEngine {
             put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
         }
 
+        val xrayIranDomains = JSONArray().apply {
+            IRANIAN_DIRECT_DOMAINS.forEach { d ->
+                val clean = d.trimStart('.')
+                if (clean.isNotEmpty()) put("domain:$clean")
+            }
+        }
+        val domResolverIp = resolvers.firstOrNull {
+            it != "1.1.1.1" && it != "1.0.0.1" && it != "8.8.8.8" && it != "8.8.4.4" && it != "9.9.9.9"
+        } ?: "178.22.122.100"
         val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade")
         val rules = JSONArray().apply {
             if (adBlocker) {
                 put(buildAdBlockerRoutingRule())
             }
-            // Route internal DNS queries through proxy so ISP DNS tampering cannot hang connections
+            if (domesticSplit) {
+                // MUST precede dns-internal -> proxy so queries to Iranian DNS servers for .ir domains leave directly
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("inboundTag", JSONArray().put("dns-internal"))
+                    put("ip", JSONArray().apply {
+                        put(domResolverIp)
+                        listOf("178.22.122.100", "185.51.200.2", "10.202.10.202", "217.218.127.127", "217.218.155.155")
+                            .distinct()
+                            .forEach { if (it != domResolverIp) put(it) }
+                    })
+                    put("outboundTag", "direct")
+                })
+            }
+            // Route remaining internal DNS queries through proxy so ISP DNS tampering cannot hang foreign sites
             put(JSONObject().apply {
                 put("type", "field")
                 put("inboundTag", JSONArray().put("dns-internal"))
@@ -2271,23 +2435,17 @@ object RamerConfigEngine {
                 put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
                 put("outboundTag", "direct")
             })
-            val xrayIranDomains = JSONArray().apply {
-                put("domain:ir")
-                put("domain:shaparak.ir")
-                put("domain:gov.ir")
-                put("domain:aparat.com")
-                put("domain:digikala.com")
-                put("domain:torob.com")
-                put("domain:telewebion.com")
-                put("domain:filimo.com")
-                put("domain:zarinpal.com")
-                put("domain:arvancloud.com")
-                put("domain:varzesh3.com")
-            }
             if (domesticSplit) {
                 put(JSONObject().apply {
                     put("type", "field")
                     put("domain", xrayIranDomains)
+                    put("outboundTag", "direct")
+                })
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("ip", JSONArray().apply {
+                        IRANIAN_DIRECT_CIDRS.forEach { put(it) }
+                    })
                     put("outboundTag", "direct")
                 })
             }
@@ -2305,22 +2463,9 @@ object RamerConfigEngine {
             put("tcp://8.8.8.8")
             put("1.1.1.1")
             if (domesticSplit) {
-                val domIp = resolvers.firstOrNull { it != "1.1.1.1" && it != "8.8.8.8" } ?: "178.22.122.100"
                 put(JSONObject().apply {
-                    put("address", domIp)
-                    put("domains", JSONArray().apply {
-                        put("domain:ir")
-                        put("domain:shaparak.ir")
-                        put("domain:gov.ir")
-                        put("domain:aparat.com")
-                        put("domain:digikala.com")
-                        put("domain:torob.com")
-                        put("domain:telewebion.com")
-                        put("domain:filimo.com")
-                        put("domain:zarinpal.com")
-                        put("domain:arvancloud.com")
-                        put("domain:varzesh3.com")
-                    })
+                    put("address", domResolverIp)
+                    put("domains", xrayIranDomains)
                 })
             }
         }

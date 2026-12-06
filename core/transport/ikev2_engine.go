@@ -976,14 +976,17 @@ func natDetectionHash(spiI, spiR [8]byte, ip net.IP, port uint16) []byte {
 // ---------- Encrypted SK / SKF Payload Encryption & Decryption ----------
 
 type ikeSAKeys struct {
-	Suite ikeCipherSuite
-	SKd   []byte
-	SKai  []byte
-	SKar  []byte
-	SKei  []byte
-	SKer  []byte
-	SKpi  []byte
-	SKpr  []byte
+	Suite    ikeCipherSuite
+	HdrSPIi  [8]byte
+	HdrSPIr  [8]byte
+	InitFlag uint8
+	SKd      []byte
+	SKai     []byte
+	SKar     []byte
+	SKei     []byte
+	SKer     []byte
+	SKpi     []byte
+	SKpr     []byte
 }
 
 func deriveIKESAKeys(suite ikeCipherSuite, spiI, spiR [8]byte, ni, nr, sharedDH []byte) (*ikeSAKeys, error) {
@@ -1012,15 +1015,86 @@ func deriveIKESAKeys(suite ikeCipherSuite, spiI, spiR [8]byte, ni, nr, sharedDH 
 		return s
 	}
 	return &ikeSAKeys{
-		Suite: suite,
-		SKd:   nextSlice(suite.PRFKeyLen),
-		SKai:  nextSlice(suite.IntegKeyLen),
-		SKar:  nextSlice(suite.IntegKeyLen),
-		SKei:  nextSlice(encLen),
-		SKer:  nextSlice(encLen),
-		SKpi:  nextSlice(suite.PRFKeyLen),
-		SKpr:  nextSlice(suite.PRFKeyLen),
+		Suite:    suite,
+		HdrSPIi:  spiI,
+		HdrSPIr:  spiR,
+		InitFlag: ikeFlagInitiator,
+		SKd:      nextSlice(suite.PRFKeyLen),
+		SKai:     nextSlice(suite.IntegKeyLen),
+		SKar:     nextSlice(suite.IntegKeyLen),
+		SKei:     nextSlice(encLen),
+		SKer:     nextSlice(encLen),
+		SKpi:     nextSlice(suite.PRFKeyLen),
+		SKpr:     nextSlice(suite.PRFKeyLen),
 	}, nil
+}
+
+// deriveRekeyedIKESAKeys derives replacement IKE_SA keys per RFC 7296 §2.18.
+// When peerInitiated is true, the server initiated CREATE_CHILD_SA, so its send keys are (ai,ei) -> stored in SKar/SKer.
+func deriveRekeyedIKESAKeys(oldKeys *ikeSAKeys, newSuite ikeCipherSuite, newSpiI, newSpiR [8]byte, ni, nr, sharedDH []byte, peerInitiated bool) (*ikeSAKeys, error) {
+	if oldKeys == nil || len(oldKeys.SKd) == 0 {
+		return nil, errors.New("missing old SK_d for IKE_SA rekey")
+	}
+	var skSeedInput bytes.Buffer
+	if len(sharedDH) > 0 {
+		skSeedInput.Write(sharedDH)
+	}
+	skSeedInput.Write(ni)
+	skSeedInput.Write(nr)
+	skeyseed := ikePRF(oldKeys.Suite.PRFID, oldKeys.SKd, skSeedInput.Bytes())
+
+	var seed bytes.Buffer
+	seed.Write(ni)
+	seed.Write(nr)
+	seed.Write(newSpiI[:])
+	seed.Write(newSpiR[:])
+
+	encLen := newSuite.EncrKeyLen + newSuite.EncrSaltLen
+	totalLen := newSuite.PRFKeyLen + 2*newSuite.IntegKeyLen + 2*encLen + 2*newSuite.PRFKeyLen
+	mat := ikePRFPlus(newSuite.PRFID, skeyseed, seed.Bytes(), totalLen)
+
+	off := 0
+	nextSlice := func(n int) []byte {
+		if n <= 0 {
+			return nil
+		}
+		s := append([]byte(nil), mat[off:off+n]...)
+		off += n
+		return s
+	}
+	skd := nextSlice(newSuite.PRFKeyLen)
+	skai := nextSlice(newSuite.IntegKeyLen)
+	skar := nextSlice(newSuite.IntegKeyLen)
+	skei := nextSlice(encLen)
+	sker := nextSlice(encLen)
+	skpi := nextSlice(newSuite.PRFKeyLen)
+	skpr := nextSlice(newSuite.PRFKeyLen)
+
+	out := &ikeSAKeys{
+		Suite:    newSuite,
+		HdrSPIi:  newSpiI,
+		HdrSPIr:  newSpiR,
+		InitFlag: ikeFlagInitiator,
+		SKd:      skd,
+	}
+	if peerInitiated {
+		// Server initiated CREATE_CHILD_SA: InitFlag=0 when client sends; swap i/r material so SKei/SKai remain client send keys
+		out.InitFlag = 0
+		out.SKai = skar
+		out.SKar = skai
+		out.SKei = sker
+		out.SKer = skei
+		out.SKpi = skpr
+		out.SKpr = skpi
+	} else {
+		out.SKai = skai
+		out.SKar = skar
+		out.SKei = skei
+		out.SKer = sker
+		out.SKpi = skpi
+		out.SKpr = skpr
+	}
+	return out, nil
 }
 
 func newIKEAEAD(encrID uint16, keyMat []byte) (cipher.AEAD, []byte, error) {
@@ -2093,8 +2167,8 @@ func openIkev2UdpTransport(ctx context.Context, host string, port int, aetherNet
 		natTActive: port != 500,
 		aetherNet:  aetherNet,
 		remoteIP:   remoteIP,
-		ikeRxCh:    make(chan []byte, 128),
-		espRxCh:    make(chan []byte, 2048),
+		ikeRxCh:    make(chan []byte, 256),
+		espRxCh:    make(chan []byte, 4096),
 	}
 	if err := t.dialPort(ctx, port); err != nil {
 		return nil, err
@@ -2281,26 +2355,33 @@ type ikev2ClientConfig struct {
 }
 
 type ikev2Session struct {
-	cfg      ikev2ClientConfig
-	sock     *ikev2UdpTransport
-	keys     *ikeSAKeys
-	spiI     [8]byte
-	spiR     [8]byte
-	nextID   atomic.Uint32
-	espMu    sync.RWMutex
-	espOut   *espSA
-	espIn    *espSA
-	espSuite struct {
+	cfg              ikev2ClientConfig
+	sock             *ikev2UdpTransport
+	keysMu           sync.RWMutex
+	keys             *ikeSAKeys
+	prevKeys         *ikeSAKeys
+	spiI             [8]byte
+	spiR             [8]byte
+	nextID           atomic.Uint32
+	espMu            sync.RWMutex
+	espOut           *espSA
+	espIn            *espSA
+	prevEspIn        *espSA
+	espSuite         struct {
 		encrID     uint16
 		encrKeyLen int
 		integID    uint16
 	}
-	tunDev   tun.Device
-	tnet     *netstack.Net
-	closed   atomic.Bool
-	closeCh  chan struct{}
-	closeOnce sync.Once
-	fragBuf  map[uint32]*ikeFragAccumulator
+	tunDev           tun.Device
+	tnet             *netstack.Net
+	closed           atomic.Bool
+	dpdDead          atomic.Bool
+	lastInboundNano  atomic.Int64
+	lastOutboundNano atomic.Int64
+	lastDpdAckNano   atomic.Int64
+	closeCh          chan struct{}
+	closeOnce        sync.Once
+	fragBuf          map[uint32]*ikeFragAccumulator
 }
 
 type ikeFragAccumulator struct {
@@ -2309,16 +2390,48 @@ type ikeFragAccumulator struct {
 	parts     map[uint16][]byte
 }
 
+func (s *ikev2Session) currentKeysSnapshot() (*ikeSAKeys, *ikeSAKeys, [8]byte, [8]byte) {
+	s.keysMu.RLock()
+	k := s.keys
+	pk := s.prevKeys
+	si := s.spiI
+	sr := s.spiR
+	s.keysMu.RUnlock()
+	if k != nil && (k.HdrSPIi != [8]byte{} || k.HdrSPIr != [8]byte{}) {
+		si = k.HdrSPIi
+		sr = k.HdrSPIr
+	}
+	return k, pk, si, sr
+}
+
 func (s *ikev2Session) Close() {
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
 		close(s.closeCh)
-		if s.keys != nil {
-			// Best-effort clean DELETE IKE_SA so strongSwan cleans session promptly
+		keys, _, spiI, spiR := s.currentKeysSnapshot()
+		if keys != nil && s.sock != nil {
+			// Best-effort fast DELETE IKE_SA without blocking tunnel teardown
 			delBody := []byte{ikeProtoIKE, 0, 0, 0}
 			msgID := s.nextID.Add(1)
-			if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator, msgID, []ikePayload{{Type: ikePayloadDelete, Body: delBody}}); err == nil {
-				_ = s.sock.sendIKE(pkt)
+			if pkt, err := encryptIKEMessage(keys, spiI, spiR, ikeExchangeInformational, keys.InitFlag, msgID, []ikePayload{{Type: ikePayloadDelete, Body: delBody}}); err == nil {
+				doneCh := make(chan struct{})
+				go func(sock *ikev2UdpTransport, p []byte) {
+					defer close(doneCh)
+					sock.mu.Lock()
+					var c net.Conn = sock.directConn
+					if sock.aetherConn != nil {
+						c = sock.aetherConn
+					}
+					sock.mu.Unlock()
+					if c != nil {
+						_ = c.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
+					}
+					_ = sock.sendIKE(p)
+				}(s.sock, pkt)
+				select {
+				case <-doneCh:
+				case <-time.After(160 * time.Millisecond):
+				}
 			}
 		}
 		if s.tunDev != nil {
@@ -2439,13 +2552,17 @@ func selectIKESuiteFromProposal(prop ikeProposalSpec) (ikeCipherSuite, bool) {
 	for _, tr := range prop.Transforms {
 		switch tr.Type {
 		case ikeTransformEncr:
-			s.EncrID = tr.ID
+			if s.EncrID != 0 {
+				continue
+			}
 			switch tr.ID {
 			case ikeEncrChaCha20Poly1305:
+				s.EncrID = tr.ID
 				s.IsAEAD = true
 				s.EncrKeyLen = 32
 				s.EncrSaltLen = 4
 			case ikeEncrAESGCM16:
+				s.EncrID = tr.ID
 				s.IsAEAD = true
 				kl := int(tr.KeyBits) / 8
 				if kl == 0 {
@@ -2454,39 +2571,46 @@ func selectIKESuiteFromProposal(prop ikeProposalSpec) (ikeCipherSuite, bool) {
 				s.EncrKeyLen = kl
 				s.EncrSaltLen = 4
 			case ikeEncrAESCBC:
+				s.EncrID = tr.ID
 				s.IsAEAD = false
 				kl := int(tr.KeyBits) / 8
 				if kl == 0 {
 					kl = 16
 				}
 				s.EncrKeyLen = kl
-			default:
-				return s, false
 			}
 		case ikeTransformPRF:
-			s.PRFID = tr.ID
+			if s.PRFID != 0 {
+				continue
+			}
 			switch tr.ID {
 			case ikePRFHMACSHA256:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 32
 			case ikePRFHMACSHA384:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 48
 			case ikePRFHMACSHA512:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 64
 			case ikePRFHMACSHA1:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 20
-			default:
-				return s, false
 			}
 		case ikeTransformInteg:
-			s.IntegID = tr.ID
-			_, kl, icv := ikeIntegHashFunc(tr.ID)
-			if kl == 0 {
-				return s, false
+			if s.IntegID != 0 {
+				continue
 			}
-			s.IntegKeyLen = kl
-			s.IntegICVLen = icv
+			_, kl, icv := ikeIntegHashFunc(tr.ID)
+			if kl > 0 {
+				s.IntegID = tr.ID
+				s.IntegKeyLen = kl
+				s.IntegICVLen = icv
+			}
 		case ikeTransformDH:
-			s.DHGroup = tr.ID
+			if s.DHGroup == 0 && (tr.ID == ikeDHCurve25519 || tr.ID == ikeDHECP256 || tr.ID == ikeDHECP384 || tr.ID == ikeDHMODP2048 || tr.ID == ikeDHMODP3072 || tr.ID == ikeDHMODP4096 || tr.ID == ikeDHMODP1536 || tr.ID == ikeDHMODP1024) {
+				s.DHGroup = tr.ID
+			}
 		}
 	}
 	if s.EncrID == 0 || s.PRFID == 0 || s.DHGroup == 0 {
@@ -2505,26 +2629,81 @@ func selectESPSuiteFromProposal(prop ikeProposalSpec) (encrID uint16, encrKeyLen
 	for _, tr := range prop.Transforms {
 		switch tr.Type {
 		case ikeTransformEncr:
-			encrID = tr.ID
+			if encrID != 0 {
+				continue
+			}
 			if tr.ID == ikeEncrChaCha20Poly1305 {
+				encrID = tr.ID
 				encrKeyLen = 32
 			} else if tr.ID == ikeEncrAESGCM16 || tr.ID == ikeEncrAESCBC {
 				kl := int(tr.KeyBits) / 8
 				if kl == 0 {
 					kl = 16
 				}
+				encrID = tr.ID
 				encrKeyLen = kl
-			} else {
-				return 0, 0, 0, 0, false
 			}
 		case ikeTransformInteg:
-			integID = tr.ID
+			if integID == 0 {
+				if fn, _, _ := ikeIntegHashFunc(tr.ID); fn != nil {
+					integID = tr.ID
+				}
+			}
 		}
 	}
-	if encrID == 0 || spiOut == 0 {
+	isAEAD := encrID == ikeEncrAESGCM16 || encrID == ikeEncrChaCha20Poly1305
+	if encrID == 0 || spiOut == 0 || (!isAEAD && integID == 0) {
 		return 0, 0, 0, 0, false
 	}
 	return encrID, encrKeyLen, integID, spiOut, true
+}
+
+func buildChosenESPSAProposal(propNum uint8, localSPI []byte, encrID uint16, encrKeyLen int, integID uint16, peerTransforms []ikeTransform) ikeProposalSpec {
+	var trs []ikeTransform
+	var kb uint16
+	if encrID != ikeEncrChaCha20Poly1305 && encrKeyLen > 0 {
+		kb = uint16(encrKeyLen * 8)
+	}
+	trs = append(trs, ikeTransform{Type: ikeTransformEncr, ID: encrID, KeyBits: kb})
+	if encrID != ikeEncrAESGCM16 && encrID != ikeEncrChaCha20Poly1305 && integID != 0 {
+		trs = append(trs, ikeTransform{Type: ikeTransformInteg, ID: integID})
+	}
+	hasESN := false
+	for _, tr := range peerTransforms {
+		if tr.Type == ikeTransformESN && tr.ID == 0 {
+			hasESN = true
+			break
+		}
+	}
+	if hasESN {
+		trs = append(trs, ikeTransform{Type: ikeTransformESN, ID: 0})
+	}
+	return ikeProposalSpec{
+		Num:        propNum,
+		ProtoID:    ikeProtoESP,
+		SPI:        append([]byte(nil), localSPI...),
+		Transforms: trs,
+	}
+}
+
+func buildChosenIKESAProposal(propNum uint8, localSPI []byte, suite ikeCipherSuite) ikeProposalSpec {
+	var trs []ikeTransform
+	var kb uint16
+	if suite.EncrID != ikeEncrChaCha20Poly1305 && suite.EncrKeyLen > 0 {
+		kb = uint16(suite.EncrKeyLen * 8)
+	}
+	trs = append(trs, ikeTransform{Type: ikeTransformEncr, ID: suite.EncrID, KeyBits: kb})
+	trs = append(trs, ikeTransform{Type: ikeTransformPRF, ID: suite.PRFID})
+	if !suite.IsAEAD && suite.IntegID != 0 {
+		trs = append(trs, ikeTransform{Type: ikeTransformInteg, ID: suite.IntegID})
+	}
+	trs = append(trs, ikeTransform{Type: ikeTransformDH, ID: suite.DHGroup})
+	return ikeProposalSpec{
+		Num:        propNum,
+		ProtoID:    ikeProtoIKE,
+		SPI:        append([]byte(nil), localSPI...),
+		Transforms: trs,
+	}
 }
 
 func buildSignatureHashAlgsNotify() []byte {
@@ -2540,7 +2719,7 @@ func dialAndHandshakeIkev2(ctx context.Context, cfg ikev2ClientConfig, aetherNet
 		if cfg.ViaAether {
 			cfg.MTU = 1140
 		} else {
-			cfg.MTU = 1200
+			cfg.MTU = 1260
 		}
 	}
 	sock, err := openIkev2UdpTransport(ctx, cfg.Host, cfg.Port, aetherNet)
@@ -2548,12 +2727,16 @@ func dialAndHandshakeIkev2(ctx context.Context, cfg ikev2ClientConfig, aetherNet
 		return nil, err
 	}
 
+	nowNano := time.Now().UnixNano()
 	sess := &ikev2Session{
 		cfg:     cfg,
 		sock:    sock,
 		closeCh: make(chan struct{}),
 		fragBuf: make(map[uint32]*ikeFragAccumulator),
 	}
+	sess.lastInboundNano.Store(nowNano)
+	sess.lastOutboundNano.Store(nowNano)
+	sess.lastDpdAckNano.Store(nowNano)
 	if _, err := rand.Read(sess.spiI[:]); err != nil {
 		sock.Close()
 		return nil, err
@@ -3104,6 +3287,7 @@ func (s *ikev2Session) txTunLoop() {
 	buf := make([]byte, s.cfg.MTU+128)
 	bufs := [][]byte{buf}
 	sizes := []int{0}
+	consecWriteErrs := 0
 	for !s.closed.Load() {
 		n, err := s.tunDev.Read(bufs, sizes, 0)
 		if err != nil {
@@ -3121,8 +3305,18 @@ func (s *ikev2Session) txTunLoop() {
 				continue
 			}
 			if wErr := s.sock.sendESP(espPkt); wErr != nil {
-				return
+				if s.closed.Load() || s.sock.closed.Load() {
+					return
+				}
+				consecWriteErrs++
+				if consecWriteErrs >= 40 {
+					return
+				}
+				time.Sleep(8 * time.Millisecond)
+				continue
 			}
+			consecWriteErrs = 0
+			s.lastOutboundNano.Store(time.Now().UnixNano())
 		}
 	}
 }
@@ -3136,20 +3330,58 @@ func (s *ikev2Session) rxEspLoop() {
 		case pkt := <-s.sock.espRxCh:
 			s.espMu.RLock()
 			inSA := s.espIn
+			prevInSA := s.prevEspIn
 			s.espMu.RUnlock()
 			if inSA == nil {
 				continue
 			}
 			plainIP, nextProto, err := inSA.decryptPacket(pkt)
+			if err != nil && prevInSA != nil {
+				plainIP, nextProto, err = prevInSA.decryptPacket(pkt)
+			}
 			if err != nil || len(plainIP) < 20 {
 				continue
 			}
+			s.lastInboundNano.Store(time.Now().UnixNano())
 			if nextProto != 4 && nextProto != 41 {
 				continue
 			}
 			_, _ = s.tunDev.Write([][]byte{plainIP}, 0)
 		}
 	}
+}
+
+func (s *ikev2Session) reassembleControlFragment(dec *ikeDecryptedPacket) bool {
+	if dec == nil || !dec.IsFragment {
+		return true
+	}
+	acc := s.fragBuf[dec.MsgID]
+	if acc == nil || acc.total != dec.TotalFrags {
+		acc = &ikeFragAccumulator{
+			total: dec.TotalFrags,
+			parts: make(map[uint16][]byte),
+		}
+		s.fragBuf[dec.MsgID] = acc
+	}
+	if dec.FragNum == 1 {
+		acc.firstType = dec.FirstInnerType
+	}
+	acc.parts[dec.FragNum] = dec.PlainBytes
+	if len(acc.parts) < int(acc.total) {
+		return false
+	}
+	var full bytes.Buffer
+	for i := uint16(1); i <= acc.total; i++ {
+		part, has := acc.parts[i]
+		if !has {
+			return false
+		}
+		full.Write(part)
+	}
+	delete(s.fragBuf, dec.MsgID)
+	dec.FirstInnerType = acc.firstType
+	dec.PlainBytes = full.Bytes()
+	return true
 }
 
 func (s *ikev2Session) ikeControlLoop() {
@@ -3159,15 +3391,42 @@ func (s *ikev2Session) ikeControlLoop() {
 		case <-s.closeCh:
 			return
 		case raw := <-s.sock.ikeRxCh:
-			if len(raw) < ikeHeaderLen || !bytes.Equal(raw[0:8], s.spiI[:]) {
+			if len(raw) < ikeHeaderLen {
 				continue
 			}
-			dec, err := decryptIKEMessage(s.keys, raw, true)
+			keys, prevKeys, spiI, spiR := s.currentKeysSnapshot()
+			if keys == nil {
+				continue
+			}
+			useKeys := keys
+			useSpiI, useSpiR := spiI, spiR
+			var dec *ikeDecryptedPacket
+			var err error
+
+			if bytes.Equal(raw[0:8], spiI[:]) || bytes.Equal(raw[8:16], spiR[:]) {
+				dec, err = decryptIKEMessage(keys, raw, true)
+			} else if prevKeys != nil && (bytes.Equal(raw[0:8], prevKeys.HdrSPIi[:]) || bytes.Equal(raw[8:16], prevKeys.HdrSPIr[:])) {
+				useKeys = prevKeys
+				useSpiI, useSpiR = prevKeys.HdrSPIi, prevKeys.HdrSPIr
+				dec, err = decryptIKEMessage(prevKeys, raw, true)
+			} else {
+				continue
+			}
 			if err != nil {
 				continue
 			}
-			// Ignore responses here; only handle responder-initiated requests (flag Response == 0)
+			nowNano := time.Now().UnixNano()
+			s.lastInboundNano.Store(nowNano)
+
+			if !s.reassembleControlFragment(dec) {
+				continue
+			}
+
+			// Track DPD / INFORMATIONAL replies from responder
 			if dec.Flags&ikeFlagResponse != 0 {
+				if dec.ExchangeType == ikeExchangeInformational {
+					s.lastDpdAckNano.Store(nowNano)
+				}
 				continue
 			}
 			payloads, pErr := parseIKEPayloads(dec.FirstInnerType, dec.PlainBytes)
@@ -3176,36 +3435,57 @@ func (s *ikev2Session) ikeControlLoop() {
 			}
 			switch dec.ExchangeType {
 			case ikeExchangeInformational:
+				var ackDeletes []ikePayload
+				closeSession := false
 				for _, p := range payloads {
-					if p.Type == ikePayloadDelete && len(p.Body) >= 4 && p.Body[0] == ikeProtoIKE {
-						// Responder closed IKE SA
-						s.Close()
-						return
+					if p.Type == ikePayloadDelete && len(p.Body) >= 4 {
+						proto := p.Body[0]
+						spiSz := int(p.Body[1])
+						cnt := int(binary.BigEndian.Uint16(p.Body[2:4]))
+						if proto == ikeProtoIKE {
+							closeSession = true
+						} else if proto == ikeProtoESP && spiSz == 4 && cnt > 0 && len(p.Body) >= 4+4*cnt {
+							var deletedSPIs []byte
+							s.espMu.Lock()
+							for i := 0; i < cnt; i++ {
+								spi := binary.BigEndian.Uint32(p.Body[4+i*4 : 8+i*4])
+								if s.prevEspIn != nil && s.prevEspIn.SPI == spi {
+									s.prevEspIn = nil
+								}
+							}
+							if s.espIn != nil {
+								var b [4]byte
+								binary.BigEndian.PutUint32(b[:], s.espIn.SPI)
+								deletedSPIs = append(deletedSPIs, b[:]...)
+							}
+							s.espMu.Unlock()
+							_ = deletedSPIs
+							ackDeletes = append(ackDeletes, ikePayload{Type: ikePayloadDelete, Body: append([]byte(nil), p.Body...)})
+						}
 					}
 				}
-				// Reply cleanly to strongSwan DPD / INFORMATIONAL ping!
-				// Initiator replying to Responder must set Initiator(0x08) | Response(0x20).
-				ack, aErr := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator|ikeFlagResponse, dec.MsgID, nil)
+				ack, aErr := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeInformational, useKeys.InitFlag|ikeFlagResponse, dec.MsgID, ackDeletes)
 				if aErr == nil {
 					_ = s.sock.sendIKE(ack)
+					s.lastOutboundNano.Store(time.Now().UnixNano())
+				}
+				if closeSession {
+					s.Close()
+					return
 				}
 			case ikeExchangeCreateChildSA:
-				// Handle Child SA rekey cleanly if responder initiates it; otherwise notify NO_ADDITIONAL_SAS
-				s.handleResponderCreateChildSA(dec.MsgID, payloads)
+				s.handleResponderCreateChildSA(dec.MsgID, useKeys, useSpiI, useSpiR, payloads)
 			}
 		}
 	}
 }
 
-func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ikePayload) {
-	var newLocalSPI [4]byte
-	_, _ = rand.Read(newLocalSPI[:])
-	if binary.BigEndian.Uint32(newLocalSPI[:]) == 0 {
-		newLocalSPI[0] = 2
+func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, useKeys *ikeSAKeys, useSpiI, useSpiR [8]byte, payloads []ikePayload) {
+	if useKeys == nil {
+		return
 	}
-
 	var nrPeer []byte
-	var peerProp *ikeProposalSpec
+	var peerProps []ikeProposalSpec
 	var peerPubDH []byte
 	var peerDHGroup uint16
 	var hasRekeyNotify bool
@@ -3216,7 +3496,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 			nrPeer = p.Body
 		case ikePayloadSA:
 			if props, err := parseSAPayload(p.Body); err == nil && len(props) > 0 {
-				peerProp = &props[0]
+				peerProps = append(peerProps, props...)
 			}
 		case ikePayloadKE:
 			if len(p.Body) > 4 {
@@ -3229,19 +3509,11 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 			}
 		}
 	}
+	_ = hasRekeyNotify
 
-	if !hasRekeyNotify || peerProp == nil || len(nrPeer) == 0 {
-		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoAdditionalSAs, nil)}}
-		if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, rej); err == nil {
-			_ = s.sock.sendIKE(pkt)
-		}
-		return
-	}
-
-	eID, eLen, iID, pSPI, ok := selectESPSuiteFromProposal(*peerProp)
-	if !ok {
+	if len(peerProps) == 0 || len(nrPeer) == 0 {
 		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
-		if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, rej); err == nil {
+		if pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, rej); err == nil {
 			_ = s.sock.sendIKE(pkt)
 		}
 		return
@@ -3249,15 +3521,112 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 	niLocal := make([]byte, 32)
 	_, _ = rand.Read(niLocal)
-	var sharedDH []byte
-	var respPayloads []ikePayload
 
-	respProp := *peerProp
-	respProp.SPI = append([]byte(nil), newLocalSPI[:]...)
-	respPayloads = append(respPayloads,
-		ikePayload{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{respProp})},
-		ikePayload{Type: ikePayloadNonce, Body: niLocal},
-	)
+	// Handle IKE_SA Rekey (ProtoID == ikeProtoIKE) seamlessly like strongSwan!
+	if peerProps[0].ProtoID == ikeProtoIKE {
+		var chosenIKE ikeCipherSuite
+		var matchedIKEProp ikeProposalSpec
+		foundIKE := false
+		for _, prop := range peerProps {
+			if prop.ProtoID != ikeProtoIKE || len(prop.SPI) != 8 {
+				continue
+			}
+			if suite, ok := selectIKESuiteFromProposal(prop); ok {
+				chosenIKE = suite
+				matchedIKEProp = prop
+				foundIKE = true
+				break
+			}
+		}
+		if !foundIKE {
+			rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
+			if pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, rej); err == nil {
+				_ = s.sock.sendIKE(pkt)
+			}
+			return
+		}
+
+		var newLocalIKESPI [8]byte
+		_, _ = rand.Read(newLocalIKESPI[:])
+		if binary.BigEndian.Uint64(newLocalIKESPI[:]) == 0 {
+			newLocalIKESPI[0] = 3
+		}
+		var peerNewIKESPI [8]byte
+		copy(peerNewIKESPI[:], matchedIKEProp.SPI[:8])
+
+		var sharedDH []byte
+		respPayloads := []ikePayload{
+			{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{buildChosenIKESAProposal(matchedIKEProp.Num, newLocalIKESPI[:], chosenIKE)})},
+			{Type: ikePayloadNonce, Body: niLocal},
+		}
+		if peerDHGroup != 0 && len(peerPubDH) > 0 {
+			if kp, kErr := generateIKEDHKeyPair(peerDHGroup); kErr == nil {
+				if sec, sErr := kp.Secret(peerPubDH); sErr == nil {
+					sharedDH = sec
+					respPayloads = append(respPayloads, ikePayload{Type: ikePayloadKE, Body: buildKEPayload(peerDHGroup, kp.Pub)})
+				}
+			}
+		}
+
+		// Peer (responder) initiated this CREATE_CHILD_SA, so its SPI is initiator SPI of new IKE_SA
+		newKeys, kErr := deriveRekeyedIKESAKeys(useKeys, chosenIKE, peerNewIKESPI, newLocalIKESPI, nrPeer, niLocal, sharedDH, true)
+		if kErr != nil {
+			return
+		}
+		pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, respPayloads)
+		if err != nil {
+			return
+		}
+		_ = s.sock.sendIKE(pkt)
+		s.lastOutboundNano.Store(time.Now().UnixNano())
+
+		s.keysMu.Lock()
+		s.prevKeys = s.keys
+		s.keys = newKeys
+		s.spiI = peerNewIKESPI
+		s.spiR = newLocalIKESPI
+		s.keysMu.Unlock()
+		s.nextID.Store(0)
+		return
+	}
+
+	// Child SA Create / Rekey (ProtoID == ikeProtoESP)
+	var eID, iID uint16
+	var eLen int
+	var pSPI uint32
+	var matchedESPProp ikeProposalSpec
+	foundESP := false
+	for _, prop := range peerProps {
+		if prop.ProtoID != ikeProtoESP {
+			continue
+		}
+		if candE, candLen, candI, candSPI, ok := selectESPSuiteFromProposal(prop); ok {
+			eID, eLen, iID, pSPI = candE, candLen, candI, candSPI
+			matchedESPProp = prop
+			foundESP = true
+			break
+		}
+	}
+	if !foundESP {
+		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
+		if pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, rej); err == nil {
+			_ = s.sock.sendIKE(pkt)
+		}
+		return
+	}
+
+	var newLocalSPI [4]byte
+	_, _ = rand.Read(newLocalSPI[:])
+	if binary.BigEndian.Uint32(newLocalSPI[:]) == 0 {
+		newLocalSPI[0] = 2
+	}
+
+	var sharedDH []byte
+	chosenProp := buildChosenESPSAProposal(matchedESPProp.Num, newLocalSPI[:], eID, eLen, iID, matchedESPProp.Transforms)
+	respPayloads := []ikePayload{
+		{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{chosenProp})},
+		{Type: ikePayloadNonce, Body: niLocal},
+	}
 	if peerDHGroup != 0 && len(peerPubDH) > 0 {
 		if kp, kErr := generateIKEDHKeyPair(peerDHGroup); kErr == nil {
 			if sec, sErr := kp.Secret(peerPubDH); sErr == nil {
@@ -3275,7 +3644,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 	if len(sharedDH) > 0 {
 		seed.Write(sharedDH)
 	}
-	seed.Write(nrPeer) // Responder was initiator of this CREATE_CHILD_SA
+	seed.Write(nrPeer) // Peer initiated this CREATE_CHILD_SA
 	seed.Write(niLocal)
 
 	isAEAD := eID == ikeEncrAESGCM16 || eID == ikeEncrChaCha20Poly1305
@@ -3287,7 +3656,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 	if isAEAD {
 		integKeyLen = 0
 	}
-	mat := ikePRFPlus(s.keys.Suite.PRFID, s.keys.SKd, seed.Bytes(), 2*(encMatLen+integKeyLen))
+	mat := ikePRFPlus(useKeys.Suite.PRFID, useKeys.SKd, seed.Bytes(), 2*(encMatLen+integKeyLen))
 	off := 0
 	take := func(n int) []byte {
 		if n <= 0 {
@@ -3297,7 +3666,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 		off += n
 		return sl
 	}
-	// Note RFC 7296 §2.17: Initiator of CREATE_CHILD_SA (server) gets first half (our Inbound)!
+	// RFC 7296 §2.17: Initiator of CREATE_CHILD_SA (server) gets first half (our Inbound)!
 	srvEnc := take(encMatLen)
 	srvInt := take(integKeyLen)
 	cliEnc := take(encMatLen)
@@ -3310,13 +3679,15 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 		return
 	}
 
-	pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, respPayloads)
+	pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, respPayloads)
 	if err != nil {
 		return
 	}
 	_ = s.sock.sendIKE(pkt)
+	s.lastOutboundNano.Store(time.Now().UnixNano())
 
 	s.espMu.Lock()
+	s.prevEspIn = s.espIn
 	s.espIn = newInSA
 	s.espOut = newOutSA
 	s.espMu.Unlock()
@@ -3324,16 +3695,19 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 func (s *ikev2Session) keepaliveLoop() {
 	defer func() { _ = recover() }()
-	kaInterval := 15 * time.Second
-	dpdInterval := 35 * time.Second
+	kaInterval := 12 * time.Second
+	dpdCheckInterval := 12 * time.Second
+	dpdIdleThreshold := 18 * time.Second
 	if s.cfg.AntiThrottle {
 		kaInterval = 5 * time.Second
-		dpdInterval = 18 * time.Second
+		dpdCheckInterval = 9 * time.Second
+		dpdIdleThreshold = 12 * time.Second
 	}
 	ka := time.NewTicker(kaInterval)
-	dpd := time.NewTicker(dpdInterval)
+	dpd := time.NewTicker(dpdCheckInterval)
 	defer ka.Stop()
 	defer dpd.Stop()
+	missedDPD := 0
 	for {
 		select {
 		case <-s.closeCh:
@@ -3341,10 +3715,23 @@ func (s *ikev2Session) keepaliveLoop() {
 		case <-ka.C:
 			s.sock.sendKeepalive()
 		case <-dpd.C:
-			if s.keys != nil {
+			nowNano := time.Now().UnixNano()
+			lastIn := s.lastInboundNano.Load()
+			// strongSwan-style DPD: if inbound traffic/ESP/IKE arrived recently, link is healthy!
+			if lastIn > 0 && nowNano-lastIn < int64(dpdIdleThreshold) {
+				missedDPD = 0
+				continue
+			}
+			missedDPD++
+			if missedDPD >= 3 && nowNano-s.lastDpdAckNano.Load() > int64(3*dpdCheckInterval) {
+				s.dpdDead.Store(true)
+			}
+			keys, _, spiI, spiR := s.currentKeysSnapshot()
+			if keys != nil {
 				mID := s.nextID.Add(1)
-				if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator, mID, nil); err == nil {
+				if pkt, err := encryptIKEMessage(keys, spiI, spiR, ikeExchangeInformational, keys.InitFlag, mID, nil); err == nil {
 					_ = s.sock.sendIKE(pkt)
+					s.lastOutboundNano.Store(nowNano)
 				}
 			}
 		}
@@ -3447,17 +3834,20 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
 	antiThrottle := strings.EqualFold(strings.TrimSpace(prof.Regime), "anti-throttle")
-	mtu := 1360
-	maxWireIKE := 0
+	// strongSwan-safe PMTU values prevent carrier IP fragmentation stalls after TCP windows open
+	mtu := 1260
+	maxWireIKE := 1160
+	if viaAether {
+		mtu = 1140
+		maxWireIKE = 1080
+	}
 	if antiThrottle {
 		if viaAether {
-			mtu = 1180
+			mtu = 1120
 		} else {
-			mtu = 1260
+			mtu = 1220
 		}
-		maxWireIKE = 1200
-	} else if viaAether {
-		mtu = 1240
+		maxWireIKE = 1060
 	}
 	return ikev2ClientConfig{
 		Host:           host,
@@ -3773,9 +4163,7 @@ func (e *Engine) startIkev2Session() {
 				e.markConnected("IKEv2 EAP متصل", false)
 			}
 		}
-		if isAntiThrottle {
-			go e.monitorIkev2AntiThrottle(sess, attemptCfg, aetherNet)
-		}
+		go e.monitorIkev2Session(sess, attemptCfg, aetherNet)
 		return
 	}
 
@@ -3788,13 +4176,19 @@ func (e *Engine) startIkev2Session() {
 	}
 }
 
-func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
+// monitorIkev2Session maintains strongSwan-grade long-session health across ALL IKEv2 regimes
+// using passive inbound timestamps & DPD dead-peer signals instead of disrupting fast downloads.
+func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
 	defer func() { _ = recover() }()
 	current := initialSess
 	stallStrikes := 0
 	lastUp := e.bytesUp.Load()
 	lastDown := e.bytesDown.Load()
-	ticker := time.NewTicker(22 * time.Second)
+	checkEvery := 16 * time.Second
+	if baseCfg.AntiThrottle {
+		checkEvery = 12 * time.Second
+	}
+	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
 
 	for {
@@ -3803,7 +4197,7 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 			return
 		case <-ticker.C:
 		}
-		if !e.running.Load() || e.getIkev2Sess() != current {
+		if !e.running.Load() || e.stopping.Load() || e.getIkev2Sess() != current {
 			return
 		}
 
@@ -3814,18 +4208,20 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 		lastUp = curUp
 		lastDown = curDown
 
-		// Trigger active health check only when session looks stalled or heavily throttled
-		if current.closed.Load() || (deltaUp > 8*1024 && deltaDown < 2048) {
-			stallStrikes++
-		} else {
-			probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			rttMs, err := probeIkev2NetstackData(probeCtx, current.tnet)
+		if current.closed.Load() || current.dpdDead.Load() {
+			stallStrikes += 2
+		} else if deltaUp > 24*1024 && deltaDown < 1024 {
+			// Active upload with nearly zero downlink — verify with fast netstack probe
+			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := probeIkev2NetstackData(probeCtx, current.tnet)
 			cancel()
-			if err != nil || rttMs > 3000 {
+			if err != nil {
 				stallStrikes++
 			} else {
 				stallStrikes = 0
 			}
+		} else {
+			stallStrikes = 0
 		}
 
 		if stallStrikes < 2 {
@@ -3833,16 +4229,14 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 		}
 		stallStrikes = 0
 
-		// Refresh UDP 5-tuple & ESP SPIs seamlessly to break carrier stateful QoS throttling
 		reCfg := baseCfg
-		reCfg.AntiThrottle = true
-		dialCtx, dialCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		freshSess, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
 		if err != nil {
 			dialCancel()
 			continue
 		}
-		pCtx, pCancel := context.WithTimeout(dialCtx, 5*time.Second)
+		pCtx, pCancel := context.WithTimeout(dialCtx, 6*time.Second)
 		_, pErr := probeIkev2NetstackData(pCtx, freshSess.tnet)
 		pCancel()
 		dialCancel()
@@ -3862,97 +4256,28 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 		oldSess := current
 		current = freshSess
 		go func(s *ikev2Session) {
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 			s.Close()
 		}(oldSess)
 	}
 }
 
-var ikev2AntiThrottleBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 24*1024)
-		return &b
-	},
-}
-
-func (e *Engine) pipeIkev2AntiThrottle(client net.Conn, remote io.ReadWriteCloser) {
-	tuneTcpConnForSpeed(client)
-	if rc, ok := remote.(net.Conn); ok {
-		tuneTcpConnForSpeed(rc)
-	}
-	pacedCopy := func(dst io.Writer, src io.Reader, counter *atomic.Int64) {
-		bp := ikev2AntiThrottleBufPool.Get().(*[]byte)
-		defer ikev2AntiThrottleBufPool.Put(bp)
-		buf := *bp
-		burstWrites := 0
-		for {
-			nr, rErr := src.Read(buf)
-			if nr > 0 {
-				nw, wErr := dst.Write(buf[:nr])
-				if nw > 0 {
-					counter.Add(int64(nw))
-					e.lastFlowNano.Store(time.Now().UnixNano())
-				}
-				if wErr != nil || nw != nr {
-					break
-				}
-				burstWrites++
-				if burstWrites >= 24 {
-					burstWrites = 0
-					time.Sleep(120 * time.Microsecond)
-				}
-			}
-			if rErr != nil {
-				break
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer func() { _ = recover() }()
-		defer wg.Done()
-		pacedCopy(remote, client, &e.bytesUp)
-		if wc, ok := remote.(interface{ CloseWrite() error }); ok {
-			_ = wc.CloseWrite()
-		} else if c, ok := remote.(net.Conn); ok {
-			_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
-		} else {
-			_ = remote.Close()
-		}
-	}()
-	go func() {
-		defer func() { _ = recover() }()
-		defer wg.Done()
-		pacedCopy(client, remote, &e.bytesDown)
-		if wc, ok := client.(interface{ CloseWrite() error }); ok {
-			_ = wc.CloseWrite()
-		} else {
-			_ = client.Close()
-		}
-	}()
-	wg.Wait()
-	_ = remote.Close()
-	_ = client.Close()
-}
-
 func (e *Engine) handleIkev2Stream(conn net.Conn, targetAddr string) {
 	sess := e.getIkev2Sess()
 	if sess == nil || sess.tnet == nil || sess.closed.Load() {
-		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(conn, 0x05)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	remote, err := sess.tnet.DialContext(ctx, "tcp", targetAddr)
 	cancel()
 	if err != nil {
-		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(conn, 0x04)
 		return
 	}
 	defer remote.Close()
-	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	if sess.cfg.AntiThrottle {
-		e.pipeIkev2AntiThrottle(conn, remote)
+	replySocks5Outcome(conn, 0x00)
+	if fErr := flushPeekedToRemote(conn, remote); fErr != nil {
 		return
 	}
 	e.pipeBidirectional(conn, remote)

@@ -94,6 +94,7 @@ type ClientProfile struct {
 	Ikev2CaHashesHex    string   `json:"ikev2_ca_hashes_hex"`
 	KillSwitch          bool     `json:"kill_switch"`
 	AdBlocker           bool     `json:"ad_blocker"`
+	BypassIran          *bool    `json:"bypass_iran"`
 }
 
 func isAetherMode(mode string) bool {
@@ -117,6 +118,16 @@ func (p ClientProfile) isPsiphonViaAether() bool {
 		return true
 	}
 	return *p.PsiphonViaAether
+}
+
+func (p ClientProfile) hasDomesticBypassEnabled() bool {
+	if p.KillSwitch {
+		return false
+	}
+	if p.BypassIran != nil {
+		return *p.BypassIran
+	}
+	return len(p.DomesticSuffixes) > 0
 }
 
 func (p ClientProfile) isIkev2ViaAether() bool {
@@ -556,6 +567,20 @@ func (e *Engine) closeSessionTunFile() {
 	})
 }
 
+func (e *Engine) closeTunAndInterruptFast() {
+	if e == nil {
+		return
+	}
+	e.stopping.Store(true)
+	e.running.Store(false)
+	if !e.isChildUpstream {
+		activeSocksTarget.Store("")
+		closeAllTunRouterConns()
+		e.closeSessionTunFile()
+	}
+	e.closeAllClientConns()
+}
+
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
 func GenerateX25519KeyPair() (string, string, error) {
 	var priv [32]byte
@@ -765,7 +790,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = ap.String()
 			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
-		preparedJSON := prepareXrayConfigForEngineWithOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker)
+		preparedJSON := prepareXrayConfigForEngineWithAllOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker, prof.hasDomesticBypassEnabled())
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			clearActiveOnErr()
@@ -1031,10 +1056,11 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 
 	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	domesticSplit := e.hasDomesticBypassEnabled()
 	primaryProbesLimit := 2
 	var candidates []xrayCandidateSpec
 	if isAutoRegime {
-		candidates = buildXrayAdaptiveCandidateConfigs(e.profile.XrayConfigJSON, e.profile.Regime, 0)
+		candidates = buildXrayAdaptiveCandidateConfigsWithOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit)
 	}
 
 	attempt := 0
@@ -1073,7 +1099,7 @@ func (e *Engine) verifyXrayConnectivity() {
 					if apErr != nil {
 						continue
 					}
-					probeCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, int(ap.Port()))
+					probeCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, int(ap.Port()), e.profile.AdBlocker, domesticSplit)
 					xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
 					if loadErr != nil {
 						continue
@@ -1100,7 +1126,7 @@ func (e *Engine) verifyXrayConnectivity() {
 						if oldSrv != nil {
 							_ = oldSrv.Close()
 						}
-						finalCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, sockPort)
+						finalCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, sockPort, e.profile.AdBlocker, domesticSplit)
 						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
 							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
 								if fStartErr := fSrv.Start(); fStartErr == nil {
@@ -1138,7 +1164,38 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/stability).
+// evaluateMultiPingStability checks two consecutive probe delays to reject erratic/spiking nodes.
+// A node with steady latency (e.g., 300ms then 600ms) is marked stable=true, whereas a huge spike
+// (e.g., 120ms then 2600ms or a second-probe timeout) is marked stable=false.
+func evaluateMultiPingStability(ping1Ms, ping2Ms int64) (avgMs int64, jitterMs int64, stable bool) {
+	if ping1Ms <= 0 || ping2Ms <= 0 {
+		best := ping1Ms
+		if ping2Ms > best {
+			best = ping2Ms
+		}
+		if best < 0 {
+			best = -1
+		}
+		return best, 0, false
+	}
+	minP, maxP := ping1Ms, ping2Ms
+	if minP > maxP {
+		minP, maxP = maxP, minP
+	}
+	avgMs = (ping1Ms + ping2Ms + 1) / 2
+	if avgMs < 1 {
+		avgMs = 1
+	}
+	jitterMs = maxP - minP
+	spikeLimit := minP * 3
+	if minP+750 > spikeLimit {
+		spikeLimit = minP + 750
+	}
+	stable = maxP <= 2000 && maxP <= spikeLimit
+	return avgMs, jitterMs, stable
+}
+
+// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/multi-ping stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
 		Mode string `json:"mode"`
@@ -1150,36 +1207,52 @@ func TestProxyDelayJSON(profileJSON string) string {
 	type delayResp struct {
 		Ok        bool   `json:"ok"`
 		DelayMs   int64  `json:"delay_ms"`
+		Delay1Ms  int64  `json:"delay1_ms"`
+		Delay2Ms  int64  `json:"delay2_ms"`
+		JitterMs  int64  `json:"jitter_ms"`
 		SpeedKBps int64  `json:"speed_kbps"`
 		Stable    bool   `json:"stable"`
 		Error     string `json:"error"`
 	}
-	encodeResp := func(ok bool, ms int64, speedKBps int64, stable bool, errStr string) string {
-		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, SpeedKBps: speedKBps, Stable: stable, Error: errStr})
+	encodeResp := func(ok bool, ms, d1, d2, jitter, speedKBps int64, stable bool, errStr string) string {
+		b, _ := json.Marshal(delayResp{
+			Ok:        ok,
+			DelayMs:   ms,
+			Delay1Ms:  d1,
+			Delay2Ms:  d2,
+			JitterMs:  jitter,
+			SpeedKBps: speedKBps,
+			Stable:    stable,
+			Error:     errStr,
+		})
 		return string(b)
 	}
 
 	var rawXray string
 	var wantSpeedTest bool
+	var wantStabilityCheck bool
 	cleanInput := sanitizeXrayJSONText(profileJSON)
 	var wrapper struct {
 		XrayConfigJSON string `json:"xray_config_json"`
 		SpeedTest      bool   `json:"speed_test"`
+		StabilityCheck bool   `json:"stability_check"`
 	}
 	if err := json.Unmarshal([]byte(cleanInput), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
 		rawXray = wrapper.XrayConfigJSON
 		wantSpeedTest = wrapper.SpeedTest
+		wantStabilityCheck = wrapper.StabilityCheck
 	} else {
 		rawXray = cleanInput
 		wantSpeedTest = wrapper.SpeedTest
+		wantStabilityCheck = wrapper.StabilityCheck
 	}
 	if strings.TrimSpace(rawXray) == "" {
-		return encodeResp(false, -1, 0, false, "empty xray config")
+		return encodeResp(false, -1, -1, -1, 0, 0, false, "empty xray config")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
@@ -1187,48 +1260,59 @@ func TestProxyDelayJSON(profileJSON string) string {
 	prepared := prepareXrayConfigForEngine(rawXray, port)
 	xcfg, err := xraycore.LoadConfig("json", strings.NewReader(prepared))
 	if err != nil {
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	xsrv, err := xraycore.New(xcfg)
 	if err != nil {
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	if err := xsrv.Start(); err != nil {
 		_ = xsrv.Close()
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	defer func() { _ = xsrv.Close() }()
 
 	socksAddr := fmt.Sprintf("127.0.0.1:%d", port)
-	start := time.Now()
-	var delayMs int64 = -1
-	if pErr := probeSocks5Target(socksAddr, "cp.cloudflare.com", 80, "", 6*time.Second); pErr == nil {
-		delayMs = time.Since(start).Milliseconds()
-		if delayMs < 1 {
-			delayMs = 1
+	probeRTT := func(host string, portNum uint16, sni string, timeout time.Duration) (int64, error) {
+		t0 := time.Now()
+		if err := probeSocks5Target(socksAddr, host, portNum, sni, timeout); err != nil {
+			return -1, err
 		}
-	} else {
-		start2 := time.Now()
-		if pErr2 := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr2 == nil {
-			delayMs = time.Since(start2).Milliseconds()
-			if delayMs < 1 {
-				delayMs = 1
-			}
-		} else {
-			return encodeResp(false, -1, 0, false, pErr2.Error())
+		ms := time.Since(t0).Milliseconds()
+		if ms < 1 {
+			ms = 1
 		}
+		return ms, nil
 	}
 
-	if !wantSpeedTest {
-		return encodeResp(true, delayMs, 0, true, "")
+	delay1Ms, pErr1 := probeRTT("cp.cloudflare.com", 80, "", 5*time.Second)
+	if pErr1 != nil {
+		delay1Ms, pErr1 = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", 5*time.Second)
+	}
+	if pErr1 != nil || delay1Ms <= 0 {
+		errMsg := "probe failed"
+		if pErr1 != nil {
+			errMsg = pErr1.Error()
+		}
+		return encodeResp(false, -1, -1, -1, 0, 0, false, errMsg)
 	}
 
-	speedKBps := measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
-	stable := probeSocks5Target(socksAddr, "www.gstatic.com", 80, "", 3500*time.Millisecond) == nil
-	if !stable {
-		stable = probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 3500*time.Millisecond) == nil
+	if !wantSpeedTest && !wantStabilityCheck {
+		return encodeResp(true, delay1Ms, delay1Ms, delay1Ms, 0, 0, true, "")
 	}
-	return encodeResp(true, delayMs, speedKBps, stable, "")
+
+	// Second distinct probe verifies multi-ping stability (rejects erratic latency spikes)
+	delay2Ms, pErr2 := probeRTT("www.gstatic.com", 80, "", 4500*time.Millisecond)
+	if pErr2 != nil {
+		delay2Ms, _ = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", 4*time.Second)
+	}
+	avgMs, jitterMs, stable := evaluateMultiPingStability(delay1Ms, delay2Ms)
+
+	var speedKBps int64
+	if wantSpeedTest {
+		speedKBps = measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
+	}
+	return encodeResp(true, avgMs, delay1Ms, delay2Ms, jitterMs, speedKBps, stable, "")
 }
 
 func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
@@ -1961,10 +2045,14 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 }
 
 func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
-	return prepareXrayConfigForEngineWithOptions(rawJSON, overridePort, false)
+	return prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, false, false)
 }
 
 func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adBlocker bool) string {
+	return prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, adBlocker, false)
+}
+
+func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, adBlocker bool, domesticSplit bool) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
 		return rawJSON
@@ -2134,34 +2222,64 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 		primaryTag = "proxy"
 	}
 
-	// Pre-resolve outbound server hostnames into dns.hosts so Xray never deadlocks on ISP DNS blocks.
-	if len(serverHosts) > 0 {
+	// Ensure domestic DNS servers resolve via direct when domesticSplit is enabled so Iranian domains never leak foreign CDN IPs.
+	if domesticSplit || len(serverHosts) > 0 {
 		dnsMap, _ := cfg["dns"].(map[string]any)
 		if dnsMap == nil {
-			dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"1.1.1.1", "8.8.8.8"}}
+			dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"tcp://1.1.1.1", "tcp://8.8.8.8", "1.1.1.1"}}
 			cfg["dns"] = dnsMap
 		}
 		if _, exists := dnsMap["tag"]; !exists {
 			dnsMap["tag"] = "dns-internal"
 		}
-		hostsMap, _ := dnsMap["hosts"].(map[string]any)
-		if hostsMap == nil {
-			hostsMap = map[string]any{}
+		if len(serverHosts) > 0 {
+			hostsMap, _ := dnsMap["hosts"].(map[string]any)
+			if hostsMap == nil {
+				hostsMap = map[string]any{}
+			}
+			for _, h := range serverHosts {
+				clean := strings.Trim(strings.TrimSpace(h), "[]")
+				if clean == "" || net.ParseIP(clean) != nil {
+					continue
+				}
+				if _, already := hostsMap[clean]; already {
+					continue
+				}
+				if resolvedIP := resolveHostnameIPv4WithFallback(clean); resolvedIP != "" {
+					hostsMap[clean] = resolvedIP
+				}
+			}
+			if len(hostsMap) > 0 {
+				dnsMap["hosts"] = hostsMap
+			}
 		}
-		for _, h := range serverHosts {
-			clean := strings.Trim(strings.TrimSpace(h), "[]")
-			if clean == "" || net.ParseIP(clean) != nil {
-				continue
+		if domesticSplit {
+			domList := make([]any, 0, len(defaultIranianDirectDomains))
+			for _, d := range defaultIranianDirectDomains {
+				if strings.HasPrefix(d, ".") {
+					domList = append(domList, "domain:"+strings.TrimPrefix(d, "."))
+				} else {
+					domList = append(domList, "domain:"+d)
+				}
 			}
-			if _, already := hostsMap[clean]; already {
-				continue
+			srvList, _ := dnsMap["servers"].([]any)
+			hasIranDnsSrv := false
+			for _, sRaw := range srvList {
+				if sMap, ok := sRaw.(map[string]any); ok {
+					addr, _ := sMap["address"].(string)
+					if addr == "178.22.122.100" || addr == "185.51.200.2" || addr == "217.218.155.155" {
+						hasIranDnsSrv = true
+						break
+					}
+				}
 			}
-			if resolvedIP := resolveHostnameIPv4WithFallback(clean); resolvedIP != "" {
-				hostsMap[clean] = resolvedIP
+			if !hasIranDnsSrv {
+				srvList = append(srvList, map[string]any{
+					"address": "178.22.122.100",
+					"domains": domList,
+				})
+				dnsMap["servers"] = srvList
 			}
-		}
-		if len(hostsMap) > 0 {
-			dnsMap["hosts"] = hostsMap
 		}
 	}
 
@@ -2172,6 +2290,7 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 	}
 	rulesList, _ := routingMap["rules"].([]any)
 	hasDnsInternalRule := false
+	hasDnsIranDirectRule := false
 	hasCatchAllProxy := false
 	for _, rRaw := range rulesList {
 		rMap, ok := rRaw.(map[string]any)
@@ -2181,7 +2300,11 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 		if inTags, ok := rMap["inboundTag"].([]any); ok {
 			for _, it := range inTags {
 				if it == "dns-internal" {
-					hasDnsInternalRule = true
+					if rMap["ip"] != nil && rMap["outboundTag"] == "direct" {
+						hasDnsIranDirectRule = true
+					} else if rMap["ip"] == nil {
+						hasDnsInternalRule = true
+					}
 				}
 			}
 		}
@@ -2195,6 +2318,43 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 			"inboundTag":  []any{"dns-internal"},
 			"outboundTag": primaryTag,
 		}}, rulesList...)
+	}
+	// CRITICAL ORDER: Iran direct rules MUST precede the catch-all dns-internal->proxy and catch-all tcp,udp->proxy rules!
+	if domesticSplit {
+		domList := make([]any, 0, len(defaultIranianDirectDomains))
+		for _, d := range defaultIranianDirectDomains {
+			if strings.HasPrefix(d, ".") {
+				domList = append(domList, "domain:"+strings.TrimPrefix(d, "."))
+			} else {
+				domList = append(domList, "domain:"+d)
+			}
+		}
+		iranCidrsAny := make([]any, 0, len(iranianDirectCIDRStrings))
+		for _, cidr := range iranianDirectCIDRStrings {
+			iranCidrsAny = append(iranCidrsAny, cidr)
+		}
+		prepRules := make([]any, 0, 3)
+		if !hasDnsIranDirectRule {
+			prepRules = append(prepRules, map[string]any{
+				"type":        "field",
+				"inboundTag":  []any{"dns-internal"},
+				"ip":          []any{"178.22.122.100", "185.51.200.2", "10.202.10.202", "217.218.127.127", "217.218.155.155"},
+				"outboundTag": "direct",
+			})
+		}
+		prepRules = append(prepRules,
+			map[string]any{
+				"type":        "field",
+				"domain":      domList,
+				"outboundTag": "direct",
+			},
+			map[string]any{
+				"type":        "field",
+				"ip":          iranCidrsAny,
+				"outboundTag": "direct",
+			},
+		)
+		rulesList = append(prepRules, rulesList...)
 	}
 	if adBlocker {
 		adXrayDomains := make([]any, 0, len(adDomainsSuffixes))
@@ -2323,7 +2483,11 @@ func injectXrayFragmentVariant(baseJSON, packets, length, interval string) (stri
 
 // buildXrayAdaptiveCandidateConfigs generates primary + anti-DPI fragment fallbacks when regime == "auto".
 func buildXrayAdaptiveCandidateConfigs(rawJSON string, regime string, overridePort int) []xrayCandidateSpec {
-	basePrepared := prepareXrayConfigForEngine(rawJSON, overridePort)
+	return buildXrayAdaptiveCandidateConfigsWithOptions(rawJSON, regime, overridePort, false, false)
+}
+
+func buildXrayAdaptiveCandidateConfigsWithOptions(rawJSON string, regime string, overridePort int, adBlocker bool, domesticSplit bool) []xrayCandidateSpec {
+	basePrepared := prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, adBlocker, domesticSplit)
 	candidates := []xrayCandidateSpec{
 		{Label: "مستقیم", ConfigJSON: basePrepared},
 	}
@@ -5696,11 +5860,12 @@ func closeMciWriteHalf(w any) {
 
 func StopTunnel() {
 	defer func() { _ = recover() }()
-	// Signal teardown immediately so GetStatsJSON stops touching live engine/tun2socks state
+	// Signal teardown AND close the detached TUN fd immediately BEFORE blocking on lifecycleMu/upstream cleanup
+	// so Android VpnService status-bar icon & tun0 interface drop instantaneously even on stalled uplinks.
 	activeMu.Lock()
 	peekEng := activeEngine
 	if peekEng != nil {
-		peekEng.stopping.Store(true)
+		peekEng.closeTunAndInterruptFast()
 	}
 	activeMu.Unlock()
 
@@ -5947,7 +6112,10 @@ func (e *Engine) Stop() {
 		e.listener = nil
 		e.mu.Unlock()
 
-		// 1. Interrupt all upstream/bridge/client sockets FIRST so tun2socks gVisor teardown never stalls!
+		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route immediately!
+		e.closeTunAndInterruptFast()
+
+		// 2. Tear down all upstream/bridge/Xray/WireGuard/IKEv2 sockets cleanly.
 		if pCancel != nil {
 			pCancel()
 		}
@@ -5981,14 +6149,6 @@ func (e *Engine) Stop() {
 		}
 		e.wgNet = nil
 		e.warpMu.Unlock()
-
-		// 2 & 3. Tear down persistent TUN router targets cleanly & close ONLY this session's detached TUN fd.
-		// Never call tun2socks engine.Stop() repeatedly, and NEVER touch global TUN router from a child upstream engine!
-		if !e.isChildUpstream {
-			activeSocksTarget.Store("")
-			closeAllTunRouterConns()
-			e.closeSessionTunFile()
-		}
 
 		var stopWg sync.WaitGroup
 		if e.tunPumpDone != nil {
@@ -6115,71 +6275,108 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 	}
 
-	if !e.profile.KillSwitch && isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
+	domesticAllowed := e.hasDomesticBypassEnabled()
+	isDomestic := domesticAllowed && (isDomesticDomain(targetHost, e.profile.DomesticSuffixes) || isDomesticTargetIP(targetHost))
+
+	var clientConn net.Conn = conn
+	if !isDomestic && domesticAllowed && (port == 443 || port == 80 || port == 8080 || port == 8443) {
+		// Pre-reply SOCKS5 success to coax the client's TLS ClientHello / HTTP request,
+		// then sniff SNI or HTTP Host header so raw IP connections to Iranian sites bypass the VPN cleanly.
+		if _, wErr := conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); wErr != nil {
+			return
+		}
+		peekBuf := make([]byte, 1500)
+		_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		pn, _ := conn.Read(peekBuf)
+		_ = conn.SetReadDeadline(time.Time{})
+		var peeked []byte
+		if pn > 0 {
+			peeked = append([]byte(nil), peekBuf[:pn]...)
+			if sniffed := extractInitialHostFromPayload(peeked); sniffed != "" && isDomesticDomain(sniffed, e.profile.DomesticSuffixes) {
+				isDomestic = true
+				cacheDomesticIP(targetHost)
+			}
+		}
+		clientConn = &socksClientConn{Conn: conn, preBuf: peeked, preReplied: true}
+	}
+
+	if isDomestic {
 		upstream, err := net.DialTimeout("tcp", targetAddr, 7*time.Second)
 		if err != nil {
-			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			replySocks5Outcome(clientConn, 0x04)
 			return
 		}
 		defer upstream.Close()
-		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		e.pipeBidirectional(conn, upstream)
+		replySocks5Outcome(clientConn, 0x00)
+		if fErr := flushPeekedToRemote(clientConn, upstream); fErr != nil {
+			return
+		}
+		e.pipeBidirectional(clientConn, upstream)
 		return
 	}
 
 	switch e.profile.Mode {
 	case "aether", "warp":
-		e.handleMciWarpStream(conn, targetAddr)
+		e.handleMciWarpStream(clientConn, targetAddr)
 		return
 
 	case "psiphon":
 		if !e.psiphonReady.Load() {
-			_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			replySocks5Outcome(clientConn, 0x05)
 			return
 		}
 		if sshCli := e.getSshClient(); sshCli != nil {
 			sConn, err := sshCli.Dial("tcp", targetAddr)
 			if err != nil {
-				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				replySocks5Outcome(clientConn, 0x04)
 				return
 			}
 			defer sConn.Close()
-			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, sConn)
+			replySocks5Outcome(clientConn, 0x00)
+			if fErr := flushPeekedToRemote(clientConn, sConn); fErr != nil {
+				return
+			}
+			e.pipeBidirectional(clientConn, sConn)
 			return
 		}
 		if pAddr := e.getPsiphonSocksAddr(); pAddr != "" {
 			pConn, err := dialViaSocks5(pAddr, targetAddr, 12*time.Second)
 			if err != nil {
-				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				replySocks5Outcome(clientConn, 0x04)
 				return
 			}
 			defer pConn.Close()
-			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, pConn)
+			replySocks5Outcome(clientConn, 0x00)
+			if fErr := flushPeekedToRemote(clientConn, pConn); fErr != nil {
+				return
+			}
+			e.pipeBidirectional(clientConn, pConn)
 			return
 		}
-		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(clientConn, 0x05)
 		return
 
 	case "ikev2", "relay", "ikev2-eap":
-		e.handleIkev2Stream(conn, targetAddr)
+		e.handleIkev2Stream(clientConn, targetAddr)
 		return
 
 	default:
 		// blackout-dns (Telegram-only mode): TLS fragment + DoH assistance
 		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
 		if err != nil {
-			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			replySocks5Outcome(clientConn, 0x04)
 			return
 		}
 		defer upstream.Close()
-		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(clientConn, 0x00)
 		var dst net.Conn = upstream
 		if e.profile.FragmentSize > 0 {
 			dst = &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
 		}
-		e.pipeBidirectional(conn, dst)
+		if fErr := flushPeekedToRemote(clientConn, dst); fErr != nil {
+			return
+		}
+		e.pipeBidirectional(clientConn, dst)
 	}
 }
 
@@ -6335,14 +6532,38 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if port == 53 && !e.profile.KillSwitch && len(e.profile.DomesticSuffixes) > 0 {
-		if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
-			if resp, err := e.resolveViaUDPResolvers(payload); err == nil && len(resp) > 0 {
-				e.bytesDown.Add(int64(len(resp)))
-				out := append(append([]byte(nil), hdr...), resp...)
-				_, _ = udpConn.WriteToUDP(out, clientAddr)
-				return
+	if e.hasDomesticBypassEnabled() {
+		if port == 53 {
+			if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
+				if resp, err := e.resolveDomesticDirectDNS(payload); err == nil && len(resp) > 0 {
+					for _, ansIP := range extractAllARecords(resp) {
+						cacheDomesticIP(ansIP)
+					}
+					e.bytesDown.Add(int64(len(resp)))
+					out := append(append([]byte(nil), hdr...), resp...)
+					_, _ = udpConn.WriteToUDP(out, clientAddr)
+					return
+				}
 			}
+		} else if isDomesticDomain(host, e.profile.DomesticSuffixes) || isDomesticTargetIP(host) {
+			// Direct UDP (e.g. QUIC UDP:443 to Iranian domains/IPs) bypasses foreign VPN tunnels cleanly
+			dstAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+			if err == nil {
+				if remote, dErr := net.DialUDP("udp", nil, dstAddr); dErr == nil {
+					defer remote.Close()
+					_ = remote.SetDeadline(time.Now().Add(4 * time.Second))
+					if _, wErr := remote.Write(payload); wErr == nil {
+						rbuf := make([]byte, 4096)
+						if rn, rErr := remote.Read(rbuf); rErr == nil && rn > 0 {
+							e.bytesDown.Add(int64(rn))
+							out := append(append([]byte(nil), hdr...), rbuf[:rn]...)
+							_, _ = udpConn.WriteToUDP(out, clientAddr)
+							return
+						}
+					}
+				}
+			}
+			return
 		}
 	}
 
@@ -7011,21 +7232,409 @@ func buildDNSNXDomainResponse(query []byte) []byte {
 	return resp
 }
 
+func (e *Engine) resolveDomesticDirectDNS(query []byte) ([]byte, error) {
+	if len(query) <= 12 {
+		return nil, errors.New("invalid dns query")
+	}
+	candidates := make([]string, 0, 8)
+	seen := make(map[string]bool)
+	addCand := func(ipStr string) {
+		clean := strings.TrimSpace(ipStr)
+		if clean == "" || seen[clean] {
+			return
+		}
+		if clean == "1.1.1.1" || clean == "1.0.0.1" || clean == "8.8.8.8" || clean == "8.8.4.4" || clean == "9.9.9.9" {
+			return
+		}
+		seen[clean] = true
+		candidates = append(candidates, clean)
+	}
+	for _, r := range e.profile.Resolvers {
+		addCand(r)
+	}
+	for _, irDns := range []string{"178.22.122.100", "185.51.200.2", "10.202.10.202", "217.218.155.155", "217.218.127.127"} {
+		addCand(irDns)
+	}
+	var lastErr error
+	for _, r := range candidates {
+		addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(r, "53"))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		c, err := net.DialUDP("udp", nil, addr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(1800 * time.Millisecond))
+		_, err = c.Write(query)
+		if err != nil {
+			_ = c.Close()
+			lastErr = err
+			continue
+		}
+		rbuf := make([]byte, 4096)
+		rn, err := c.Read(rbuf)
+		_ = c.Close()
+		if err == nil && rn > 12 {
+			return rbuf[:rn], nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+type socksClientConn struct {
+	net.Conn
+	preBuf     []byte
+	preReplied bool
+}
+
+func (s *socksClientConn) Read(p []byte) (int, error) {
+	if len(s.preBuf) > 0 {
+		n := copy(p, s.preBuf)
+		s.preBuf = s.preBuf[n:]
+		return n, nil
+	}
+	return s.Conn.Read(p)
+}
+
+func replySocks5Outcome(conn net.Conn, rep byte) {
+	if conn == nil {
+		return
+	}
+	if sc, ok := conn.(*socksClientConn); ok && sc.preReplied {
+		if rep != 0x00 {
+			_ = sc.Conn.Close()
+		}
+		return
+	}
+	_, _ = conn.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+}
+
+func flushPeekedToRemote(conn net.Conn, remote io.Writer) error {
+	if conn == nil || remote == nil {
+		return nil
+	}
+	sc, ok := conn.(*socksClientConn)
+	if !ok || len(sc.preBuf) == 0 {
+		return nil
+	}
+	data := sc.preBuf
+	sc.preBuf = nil
+	for len(data) > 0 {
+		n, err := remote.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func extractTLSClientHelloSNI(data []byte) string {
+	if len(data) < 43 || data[0] != 0x16 || data[1] != 0x03 {
+		return ""
+	}
+	recLen := int(binary.BigEndian.Uint16(data[3:5]))
+	end := 5 + recLen
+	if end > len(data) {
+		end = len(data)
+	}
+	pos := 5
+	if pos+4 > end || data[pos] != 0x01 { // ClientHello
+		return ""
+	}
+	pos += 4
+	if pos+2+32+1 > end {
+		return ""
+	}
+	pos += 2 + 32 // version + random
+	sessLen := int(data[pos])
+	pos += 1 + sessLen
+	if pos+2 > end {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+	pos += 2 + csLen
+	if pos+1 > end {
+		return ""
+	}
+	compLen := int(data[pos])
+	pos += 1 + compLen
+	if pos+2 > end {
+		return ""
+	}
+	extTotal := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+	pos += 2
+	extEnd := pos + extTotal
+	if extEnd > end {
+		extEnd = end
+	}
+	for pos+4 <= extEnd {
+		extType := binary.BigEndian.Uint16(data[pos : pos+2])
+		extLen := int(binary.BigEndian.Uint16(data[pos+2 : pos+4]))
+		pos += 4
+		if pos+extLen > extEnd {
+			break
+		}
+		if extType == 0 && extLen >= 5 {
+			listLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+			p := pos + 2
+			limit := p + listLen
+			if limit > pos+extLen {
+				limit = pos + extLen
+			}
+			for p+3 <= limit {
+				nameType := data[p]
+				nameLen := int(binary.BigEndian.Uint16(data[p+1 : p+3]))
+				p += 3
+				if p+nameLen > limit {
+					break
+				}
+				if nameType == 0 && nameLen > 0 {
+					return strings.ToLower(strings.TrimSpace(string(data[p : p+nameLen])))
+				}
+				p += nameLen
+			}
+		}
+		pos += extLen
+	}
+	return ""
+}
+
+func extractHTTPHostHeader(data []byte) string {
+	s := string(data)
+	for _, line := range strings.Split(s, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			break
+		}
+		if len(trimmed) > 5 && strings.EqualFold(trimmed[:5], "host:") {
+			val := strings.TrimSpace(trimmed[5:])
+			if idx := strings.IndexByte(val, ':'); idx > 0 {
+				val = val[:idx]
+			}
+			return strings.ToLower(strings.TrimSpace(val))
+		}
+	}
+	return ""
+}
+
+func extractInitialHostFromPayload(data []byte) string {
+	if sni := extractTLSClientHelloSNI(data); sni != "" {
+		return sni
+	}
+	return extractHTTPHostHeader(data)
+}
+
+var defaultIranianDirectDomains = []string{
+	".ir",
+	"aparat.com",
+	"digikala.com",
+	"digistyle.com",
+	"digipay.ir",
+	"mydigipay.com",
+	"torob.com",
+	"emalls.ir",
+	"telewebion.com",
+	"filimo.com",
+	"namava.ir",
+	"filmnet.ir",
+	"rubika.ir",
+	"eitaa.com",
+	"bale.ai",
+	"gap.im",
+	"igap.net",
+	"neshan.org",
+	"zarinpal.com",
+	"zibal.ir",
+	"idpay.ir",
+	"pay.ir",
+	"behpardakht.com",
+	"samanpr.com",
+	"blubank.com",
+	"fardapay.com",
+	"arvancloud.com",
+	"varzesh3.com",
+	"tarafdari.com",
+	"tamasha.com",
+	"sheypoor.com",
+	"basalam.com",
+	"alibaba.ir",
+	"mrbilit.com",
+	"flytoday.ir",
+	"snapp.market",
+	"yasdl.com",
+	"downloadha.com",
+	"par30games.net",
+	"zoomit.ir",
+	"digiato.com",
+}
+
+// Verified Iranian RIPE/MCI/Irancell/TCI/Shatel/Asiatech/ParsOnline/Arvan/IPM IPv4 prefixes.
+// Explicitly excludes all Telegram DCs (91.108.*, 149.154.*, 95.161.64/20, 185.76.151/24) and Cloudflare/Google ranges.
+var iranianDirectCIDRStrings = []string{
+	"2.176.0.0/12",
+	"5.22.0.0/16",
+	"5.52.0.0/14",
+	"5.74.0.0/15",
+	"5.112.0.0/12",
+	"5.144.0.0/15",
+	"5.160.0.0/16",
+	"5.200.0.0/14",
+	"31.2.128.0/17",
+	"31.14.80.0/20",
+	"31.24.200.0/21",
+	"31.47.32.0/19",
+	"31.56.0.0/14",
+	"37.98.0.0/16",
+	"37.137.0.0/16",
+	"37.156.0.0/14",
+	"37.255.0.0/16",
+	"46.100.0.0/16",
+	"46.209.0.0/16",
+	"46.224.0.0/14",
+	"78.38.0.0/15",
+	"79.127.0.0/16",
+	"79.132.192.0/18",
+	"79.175.128.0/17",
+	"80.191.0.0/16",
+	"81.12.0.0/16",
+	"85.15.0.0/16",
+	"85.133.128.0/17",
+	"85.185.0.0/16",
+	"87.107.0.0/16",
+	"89.165.0.0/16",
+	"91.92.184.0/21",
+	"91.98.0.0/15",
+	"91.251.0.0/16",
+	"94.182.0.0/15",
+	"95.38.0.0/16",
+	"95.80.128.0/17",
+	"109.122.192.0/18",
+	"109.162.128.0/17",
+	"151.232.0.0/13",
+	"178.131.0.0/16",
+	"185.4.28.0/22",
+	"185.10.72.0/22",
+	"185.55.224.0/22",
+	"185.79.156.0/22",
+	"185.81.96.0/22",
+	"185.94.96.0/22",
+	"185.105.100.0/22",
+	"185.110.188.0/22",
+	"185.120.220.0/22",
+	"185.143.232.0/22",
+	"185.166.104.0/22",
+	"185.206.92.0/22",
+	"185.211.88.0/22",
+	"185.231.180.0/22",
+	"194.225.0.0/16",
+	"213.233.160.0/19",
+	"217.218.0.0/15",
+}
+
+var (
+	iranianCIDROnce sync.Once
+	iranianCIDRNets []netip.Prefix
+
+	domesticIPCacheMu sync.RWMutex
+	domesticIPCache   = make(map[string]int64)
+)
+
+func initIranianCIDRNets() {
+	iranianCIDROnce.Do(func() {
+		nets := make([]netip.Prefix, 0, len(iranianDirectCIDRStrings))
+		for _, cidr := range iranianDirectCIDRStrings {
+			if p, err := netip.ParsePrefix(cidr); err == nil {
+				nets = append(nets, p)
+			}
+		}
+		iranianCIDRNets = nets
+	})
+}
+
+func isIranianStaticPrefix(ipStr string) bool {
+	initIranianCIDRNets()
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range iranianCIDRNets {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func cacheDomesticIP(ipStr string) {
+	clean := strings.TrimSpace(ipStr)
+	if clean == "" || net.ParseIP(clean) == nil {
+		return
+	}
+	exp := time.Now().Add(30 * time.Minute).UnixNano()
+	domesticIPCacheMu.Lock()
+	if len(domesticIPCache) > 2048 {
+		now := time.Now().UnixNano()
+		for k, v := range domesticIPCache {
+			if v <= now {
+				delete(domesticIPCache, k)
+			}
+		}
+		if len(domesticIPCache) > 2048 {
+			domesticIPCache = make(map[string]int64)
+		}
+	}
+	domesticIPCache[clean] = exp
+	domesticIPCacheMu.Unlock()
+}
+
+func isDomesticTargetIP(ipStr string) bool {
+	clean := strings.TrimSpace(ipStr)
+	if clean == "" || net.ParseIP(clean) == nil {
+		return false
+	}
+	if isIranianStaticPrefix(clean) {
+		return true
+	}
+	domesticIPCacheMu.RLock()
+	exp, ok := domesticIPCache[clean]
+	domesticIPCacheMu.RUnlock()
+	return ok && time.Now().UnixNano() < exp
+}
+
 func isDomesticDomain(host string, suffixes []string) bool {
 	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if lower == "" {
 		return false
 	}
-	for _, s := range suffixes {
+	if net.ParseIP(lower) != nil {
+		return isDomesticTargetIP(lower)
+	}
+	matchesSuffix := func(s string) bool {
 		sLower := strings.ToLower(strings.TrimSpace(s))
 		if sLower == "" {
-			continue
+			return false
 		}
 		if strings.HasPrefix(sLower, ".") {
-			if strings.HasSuffix(lower, sLower) || lower == strings.TrimPrefix(sLower, ".") {
-				return true
-			}
-		} else if lower == sLower || strings.HasSuffix(lower, "."+sLower) {
+			return strings.HasSuffix(lower, sLower) || lower == strings.TrimPrefix(sLower, ".")
+		}
+		return lower == sLower || strings.HasSuffix(lower, "."+sLower)
+	}
+	for _, s := range suffixes {
+		if matchesSuffix(s) {
+			return true
+		}
+	}
+	for _, s := range defaultIranianDirectDomains {
+		if matchesSuffix(s) {
 			return true
 		}
 	}

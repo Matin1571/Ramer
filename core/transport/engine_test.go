@@ -1556,21 +1556,21 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 		t.Fatalf("expected deepScan=true to select severe Aether sub-regime, got %s", subDeep)
 	}
 	ikCfgDirect, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
-	if err != nil || ikCfgDirect.MTU != 1360 {
-		t.Fatalf("expected direct IKEv2 MTU=1360, got mtu=%d err=%v", ikCfgDirect.MTU, err)
+	if err != nil || ikCfgDirect.MTU != 1260 {
+		t.Fatalf("expected direct IKEv2 MTU=1260, got mtu=%d err=%v", ikCfgDirect.MTU, err)
 	}
 	viaTrue := true
 	ikCfgAether, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || ikCfgAether.MTU != 1240 || ikCfgAether.AntiThrottle {
-		t.Fatalf("expected Aether IKEv2 MTU=1240 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
+	if err != nil || ikCfgAether.MTU != 1140 || ikCfgAether.AntiThrottle {
+		t.Fatalf("expected Aether IKEv2 MTU=1140 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
 	}
 	ikCfgAnti, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
-	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1260 || ikCfgAnti.MaxWireIKE != 1200 {
-		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1260 MaxWireIKE=1200 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
+	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1220 || ikCfgAnti.MaxWireIKE != 1060 {
+		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1220 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
 	}
 	ikCfgAntiAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1180 || ikCfgAntiAether.MaxWireIKE != 1200 {
-		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1180 MaxWireIKE=1200 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
+	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1120 || ikCfgAntiAether.MaxWireIKE != 1060 {
+		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1120 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
 	}
 }
 
@@ -1755,3 +1755,126 @@ func TestXrayV26AndAdBlockerKillSwitch(t *testing.T) {
 		t.Fatalf("expected MeasureLivePingJSON ok=false when tunnel is stopped, got %s", livePingRaw)
 	}
 }
+
+func TestMultiPingStabilityAndDomesticBypassAndRekey(t *testing.T) {
+	// 1. Multi-ping stability rejects spiking/unstable nodes even when first ping looks fast
+	avgSteady, jitterSteady, okSteady := evaluateMultiPingStability(300, 600)
+	if !okSteady || avgSteady != 450 || jitterSteady != 300 {
+		t.Fatalf("expected 300/600ms to be marked stable (avg=450, jitter=300), got avg=%d jitter=%d stable=%v", avgSteady, jitterSteady, okSteady)
+	}
+	_, _, okSpike := evaluateMultiPingStability(120, 2600)
+	if okSpike {
+		t.Fatalf("expected 120/2600ms latency spike to be rejected as unstable")
+	}
+	_, _, okHighSpike := evaluateMultiPingStability(120, 1400)
+	if okHighSpike {
+		t.Fatalf("expected 120/1400ms latency jump to be rejected as unstable")
+	}
+	_, _, okDrop := evaluateMultiPingStability(200, -1)
+	if okDrop {
+		t.Fatalf("expected failed second probe to be rejected as unstable")
+	}
+
+	// 2. TLS ClientHello SNI + HTTP Host sniffing for Iranian IP-literal connections
+	sniName := []byte("www.digikala.com")
+	var sniExt bytes.Buffer
+	sniExt.Write([]byte{0x00, 0x00}) // server_name extension
+	_ = binary.Write(&sniExt, binary.BigEndian, uint16(2+1+2+len(sniName)))
+	_ = binary.Write(&sniExt, binary.BigEndian, uint16(1+2+len(sniName)))
+	sniExt.WriteByte(0x00)
+	_ = binary.Write(&sniExt, binary.BigEndian, uint16(len(sniName)))
+	sniExt.Write(sniName)
+
+	var body bytes.Buffer
+	body.Write([]byte{0x03, 0x03}) // TLS 1.2 legacy version
+	body.Write(make([]byte, 32))   // random
+	body.WriteByte(0x00)           // session_id len
+	body.Write([]byte{0x00, 0x02, 0x13, 0x01}) // cipher suites
+	body.Write([]byte{0x01, 0x00})             // compression methods
+	_ = binary.Write(&body, binary.BigEndian, uint16(sniExt.Len()))
+	body.Write(sniExt.Bytes())
+
+	var clientHello bytes.Buffer
+	clientHello.WriteByte(0x16)
+	clientHello.Write([]byte{0x03, 0x01})
+	_ = binary.Write(&clientHello, binary.BigEndian, uint16(4+body.Len()))
+	clientHello.WriteByte(0x01)
+	bLen := body.Len()
+	clientHello.Write([]byte{byte(bLen >> 16), byte(bLen >> 8), byte(bLen)})
+	clientHello.Write(body.Bytes())
+
+	if gotSNI := extractTLSClientHelloSNI(clientHello.Bytes()); gotSNI != "www.digikala.com" {
+		t.Fatalf("extractTLSClientHelloSNI expected www.digikala.com, got %q", gotSNI)
+	}
+	if gotHost := extractHTTPHostHeader([]byte("GET /api HTTP/1.1\r\nHost: divar.ir:80\r\n\r\n")); gotHost != "divar.ir" {
+		t.Fatalf("extractHTTPHostHeader expected divar.ir, got %q", gotHost)
+	}
+
+	// 3. Iranian CIDR check excludes Telegram / Cloudflare while recognizing domestic ranges
+	if !isIranianStaticPrefix("5.160.12.34") || isIranianStaticPrefix("149.154.167.91") || isIranianStaticPrefix("1.1.1.1") {
+		t.Fatalf("unexpected Iranian CIDR classification")
+	}
+	cacheDomesticIP("198.51.100.77")
+	if !isDomesticDomain("198.51.100.77", nil) || !isDomesticDomain("api.aparat.com", nil) || isDomesticDomain("web.telegram.org", nil) {
+		t.Fatalf("unexpected domestic domain/IP classification")
+	}
+
+	// 4. Xray Iranian split config injects Iranian DNS & places dns-internal direct rule BEFORE proxy catch-all
+	rawCfg := `{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"188.114.97.3","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}]}]}}]}`
+	splitCfg := prepareXrayConfigForEngineWithAllOptions(rawCfg, 10944, false, true)
+	dnsDirectIdx := strings.Index(splitCfg, `"178.22.122.100"`)
+	dnsCatchAllIdx := strings.Index(splitCfg, `"inboundTag":["dns-internal"],"outboundTag":"proxy"`)
+	if dnsDirectIdx < 0 || dnsCatchAllIdx < 0 || dnsDirectIdx > dnsCatchAllIdx {
+		t.Fatalf("expected dns-internal direct rule (178.22.122.100) before proxy catch-all in %s", splitCfg)
+	}
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(splitCfg)); err != nil {
+		t.Fatalf("expected Xray domestic-split config to load cleanly: %v\n%s", err, splitCfg)
+	}
+
+	// 5. Fast TUN teardown clears active flags idempotently without blocking
+	eng := &Engine{stopCh: make(chan struct{})}
+	eng.running.Store(true)
+	eng.tunActive.Store(true)
+	eng.closeTunAndInterruptFast()
+	eng.closeTunAndInterruptFast()
+	if eng.tunActive.Load() {
+		t.Fatalf("expected closeTunAndInterruptFast to clear tunActive")
+	}
+
+	// 6. IKEv2 SA proposal selection & RFC 7296 IKE_SA rekey derivation
+	ikeProp := ikeProposalSpec{
+		Num:     1,
+		ProtoID: 1,
+		Transforms: []ikeTransform{
+			{Type: ikeTransformEncr, ID: ikeEncrAESGCM16, KeyBits: 256},
+			{Type: ikeTransformPRF, ID: ikePRFHMACSHA256},
+			{Type: ikeTransformDH, ID: ikeDHECP256},
+		},
+	}
+	selSuite, ok := selectIKESuiteFromProposal(ikeProp)
+	if !ok || selSuite.EncrID != ikeEncrAESGCM16 || selSuite.EncrKeyLen != 32 || selSuite.PRFID != ikePRFHMACSHA256 {
+		t.Fatalf("unexpected selected IKE suite: ok=%v suite=%+v", ok, selSuite)
+	}
+	espProp := ikeProposalSpec{
+		Num:     1,
+		ProtoID: 3,
+		SPI:     []byte{0x12, 0x34, 0x56, 0x78},
+		Transforms: []ikeTransform{
+			{Type: ikeTransformEncr, ID: ikeEncrAESCBC, KeyBits: 256},
+			{Type: ikeTransformInteg, ID: ikeAuthHMACSHA256_128},
+		},
+	}
+	eID, eLen, aID, spiOut, espOk := selectESPSuiteFromProposal(espProp)
+	if !espOk || eID != ikeEncrAESCBC || eLen != 32 || aID != ikeAuthHMACSHA256_128 || spiOut != 0x12345678 {
+		t.Fatalf("unexpected selected ESP suite: ok=%v enc=%d len=%d auth=%d spi=%x", espOk, eID, eLen, aID, spiOut)
+	}
+	oldKeys := &ikeSAKeys{
+		Suite: selSuite,
+		SKd:   bytes.Repeat([]byte{0x33}, 32),
+	}
+	rekeyed, rErr := deriveRekeyedIKESAKeys(oldKeys, selSuite, [8]byte{1}, [8]byte{2}, bytes.Repeat([]byte{0xaa}, 16), bytes.Repeat([]byte{0xbb}, 16), nil, true)
+	if rErr != nil || len(rekeyed.SKd) != 32 || len(rekeyed.SKei) != 36 || len(rekeyed.SKer) != 36 {
+		t.Fatalf("deriveRekeyedIKESAKeys failed: %v", rErr)
+	}
+}
+

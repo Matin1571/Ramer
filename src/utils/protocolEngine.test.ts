@@ -225,7 +225,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
   assert.equal(profile.clientConfig.ikev2_server_identity, 'id.example.org');
   assert.equal(profile.clientConfig.ikev2_via_aether, true);
   assert.equal(profile.clientConfig.ikev2_auto_ca, true);
-  assert.equal(profile.clientConfig.mtu, 1240);
+  assert.equal(profile.clientConfig.mtu, 1140);
   assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge|VpnManager/i);
 
   const directProfile = buildLegacyIkev2EapProfile({
@@ -237,7 +237,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
   assert.equal(directProfile.clientConfig.ikev2_server_identity, '');
   assert.equal(directProfile.clientConfig.ikev2_via_aether, false);
   assert.equal(directProfile.clientConfig.ikev2_auto_ca, false);
-  assert.equal(directProfile.clientConfig.mtu, 1360);
+  assert.equal(directProfile.clientConfig.mtu, 1260);
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
@@ -1603,12 +1603,13 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
   assert.match(mainActivityKt.content, /fun pingIkev2ServersInBatchesOfThree/);
   assert.match(mainActivityKt.content, /queue\.chunked\(3\)/);
   assert.match(mainActivityKt.content, /prepared\.chunked\(3\)/);
-  assert.match(mainActivityKt.content, /stage1Working\.size >= 10/);
-  assert.match(mainActivityKt.content, /val finalists = stage1Working\.take\(10\)/);
+  assert.match(mainActivityKt.content, /fun freeRepoTargetPoolSize/);
+  assert.match(mainActivityKt.content, /if \(repoId == "homayoun"\) 20 else 10/);
+  assert.match(mainActivityKt.content, /\.take\(targetPoolSize\)/);
   assert.match(mainActivityKt.content, /for \(speedChunk in finalists\.chunked\(3\)\)/);
 });
 
-test('templates & disk implement IKEv2-only anti-throttle, animated launch splash, no duplicate Home ping, and Free server 1-10 switcher modal', () => {
+test('templates & disk implement IKEv2-only anti-throttle, animated launch splash, no duplicate Home ping, and Free server switcher modal', () => {
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -1624,6 +1625,7 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
     '.github/workflows/build-ramer.yml',
     'android/app/build.gradle',
     'core/transport/engine.go',
+    'core/transport/aether_engine.go',
     'core/transport/ikev2_engine.go',
     'core/transport/engine_test.go',
     'android/app/src/main/AndroidManifest.xml',
@@ -1660,8 +1662,11 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
   assert.match(layoutXml, /id\/regimeAntiThrottleBtn/);
   assert.match(mainActivityKt, /"anti-throttle" to regimeAntiThrottleBtn/);
   assert.match(ikev2Go, /AntiThrottle\s+bool/);
-  assert.match(ikev2Go, /func \(e \*Engine\) monitorIkev2AntiThrottle/);
-  assert.match(ikev2Go, /func \(e \*Engine\) pipeIkev2AntiThrottle/);
+  assert.match(ikev2Go, /func \(e \*Engine\) monitorIkev2Session/);
+  assert.match(ikev2Go, /e\.pipeBidirectional\(conn, remote\)/);
+  assert.match(transportGo, /func \(e \*Engine\) pipeBidirectional/);
+  assert.match(ikev2Go, /func deriveRekeyedIKESAKeys/);
+  assert.match(ikev2Go, /func \(s \*ikev2Session\) reassembleControlFragment/);
   assert.match(ikev2Go, /func testIkev2DelayJSON\(profileJSON string\) string/);
   assert.match(transportGo, /func MeasureLivePingJSON\(\) string/);
 
@@ -1771,6 +1776,56 @@ test('templates & disk implement reverted docked header, live-blurred Liquid Gla
   assert.match(irFlagXml, /android:viewportWidth="36"/);
   assert.match(irFlagXml, /#DA0001/);
   assert.match(irFlagXml, /#239F40/);
+});
+
+test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, Homayoun 20-server multi-ping, and instant TUN teardown', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const aetherGo = files.find((f) => f.path === 'core/transport/aether_engine.go')!.content;
+  const ikev2Go = files.find((f) => f.path === 'core/transport/ikev2_engine.go')!.content;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const ramerServiceKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt')!.content;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+
+  // 1. IKEv2 strongSwan SA rekeying + fragment reassembly + stream peek flush
+  assert.match(ikev2Go, /func selectIKESuiteFromProposal/);
+  assert.match(ikev2Go, /func selectESPSuiteFromProposal/);
+  assert.match(ikev2Go, /handleResponderCreateChildSA/);
+  assert.match(ikev2Go, /replySocks5Outcome\(conn, 0x00\)/);
+  assert.match(aetherGo, /replySocks5Outcome\(conn, 0x00\)/);
+  assert.match(ikev2Go, /flushPeekedToRemote\(conn, remote\)/);
+  assert.match(aetherGo, /flushPeekedToRemote\(conn, wrapped\)/);
+
+  // 2. Deep Iranian apps & sites bypass (dynamic package filter, CIDRs, TLS SNI peek, DNS direct rule order)
+  assert.match(ramerConfigKt, /fun isDynamicIranianPackageName/);
+  assert.match(ramerConfigKt, /IRANIAN_DIRECT_CIDRS/);
+  assert.match(ramerServiceKt, /fun collectInstalledIranianPackages/);
+  assert.match(transportGo, /func extractTLSClientHelloSNI/);
+  assert.match(transportGo, /func extractHTTPHostHeader/);
+  assert.match(transportGo, /func isIranianStaticPrefix/);
+  assert.match(transportGo, /func \(e \*Engine\) resolveDomesticDirectDNS/);
+
+  // 3. Homayoun 20-server healthy pool + multi-ping stability evaluation
+  assert.match(transportGo, /func evaluateMultiPingStability/);
+  assert.match(transportGo, /"stability_check"/);
+  assert.match(mainActivityKt, /fun freeRepoTargetPoolSize/);
+  assert.match(mainActivityKt, /fun probeFreeUriMultiPing/);
+  assert.match(mainActivityKt, /\.put\("stability_check", true\)/);
+
+  // 4. Instant VpnService / TUN teardown on disconnect without fdsan double-close
+  assert.match(transportGo, /func \(e \*Engine\) closeTunAndInterruptFast/);
+  assert.match(ramerServiceKt, /fun fastInterruptNativeTunnelAsync/);
+  assert.match(ramerServiceKt, /pendingEstablishedPfd/);
+  assert.doesNotMatch(ramerServiceKt, /ParcelFileDescriptor\.adoptFd/);
 });
 
 

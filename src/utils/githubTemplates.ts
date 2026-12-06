@@ -2807,7 +2807,7 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 	}
 
 	if remote == nil {
-		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(conn, 0x04)
 		return
 	}
 
@@ -2818,7 +2818,10 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 	}
 	defer wrapped.Close()
 
-	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	replySocks5Outcome(conn, 0x00)
+	if fErr := flushPeekedToRemote(conn, wrapped); fErr != nil {
+		return
+	}
 	e.pipeMciBidirectional(conn, wrapped)
 }
 
@@ -5095,6 +5098,7 @@ type ClientProfile struct {
 	Ikev2CaHashesHex    string   \`json:"ikev2_ca_hashes_hex"\`
 	KillSwitch          bool     \`json:"kill_switch"\`
 	AdBlocker           bool     \`json:"ad_blocker"\`
+	BypassIran          *bool    \`json:"bypass_iran"\`
 }
 
 func isAetherMode(mode string) bool {
@@ -5118,6 +5122,16 @@ func (p ClientProfile) isPsiphonViaAether() bool {
 		return true
 	}
 	return *p.PsiphonViaAether
+}
+
+func (p ClientProfile) hasDomesticBypassEnabled() bool {
+	if p.KillSwitch {
+		return false
+	}
+	if p.BypassIran != nil {
+		return *p.BypassIran
+	}
+	return len(p.DomesticSuffixes) > 0
 }
 
 func (p ClientProfile) isIkev2ViaAether() bool {
@@ -5557,6 +5571,20 @@ func (e *Engine) closeSessionTunFile() {
 	})
 }
 
+func (e *Engine) closeTunAndInterruptFast() {
+	if e == nil {
+		return
+	}
+	e.stopping.Store(true)
+	e.running.Store(false)
+	if !e.isChildUpstream {
+		activeSocksTarget.Store("")
+		closeAllTunRouterConns()
+		e.closeSessionTunFile()
+	}
+	e.closeAllClientConns()
+}
+
 // GenerateX25519KeyPair produces a genuine RFC 7748 Curve25519 private/public keypair in base64.
 func GenerateX25519KeyPair() (string, string, error) {
 	var priv [32]byte
@@ -5766,7 +5794,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			prof.LocalSocksAddr = ap.String()
 			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
-		preparedJSON := prepareXrayConfigForEngineWithOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker)
+		preparedJSON := prepareXrayConfigForEngineWithAllOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker, prof.hasDomesticBypassEnabled())
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			clearActiveOnErr()
@@ -6032,10 +6060,11 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 
 	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	domesticSplit := e.hasDomesticBypassEnabled()
 	primaryProbesLimit := 2
 	var candidates []xrayCandidateSpec
 	if isAutoRegime {
-		candidates = buildXrayAdaptiveCandidateConfigs(e.profile.XrayConfigJSON, e.profile.Regime, 0)
+		candidates = buildXrayAdaptiveCandidateConfigsWithOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit)
 	}
 
 	attempt := 0
@@ -6074,7 +6103,7 @@ func (e *Engine) verifyXrayConnectivity() {
 					if apErr != nil {
 						continue
 					}
-					probeCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, int(ap.Port()))
+					probeCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, int(ap.Port()), e.profile.AdBlocker, domesticSplit)
 					xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
 					if loadErr != nil {
 						continue
@@ -6101,7 +6130,7 @@ func (e *Engine) verifyXrayConnectivity() {
 						if oldSrv != nil {
 							_ = oldSrv.Close()
 						}
-						finalCfgJSON := prepareXrayConfigForEngine(cand.ConfigJSON, sockPort)
+						finalCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, sockPort, e.profile.AdBlocker, domesticSplit)
 						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
 							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
 								if fStartErr := fSrv.Start(); fStartErr == nil {
@@ -6139,7 +6168,38 @@ func (e *Engine) verifyXrayConnectivity() {
 	}
 }
 
-// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/stability).
+// evaluateMultiPingStability checks two consecutive probe delays to reject erratic/spiking nodes.
+// A node with steady latency (e.g., 300ms then 600ms) is marked stable=true, whereas a huge spike
+// (e.g., 120ms then 2600ms or a second-probe timeout) is marked stable=false.
+func evaluateMultiPingStability(ping1Ms, ping2Ms int64) (avgMs int64, jitterMs int64, stable bool) {
+	if ping1Ms <= 0 || ping2Ms <= 0 {
+		best := ping1Ms
+		if ping2Ms > best {
+			best = ping2Ms
+		}
+		if best < 0 {
+			best = -1
+		}
+		return best, 0, false
+	}
+	minP, maxP := ping1Ms, ping2Ms
+	if minP > maxP {
+		minP, maxP = maxP, minP
+	}
+	avgMs = (ping1Ms + ping2Ms + 1) / 2
+	if avgMs < 1 {
+		avgMs = 1
+	}
+	jitterMs = maxP - minP
+	spikeLimit := minP * 3
+	if minP+750 > spikeLimit {
+		spikeLimit = minP + 750
+	}
+	stable = maxP <= 2000 && maxP <= spikeLimit
+	return avgMs, jitterMs, stable
+}
+
+// TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/multi-ping stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
 		Mode string \`json:"mode"\`
@@ -6151,36 +6211,52 @@ func TestProxyDelayJSON(profileJSON string) string {
 	type delayResp struct {
 		Ok        bool   \`json:"ok"\`
 		DelayMs   int64  \`json:"delay_ms"\`
+		Delay1Ms  int64  \`json:"delay1_ms"\`
+		Delay2Ms  int64  \`json:"delay2_ms"\`
+		JitterMs  int64  \`json:"jitter_ms"\`
 		SpeedKBps int64  \`json:"speed_kbps"\`
 		Stable    bool   \`json:"stable"\`
 		Error     string \`json:"error"\`
 	}
-	encodeResp := func(ok bool, ms int64, speedKBps int64, stable bool, errStr string) string {
-		b, _ := json.Marshal(delayResp{Ok: ok, DelayMs: ms, SpeedKBps: speedKBps, Stable: stable, Error: errStr})
+	encodeResp := func(ok bool, ms, d1, d2, jitter, speedKBps int64, stable bool, errStr string) string {
+		b, _ := json.Marshal(delayResp{
+			Ok:        ok,
+			DelayMs:   ms,
+			Delay1Ms:  d1,
+			Delay2Ms:  d2,
+			JitterMs:  jitter,
+			SpeedKBps: speedKBps,
+			Stable:    stable,
+			Error:     errStr,
+		})
 		return string(b)
 	}
 
 	var rawXray string
 	var wantSpeedTest bool
+	var wantStabilityCheck bool
 	cleanInput := sanitizeXrayJSONText(profileJSON)
 	var wrapper struct {
 		XrayConfigJSON string \`json:"xray_config_json"\`
 		SpeedTest      bool   \`json:"speed_test"\`
+		StabilityCheck bool   \`json:"stability_check"\`
 	}
 	if err := json.Unmarshal([]byte(cleanInput), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
 		rawXray = wrapper.XrayConfigJSON
 		wantSpeedTest = wrapper.SpeedTest
+		wantStabilityCheck = wrapper.StabilityCheck
 	} else {
 		rawXray = cleanInput
 		wantSpeedTest = wrapper.SpeedTest
+		wantStabilityCheck = wrapper.StabilityCheck
 	}
 	if strings.TrimSpace(rawXray) == "" {
-		return encodeResp(false, -1, 0, false, "empty xray config")
+		return encodeResp(false, -1, -1, -1, 0, 0, false, "empty xray config")
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
@@ -6188,48 +6264,59 @@ func TestProxyDelayJSON(profileJSON string) string {
 	prepared := prepareXrayConfigForEngine(rawXray, port)
 	xcfg, err := xraycore.LoadConfig("json", strings.NewReader(prepared))
 	if err != nil {
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	xsrv, err := xraycore.New(xcfg)
 	if err != nil {
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	if err := xsrv.Start(); err != nil {
 		_ = xsrv.Close()
-		return encodeResp(false, -1, 0, false, err.Error())
+		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	defer func() { _ = xsrv.Close() }()
 
 	socksAddr := fmt.Sprintf("127.0.0.1:%d", port)
-	start := time.Now()
-	var delayMs int64 = -1
-	if pErr := probeSocks5Target(socksAddr, "cp.cloudflare.com", 80, "", 6*time.Second); pErr == nil {
-		delayMs = time.Since(start).Milliseconds()
-		if delayMs < 1 {
-			delayMs = 1
+	probeRTT := func(host string, portNum uint16, sni string, timeout time.Duration) (int64, error) {
+		t0 := time.Now()
+		if err := probeSocks5Target(socksAddr, host, portNum, sni, timeout); err != nil {
+			return -1, err
 		}
-	} else {
-		start2 := time.Now()
-		if pErr2 := probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 5500*time.Millisecond); pErr2 == nil {
-			delayMs = time.Since(start2).Milliseconds()
-			if delayMs < 1 {
-				delayMs = 1
-			}
-		} else {
-			return encodeResp(false, -1, 0, false, pErr2.Error())
+		ms := time.Since(t0).Milliseconds()
+		if ms < 1 {
+			ms = 1
 		}
+		return ms, nil
 	}
 
-	if !wantSpeedTest {
-		return encodeResp(true, delayMs, 0, true, "")
+	delay1Ms, pErr1 := probeRTT("cp.cloudflare.com", 80, "", 5*time.Second)
+	if pErr1 != nil {
+		delay1Ms, pErr1 = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", 5*time.Second)
+	}
+	if pErr1 != nil || delay1Ms <= 0 {
+		errMsg := "probe failed"
+		if pErr1 != nil {
+			errMsg = pErr1.Error()
+		}
+		return encodeResp(false, -1, -1, -1, 0, 0, false, errMsg)
 	}
 
-	speedKBps := measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
-	stable := probeSocks5Target(socksAddr, "www.gstatic.com", 80, "", 3500*time.Millisecond) == nil
-	if !stable {
-		stable = probeSocks5Target(socksAddr, "1.1.1.1", 443, "cloudflare-dns.com", 3500*time.Millisecond) == nil
+	if !wantSpeedTest && !wantStabilityCheck {
+		return encodeResp(true, delay1Ms, delay1Ms, delay1Ms, 0, 0, true, "")
 	}
-	return encodeResp(true, delayMs, speedKBps, stable, "")
+
+	// Second distinct probe verifies multi-ping stability (rejects erratic latency spikes)
+	delay2Ms, pErr2 := probeRTT("www.gstatic.com", 80, "", 4500*time.Millisecond)
+	if pErr2 != nil {
+		delay2Ms, _ = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", 4*time.Second)
+	}
+	avgMs, jitterMs, stable := evaluateMultiPingStability(delay1Ms, delay2Ms)
+
+	var speedKBps int64
+	if wantSpeedTest {
+		speedKBps = measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
+	}
+	return encodeResp(true, avgMs, delay1Ms, delay2Ms, jitterMs, speedKBps, stable, "")
 }
 
 func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
@@ -6962,10 +7049,14 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 }
 
 func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
-	return prepareXrayConfigForEngineWithOptions(rawJSON, overridePort, false)
+	return prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, false, false)
 }
 
 func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adBlocker bool) string {
+	return prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, adBlocker, false)
+}
+
+func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, adBlocker bool, domesticSplit bool) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
 		return rawJSON
@@ -7135,34 +7226,64 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 		primaryTag = "proxy"
 	}
 
-	// Pre-resolve outbound server hostnames into dns.hosts so Xray never deadlocks on ISP DNS blocks.
-	if len(serverHosts) > 0 {
+	// Ensure domestic DNS servers resolve via direct when domesticSplit is enabled so Iranian domains never leak foreign CDN IPs.
+	if domesticSplit || len(serverHosts) > 0 {
 		dnsMap, _ := cfg["dns"].(map[string]any)
 		if dnsMap == nil {
-			dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"1.1.1.1", "8.8.8.8"}}
+			dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"tcp://1.1.1.1", "tcp://8.8.8.8", "1.1.1.1"}}
 			cfg["dns"] = dnsMap
 		}
 		if _, exists := dnsMap["tag"]; !exists {
 			dnsMap["tag"] = "dns-internal"
 		}
-		hostsMap, _ := dnsMap["hosts"].(map[string]any)
-		if hostsMap == nil {
-			hostsMap = map[string]any{}
+		if len(serverHosts) > 0 {
+			hostsMap, _ := dnsMap["hosts"].(map[string]any)
+			if hostsMap == nil {
+				hostsMap = map[string]any{}
+			}
+			for _, h := range serverHosts {
+				clean := strings.Trim(strings.TrimSpace(h), "[]")
+				if clean == "" || net.ParseIP(clean) != nil {
+					continue
+				}
+				if _, already := hostsMap[clean]; already {
+					continue
+				}
+				if resolvedIP := resolveHostnameIPv4WithFallback(clean); resolvedIP != "" {
+					hostsMap[clean] = resolvedIP
+				}
+			}
+			if len(hostsMap) > 0 {
+				dnsMap["hosts"] = hostsMap
+			}
 		}
-		for _, h := range serverHosts {
-			clean := strings.Trim(strings.TrimSpace(h), "[]")
-			if clean == "" || net.ParseIP(clean) != nil {
-				continue
+		if domesticSplit {
+			domList := make([]any, 0, len(defaultIranianDirectDomains))
+			for _, d := range defaultIranianDirectDomains {
+				if strings.HasPrefix(d, ".") {
+					domList = append(domList, "domain:"+strings.TrimPrefix(d, "."))
+				} else {
+					domList = append(domList, "domain:"+d)
+				}
 			}
-			if _, already := hostsMap[clean]; already {
-				continue
+			srvList, _ := dnsMap["servers"].([]any)
+			hasIranDnsSrv := false
+			for _, sRaw := range srvList {
+				if sMap, ok := sRaw.(map[string]any); ok {
+					addr, _ := sMap["address"].(string)
+					if addr == "178.22.122.100" || addr == "185.51.200.2" || addr == "217.218.155.155" {
+						hasIranDnsSrv = true
+						break
+					}
+				}
 			}
-			if resolvedIP := resolveHostnameIPv4WithFallback(clean); resolvedIP != "" {
-				hostsMap[clean] = resolvedIP
+			if !hasIranDnsSrv {
+				srvList = append(srvList, map[string]any{
+					"address": "178.22.122.100",
+					"domains": domList,
+				})
+				dnsMap["servers"] = srvList
 			}
-		}
-		if len(hostsMap) > 0 {
-			dnsMap["hosts"] = hostsMap
 		}
 	}
 
@@ -7173,6 +7294,7 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 	}
 	rulesList, _ := routingMap["rules"].([]any)
 	hasDnsInternalRule := false
+	hasDnsIranDirectRule := false
 	hasCatchAllProxy := false
 	for _, rRaw := range rulesList {
 		rMap, ok := rRaw.(map[string]any)
@@ -7182,7 +7304,11 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 		if inTags, ok := rMap["inboundTag"].([]any); ok {
 			for _, it := range inTags {
 				if it == "dns-internal" {
-					hasDnsInternalRule = true
+					if rMap["ip"] != nil && rMap["outboundTag"] == "direct" {
+						hasDnsIranDirectRule = true
+					} else if rMap["ip"] == nil {
+						hasDnsInternalRule = true
+					}
 				}
 			}
 		}
@@ -7196,6 +7322,43 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 			"inboundTag":  []any{"dns-internal"},
 			"outboundTag": primaryTag,
 		}}, rulesList...)
+	}
+	// CRITICAL ORDER: Iran direct rules MUST precede the catch-all dns-internal->proxy and catch-all tcp,udp->proxy rules!
+	if domesticSplit {
+		domList := make([]any, 0, len(defaultIranianDirectDomains))
+		for _, d := range defaultIranianDirectDomains {
+			if strings.HasPrefix(d, ".") {
+				domList = append(domList, "domain:"+strings.TrimPrefix(d, "."))
+			} else {
+				domList = append(domList, "domain:"+d)
+			}
+		}
+		iranCidrsAny := make([]any, 0, len(iranianDirectCIDRStrings))
+		for _, cidr := range iranianDirectCIDRStrings {
+			iranCidrsAny = append(iranCidrsAny, cidr)
+		}
+		prepRules := make([]any, 0, 3)
+		if !hasDnsIranDirectRule {
+			prepRules = append(prepRules, map[string]any{
+				"type":        "field",
+				"inboundTag":  []any{"dns-internal"},
+				"ip":          []any{"178.22.122.100", "185.51.200.2", "10.202.10.202", "217.218.127.127", "217.218.155.155"},
+				"outboundTag": "direct",
+			})
+		}
+		prepRules = append(prepRules,
+			map[string]any{
+				"type":        "field",
+				"domain":      domList,
+				"outboundTag": "direct",
+			},
+			map[string]any{
+				"type":        "field",
+				"ip":          iranCidrsAny,
+				"outboundTag": "direct",
+			},
+		)
+		rulesList = append(prepRules, rulesList...)
 	}
 	if adBlocker {
 		adXrayDomains := make([]any, 0, len(adDomainsSuffixes))
@@ -7324,7 +7487,11 @@ func injectXrayFragmentVariant(baseJSON, packets, length, interval string) (stri
 
 // buildXrayAdaptiveCandidateConfigs generates primary + anti-DPI fragment fallbacks when regime == "auto".
 func buildXrayAdaptiveCandidateConfigs(rawJSON string, regime string, overridePort int) []xrayCandidateSpec {
-	basePrepared := prepareXrayConfigForEngine(rawJSON, overridePort)
+	return buildXrayAdaptiveCandidateConfigsWithOptions(rawJSON, regime, overridePort, false, false)
+}
+
+func buildXrayAdaptiveCandidateConfigsWithOptions(rawJSON string, regime string, overridePort int, adBlocker bool, domesticSplit bool) []xrayCandidateSpec {
+	basePrepared := prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, adBlocker, domesticSplit)
 	candidates := []xrayCandidateSpec{
 		{Label: "مستقیم", ConfigJSON: basePrepared},
 	}
@@ -10697,11 +10864,12 @@ func closeMciWriteHalf(w any) {
 
 func StopTunnel() {
 	defer func() { _ = recover() }()
-	// Signal teardown immediately so GetStatsJSON stops touching live engine/tun2socks state
+	// Signal teardown AND close the detached TUN fd immediately BEFORE blocking on lifecycleMu/upstream cleanup
+	// so Android VpnService status-bar icon & tun0 interface drop instantaneously even on stalled uplinks.
 	activeMu.Lock()
 	peekEng := activeEngine
 	if peekEng != nil {
-		peekEng.stopping.Store(true)
+		peekEng.closeTunAndInterruptFast()
 	}
 	activeMu.Unlock()
 
@@ -10948,7 +11116,10 @@ func (e *Engine) Stop() {
 		e.listener = nil
 		e.mu.Unlock()
 
-		// 1. Interrupt all upstream/bridge/client sockets FIRST so tun2socks gVisor teardown never stalls!
+		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route immediately!
+		e.closeTunAndInterruptFast()
+
+		// 2. Tear down all upstream/bridge/Xray/WireGuard/IKEv2 sockets cleanly.
 		if pCancel != nil {
 			pCancel()
 		}
@@ -10982,14 +11153,6 @@ func (e *Engine) Stop() {
 		}
 		e.wgNet = nil
 		e.warpMu.Unlock()
-
-		// 2 & 3. Tear down persistent TUN router targets cleanly & close ONLY this session's detached TUN fd.
-		// Never call tun2socks engine.Stop() repeatedly, and NEVER touch global TUN router from a child upstream engine!
-		if !e.isChildUpstream {
-			activeSocksTarget.Store("")
-			closeAllTunRouterConns()
-			e.closeSessionTunFile()
-		}
 
 		var stopWg sync.WaitGroup
 		if e.tunPumpDone != nil {
@@ -11116,71 +11279,108 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 	}
 
-	if !e.profile.KillSwitch && isDomesticDomain(targetHost, e.profile.DomesticSuffixes) {
+	domesticAllowed := e.hasDomesticBypassEnabled()
+	isDomestic := domesticAllowed && (isDomesticDomain(targetHost, e.profile.DomesticSuffixes) || isDomesticTargetIP(targetHost))
+
+	var clientConn net.Conn = conn
+	if !isDomestic && domesticAllowed && (port == 443 || port == 80 || port == 8080 || port == 8443) {
+		// Pre-reply SOCKS5 success to coax the client's TLS ClientHello / HTTP request,
+		// then sniff SNI or HTTP Host header so raw IP connections to Iranian sites bypass the VPN cleanly.
+		if _, wErr := conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); wErr != nil {
+			return
+		}
+		peekBuf := make([]byte, 1500)
+		_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+		pn, _ := conn.Read(peekBuf)
+		_ = conn.SetReadDeadline(time.Time{})
+		var peeked []byte
+		if pn > 0 {
+			peeked = append([]byte(nil), peekBuf[:pn]...)
+			if sniffed := extractInitialHostFromPayload(peeked); sniffed != "" && isDomesticDomain(sniffed, e.profile.DomesticSuffixes) {
+				isDomestic = true
+				cacheDomesticIP(targetHost)
+			}
+		}
+		clientConn = &socksClientConn{Conn: conn, preBuf: peeked, preReplied: true}
+	}
+
+	if isDomestic {
 		upstream, err := net.DialTimeout("tcp", targetAddr, 7*time.Second)
 		if err != nil {
-			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			replySocks5Outcome(clientConn, 0x04)
 			return
 		}
 		defer upstream.Close()
-		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		e.pipeBidirectional(conn, upstream)
+		replySocks5Outcome(clientConn, 0x00)
+		if fErr := flushPeekedToRemote(clientConn, upstream); fErr != nil {
+			return
+		}
+		e.pipeBidirectional(clientConn, upstream)
 		return
 	}
 
 	switch e.profile.Mode {
 	case "aether", "warp":
-		e.handleMciWarpStream(conn, targetAddr)
+		e.handleMciWarpStream(clientConn, targetAddr)
 		return
 
 	case "psiphon":
 		if !e.psiphonReady.Load() {
-			_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			replySocks5Outcome(clientConn, 0x05)
 			return
 		}
 		if sshCli := e.getSshClient(); sshCli != nil {
 			sConn, err := sshCli.Dial("tcp", targetAddr)
 			if err != nil {
-				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				replySocks5Outcome(clientConn, 0x04)
 				return
 			}
 			defer sConn.Close()
-			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, sConn)
+			replySocks5Outcome(clientConn, 0x00)
+			if fErr := flushPeekedToRemote(clientConn, sConn); fErr != nil {
+				return
+			}
+			e.pipeBidirectional(clientConn, sConn)
 			return
 		}
 		if pAddr := e.getPsiphonSocksAddr(); pAddr != "" {
 			pConn, err := dialViaSocks5(pAddr, targetAddr, 12*time.Second)
 			if err != nil {
-				_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+				replySocks5Outcome(clientConn, 0x04)
 				return
 			}
 			defer pConn.Close()
-			_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-			e.pipeBidirectional(conn, pConn)
+			replySocks5Outcome(clientConn, 0x00)
+			if fErr := flushPeekedToRemote(clientConn, pConn); fErr != nil {
+				return
+			}
+			e.pipeBidirectional(clientConn, pConn)
 			return
 		}
-		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(clientConn, 0x05)
 		return
 
 	case "ikev2", "relay", "ikev2-eap":
-		e.handleIkev2Stream(conn, targetAddr)
+		e.handleIkev2Stream(clientConn, targetAddr)
 		return
 
 	default:
 		// blackout-dns (Telegram-only mode): TLS fragment + DoH assistance
 		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
 		if err != nil {
-			_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			replySocks5Outcome(clientConn, 0x04)
 			return
 		}
 		defer upstream.Close()
-		_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(clientConn, 0x00)
 		var dst net.Conn = upstream
 		if e.profile.FragmentSize > 0 {
 			dst = &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
 		}
-		e.pipeBidirectional(conn, dst)
+		if fErr := flushPeekedToRemote(clientConn, dst); fErr != nil {
+			return
+		}
+		e.pipeBidirectional(clientConn, dst)
 	}
 }
 
@@ -11336,14 +11536,38 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if port == 53 && !e.profile.KillSwitch && len(e.profile.DomesticSuffixes) > 0 {
-		if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
-			if resp, err := e.resolveViaUDPResolvers(payload); err == nil && len(resp) > 0 {
-				e.bytesDown.Add(int64(len(resp)))
-				out := append(append([]byte(nil), hdr...), resp...)
-				_, _ = udpConn.WriteToUDP(out, clientAddr)
-				return
+	if e.hasDomesticBypassEnabled() {
+		if port == 53 {
+			if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
+				if resp, err := e.resolveDomesticDirectDNS(payload); err == nil && len(resp) > 0 {
+					for _, ansIP := range extractAllARecords(resp) {
+						cacheDomesticIP(ansIP)
+					}
+					e.bytesDown.Add(int64(len(resp)))
+					out := append(append([]byte(nil), hdr...), resp...)
+					_, _ = udpConn.WriteToUDP(out, clientAddr)
+					return
+				}
 			}
+		} else if isDomesticDomain(host, e.profile.DomesticSuffixes) || isDomesticTargetIP(host) {
+			// Direct UDP (e.g. QUIC UDP:443 to Iranian domains/IPs) bypasses foreign VPN tunnels cleanly
+			dstAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+			if err == nil {
+				if remote, dErr := net.DialUDP("udp", nil, dstAddr); dErr == nil {
+					defer remote.Close()
+					_ = remote.SetDeadline(time.Now().Add(4 * time.Second))
+					if _, wErr := remote.Write(payload); wErr == nil {
+						rbuf := make([]byte, 4096)
+						if rn, rErr := remote.Read(rbuf); rErr == nil && rn > 0 {
+							e.bytesDown.Add(int64(rn))
+							out := append(append([]byte(nil), hdr...), rbuf[:rn]...)
+							_, _ = udpConn.WriteToUDP(out, clientAddr)
+							return
+						}
+					}
+				}
+			}
+			return
 		}
 	}
 
@@ -12012,21 +12236,409 @@ func buildDNSNXDomainResponse(query []byte) []byte {
 	return resp
 }
 
+func (e *Engine) resolveDomesticDirectDNS(query []byte) ([]byte, error) {
+	if len(query) <= 12 {
+		return nil, errors.New("invalid dns query")
+	}
+	candidates := make([]string, 0, 8)
+	seen := make(map[string]bool)
+	addCand := func(ipStr string) {
+		clean := strings.TrimSpace(ipStr)
+		if clean == "" || seen[clean] {
+			return
+		}
+		if clean == "1.1.1.1" || clean == "1.0.0.1" || clean == "8.8.8.8" || clean == "8.8.4.4" || clean == "9.9.9.9" {
+			return
+		}
+		seen[clean] = true
+		candidates = append(candidates, clean)
+	}
+	for _, r := range e.profile.Resolvers {
+		addCand(r)
+	}
+	for _, irDns := range []string{"178.22.122.100", "185.51.200.2", "10.202.10.202", "217.218.155.155", "217.218.127.127"} {
+		addCand(irDns)
+	}
+	var lastErr error
+	for _, r := range candidates {
+		addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(r, "53"))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		c, err := net.DialUDP("udp", nil, addr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(1800 * time.Millisecond))
+		_, err = c.Write(query)
+		if err != nil {
+			_ = c.Close()
+			lastErr = err
+			continue
+		}
+		rbuf := make([]byte, 4096)
+		rn, err := c.Read(rbuf)
+		_ = c.Close()
+		if err == nil && rn > 12 {
+			return rbuf[:rn], nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+type socksClientConn struct {
+	net.Conn
+	preBuf     []byte
+	preReplied bool
+}
+
+func (s *socksClientConn) Read(p []byte) (int, error) {
+	if len(s.preBuf) > 0 {
+		n := copy(p, s.preBuf)
+		s.preBuf = s.preBuf[n:]
+		return n, nil
+	}
+	return s.Conn.Read(p)
+}
+
+func replySocks5Outcome(conn net.Conn, rep byte) {
+	if conn == nil {
+		return
+	}
+	if sc, ok := conn.(*socksClientConn); ok && sc.preReplied {
+		if rep != 0x00 {
+			_ = sc.Conn.Close()
+		}
+		return
+	}
+	_, _ = conn.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+}
+
+func flushPeekedToRemote(conn net.Conn, remote io.Writer) error {
+	if conn == nil || remote == nil {
+		return nil
+	}
+	sc, ok := conn.(*socksClientConn)
+	if !ok || len(sc.preBuf) == 0 {
+		return nil
+	}
+	data := sc.preBuf
+	sc.preBuf = nil
+	for len(data) > 0 {
+		n, err := remote.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func extractTLSClientHelloSNI(data []byte) string {
+	if len(data) < 43 || data[0] != 0x16 || data[1] != 0x03 {
+		return ""
+	}
+	recLen := int(binary.BigEndian.Uint16(data[3:5]))
+	end := 5 + recLen
+	if end > len(data) {
+		end = len(data)
+	}
+	pos := 5
+	if pos+4 > end || data[pos] != 0x01 { // ClientHello
+		return ""
+	}
+	pos += 4
+	if pos+2+32+1 > end {
+		return ""
+	}
+	pos += 2 + 32 // version + random
+	sessLen := int(data[pos])
+	pos += 1 + sessLen
+	if pos+2 > end {
+		return ""
+	}
+	csLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+	pos += 2 + csLen
+	if pos+1 > end {
+		return ""
+	}
+	compLen := int(data[pos])
+	pos += 1 + compLen
+	if pos+2 > end {
+		return ""
+	}
+	extTotal := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+	pos += 2
+	extEnd := pos + extTotal
+	if extEnd > end {
+		extEnd = end
+	}
+	for pos+4 <= extEnd {
+		extType := binary.BigEndian.Uint16(data[pos : pos+2])
+		extLen := int(binary.BigEndian.Uint16(data[pos+2 : pos+4]))
+		pos += 4
+		if pos+extLen > extEnd {
+			break
+		}
+		if extType == 0 && extLen >= 5 {
+			listLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+			p := pos + 2
+			limit := p + listLen
+			if limit > pos+extLen {
+				limit = pos + extLen
+			}
+			for p+3 <= limit {
+				nameType := data[p]
+				nameLen := int(binary.BigEndian.Uint16(data[p+1 : p+3]))
+				p += 3
+				if p+nameLen > limit {
+					break
+				}
+				if nameType == 0 && nameLen > 0 {
+					return strings.ToLower(strings.TrimSpace(string(data[p : p+nameLen])))
+				}
+				p += nameLen
+			}
+		}
+		pos += extLen
+	}
+	return ""
+}
+
+func extractHTTPHostHeader(data []byte) string {
+	s := string(data)
+	for _, line := range strings.Split(s, "\\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			break
+		}
+		if len(trimmed) > 5 && strings.EqualFold(trimmed[:5], "host:") {
+			val := strings.TrimSpace(trimmed[5:])
+			if idx := strings.IndexByte(val, ':'); idx > 0 {
+				val = val[:idx]
+			}
+			return strings.ToLower(strings.TrimSpace(val))
+		}
+	}
+	return ""
+}
+
+func extractInitialHostFromPayload(data []byte) string {
+	if sni := extractTLSClientHelloSNI(data); sni != "" {
+		return sni
+	}
+	return extractHTTPHostHeader(data)
+}
+
+var defaultIranianDirectDomains = []string{
+	".ir",
+	"aparat.com",
+	"digikala.com",
+	"digistyle.com",
+	"digipay.ir",
+	"mydigipay.com",
+	"torob.com",
+	"emalls.ir",
+	"telewebion.com",
+	"filimo.com",
+	"namava.ir",
+	"filmnet.ir",
+	"rubika.ir",
+	"eitaa.com",
+	"bale.ai",
+	"gap.im",
+	"igap.net",
+	"neshan.org",
+	"zarinpal.com",
+	"zibal.ir",
+	"idpay.ir",
+	"pay.ir",
+	"behpardakht.com",
+	"samanpr.com",
+	"blubank.com",
+	"fardapay.com",
+	"arvancloud.com",
+	"varzesh3.com",
+	"tarafdari.com",
+	"tamasha.com",
+	"sheypoor.com",
+	"basalam.com",
+	"alibaba.ir",
+	"mrbilit.com",
+	"flytoday.ir",
+	"snapp.market",
+	"yasdl.com",
+	"downloadha.com",
+	"par30games.net",
+	"zoomit.ir",
+	"digiato.com",
+}
+
+// Verified Iranian RIPE/MCI/Irancell/TCI/Shatel/Asiatech/ParsOnline/Arvan/IPM IPv4 prefixes.
+// Explicitly excludes all Telegram DCs (91.108.*, 149.154.*, 95.161.64/20, 185.76.151/24) and Cloudflare/Google ranges.
+var iranianDirectCIDRStrings = []string{
+	"2.176.0.0/12",
+	"5.22.0.0/16",
+	"5.52.0.0/14",
+	"5.74.0.0/15",
+	"5.112.0.0/12",
+	"5.144.0.0/15",
+	"5.160.0.0/16",
+	"5.200.0.0/14",
+	"31.2.128.0/17",
+	"31.14.80.0/20",
+	"31.24.200.0/21",
+	"31.47.32.0/19",
+	"31.56.0.0/14",
+	"37.98.0.0/16",
+	"37.137.0.0/16",
+	"37.156.0.0/14",
+	"37.255.0.0/16",
+	"46.100.0.0/16",
+	"46.209.0.0/16",
+	"46.224.0.0/14",
+	"78.38.0.0/15",
+	"79.127.0.0/16",
+	"79.132.192.0/18",
+	"79.175.128.0/17",
+	"80.191.0.0/16",
+	"81.12.0.0/16",
+	"85.15.0.0/16",
+	"85.133.128.0/17",
+	"85.185.0.0/16",
+	"87.107.0.0/16",
+	"89.165.0.0/16",
+	"91.92.184.0/21",
+	"91.98.0.0/15",
+	"91.251.0.0/16",
+	"94.182.0.0/15",
+	"95.38.0.0/16",
+	"95.80.128.0/17",
+	"109.122.192.0/18",
+	"109.162.128.0/17",
+	"151.232.0.0/13",
+	"178.131.0.0/16",
+	"185.4.28.0/22",
+	"185.10.72.0/22",
+	"185.55.224.0/22",
+	"185.79.156.0/22",
+	"185.81.96.0/22",
+	"185.94.96.0/22",
+	"185.105.100.0/22",
+	"185.110.188.0/22",
+	"185.120.220.0/22",
+	"185.143.232.0/22",
+	"185.166.104.0/22",
+	"185.206.92.0/22",
+	"185.211.88.0/22",
+	"185.231.180.0/22",
+	"194.225.0.0/16",
+	"213.233.160.0/19",
+	"217.218.0.0/15",
+}
+
+var (
+	iranianCIDROnce sync.Once
+	iranianCIDRNets []netip.Prefix
+
+	domesticIPCacheMu sync.RWMutex
+	domesticIPCache   = make(map[string]int64)
+)
+
+func initIranianCIDRNets() {
+	iranianCIDROnce.Do(func() {
+		nets := make([]netip.Prefix, 0, len(iranianDirectCIDRStrings))
+		for _, cidr := range iranianDirectCIDRStrings {
+			if p, err := netip.ParsePrefix(cidr); err == nil {
+				nets = append(nets, p)
+			}
+		}
+		iranianCIDRNets = nets
+	})
+}
+
+func isIranianStaticPrefix(ipStr string) bool {
+	initIranianCIDRNets()
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range iranianCIDRNets {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func cacheDomesticIP(ipStr string) {
+	clean := strings.TrimSpace(ipStr)
+	if clean == "" || net.ParseIP(clean) == nil {
+		return
+	}
+	exp := time.Now().Add(30 * time.Minute).UnixNano()
+	domesticIPCacheMu.Lock()
+	if len(domesticIPCache) > 2048 {
+		now := time.Now().UnixNano()
+		for k, v := range domesticIPCache {
+			if v <= now {
+				delete(domesticIPCache, k)
+			}
+		}
+		if len(domesticIPCache) > 2048 {
+			domesticIPCache = make(map[string]int64)
+		}
+	}
+	domesticIPCache[clean] = exp
+	domesticIPCacheMu.Unlock()
+}
+
+func isDomesticTargetIP(ipStr string) bool {
+	clean := strings.TrimSpace(ipStr)
+	if clean == "" || net.ParseIP(clean) == nil {
+		return false
+	}
+	if isIranianStaticPrefix(clean) {
+		return true
+	}
+	domesticIPCacheMu.RLock()
+	exp, ok := domesticIPCache[clean]
+	domesticIPCacheMu.RUnlock()
+	return ok && time.Now().UnixNano() < exp
+}
+
 func isDomesticDomain(host string, suffixes []string) bool {
 	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if lower == "" {
 		return false
 	}
-	for _, s := range suffixes {
+	if net.ParseIP(lower) != nil {
+		return isDomesticTargetIP(lower)
+	}
+	matchesSuffix := func(s string) bool {
 		sLower := strings.ToLower(strings.TrimSpace(s))
 		if sLower == "" {
-			continue
+			return false
 		}
 		if strings.HasPrefix(sLower, ".") {
-			if strings.HasSuffix(lower, sLower) || lower == strings.TrimPrefix(sLower, ".") {
-				return true
-			}
-		} else if lower == sLower || strings.HasSuffix(lower, "."+sLower) {
+			return strings.HasSuffix(lower, sLower) || lower == strings.TrimPrefix(sLower, ".")
+		}
+		return lower == sLower || strings.HasSuffix(lower, "."+sLower)
+	}
+	for _, s := range suffixes {
+		if matchesSuffix(s) {
+			return true
+		}
+	}
+	for _, s := range defaultIranianDirectDomains {
+		if matchesSuffix(s) {
 			return true
 		}
 	}
@@ -13020,14 +13632,17 @@ func natDetectionHash(spiI, spiR [8]byte, ip net.IP, port uint16) []byte {
 // ---------- Encrypted SK / SKF Payload Encryption & Decryption ----------
 
 type ikeSAKeys struct {
-	Suite ikeCipherSuite
-	SKd   []byte
-	SKai  []byte
-	SKar  []byte
-	SKei  []byte
-	SKer  []byte
-	SKpi  []byte
-	SKpr  []byte
+	Suite    ikeCipherSuite
+	HdrSPIi  [8]byte
+	HdrSPIr  [8]byte
+	InitFlag uint8
+	SKd      []byte
+	SKai     []byte
+	SKar     []byte
+	SKei     []byte
+	SKer     []byte
+	SKpi     []byte
+	SKpr     []byte
 }
 
 func deriveIKESAKeys(suite ikeCipherSuite, spiI, spiR [8]byte, ni, nr, sharedDH []byte) (*ikeSAKeys, error) {
@@ -13056,15 +13671,86 @@ func deriveIKESAKeys(suite ikeCipherSuite, spiI, spiR [8]byte, ni, nr, sharedDH 
 		return s
 	}
 	return &ikeSAKeys{
-		Suite: suite,
-		SKd:   nextSlice(suite.PRFKeyLen),
-		SKai:  nextSlice(suite.IntegKeyLen),
-		SKar:  nextSlice(suite.IntegKeyLen),
-		SKei:  nextSlice(encLen),
-		SKer:  nextSlice(encLen),
-		SKpi:  nextSlice(suite.PRFKeyLen),
-		SKpr:  nextSlice(suite.PRFKeyLen),
+		Suite:    suite,
+		HdrSPIi:  spiI,
+		HdrSPIr:  spiR,
+		InitFlag: ikeFlagInitiator,
+		SKd:      nextSlice(suite.PRFKeyLen),
+		SKai:     nextSlice(suite.IntegKeyLen),
+		SKar:     nextSlice(suite.IntegKeyLen),
+		SKei:     nextSlice(encLen),
+		SKer:     nextSlice(encLen),
+		SKpi:     nextSlice(suite.PRFKeyLen),
+		SKpr:     nextSlice(suite.PRFKeyLen),
 	}, nil
+}
+
+// deriveRekeyedIKESAKeys derives replacement IKE_SA keys per RFC 7296 §2.18.
+// When peerInitiated is true, the server initiated CREATE_CHILD_SA, so its send keys are (ai,ei) -> stored in SKar/SKer.
+func deriveRekeyedIKESAKeys(oldKeys *ikeSAKeys, newSuite ikeCipherSuite, newSpiI, newSpiR [8]byte, ni, nr, sharedDH []byte, peerInitiated bool) (*ikeSAKeys, error) {
+	if oldKeys == nil || len(oldKeys.SKd) == 0 {
+		return nil, errors.New("missing old SK_d for IKE_SA rekey")
+	}
+	var skSeedInput bytes.Buffer
+	if len(sharedDH) > 0 {
+		skSeedInput.Write(sharedDH)
+	}
+	skSeedInput.Write(ni)
+	skSeedInput.Write(nr)
+	skeyseed := ikePRF(oldKeys.Suite.PRFID, oldKeys.SKd, skSeedInput.Bytes())
+
+	var seed bytes.Buffer
+	seed.Write(ni)
+	seed.Write(nr)
+	seed.Write(newSpiI[:])
+	seed.Write(newSpiR[:])
+
+	encLen := newSuite.EncrKeyLen + newSuite.EncrSaltLen
+	totalLen := newSuite.PRFKeyLen + 2*newSuite.IntegKeyLen + 2*encLen + 2*newSuite.PRFKeyLen
+	mat := ikePRFPlus(newSuite.PRFID, skeyseed, seed.Bytes(), totalLen)
+
+	off := 0
+	nextSlice := func(n int) []byte {
+		if n <= 0 {
+			return nil
+		}
+		s := append([]byte(nil), mat[off:off+n]...)
+		off += n
+		return s
+	}
+	skd := nextSlice(newSuite.PRFKeyLen)
+	skai := nextSlice(newSuite.IntegKeyLen)
+	skar := nextSlice(newSuite.IntegKeyLen)
+	skei := nextSlice(encLen)
+	sker := nextSlice(encLen)
+	skpi := nextSlice(newSuite.PRFKeyLen)
+	skpr := nextSlice(newSuite.PRFKeyLen)
+
+	out := &ikeSAKeys{
+		Suite:    newSuite,
+		HdrSPIi:  newSpiI,
+		HdrSPIr:  newSpiR,
+		InitFlag: ikeFlagInitiator,
+		SKd:      skd,
+	}
+	if peerInitiated {
+		// Server initiated CREATE_CHILD_SA: InitFlag=0 when client sends; swap i/r material so SKei/SKai remain client send keys
+		out.InitFlag = 0
+		out.SKai = skar
+		out.SKar = skai
+		out.SKei = sker
+		out.SKer = skei
+		out.SKpi = skpr
+		out.SKpr = skpi
+	} else {
+		out.SKai = skai
+		out.SKar = skar
+		out.SKei = skei
+		out.SKer = sker
+		out.SKpi = skpi
+		out.SKpr = skpr
+	}
+	return out, nil
 }
 
 func newIKEAEAD(encrID uint16, keyMat []byte) (cipher.AEAD, []byte, error) {
@@ -14137,8 +14823,8 @@ func openIkev2UdpTransport(ctx context.Context, host string, port int, aetherNet
 		natTActive: port != 500,
 		aetherNet:  aetherNet,
 		remoteIP:   remoteIP,
-		ikeRxCh:    make(chan []byte, 128),
-		espRxCh:    make(chan []byte, 2048),
+		ikeRxCh:    make(chan []byte, 256),
+		espRxCh:    make(chan []byte, 4096),
 	}
 	if err := t.dialPort(ctx, port); err != nil {
 		return nil, err
@@ -14325,26 +15011,33 @@ type ikev2ClientConfig struct {
 }
 
 type ikev2Session struct {
-	cfg      ikev2ClientConfig
-	sock     *ikev2UdpTransport
-	keys     *ikeSAKeys
-	spiI     [8]byte
-	spiR     [8]byte
-	nextID   atomic.Uint32
-	espMu    sync.RWMutex
-	espOut   *espSA
-	espIn    *espSA
-	espSuite struct {
+	cfg              ikev2ClientConfig
+	sock             *ikev2UdpTransport
+	keysMu           sync.RWMutex
+	keys             *ikeSAKeys
+	prevKeys         *ikeSAKeys
+	spiI             [8]byte
+	spiR             [8]byte
+	nextID           atomic.Uint32
+	espMu            sync.RWMutex
+	espOut           *espSA
+	espIn            *espSA
+	prevEspIn        *espSA
+	espSuite         struct {
 		encrID     uint16
 		encrKeyLen int
 		integID    uint16
 	}
-	tunDev   tun.Device
-	tnet     *netstack.Net
-	closed   atomic.Bool
-	closeCh  chan struct{}
-	closeOnce sync.Once
-	fragBuf  map[uint32]*ikeFragAccumulator
+	tunDev           tun.Device
+	tnet             *netstack.Net
+	closed           atomic.Bool
+	dpdDead          atomic.Bool
+	lastInboundNano  atomic.Int64
+	lastOutboundNano atomic.Int64
+	lastDpdAckNano   atomic.Int64
+	closeCh          chan struct{}
+	closeOnce        sync.Once
+	fragBuf          map[uint32]*ikeFragAccumulator
 }
 
 type ikeFragAccumulator struct {
@@ -14353,16 +15046,48 @@ type ikeFragAccumulator struct {
 	parts     map[uint16][]byte
 }
 
+func (s *ikev2Session) currentKeysSnapshot() (*ikeSAKeys, *ikeSAKeys, [8]byte, [8]byte) {
+	s.keysMu.RLock()
+	k := s.keys
+	pk := s.prevKeys
+	si := s.spiI
+	sr := s.spiR
+	s.keysMu.RUnlock()
+	if k != nil && (k.HdrSPIi != [8]byte{} || k.HdrSPIr != [8]byte{}) {
+		si = k.HdrSPIi
+		sr = k.HdrSPIr
+	}
+	return k, pk, si, sr
+}
+
 func (s *ikev2Session) Close() {
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
 		close(s.closeCh)
-		if s.keys != nil {
-			// Best-effort clean DELETE IKE_SA so strongSwan cleans session promptly
+		keys, _, spiI, spiR := s.currentKeysSnapshot()
+		if keys != nil && s.sock != nil {
+			// Best-effort fast DELETE IKE_SA without blocking tunnel teardown
 			delBody := []byte{ikeProtoIKE, 0, 0, 0}
 			msgID := s.nextID.Add(1)
-			if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator, msgID, []ikePayload{{Type: ikePayloadDelete, Body: delBody}}); err == nil {
-				_ = s.sock.sendIKE(pkt)
+			if pkt, err := encryptIKEMessage(keys, spiI, spiR, ikeExchangeInformational, keys.InitFlag, msgID, []ikePayload{{Type: ikePayloadDelete, Body: delBody}}); err == nil {
+				doneCh := make(chan struct{})
+				go func(sock *ikev2UdpTransport, p []byte) {
+					defer close(doneCh)
+					sock.mu.Lock()
+					var c net.Conn = sock.directConn
+					if sock.aetherConn != nil {
+						c = sock.aetherConn
+					}
+					sock.mu.Unlock()
+					if c != nil {
+						_ = c.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
+					}
+					_ = sock.sendIKE(p)
+				}(s.sock, pkt)
+				select {
+				case <-doneCh:
+				case <-time.After(160 * time.Millisecond):
+				}
 			}
 		}
 		if s.tunDev != nil {
@@ -14483,13 +15208,17 @@ func selectIKESuiteFromProposal(prop ikeProposalSpec) (ikeCipherSuite, bool) {
 	for _, tr := range prop.Transforms {
 		switch tr.Type {
 		case ikeTransformEncr:
-			s.EncrID = tr.ID
+			if s.EncrID != 0 {
+				continue
+			}
 			switch tr.ID {
 			case ikeEncrChaCha20Poly1305:
+				s.EncrID = tr.ID
 				s.IsAEAD = true
 				s.EncrKeyLen = 32
 				s.EncrSaltLen = 4
 			case ikeEncrAESGCM16:
+				s.EncrID = tr.ID
 				s.IsAEAD = true
 				kl := int(tr.KeyBits) / 8
 				if kl == 0 {
@@ -14498,39 +15227,46 @@ func selectIKESuiteFromProposal(prop ikeProposalSpec) (ikeCipherSuite, bool) {
 				s.EncrKeyLen = kl
 				s.EncrSaltLen = 4
 			case ikeEncrAESCBC:
+				s.EncrID = tr.ID
 				s.IsAEAD = false
 				kl := int(tr.KeyBits) / 8
 				if kl == 0 {
 					kl = 16
 				}
 				s.EncrKeyLen = kl
-			default:
-				return s, false
 			}
 		case ikeTransformPRF:
-			s.PRFID = tr.ID
+			if s.PRFID != 0 {
+				continue
+			}
 			switch tr.ID {
 			case ikePRFHMACSHA256:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 32
 			case ikePRFHMACSHA384:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 48
 			case ikePRFHMACSHA512:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 64
 			case ikePRFHMACSHA1:
+				s.PRFID = tr.ID
 				s.PRFKeyLen = 20
-			default:
-				return s, false
 			}
 		case ikeTransformInteg:
-			s.IntegID = tr.ID
-			_, kl, icv := ikeIntegHashFunc(tr.ID)
-			if kl == 0 {
-				return s, false
+			if s.IntegID != 0 {
+				continue
 			}
-			s.IntegKeyLen = kl
-			s.IntegICVLen = icv
+			_, kl, icv := ikeIntegHashFunc(tr.ID)
+			if kl > 0 {
+				s.IntegID = tr.ID
+				s.IntegKeyLen = kl
+				s.IntegICVLen = icv
+			}
 		case ikeTransformDH:
-			s.DHGroup = tr.ID
+			if s.DHGroup == 0 && (tr.ID == ikeDHCurve25519 || tr.ID == ikeDHECP256 || tr.ID == ikeDHECP384 || tr.ID == ikeDHMODP2048 || tr.ID == ikeDHMODP3072 || tr.ID == ikeDHMODP4096 || tr.ID == ikeDHMODP1536 || tr.ID == ikeDHMODP1024) {
+				s.DHGroup = tr.ID
+			}
 		}
 	}
 	if s.EncrID == 0 || s.PRFID == 0 || s.DHGroup == 0 {
@@ -14549,26 +15285,81 @@ func selectESPSuiteFromProposal(prop ikeProposalSpec) (encrID uint16, encrKeyLen
 	for _, tr := range prop.Transforms {
 		switch tr.Type {
 		case ikeTransformEncr:
-			encrID = tr.ID
+			if encrID != 0 {
+				continue
+			}
 			if tr.ID == ikeEncrChaCha20Poly1305 {
+				encrID = tr.ID
 				encrKeyLen = 32
 			} else if tr.ID == ikeEncrAESGCM16 || tr.ID == ikeEncrAESCBC {
 				kl := int(tr.KeyBits) / 8
 				if kl == 0 {
 					kl = 16
 				}
+				encrID = tr.ID
 				encrKeyLen = kl
-			} else {
-				return 0, 0, 0, 0, false
 			}
 		case ikeTransformInteg:
-			integID = tr.ID
+			if integID == 0 {
+				if fn, _, _ := ikeIntegHashFunc(tr.ID); fn != nil {
+					integID = tr.ID
+				}
+			}
 		}
 	}
-	if encrID == 0 || spiOut == 0 {
+	isAEAD := encrID == ikeEncrAESGCM16 || encrID == ikeEncrChaCha20Poly1305
+	if encrID == 0 || spiOut == 0 || (!isAEAD && integID == 0) {
 		return 0, 0, 0, 0, false
 	}
 	return encrID, encrKeyLen, integID, spiOut, true
+}
+
+func buildChosenESPSAProposal(propNum uint8, localSPI []byte, encrID uint16, encrKeyLen int, integID uint16, peerTransforms []ikeTransform) ikeProposalSpec {
+	var trs []ikeTransform
+	var kb uint16
+	if encrID != ikeEncrChaCha20Poly1305 && encrKeyLen > 0 {
+		kb = uint16(encrKeyLen * 8)
+	}
+	trs = append(trs, ikeTransform{Type: ikeTransformEncr, ID: encrID, KeyBits: kb})
+	if encrID != ikeEncrAESGCM16 && encrID != ikeEncrChaCha20Poly1305 && integID != 0 {
+		trs = append(trs, ikeTransform{Type: ikeTransformInteg, ID: integID})
+	}
+	hasESN := false
+	for _, tr := range peerTransforms {
+		if tr.Type == ikeTransformESN && tr.ID == 0 {
+			hasESN = true
+			break
+		}
+	}
+	if hasESN {
+		trs = append(trs, ikeTransform{Type: ikeTransformESN, ID: 0})
+	}
+	return ikeProposalSpec{
+		Num:        propNum,
+		ProtoID:    ikeProtoESP,
+		SPI:        append([]byte(nil), localSPI...),
+		Transforms: trs,
+	}
+}
+
+func buildChosenIKESAProposal(propNum uint8, localSPI []byte, suite ikeCipherSuite) ikeProposalSpec {
+	var trs []ikeTransform
+	var kb uint16
+	if suite.EncrID != ikeEncrChaCha20Poly1305 && suite.EncrKeyLen > 0 {
+		kb = uint16(suite.EncrKeyLen * 8)
+	}
+	trs = append(trs, ikeTransform{Type: ikeTransformEncr, ID: suite.EncrID, KeyBits: kb})
+	trs = append(trs, ikeTransform{Type: ikeTransformPRF, ID: suite.PRFID})
+	if !suite.IsAEAD && suite.IntegID != 0 {
+		trs = append(trs, ikeTransform{Type: ikeTransformInteg, ID: suite.IntegID})
+	}
+	trs = append(trs, ikeTransform{Type: ikeTransformDH, ID: suite.DHGroup})
+	return ikeProposalSpec{
+		Num:        propNum,
+		ProtoID:    ikeProtoIKE,
+		SPI:        append([]byte(nil), localSPI...),
+		Transforms: trs,
+	}
 }
 
 func buildSignatureHashAlgsNotify() []byte {
@@ -14584,7 +15375,7 @@ func dialAndHandshakeIkev2(ctx context.Context, cfg ikev2ClientConfig, aetherNet
 		if cfg.ViaAether {
 			cfg.MTU = 1140
 		} else {
-			cfg.MTU = 1200
+			cfg.MTU = 1260
 		}
 	}
 	sock, err := openIkev2UdpTransport(ctx, cfg.Host, cfg.Port, aetherNet)
@@ -14592,12 +15383,16 @@ func dialAndHandshakeIkev2(ctx context.Context, cfg ikev2ClientConfig, aetherNet
 		return nil, err
 	}
 
+	nowNano := time.Now().UnixNano()
 	sess := &ikev2Session{
 		cfg:     cfg,
 		sock:    sock,
 		closeCh: make(chan struct{}),
 		fragBuf: make(map[uint32]*ikeFragAccumulator),
 	}
+	sess.lastInboundNano.Store(nowNano)
+	sess.lastOutboundNano.Store(nowNano)
+	sess.lastDpdAckNano.Store(nowNano)
 	if _, err := rand.Read(sess.spiI[:]); err != nil {
 		sock.Close()
 		return nil, err
@@ -15148,6 +15943,7 @@ func (s *ikev2Session) txTunLoop() {
 	buf := make([]byte, s.cfg.MTU+128)
 	bufs := [][]byte{buf}
 	sizes := []int{0}
+	consecWriteErrs := 0
 	for !s.closed.Load() {
 		n, err := s.tunDev.Read(bufs, sizes, 0)
 		if err != nil {
@@ -15165,8 +15961,18 @@ func (s *ikev2Session) txTunLoop() {
 				continue
 			}
 			if wErr := s.sock.sendESP(espPkt); wErr != nil {
-				return
+				if s.closed.Load() || s.sock.closed.Load() {
+					return
+				}
+				consecWriteErrs++
+				if consecWriteErrs >= 40 {
+					return
+				}
+				time.Sleep(8 * time.Millisecond)
+				continue
 			}
+			consecWriteErrs = 0
+			s.lastOutboundNano.Store(time.Now().UnixNano())
 		}
 	}
 }
@@ -15180,20 +15986,58 @@ func (s *ikev2Session) rxEspLoop() {
 		case pkt := <-s.sock.espRxCh:
 			s.espMu.RLock()
 			inSA := s.espIn
+			prevInSA := s.prevEspIn
 			s.espMu.RUnlock()
 			if inSA == nil {
 				continue
 			}
 			plainIP, nextProto, err := inSA.decryptPacket(pkt)
+			if err != nil && prevInSA != nil {
+				plainIP, nextProto, err = prevInSA.decryptPacket(pkt)
+			}
 			if err != nil || len(plainIP) < 20 {
 				continue
 			}
+			s.lastInboundNano.Store(time.Now().UnixNano())
 			if nextProto != 4 && nextProto != 41 {
 				continue
 			}
 			_, _ = s.tunDev.Write([][]byte{plainIP}, 0)
 		}
 	}
+}
+
+func (s *ikev2Session) reassembleControlFragment(dec *ikeDecryptedPacket) bool {
+	if dec == nil || !dec.IsFragment {
+		return true
+	}
+	acc := s.fragBuf[dec.MsgID]
+	if acc == nil || acc.total != dec.TotalFrags {
+		acc = &ikeFragAccumulator{
+			total: dec.TotalFrags,
+			parts: make(map[uint16][]byte),
+		}
+		s.fragBuf[dec.MsgID] = acc
+	}
+	if dec.FragNum == 1 {
+		acc.firstType = dec.FirstInnerType
+	}
+	acc.parts[dec.FragNum] = dec.PlainBytes
+	if len(acc.parts) < int(acc.total) {
+		return false
+	}
+	var full bytes.Buffer
+	for i := uint16(1); i <= acc.total; i++ {
+		part, has := acc.parts[i]
+		if !has {
+			return false
+		}
+		full.Write(part)
+	}
+	delete(s.fragBuf, dec.MsgID)
+	dec.FirstInnerType = acc.firstType
+	dec.PlainBytes = full.Bytes()
+	return true
 }
 
 func (s *ikev2Session) ikeControlLoop() {
@@ -15203,15 +16047,42 @@ func (s *ikev2Session) ikeControlLoop() {
 		case <-s.closeCh:
 			return
 		case raw := <-s.sock.ikeRxCh:
-			if len(raw) < ikeHeaderLen || !bytes.Equal(raw[0:8], s.spiI[:]) {
+			if len(raw) < ikeHeaderLen {
 				continue
 			}
-			dec, err := decryptIKEMessage(s.keys, raw, true)
+			keys, prevKeys, spiI, spiR := s.currentKeysSnapshot()
+			if keys == nil {
+				continue
+			}
+			useKeys := keys
+			useSpiI, useSpiR := spiI, spiR
+			var dec *ikeDecryptedPacket
+			var err error
+
+			if bytes.Equal(raw[0:8], spiI[:]) || bytes.Equal(raw[8:16], spiR[:]) {
+				dec, err = decryptIKEMessage(keys, raw, true)
+			} else if prevKeys != nil && (bytes.Equal(raw[0:8], prevKeys.HdrSPIi[:]) || bytes.Equal(raw[8:16], prevKeys.HdrSPIr[:])) {
+				useKeys = prevKeys
+				useSpiI, useSpiR = prevKeys.HdrSPIi, prevKeys.HdrSPIr
+				dec, err = decryptIKEMessage(prevKeys, raw, true)
+			} else {
+				continue
+			}
 			if err != nil {
 				continue
 			}
-			// Ignore responses here; only handle responder-initiated requests (flag Response == 0)
+			nowNano := time.Now().UnixNano()
+			s.lastInboundNano.Store(nowNano)
+
+			if !s.reassembleControlFragment(dec) {
+				continue
+			}
+
+			// Track DPD / INFORMATIONAL replies from responder
 			if dec.Flags&ikeFlagResponse != 0 {
+				if dec.ExchangeType == ikeExchangeInformational {
+					s.lastDpdAckNano.Store(nowNano)
+				}
 				continue
 			}
 			payloads, pErr := parseIKEPayloads(dec.FirstInnerType, dec.PlainBytes)
@@ -15220,36 +16091,57 @@ func (s *ikev2Session) ikeControlLoop() {
 			}
 			switch dec.ExchangeType {
 			case ikeExchangeInformational:
+				var ackDeletes []ikePayload
+				closeSession := false
 				for _, p := range payloads {
-					if p.Type == ikePayloadDelete && len(p.Body) >= 4 && p.Body[0] == ikeProtoIKE {
-						// Responder closed IKE SA
-						s.Close()
-						return
+					if p.Type == ikePayloadDelete && len(p.Body) >= 4 {
+						proto := p.Body[0]
+						spiSz := int(p.Body[1])
+						cnt := int(binary.BigEndian.Uint16(p.Body[2:4]))
+						if proto == ikeProtoIKE {
+							closeSession = true
+						} else if proto == ikeProtoESP && spiSz == 4 && cnt > 0 && len(p.Body) >= 4+4*cnt {
+							var deletedSPIs []byte
+							s.espMu.Lock()
+							for i := 0; i < cnt; i++ {
+								spi := binary.BigEndian.Uint32(p.Body[4+i*4 : 8+i*4])
+								if s.prevEspIn != nil && s.prevEspIn.SPI == spi {
+									s.prevEspIn = nil
+								}
+							}
+							if s.espIn != nil {
+								var b [4]byte
+								binary.BigEndian.PutUint32(b[:], s.espIn.SPI)
+								deletedSPIs = append(deletedSPIs, b[:]...)
+							}
+							s.espMu.Unlock()
+							_ = deletedSPIs
+							ackDeletes = append(ackDeletes, ikePayload{Type: ikePayloadDelete, Body: append([]byte(nil), p.Body...)})
+						}
 					}
 				}
-				// Reply cleanly to strongSwan DPD / INFORMATIONAL ping!
-				// Initiator replying to Responder must set Initiator(0x08) | Response(0x20).
-				ack, aErr := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator|ikeFlagResponse, dec.MsgID, nil)
+				ack, aErr := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeInformational, useKeys.InitFlag|ikeFlagResponse, dec.MsgID, ackDeletes)
 				if aErr == nil {
 					_ = s.sock.sendIKE(ack)
+					s.lastOutboundNano.Store(time.Now().UnixNano())
+				}
+				if closeSession {
+					s.Close()
+					return
 				}
 			case ikeExchangeCreateChildSA:
-				// Handle Child SA rekey cleanly if responder initiates it; otherwise notify NO_ADDITIONAL_SAS
-				s.handleResponderCreateChildSA(dec.MsgID, payloads)
+				s.handleResponderCreateChildSA(dec.MsgID, useKeys, useSpiI, useSpiR, payloads)
 			}
 		}
 	}
 }
 
-func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ikePayload) {
-	var newLocalSPI [4]byte
-	_, _ = rand.Read(newLocalSPI[:])
-	if binary.BigEndian.Uint32(newLocalSPI[:]) == 0 {
-		newLocalSPI[0] = 2
+func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, useKeys *ikeSAKeys, useSpiI, useSpiR [8]byte, payloads []ikePayload) {
+	if useKeys == nil {
+		return
 	}
-
 	var nrPeer []byte
-	var peerProp *ikeProposalSpec
+	var peerProps []ikeProposalSpec
 	var peerPubDH []byte
 	var peerDHGroup uint16
 	var hasRekeyNotify bool
@@ -15260,7 +16152,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 			nrPeer = p.Body
 		case ikePayloadSA:
 			if props, err := parseSAPayload(p.Body); err == nil && len(props) > 0 {
-				peerProp = &props[0]
+				peerProps = append(peerProps, props...)
 			}
 		case ikePayloadKE:
 			if len(p.Body) > 4 {
@@ -15273,19 +16165,11 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 			}
 		}
 	}
+	_ = hasRekeyNotify
 
-	if !hasRekeyNotify || peerProp == nil || len(nrPeer) == 0 {
-		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoAdditionalSAs, nil)}}
-		if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, rej); err == nil {
-			_ = s.sock.sendIKE(pkt)
-		}
-		return
-	}
-
-	eID, eLen, iID, pSPI, ok := selectESPSuiteFromProposal(*peerProp)
-	if !ok {
+	if len(peerProps) == 0 || len(nrPeer) == 0 {
 		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
-		if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, rej); err == nil {
+		if pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, rej); err == nil {
 			_ = s.sock.sendIKE(pkt)
 		}
 		return
@@ -15293,15 +16177,112 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 	niLocal := make([]byte, 32)
 	_, _ = rand.Read(niLocal)
-	var sharedDH []byte
-	var respPayloads []ikePayload
 
-	respProp := *peerProp
-	respProp.SPI = append([]byte(nil), newLocalSPI[:]...)
-	respPayloads = append(respPayloads,
-		ikePayload{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{respProp})},
-		ikePayload{Type: ikePayloadNonce, Body: niLocal},
-	)
+	// Handle IKE_SA Rekey (ProtoID == ikeProtoIKE) seamlessly like strongSwan!
+	if peerProps[0].ProtoID == ikeProtoIKE {
+		var chosenIKE ikeCipherSuite
+		var matchedIKEProp ikeProposalSpec
+		foundIKE := false
+		for _, prop := range peerProps {
+			if prop.ProtoID != ikeProtoIKE || len(prop.SPI) != 8 {
+				continue
+			}
+			if suite, ok := selectIKESuiteFromProposal(prop); ok {
+				chosenIKE = suite
+				matchedIKEProp = prop
+				foundIKE = true
+				break
+			}
+		}
+		if !foundIKE {
+			rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
+			if pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, rej); err == nil {
+				_ = s.sock.sendIKE(pkt)
+			}
+			return
+		}
+
+		var newLocalIKESPI [8]byte
+		_, _ = rand.Read(newLocalIKESPI[:])
+		if binary.BigEndian.Uint64(newLocalIKESPI[:]) == 0 {
+			newLocalIKESPI[0] = 3
+		}
+		var peerNewIKESPI [8]byte
+		copy(peerNewIKESPI[:], matchedIKEProp.SPI[:8])
+
+		var sharedDH []byte
+		respPayloads := []ikePayload{
+			{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{buildChosenIKESAProposal(matchedIKEProp.Num, newLocalIKESPI[:], chosenIKE)})},
+			{Type: ikePayloadNonce, Body: niLocal},
+		}
+		if peerDHGroup != 0 && len(peerPubDH) > 0 {
+			if kp, kErr := generateIKEDHKeyPair(peerDHGroup); kErr == nil {
+				if sec, sErr := kp.Secret(peerPubDH); sErr == nil {
+					sharedDH = sec
+					respPayloads = append(respPayloads, ikePayload{Type: ikePayloadKE, Body: buildKEPayload(peerDHGroup, kp.Pub)})
+				}
+			}
+		}
+
+		// Peer (responder) initiated this CREATE_CHILD_SA, so its SPI is initiator SPI of new IKE_SA
+		newKeys, kErr := deriveRekeyedIKESAKeys(useKeys, chosenIKE, peerNewIKESPI, newLocalIKESPI, nrPeer, niLocal, sharedDH, true)
+		if kErr != nil {
+			return
+		}
+		pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, respPayloads)
+		if err != nil {
+			return
+		}
+		_ = s.sock.sendIKE(pkt)
+		s.lastOutboundNano.Store(time.Now().UnixNano())
+
+		s.keysMu.Lock()
+		s.prevKeys = s.keys
+		s.keys = newKeys
+		s.spiI = peerNewIKESPI
+		s.spiR = newLocalIKESPI
+		s.keysMu.Unlock()
+		s.nextID.Store(0)
+		return
+	}
+
+	// Child SA Create / Rekey (ProtoID == ikeProtoESP)
+	var eID, iID uint16
+	var eLen int
+	var pSPI uint32
+	var matchedESPProp ikeProposalSpec
+	foundESP := false
+	for _, prop := range peerProps {
+		if prop.ProtoID != ikeProtoESP {
+			continue
+		}
+		if candE, candLen, candI, candSPI, ok := selectESPSuiteFromProposal(prop); ok {
+			eID, eLen, iID, pSPI = candE, candLen, candI, candSPI
+			matchedESPProp = prop
+			foundESP = true
+			break
+		}
+	}
+	if !foundESP {
+		rej := []ikePayload{{Type: ikePayloadNotify, Body: buildNotifyPayload(0, nil, ikeNotifyNoProposalChosen, nil)}}
+		if pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, rej); err == nil {
+			_ = s.sock.sendIKE(pkt)
+		}
+		return
+	}
+
+	var newLocalSPI [4]byte
+	_, _ = rand.Read(newLocalSPI[:])
+	if binary.BigEndian.Uint32(newLocalSPI[:]) == 0 {
+		newLocalSPI[0] = 2
+	}
+
+	var sharedDH []byte
+	chosenProp := buildChosenESPSAProposal(matchedESPProp.Num, newLocalSPI[:], eID, eLen, iID, matchedESPProp.Transforms)
+	respPayloads := []ikePayload{
+		{Type: ikePayloadSA, Body: marshalSAPayload([]ikeProposalSpec{chosenProp})},
+		{Type: ikePayloadNonce, Body: niLocal},
+	}
 	if peerDHGroup != 0 && len(peerPubDH) > 0 {
 		if kp, kErr := generateIKEDHKeyPair(peerDHGroup); kErr == nil {
 			if sec, sErr := kp.Secret(peerPubDH); sErr == nil {
@@ -15319,7 +16300,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 	if len(sharedDH) > 0 {
 		seed.Write(sharedDH)
 	}
-	seed.Write(nrPeer) // Responder was initiator of this CREATE_CHILD_SA
+	seed.Write(nrPeer) // Peer initiated this CREATE_CHILD_SA
 	seed.Write(niLocal)
 
 	isAEAD := eID == ikeEncrAESGCM16 || eID == ikeEncrChaCha20Poly1305
@@ -15331,7 +16312,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 	if isAEAD {
 		integKeyLen = 0
 	}
-	mat := ikePRFPlus(s.keys.Suite.PRFID, s.keys.SKd, seed.Bytes(), 2*(encMatLen+integKeyLen))
+	mat := ikePRFPlus(useKeys.Suite.PRFID, useKeys.SKd, seed.Bytes(), 2*(encMatLen+integKeyLen))
 	off := 0
 	take := func(n int) []byte {
 		if n <= 0 {
@@ -15341,7 +16322,7 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 		off += n
 		return sl
 	}
-	// Note RFC 7296 §2.17: Initiator of CREATE_CHILD_SA (server) gets first half (our Inbound)!
+	// RFC 7296 §2.17: Initiator of CREATE_CHILD_SA (server) gets first half (our Inbound)!
 	srvEnc := take(encMatLen)
 	srvInt := take(integKeyLen)
 	cliEnc := take(encMatLen)
@@ -15354,13 +16335,15 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 		return
 	}
 
-	pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeCreateChildSA, ikeFlagInitiator|ikeFlagResponse, msgID, respPayloads)
+	pkt, err := encryptIKEMessage(useKeys, useSpiI, useSpiR, ikeExchangeCreateChildSA, useKeys.InitFlag|ikeFlagResponse, msgID, respPayloads)
 	if err != nil {
 		return
 	}
 	_ = s.sock.sendIKE(pkt)
+	s.lastOutboundNano.Store(time.Now().UnixNano())
 
 	s.espMu.Lock()
+	s.prevEspIn = s.espIn
 	s.espIn = newInSA
 	s.espOut = newOutSA
 	s.espMu.Unlock()
@@ -15368,16 +16351,19 @@ func (s *ikev2Session) handleResponderCreateChildSA(msgID uint32, payloads []ike
 
 func (s *ikev2Session) keepaliveLoop() {
 	defer func() { _ = recover() }()
-	kaInterval := 15 * time.Second
-	dpdInterval := 35 * time.Second
+	kaInterval := 12 * time.Second
+	dpdCheckInterval := 12 * time.Second
+	dpdIdleThreshold := 18 * time.Second
 	if s.cfg.AntiThrottle {
 		kaInterval = 5 * time.Second
-		dpdInterval = 18 * time.Second
+		dpdCheckInterval = 9 * time.Second
+		dpdIdleThreshold = 12 * time.Second
 	}
 	ka := time.NewTicker(kaInterval)
-	dpd := time.NewTicker(dpdInterval)
+	dpd := time.NewTicker(dpdCheckInterval)
 	defer ka.Stop()
 	defer dpd.Stop()
+	missedDPD := 0
 	for {
 		select {
 		case <-s.closeCh:
@@ -15385,10 +16371,23 @@ func (s *ikev2Session) keepaliveLoop() {
 		case <-ka.C:
 			s.sock.sendKeepalive()
 		case <-dpd.C:
-			if s.keys != nil {
+			nowNano := time.Now().UnixNano()
+			lastIn := s.lastInboundNano.Load()
+			// strongSwan-style DPD: if inbound traffic/ESP/IKE arrived recently, link is healthy!
+			if lastIn > 0 && nowNano-lastIn < int64(dpdIdleThreshold) {
+				missedDPD = 0
+				continue
+			}
+			missedDPD++
+			if missedDPD >= 3 && nowNano-s.lastDpdAckNano.Load() > int64(3*dpdCheckInterval) {
+				s.dpdDead.Store(true)
+			}
+			keys, _, spiI, spiR := s.currentKeysSnapshot()
+			if keys != nil {
 				mID := s.nextID.Add(1)
-				if pkt, err := encryptIKEMessage(s.keys, s.spiI, s.spiR, ikeExchangeInformational, ikeFlagInitiator, mID, nil); err == nil {
+				if pkt, err := encryptIKEMessage(keys, spiI, spiR, ikeExchangeInformational, keys.InitFlag, mID, nil); err == nil {
 					_ = s.sock.sendIKE(pkt)
+					s.lastOutboundNano.Store(nowNano)
 				}
 			}
 		}
@@ -15491,17 +16490,20 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
 	antiThrottle := strings.EqualFold(strings.TrimSpace(prof.Regime), "anti-throttle")
-	mtu := 1360
-	maxWireIKE := 0
+	// strongSwan-safe PMTU values prevent carrier IP fragmentation stalls after TCP windows open
+	mtu := 1260
+	maxWireIKE := 1160
+	if viaAether {
+		mtu = 1140
+		maxWireIKE = 1080
+	}
 	if antiThrottle {
 		if viaAether {
-			mtu = 1180
+			mtu = 1120
 		} else {
-			mtu = 1260
+			mtu = 1220
 		}
-		maxWireIKE = 1200
-	} else if viaAether {
-		mtu = 1240
+		maxWireIKE = 1060
 	}
 	return ikev2ClientConfig{
 		Host:           host,
@@ -15817,9 +16819,7 @@ func (e *Engine) startIkev2Session() {
 				e.markConnected("IKEv2 EAP متصل", false)
 			}
 		}
-		if isAntiThrottle {
-			go e.monitorIkev2AntiThrottle(sess, attemptCfg, aetherNet)
-		}
+		go e.monitorIkev2Session(sess, attemptCfg, aetherNet)
 		return
 	}
 
@@ -15832,13 +16832,19 @@ func (e *Engine) startIkev2Session() {
 	}
 }
 
-func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
+// monitorIkev2Session maintains strongSwan-grade long-session health across ALL IKEv2 regimes
+// using passive inbound timestamps & DPD dead-peer signals instead of disrupting fast downloads.
+func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
 	defer func() { _ = recover() }()
 	current := initialSess
 	stallStrikes := 0
 	lastUp := e.bytesUp.Load()
 	lastDown := e.bytesDown.Load()
-	ticker := time.NewTicker(22 * time.Second)
+	checkEvery := 16 * time.Second
+	if baseCfg.AntiThrottle {
+		checkEvery = 12 * time.Second
+	}
+	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
 
 	for {
@@ -15847,7 +16853,7 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 			return
 		case <-ticker.C:
 		}
-		if !e.running.Load() || e.getIkev2Sess() != current {
+		if !e.running.Load() || e.stopping.Load() || e.getIkev2Sess() != current {
 			return
 		}
 
@@ -15858,18 +16864,20 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 		lastUp = curUp
 		lastDown = curDown
 
-		// Trigger active health check only when session looks stalled or heavily throttled
-		if current.closed.Load() || (deltaUp > 8*1024 && deltaDown < 2048) {
-			stallStrikes++
-		} else {
-			probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			rttMs, err := probeIkev2NetstackData(probeCtx, current.tnet)
+		if current.closed.Load() || current.dpdDead.Load() {
+			stallStrikes += 2
+		} else if deltaUp > 24*1024 && deltaDown < 1024 {
+			// Active upload with nearly zero downlink — verify with fast netstack probe
+			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, err := probeIkev2NetstackData(probeCtx, current.tnet)
 			cancel()
-			if err != nil || rttMs > 3000 {
+			if err != nil {
 				stallStrikes++
 			} else {
 				stallStrikes = 0
 			}
+		} else {
+			stallStrikes = 0
 		}
 
 		if stallStrikes < 2 {
@@ -15877,16 +16885,14 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 		}
 		stallStrikes = 0
 
-		// Refresh UDP 5-tuple & ESP SPIs seamlessly to break carrier stateful QoS throttling
 		reCfg := baseCfg
-		reCfg.AntiThrottle = true
-		dialCtx, dialCancel := context.WithTimeout(context.Background(), 12*time.Second)
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		freshSess, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
 		if err != nil {
 			dialCancel()
 			continue
 		}
-		pCtx, pCancel := context.WithTimeout(dialCtx, 5*time.Second)
+		pCtx, pCancel := context.WithTimeout(dialCtx, 6*time.Second)
 		_, pErr := probeIkev2NetstackData(pCtx, freshSess.tnet)
 		pCancel()
 		dialCancel()
@@ -15906,97 +16912,28 @@ func (e *Engine) monitorIkev2AntiThrottle(initialSess *ikev2Session, baseCfg ike
 		oldSess := current
 		current = freshSess
 		go func(s *ikev2Session) {
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 			s.Close()
 		}(oldSess)
 	}
 }
 
-var ikev2AntiThrottleBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 24*1024)
-		return &b
-	},
-}
-
-func (e *Engine) pipeIkev2AntiThrottle(client net.Conn, remote io.ReadWriteCloser) {
-	tuneTcpConnForSpeed(client)
-	if rc, ok := remote.(net.Conn); ok {
-		tuneTcpConnForSpeed(rc)
-	}
-	pacedCopy := func(dst io.Writer, src io.Reader, counter *atomic.Int64) {
-		bp := ikev2AntiThrottleBufPool.Get().(*[]byte)
-		defer ikev2AntiThrottleBufPool.Put(bp)
-		buf := *bp
-		burstWrites := 0
-		for {
-			nr, rErr := src.Read(buf)
-			if nr > 0 {
-				nw, wErr := dst.Write(buf[:nr])
-				if nw > 0 {
-					counter.Add(int64(nw))
-					e.lastFlowNano.Store(time.Now().UnixNano())
-				}
-				if wErr != nil || nw != nr {
-					break
-				}
-				burstWrites++
-				if burstWrites >= 24 {
-					burstWrites = 0
-					time.Sleep(120 * time.Microsecond)
-				}
-			}
-			if rErr != nil {
-				break
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer func() { _ = recover() }()
-		defer wg.Done()
-		pacedCopy(remote, client, &e.bytesUp)
-		if wc, ok := remote.(interface{ CloseWrite() error }); ok {
-			_ = wc.CloseWrite()
-		} else if c, ok := remote.(net.Conn); ok {
-			_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
-		} else {
-			_ = remote.Close()
-		}
-	}()
-	go func() {
-		defer func() { _ = recover() }()
-		defer wg.Done()
-		pacedCopy(client, remote, &e.bytesDown)
-		if wc, ok := client.(interface{ CloseWrite() error }); ok {
-			_ = wc.CloseWrite()
-		} else {
-			_ = client.Close()
-		}
-	}()
-	wg.Wait()
-	_ = remote.Close()
-	_ = client.Close()
-}
-
 func (e *Engine) handleIkev2Stream(conn net.Conn, targetAddr string) {
 	sess := e.getIkev2Sess()
 	if sess == nil || sess.tnet == nil || sess.closed.Load() {
-		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(conn, 0x05)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	remote, err := sess.tnet.DialContext(ctx, "tcp", targetAddr)
 	cancel()
 	if err != nil {
-		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(conn, 0x04)
 		return
 	}
 	defer remote.Close()
-	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	if sess.cfg.AntiThrottle {
-		e.pipeIkev2AntiThrottle(conn, remote)
+	replySocks5Outcome(conn, 0x00)
+	if fErr := flushPeekedToRemote(conn, remote); fErr != nil {
 		return
 	}
 	e.pipeBidirectional(conn, remote)
@@ -19255,21 +20192,21 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 		t.Fatalf("expected deepScan=true to select severe Aether sub-regime, got %s", subDeep)
 	}
 	ikCfgDirect, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
-	if err != nil || ikCfgDirect.MTU != 1360 {
-		t.Fatalf("expected direct IKEv2 MTU=1360, got mtu=%d err=%v", ikCfgDirect.MTU, err)
+	if err != nil || ikCfgDirect.MTU != 1260 {
+		t.Fatalf("expected direct IKEv2 MTU=1260, got mtu=%d err=%v", ikCfgDirect.MTU, err)
 	}
 	viaTrue := true
 	ikCfgAether, err := parseIkev2ConfigFromProfile(ClientProfile{Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || ikCfgAether.MTU != 1240 || ikCfgAether.AntiThrottle {
-		t.Fatalf("expected Aether IKEv2 MTU=1240 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
+	if err != nil || ikCfgAether.MTU != 1140 || ikCfgAether.AntiThrottle {
+		t.Fatalf("expected Aether IKEv2 MTU=1140 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
 	}
 	ikCfgAnti, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
-	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1260 || ikCfgAnti.MaxWireIKE != 1200 {
-		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1260 MaxWireIKE=1200 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
+	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1220 || ikCfgAnti.MaxWireIKE != 1060 {
+		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1220 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
 	}
 	ikCfgAntiAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1180 || ikCfgAntiAether.MaxWireIKE != 1200 {
-		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1180 MaxWireIKE=1200 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
+	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1120 || ikCfgAntiAether.MaxWireIKE != 1060 {
+		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1120 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
 	}
 }
 
@@ -19454,6 +20391,129 @@ func TestXrayV26AndAdBlockerKillSwitch(t *testing.T) {
 		t.Fatalf("expected MeasureLivePingJSON ok=false when tunnel is stopped, got %s", livePingRaw)
 	}
 }
+
+func TestMultiPingStabilityAndDomesticBypassAndRekey(t *testing.T) {
+	// 1. Multi-ping stability rejects spiking/unstable nodes even when first ping looks fast
+	avgSteady, jitterSteady, okSteady := evaluateMultiPingStability(300, 600)
+	if !okSteady || avgSteady != 450 || jitterSteady != 300 {
+		t.Fatalf("expected 300/600ms to be marked stable (avg=450, jitter=300), got avg=%d jitter=%d stable=%v", avgSteady, jitterSteady, okSteady)
+	}
+	_, _, okSpike := evaluateMultiPingStability(120, 2600)
+	if okSpike {
+		t.Fatalf("expected 120/2600ms latency spike to be rejected as unstable")
+	}
+	_, _, okHighSpike := evaluateMultiPingStability(120, 1400)
+	if okHighSpike {
+		t.Fatalf("expected 120/1400ms latency jump to be rejected as unstable")
+	}
+	_, _, okDrop := evaluateMultiPingStability(200, -1)
+	if okDrop {
+		t.Fatalf("expected failed second probe to be rejected as unstable")
+	}
+
+	// 2. TLS ClientHello SNI + HTTP Host sniffing for Iranian IP-literal connections
+	sniName := []byte("www.digikala.com")
+	var sniExt bytes.Buffer
+	sniExt.Write([]byte{0x00, 0x00}) // server_name extension
+	_ = binary.Write(&sniExt, binary.BigEndian, uint16(2+1+2+len(sniName)))
+	_ = binary.Write(&sniExt, binary.BigEndian, uint16(1+2+len(sniName)))
+	sniExt.WriteByte(0x00)
+	_ = binary.Write(&sniExt, binary.BigEndian, uint16(len(sniName)))
+	sniExt.Write(sniName)
+
+	var body bytes.Buffer
+	body.Write([]byte{0x03, 0x03}) // TLS 1.2 legacy version
+	body.Write(make([]byte, 32))   // random
+	body.WriteByte(0x00)           // session_id len
+	body.Write([]byte{0x00, 0x02, 0x13, 0x01}) // cipher suites
+	body.Write([]byte{0x01, 0x00})             // compression methods
+	_ = binary.Write(&body, binary.BigEndian, uint16(sniExt.Len()))
+	body.Write(sniExt.Bytes())
+
+	var clientHello bytes.Buffer
+	clientHello.WriteByte(0x16)
+	clientHello.Write([]byte{0x03, 0x01})
+	_ = binary.Write(&clientHello, binary.BigEndian, uint16(4+body.Len()))
+	clientHello.WriteByte(0x01)
+	bLen := body.Len()
+	clientHello.Write([]byte{byte(bLen >> 16), byte(bLen >> 8), byte(bLen)})
+	clientHello.Write(body.Bytes())
+
+	if gotSNI := extractTLSClientHelloSNI(clientHello.Bytes()); gotSNI != "www.digikala.com" {
+		t.Fatalf("extractTLSClientHelloSNI expected www.digikala.com, got %q", gotSNI)
+	}
+	if gotHost := extractHTTPHostHeader([]byte("GET /api HTTP/1.1\\r\\nHost: divar.ir:80\\r\\n\\r\\n")); gotHost != "divar.ir" {
+		t.Fatalf("extractHTTPHostHeader expected divar.ir, got %q", gotHost)
+	}
+
+	// 3. Iranian CIDR check excludes Telegram / Cloudflare while recognizing domestic ranges
+	if !isIranianStaticPrefix("5.160.12.34") || isIranianStaticPrefix("149.154.167.91") || isIranianStaticPrefix("1.1.1.1") {
+		t.Fatalf("unexpected Iranian CIDR classification")
+	}
+	cacheDomesticIP("198.51.100.77")
+	if !isDomesticDomain("198.51.100.77", nil) || !isDomesticDomain("api.aparat.com", nil) || isDomesticDomain("web.telegram.org", nil) {
+		t.Fatalf("unexpected domestic domain/IP classification")
+	}
+
+	// 4. Xray Iranian split config injects Iranian DNS & places dns-internal direct rule BEFORE proxy catch-all
+	rawCfg := \`{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"188.114.97.3","port":443,"users":[{"id":"11111111-2222-3333-4444-555555555555","encryption":"none"}]}]}}]}\`
+	splitCfg := prepareXrayConfigForEngineWithAllOptions(rawCfg, 10944, false, true)
+	dnsDirectIdx := strings.Index(splitCfg, \`"178.22.122.100"\`)
+	dnsCatchAllIdx := strings.Index(splitCfg, \`"inboundTag":["dns-internal"],"outboundTag":"proxy"\`)
+	if dnsDirectIdx < 0 || dnsCatchAllIdx < 0 || dnsDirectIdx > dnsCatchAllIdx {
+		t.Fatalf("expected dns-internal direct rule (178.22.122.100) before proxy catch-all in %s", splitCfg)
+	}
+	if _, err := xraycore.LoadConfig("json", strings.NewReader(splitCfg)); err != nil {
+		t.Fatalf("expected Xray domestic-split config to load cleanly: %v\\n%s", err, splitCfg)
+	}
+
+	// 5. Fast TUN teardown clears active flags idempotently without blocking
+	eng := &Engine{stopCh: make(chan struct{})}
+	eng.running.Store(true)
+	eng.tunActive.Store(true)
+	eng.closeTunAndInterruptFast()
+	eng.closeTunAndInterruptFast()
+	if eng.tunActive.Load() {
+		t.Fatalf("expected closeTunAndInterruptFast to clear tunActive")
+	}
+
+	// 6. IKEv2 SA proposal selection & RFC 7296 IKE_SA rekey derivation
+	ikeProp := ikeProposalSpec{
+		Num:     1,
+		ProtoID: 1,
+		Transforms: []ikeTransform{
+			{Type: ikeTransformEncr, ID: ikeEncrAESGCM16, KeyBits: 256},
+			{Type: ikeTransformPRF, ID: ikePRFHMACSHA256},
+			{Type: ikeTransformDH, ID: ikeDHECP256},
+		},
+	}
+	selSuite, ok := selectIKESuiteFromProposal(ikeProp)
+	if !ok || selSuite.EncrID != ikeEncrAESGCM16 || selSuite.EncrKeyLen != 32 || selSuite.PRFID != ikePRFHMACSHA256 {
+		t.Fatalf("unexpected selected IKE suite: ok=%v suite=%+v", ok, selSuite)
+	}
+	espProp := ikeProposalSpec{
+		Num:     1,
+		ProtoID: 3,
+		SPI:     []byte{0x12, 0x34, 0x56, 0x78},
+		Transforms: []ikeTransform{
+			{Type: ikeTransformEncr, ID: ikeEncrAESCBC, KeyBits: 256},
+			{Type: ikeTransformInteg, ID: ikeAuthHMACSHA256_128},
+		},
+	}
+	eID, eLen, aID, spiOut, espOk := selectESPSuiteFromProposal(espProp)
+	if !espOk || eID != ikeEncrAESCBC || eLen != 32 || aID != ikeAuthHMACSHA256_128 || spiOut != 0x12345678 {
+		t.Fatalf("unexpected selected ESP suite: ok=%v enc=%d len=%d auth=%d spi=%x", espOk, eID, eLen, aID, spiOut)
+	}
+	oldKeys := &ikeSAKeys{
+		Suite: selSuite,
+		SKd:   bytes.Repeat([]byte{0x33}, 32),
+	}
+	rekeyed, rErr := deriveRekeyedIKESAKeys(oldKeys, selSuite, [8]byte{1}, [8]byte{2}, bytes.Repeat([]byte{0xaa}, 16), bytes.Repeat([]byte{0xbb}, 16), nil, true)
+	if rErr != nil || len(rekeyed.SKd) != 32 || len(rekeyed.SKei) != 36 || len(rekeyed.SKer) != 36 {
+		t.Fatalf("deriveRekeyedIKESAKeys failed: %v", rErr)
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -25787,8 +26847,58 @@ object RamerConfigEngine {
         "ir.asanpardakht.android",
         "com.fardapay.asanpardakht",
         "com.fcp.up",
-        "ir.sep.app724"
+        "ir.sep.app724",
+        "com.saderat.mobilebank",
+        "com.sadadpsp.eva",
+        "com.bpm.mobilebank",
+        "com.sib.mobile",
+        "com.citybank.mobilebank",
+        "com.keshavarzi.mobilebank",
+        "ir.resalat.mobilebank",
+        "ir.ayandehbank.mobilebank",
+        "ir.bankmellat.bm",
+        "ir.bankmelli.bmi",
+        "ir.tejarat.mobilebank",
+        "ir.parsian.parsianman",
+        "ir.fanap.pod",
+        "com.behsazan.mellat",
+        "com.fidibo.android",
+        "com.taaghche",
+        "com.sibapp",
+        "ir.takhfifan",
+        "ir.torob.app",
+        "com.jabama.android",
+        "com.okala",
+        "ir.snappfood.vendor",
+        "taxi.maxim",
+        "ir.alopeyk.app",
+        "com.digikala.digipay"
     )
+
+    fun isDynamicIranianPackageName(pkg: String): Boolean {
+        val p = pkg.trim().lowercase(Locale.US)
+        if (p.isEmpty()) return false
+        if (p == "org.ramer.client") return false
+        if (p in TELEGRAM_ANDROID_PACKAGES || p.contains("telegram") || p.contains("telegraph") || p.contains("vidogram") || p.contains("telegeram")) {
+            return false
+        }
+        if (p.contains("v2ray") || p.contains("xray") || p.contains("shadowsocks") || p.contains("strongswan") || p.contains("psiphon") || p.contains("warp")) {
+            return false
+        }
+        if (p.startsWith("ir.")) return true
+        val vendorPrefixes = listOf(
+            "cab.snapp.", "com.snapp.", "com.zoodfood.", "com.iranian.",
+            "com.digikala", "com.mydigipay", "com.aparat", "com.telewebion",
+            "com.filimo", "com.namava", "com.farsitel.bazaar", "com.myirancell",
+            "com.blubank", "com.bmi.", "com.mellat", "com.samanpr", "com.tosan.",
+            "com.sadadpsp", "com.behsazan", "com.fcp.up", "com.fardapay",
+            "com.sheypoor", "com.mrbilit", "com.saderat", "com.bpm.",
+            "com.keshavarzi", "com.citybank", "com.okala", "com.fidibo",
+            "com.taaghche", "com.jabama", "app.rbmain.", "net.igap.",
+            "mobi.mmdt.ottplus", "org.rajman.neshan", "taxi.maxim"
+        )
+        return vendorPrefixes.any { p.startsWith(it) } || p in IRANIAN_ANDROID_PACKAGES
+    }
 
     val IRANIAN_DIRECT_DOMAINS = listOf(
         ".ir",
@@ -25796,18 +26906,109 @@ object RamerConfigEngine {
         ".gov.ir",
         "aparat.com",
         "digikala.com",
+        "digistyle.com",
+        "digipay.ir",
+        "mydigipay.com",
         "divar.ir",
         "snapp.ir",
+        "snapp.market",
         "tapsi.ir",
         "torob.com",
+        "emalls.ir",
         "telewebion.com",
         "filimo.com",
         "namava.ir",
+        "filmnet.ir",
+        "rubika.ir",
+        "eitaa.com",
+        "bale.ai",
+        "gap.im",
+        "igap.net",
+        "neshan.org",
         "zarinpal.com",
         "zibal.ir",
         "idpay.ir",
+        "pay.ir",
+        "behpardakht.com",
+        "samanpr.com",
+        "blubank.com",
+        "fardapay.com",
         "arvancloud.com",
-        "varzesh3.com"
+        "varzesh3.com",
+        "tarafdari.com",
+        "tamasha.com",
+        "sheypoor.com",
+        "basalam.com",
+        "alibaba.ir",
+        "mrbilit.com",
+        "flytoday.ir",
+        "yasdl.com",
+        "downloadha.com",
+        "par30games.net",
+        "zoomit.ir",
+        "digiato.com"
+    )
+
+    // Curated Iranian RIPE/MCI/Irancell/TCI/Shatel/Asiatech/Arvan/IPM prefixes (strictly excludes Telegram DCs & Cloudflare)
+    val IRANIAN_DIRECT_CIDRS = listOf(
+        "2.176.0.0/12",
+        "5.22.0.0/16",
+        "5.52.0.0/14",
+        "5.74.0.0/15",
+        "5.112.0.0/12",
+        "5.144.0.0/15",
+        "5.160.0.0/16",
+        "5.200.0.0/14",
+        "31.2.128.0/17",
+        "31.14.80.0/20",
+        "31.24.200.0/21",
+        "31.47.32.0/19",
+        "31.56.0.0/14",
+        "37.98.0.0/16",
+        "37.137.0.0/16",
+        "37.156.0.0/14",
+        "37.255.0.0/16",
+        "46.100.0.0/16",
+        "46.209.0.0/16",
+        "46.224.0.0/14",
+        "78.38.0.0/15",
+        "79.127.0.0/16",
+        "79.132.192.0/18",
+        "79.175.128.0/17",
+        "80.191.0.0/16",
+        "81.12.0.0/16",
+        "85.15.0.0/16",
+        "85.133.128.0/17",
+        "85.185.0.0/16",
+        "87.107.0.0/16",
+        "89.165.0.0/16",
+        "91.92.184.0/21",
+        "91.98.0.0/15",
+        "91.251.0.0/16",
+        "94.182.0.0/15",
+        "95.38.0.0/16",
+        "95.80.128.0/17",
+        "109.122.192.0/18",
+        "109.162.128.0/17",
+        "151.232.0.0/13",
+        "178.131.0.0/16",
+        "185.4.28.0/22",
+        "185.10.72.0/22",
+        "185.55.224.0/22",
+        "185.79.156.0/22",
+        "185.81.96.0/22",
+        "185.94.96.0/22",
+        "185.105.100.0/22",
+        "185.110.188.0/22",
+        "185.120.220.0/22",
+        "185.143.232.0/22",
+        "185.166.104.0/22",
+        "185.206.92.0/22",
+        "185.211.88.0/22",
+        "185.231.180.0/22",
+        "194.225.0.0/16",
+        "213.233.160.0/19",
+        "217.218.0.0/15"
     )
 
     val FREE_V2RAY_REPOS = listOf(
@@ -27807,12 +29008,35 @@ object RamerConfigEngine {
             put(JSONObject().put("tag", "block").put("protocol", "blackhole"))
         }
 
+        val xrayIranDomains = JSONArray().apply {
+            IRANIAN_DIRECT_DOMAINS.forEach { d ->
+                val clean = d.trimStart('.')
+                if (clean.isNotEmpty()) put("domain:$clean")
+            }
+        }
+        val domResolverIp = resolvers.firstOrNull {
+            it != "1.1.1.1" && it != "1.0.0.1" && it != "8.8.8.8" && it != "8.8.4.4" && it != "9.9.9.9"
+        } ?: "178.22.122.100"
         val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade")
         val rules = JSONArray().apply {
             if (adBlocker) {
                 put(buildAdBlockerRoutingRule())
             }
-            // Route internal DNS queries through proxy so ISP DNS tampering cannot hang connections
+            if (domesticSplit) {
+                // MUST precede dns-internal -> proxy so queries to Iranian DNS servers for .ir domains leave directly
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("inboundTag", JSONArray().put("dns-internal"))
+                    put("ip", JSONArray().apply {
+                        put(domResolverIp)
+                        listOf("178.22.122.100", "185.51.200.2", "10.202.10.202", "217.218.127.127", "217.218.155.155")
+                            .distinct()
+                            .forEach { if (it != domResolverIp) put(it) }
+                    })
+                    put("outboundTag", "direct")
+                })
+            }
+            // Route remaining internal DNS queries through proxy so ISP DNS tampering cannot hang foreign sites
             put(JSONObject().apply {
                 put("type", "field")
                 put("inboundTag", JSONArray().put("dns-internal"))
@@ -27840,23 +29064,17 @@ object RamerConfigEngine {
                 put("ip", JSONArray().put("10.0.0.0/8").put("172.16.0.0/12").put("192.168.0.0/16").put("127.0.0.0/8"))
                 put("outboundTag", "direct")
             })
-            val xrayIranDomains = JSONArray().apply {
-                put("domain:ir")
-                put("domain:shaparak.ir")
-                put("domain:gov.ir")
-                put("domain:aparat.com")
-                put("domain:digikala.com")
-                put("domain:torob.com")
-                put("domain:telewebion.com")
-                put("domain:filimo.com")
-                put("domain:zarinpal.com")
-                put("domain:arvancloud.com")
-                put("domain:varzesh3.com")
-            }
             if (domesticSplit) {
                 put(JSONObject().apply {
                     put("type", "field")
                     put("domain", xrayIranDomains)
+                    put("outboundTag", "direct")
+                })
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("ip", JSONArray().apply {
+                        IRANIAN_DIRECT_CIDRS.forEach { put(it) }
+                    })
                     put("outboundTag", "direct")
                 })
             }
@@ -27874,22 +29092,9 @@ object RamerConfigEngine {
             put("tcp://8.8.8.8")
             put("1.1.1.1")
             if (domesticSplit) {
-                val domIp = resolvers.firstOrNull { it != "1.1.1.1" && it != "8.8.8.8" } ?: "178.22.122.100"
                 put(JSONObject().apply {
-                    put("address", domIp)
-                    put("domains", JSONArray().apply {
-                        put("domain:ir")
-                        put("domain:shaparak.ir")
-                        put("domain:gov.ir")
-                        put("domain:aparat.com")
-                        put("domain:digikala.com")
-                        put("domain:torob.com")
-                        put("domain:telewebion.com")
-                        put("domain:filimo.com")
-                        put("domain:zarinpal.com")
-                        put("domain:arvancloud.com")
-                        put("domain:varzesh3.com")
-                    })
+                    put("address", domResolverIp)
+                    put("domains", xrayIranDomains)
                 })
             }
         }
@@ -32026,8 +33231,31 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun freeRepoTargetPoolSize(repoId: String): Int =
+        if (repoId == "homayoun") 20 else 10
+
+    private data class FreeDelayProbe(
+        val ok: Boolean,
+        val delayMs: Long,
+        val delay1Ms: Long,
+        val delay2Ms: Long,
+        val jitterMs: Long,
+        val stable: Boolean
+    )
+
+    private fun formatFreePingLabel(delayMs: Long, delay1Ms: Long, delay2Ms: Long, stable: Boolean): String {
+        return when {
+            delay1Ms > 0L && delay2Ms > 0L && stable -> "$delayMs ms ($delay1Ms/$delay2Ms · پایدار)"
+            delay1Ms > 0L && delay2Ms > 0L -> "$delayMs ms ($delay1Ms/$delay2Ms · ناپایدار)"
+            delay1Ms > 0L && !stable -> "$delayMs ms ($delay1Ms/× · ناپایدار)"
+            !stable -> "$delayMs ms (ناپایدار)"
+            else -> "$delayMs ms"
+        }
+    }
+
     private fun getFreeRepoServerPool(repoId: String): List<String> {
         if (repoId.isEmpty()) return emptyList()
+        val maxPool = freeRepoTargetPoolSize(repoId)
         val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString("$KEY_FREE_REPO_POOL_PREFIX$repoId", "[]")
             ?: "[]"
@@ -32038,7 +33266,7 @@ class MainActivity : AppCompatActivity() {
                 val u = arr.optString(i, "").trim()
                 if (u.isNotEmpty() && u !in out) {
                     out.add(u)
-                    if (out.size >= 10) break
+                    if (out.size >= maxPool) break
                 }
             }
             out
@@ -32049,7 +33277,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveFreeRepoServerPool(repoId: String, uris: List<String>) {
         if (repoId.isEmpty()) return
-        val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+        val maxPool = freeRepoTargetPoolSize(repoId)
+        val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(maxPool)
         val arr = JSONArray()
         distinct.forEach { arr.put(it) }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -32068,9 +33297,9 @@ class MainActivity : AppCompatActivity() {
     private fun persianFreeServerLabel(indexZeroBased: Int): String =
         "سرور \${toPersianDigits(indexZeroBased + 1)}"
 
-    private fun probeFreeUriDelayOnly(uriStr: String): Pair<Boolean, Long> {
+    private fun probeFreeUriMultiPing(uriStr: String): FreeDelayProbe {
         val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (err != null || parsed == null) return Pair(false, -1L)
+        if (err != null || parsed == null) return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
             regime = currentRegime,
@@ -32083,22 +33312,33 @@ class MainActivity : AppCompatActivity() {
         val payload = JSONObject()
             .put("xray_config_json", xrayJson)
             .put("speed_test", false)
+            .put("stability_check", true)
             .toString()
         return try {
             val resRaw = RamerNative.testProxyDelay(payload)
             val obj = JSONObject(resRaw)
             val ok = obj.optBoolean("ok", false)
             val ms = obj.optLong("delay_ms", -1L)
-            Pair(ok && ms > 0L, ms)
+            val d1 = obj.optLong("delay1_ms", ms)
+            val d2 = obj.optLong("delay2_ms", ms)
+            val jitter = obj.optLong("jitter_ms", 0L).coerceAtLeast(0L)
+            val stable = obj.optBoolean("stable", false)
+            FreeDelayProbe(ok && ms > 0L, ms, d1, d2, jitter, stable)
         } catch (_: Throwable) {
-            Pair(false, -1L)
+            FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
         }
+    }
+
+    private fun probeFreeUriDelayOnly(uriStr: String): Pair<Boolean, Long> {
+        val res = probeFreeUriMultiPing(uriStr)
+        return Pair(res.ok, res.delayMs)
     }
 
     private fun startFreeRepoPoolBackfillIfNeeded(repo: FreeV2rayRepo, seedUri: String) {
         if (freeRepoPoolRefreshInFlight) return
+        val targetPoolSize = freeRepoTargetPoolSize(repo.id)
         val currentSize = activeFreeRepoServers.size
-        if (currentSize >= 10) return
+        if (currentSize >= targetPoolSize) return
         freeRepoPoolRefreshInFlight = true
         val snapshotRepo = repo
         val attemptSnapshot = connectAttemptId
@@ -32106,41 +33346,41 @@ class MainActivity : AppCompatActivity() {
             try {
                 val (fetched, _) = RamerConfigEngine.fetchV2raySubscription(snapshotRepo.url)
                 if (fetched != null && fetched.uris.isNotEmpty() && !isFinishing && !isDestroyed) {
-                    val discovered = mutableListOf<Pair<String, Long>>()
-                    if (seedUri.isNotEmpty()) {
-                        discovered.add(seedUri to 0L)
-                    }
+                    val discovered = mutableListOf<Pair<String, FreeDelayProbe>>()
                     val existingSet = activeFreeRepoServers.toMutableSet()
                     if (seedUri.isNotEmpty()) existingSet.add(seedUri)
-                    val remainingNeeded = (10 - existingSet.size).coerceAtLeast(0)
+                    var stableAdded = 0
+                    val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
+                        val scanLimit = if (snapshotRepo.id == "homayoun") 220 else 140
                         val candidates = fetched.uris
                             .filter { it !in existingSet }
                             .shuffled()
-                            .take(140)
+                            .take(scanLimit)
                         val pool = Executors.newFixedThreadPool(8)
                         try {
                             for (batch in candidates.chunked(8)) {
                                 if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
-                                if (existingSet.size + (discovered.size - if (seedUri.isNotEmpty()) 1 else 0) >= 10) break
+                                if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
                                 val futures = batch.map { uri ->
-                                    pool.submit<Pair<String, Long>?> {
-                                        val (ok, ms) = probeFreeUriDelayOnly(uri)
-                                        if (ok) uri to ms else null
+                                    pool.submit<Pair<String, FreeDelayProbe>?> {
+                                        val res = probeFreeUriMultiPing(uri)
+                                        if (res.ok) uri to res else null
                                     }
                                 }
                                 for (fut in futures) {
-                                    val res = try {
+                                    val item = try {
                                         fut.get()
                                     } catch (_: Throwable) {
                                         null
                                     }
-                                    if (res != null && res.first !in existingSet) {
-                                        existingSet.add(res.first)
-                                        discovered.add(res)
-                                        if (existingSet.size >= 10) break
+                                    if (item != null && item.first !in existingSet) {
+                                        existingSet.add(item.first)
+                                        discovered.add(item)
+                                        if (item.second.stable) stableAdded++
                                     }
                                 }
+                                if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
                             }
                         } finally {
                             try {
@@ -32154,13 +33394,20 @@ class MainActivity : AppCompatActivity() {
                         if (activeFreeRepoId == snapshotRepo.id && attemptSnapshot == connectAttemptId) {
                             val merged = mutableListOf<String>()
                             if (seedUri.isNotEmpty()) merged.add(seedUri)
-                            activeFreeRepoServers.forEach { u -> if (u !in merged && merged.size < 10) merged.add(u) }
-                            discovered.sortedBy { it.second }.forEach { (u, ms) ->
-                                if (u !in merged && merged.size < 10) merged.add(u)
-                                if (ms > 0L) freeRepoPingCache[u] = "$ms ms"
-                            }
+                            activeFreeRepoServers.forEach { u -> if (u !in merged && merged.size < targetPoolSize) merged.add(u) }
+                            discovered
+                                .sortedWith(
+                                    compareByDescending<Pair<String, FreeDelayProbe>> { it.second.stable }
+                                        .thenBy { it.second.delayMs + (it.second.jitterMs * 2L) }
+                                )
+                                .forEach { (u, probe) ->
+                                    if (u !in merged && merged.size < targetPoolSize) merged.add(u)
+                                    if (probe.delayMs > 0L) {
+                                        freeRepoPingCache[u] = formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable)
+                                    }
+                                }
                             activeFreeRepoServers.clear()
-                            activeFreeRepoServers.addAll(merged.take(10))
+                            activeFreeRepoServers.addAll(merged.take(targetPoolSize))
                             saveFreeRepoServerPool(snapshotRepo.id, activeFreeRepoServers)
                             activeFreeServerSwitcherRefreshUi?.invoke()
                         }
@@ -33051,11 +34298,15 @@ class MainActivity : AppCompatActivity() {
         val uri: String,
         val parsed: ParsedProxy,
         val delayMs: Long,
+        val delay1Ms: Long,
+        val delay2Ms: Long,
+        val jitterMs: Long,
         val speedKBps: Long,
         val stable: Boolean
     )
 
     private fun startIsolatedFreeV2rayConnection(attemptId: Long, repo: FreeV2rayRepo) {
+        val targetPoolSize = freeRepoTargetPoolSize(repo.id)
         freeRepoResolvingInFlight = true
         connectionState = "connecting"
         connectedSinceMs = 0L
@@ -33079,16 +34330,20 @@ class MainActivity : AppCompatActivity() {
                 val payload = JSONObject()
                     .put("xray_config_json", xrayJson)
                     .put("speed_test", speedTest)
+                    .put("stability_check", true)
                     .toString()
                 return try {
                     val resRaw = RamerNative.testProxyDelay(payload)
                     val obj = JSONObject(resRaw)
                     val ok = obj.optBoolean("ok", false)
                     val ms = obj.optLong("delay_ms", -1L)
+                    val d1 = obj.optLong("delay1_ms", ms)
+                    val d2 = obj.optLong("delay2_ms", ms)
+                    val jitter = obj.optLong("jitter_ms", 0L).coerceAtLeast(0L)
                     val speedKBps = obj.optLong("speed_kbps", 0L).coerceAtLeast(0L)
-                    val stable = obj.optBoolean("stable", true)
+                    val stable = obj.optBoolean("stable", false)
                     if (ok && ms > 0L) {
-                        FreeRepoProbeResult(uriStr, parsed, ms, speedKBps, stable)
+                        FreeRepoProbeResult(uriStr, parsed, ms, d1, d2, jitter, speedKBps, stable)
                     } else {
                         null
                     }
@@ -33098,13 +34353,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             fun scoreFreeCandidate(r: FreeRepoProbeResult): Long {
-                val stableBonus = if (r.stable) 1_000_000L else 0L
-                val speedScore = if (r.speedKBps > 0L) 100_000L + (r.speedKBps * 100L) else 0L
-                return stableBonus + speedScore - r.delayMs
+                val stableBonus = if (r.stable) 10_000_000L else -5_000_000L
+                val speedScore = if (r.speedKBps > 0L) 200_000L + (r.speedKBps * 120L) else 0L
+                val jitterPenalty = r.jitterMs.coerceAtLeast(0L) * 4L
+                return stableBonus + speedScore - r.delayMs - jitterPenalty
             }
 
             try {
-                // 1. Verify remembered server WITH real throughput + stability benchmark (reject slow/degraded nodes)
+                // 1. Verify remembered server WITH real throughput + multi-ping stability benchmark
                 val rememberedUri = getFreeRepoLastUri(repo.id)
                 if (rememberedUri.isNotEmpty()) {
                     val remRes = probeFreeUri(rememberedUri, speedTest = true)
@@ -33118,7 +34374,7 @@ class MainActivity : AppCompatActivity() {
                         val existingPool = getFreeRepoServerPool(repo.id).toMutableList()
                         existingPool.remove(remRes.uri)
                         existingPool.add(0, remRes.uri)
-                        val boundedPool = existingPool.distinct().take(10)
+                        val boundedPool = existingPool.distinct().take(targetPoolSize)
                         saveFreeRepoServerPool(repo.id, boundedPool)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
@@ -33126,10 +34382,10 @@ class MainActivity : AppCompatActivity() {
                                 activeFreeRepoServerUri = remRes.uri
                                 activeFreeRepoServers.clear()
                                 activeFreeRepoServers.addAll(boundedPool)
-                                freeRepoPingCache[remRes.uri] = "\${remRes.delayMs} ms"
-                                statsSubText.text = "سرور ذخیره‌شده پرسرعت فعال است"
+                                freeRepoPingCache[remRes.uri] = formatFreePingLabel(remRes.delayMs, remRes.delay1Ms, remRes.delay2Ms, remRes.stable)
+                                statsSubText.text = "سرور ذخیره‌شده پرسرعت و پایدار فعال است"
                                 launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
-                                if (boundedPool.size < 10) {
+                                if (boundedPool.size < targetPoolSize) {
                                     startFreeRepoPoolBackfillIfNeeded(repo, remRes.uri)
                                 }
                             }
@@ -33139,10 +34395,10 @@ class MainActivity : AppCompatActivity() {
                     clearFreeRepoLastUri(repo.id)
                 }
 
-                // 2. Fetch repository and discover lowest-latency responsive candidates across multiple batches
+                // 2. Fetch repository and discover responsive + multi-ping-stable candidates (20 servers for Homayoun, 10 for others)
                 runOnUiThread {
                     if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                        statsSubText.text = "دریافت مخزن \${repo.title} و جستجوی سرورهای پاسخگو..."
+                        statsSubText.text = "دریافت مخزن \${repo.title} و بررسی پایداری سرورها..."
                     }
                 }
                 val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
@@ -33162,19 +34418,22 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
 
+                val candidateLimit = if (repo.id == "homayoun") 260 else 200
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
-                    .take(200)
+                    .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
                 val probePool = Executors.newFixedThreadPool(8)
                 var winner: FreeRepoProbeResult? = null
+                var rankedResults = emptyList<FreeRepoProbeResult>()
                 try {
                     val chunks = candidates.chunked(8)
                     var checkedCount = 0
                     for (batch in chunks) {
-                        if (attemptId != connectAttemptId || stage1Working.size >= 10) break
+                        val stableCountNow = stage1Working.count { it.stable }
+                        if (attemptId != connectAttemptId || stableCountNow >= targetPoolSize) break
                         val futures = batch.map { uri ->
                             probePool.submit<FreeRepoProbeResult?> {
                                 if (attemptId != connectAttemptId) return@submit null
@@ -33189,26 +34448,26 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         checkedCount += batch.size
-                        for (item in workingBatch) {
-                            if (stage1Working.size >= 10) break
-                            stage1Working.add(item)
-                        }
+                        stage1Working.addAll(workingBatch)
+                        val stableFound = stage1Working.count { it.stable }
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "پایش اولیه سرورها ($checkedCount/\${candidates.size}) · \${stage1Working.size}/10 سرور سالم"
+                                statsSubText.text = "پایش اولیه و پایداری ($checkedCount/\${candidates.size}) · \${minOf(stableFound, targetPoolSize)}/$targetPoolSize سرور پایدار"
                             }
                         }
-                        if (stage1Working.size >= 10) {
+                        if (stableFound >= targetPoolSize) {
                             break
                         }
                     }
 
-                    // 3. Benchmark real download speed & multi-target stability across up to 10 healthy finalists (3 at a time to avoid bandwidth contention)
+                    // 3. Benchmark real download speed & second-pass multi-ping stability across finalists (3 at a time)
                     if (attemptId == connectAttemptId && stage1Working.isNotEmpty()) {
-                        val finalists = stage1Working.take(10)
+                        val finalists = stage1Working
+                            .sortedByDescending { scoreFreeCandidate(it) }
+                            .take(targetPoolSize)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "سنجش سرعت دانلود و پایداری \${finalists.size} سرور سالم..."
+                                statsSubText.text = "سنجش سرعت دانلود و پایداری نهایی \${finalists.size} سرور سالم..."
                             }
                         }
                         val benchmarked = mutableListOf<FreeRepoProbeResult>()
@@ -33228,8 +34487,9 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        winner = benchmarked.maxByOrNull { scoreFreeCandidate(it) }
-                            ?: stage1Working.minByOrNull { it.delayMs }
+                        rankedResults = benchmarked.sortedByDescending { scoreFreeCandidate(it) }
+                        winner = rankedResults.firstOrNull()
+                            ?: finalists.firstOrNull()
                     }
                 } finally {
                     try {
@@ -33244,14 +34504,16 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val chosen = winner
-                val orderedTopTen = if (stage1Working.isNotEmpty()) {
-                    val ranked = (stage1Working.sortedByDescending { item -> scoreFreeCandidate(item) }).map { it }
+                val orderedTopPool = if (stage1Working.isNotEmpty()) {
                     val uris = mutableListOf<String>()
                     if (chosen != null) uris.add(chosen.uri)
-                    ranked.forEach { item ->
-                        if (item.uri !in uris && uris.size < 10) uris.add(item.uri)
+                    rankedResults.forEach { item ->
+                        if (item.uri !in uris && uris.size < targetPoolSize) uris.add(item.uri)
                     }
-                    uris.take(10)
+                    stage1Working.sortedByDescending { scoreFreeCandidate(it) }.forEach { item ->
+                        if (item.uri !in uris && uris.size < targetPoolSize) uris.add(item.uri)
+                    }
+                    uris.take(targetPoolSize)
                 } else {
                     emptyList()
                 }
@@ -33260,19 +34522,22 @@ class MainActivity : AppCompatActivity() {
                     freeRepoResolvingInFlight = false
                     if (chosen != null) {
                         saveFreeRepoLastUri(repo.id, chosen.uri)
-                        saveFreeRepoServerPool(repo.id, orderedTopTen)
+                        saveFreeRepoServerPool(repo.id, orderedTopPool)
                         activeFreeRepoServerUri = chosen.uri
                         activeFreeRepoServers.clear()
-                        activeFreeRepoServers.addAll(orderedTopTen)
+                        activeFreeRepoServers.addAll(orderedTopPool)
                         stage1Working.forEach { item ->
-                            freeRepoPingCache[item.uri] = "\${item.delayMs} ms"
+                            freeRepoPingCache[item.uri] = formatFreePingLabel(item.delayMs, item.delay1Ms, item.delay2Ms, item.stable)
                         }
-                        freeRepoPingCache[chosen.uri] = "\${chosen.delayMs} ms"
+                        rankedResults.forEach { item ->
+                            freeRepoPingCache[item.uri] = formatFreePingLabel(item.delayMs, item.delay1Ms, item.delay2Ms, item.stable)
+                        }
+                        freeRepoPingCache[chosen.uri] = formatFreePingLabel(chosen.delayMs, chosen.delay1Ms, chosen.delay2Ms, chosen.stable)
                         if (activeV2rayGroup == "free") {
                             renderFreeV2rayRepos()
                         }
                         updateProtocolUI()
-                        statsSubText.text = "پرسرعت‌ترین سرور مخزن انتخاب شد"
+                        statsSubText.text = if (chosen.stable) "پایدارترین و پرسرعت‌ترین سرور مخزن انتخاب شد" else "بهترین سرور پاسخگو مخزن انتخاب شد"
                         launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
                     } else {
                         connectionState = "disconnected"
@@ -33431,9 +34696,7 @@ class MainActivity : AppCompatActivity() {
             lastCountryCode = ""
             uiHandler.removeCallbacks(statsTicker)
             try {
-                if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
-                    RamerVpnService.requestDisconnectFromUi(this)
-                }
+                RamerVpnService.requestDisconnectFromUi(this)
             } catch (_: Throwable) {
             }
             renderHeroState()
@@ -33978,6 +35241,8 @@ class MainActivity : AppCompatActivity() {
     private fun showFreeServerSwitcherDialog() {
         if (isFinishing || isDestroyed) return
         val repo = RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId } ?: return
+        val targetPoolSize = freeRepoTargetPoolSize(repo.id)
+        val targetPoolFa = toPersianDigits(targetPoolSize)
 
         if (activeFreeRepoServers.isEmpty()) {
             val pool = getFreeRepoServerPool(repo.id).toMutableList()
@@ -33985,12 +35250,12 @@ class MainActivity : AppCompatActivity() {
             if (lastUri.isNotEmpty() && lastUri !in pool) {
                 pool.add(0, lastUri)
             }
-            activeFreeRepoServers.addAll(pool.distinct().take(10))
+            activeFreeRepoServers.addAll(pool.distinct().take(targetPoolSize))
             if (activeFreeRepoServerUri.isEmpty()) {
                 activeFreeRepoServerUri = activeFreeRepoServers.firstOrNull().orEmpty()
             }
         }
-        if (activeFreeRepoServers.size < 10) {
+        if (activeFreeRepoServers.size < targetPoolSize) {
             startFreeRepoPoolBackfillIfNeeded(repo, activeFreeRepoServerUri.ifEmpty { getFreeRepoLastUri(repo.id) })
         }
 
@@ -34034,7 +35299,7 @@ class MainActivity : AppCompatActivity() {
         rootCard.addView(headerRow)
 
         val subtitleTv = TextView(this).apply {
-            text = "از بین ۱۰ سرور سالم کشف‌شده انتخاب کنید یا پینگ هرکدام را بگیرید:"
+            text = "از بین $targetPoolFa سرور سالم و پایدار انتخاب کنید یا پینگ دومرحله‌ای بگیرید:"
             textSize = 11.5f
             setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
             layoutParams = LinearLayout.LayoutParams(
@@ -34053,7 +35318,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
         }
         val btnPingAll = Button(this).apply {
-            text = "تست پینگ همه (۳ تا ۳ تا) ↻"
+            text = "تست پینگ و پایداری همه (۳ تا ۳ تا) ↻"
             textSize = 11.5f
             isAllCaps = false
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -34068,7 +35333,7 @@ class MainActivity : AppCompatActivity() {
         rootCard.addView(actionBar)
 
         val discoveryBannerTv = TextView(this).apply {
-            text = "در حال جستجوی سایر سرورهای سالم تا تکمیل ۱۰ سرور..."
+            text = "در حال جستجوی سایر سرورهای پایدار تا تکمیل $targetPoolFa سرور..."
             textSize = 11f
             setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
             layoutParams = LinearLayout.LayoutParams(
@@ -34093,8 +35358,8 @@ class MainActivity : AppCompatActivity() {
 
         fun renderServerRows() {
             if (!dialog.isShowing && isFinishing) return
-            val servers = activeFreeRepoServers.take(10)
-            discoveryBannerTv.visibility = if (freeRepoPoolRefreshInFlight && servers.size < 10) View.VISIBLE else View.GONE
+            val servers = activeFreeRepoServers.take(targetPoolSize)
+            discoveryBannerTv.visibility = if (freeRepoPoolRefreshInFlight && servers.size < targetPoolSize) View.VISIBLE else View.GONE
             listContainer.removeAllViews()
 
             if (servers.isEmpty()) {
@@ -34161,7 +35426,7 @@ class MainActivity : AppCompatActivity() {
                         Color.parseColor(
                             when {
                                 pingVal == null -> if (isDayTheme) "#64748B" else "#94A3B8"
-                                pingVal.contains("تست") -> if (isDayTheme) "#D97706" else "#FBBF24"
+                                pingVal.contains("تست") || pingVal.contains("ناپایدار") -> if (isDayTheme) "#D97706" else "#FBBF24"
                                 pingVal.contains("ناموفق") -> if (isDayTheme) "#DC2626" else "#F87171"
                                 else -> if (isDayTheme) "#047857" else "#34D399"
                             }
@@ -34191,10 +35456,14 @@ class MainActivity : AppCompatActivity() {
                         renderServerRows()
                         if (!delayTestExecutor.isShutdown) {
                             delayTestExecutor.execute {
-                                val (ok, ms) = probeFreeUriDelayOnly(uri)
+                                val probe = probeFreeUriMultiPing(uri)
                                 runOnUiThread {
                                     if (!isFinishing && !isDestroyed) {
-                                        freeRepoPingCache[uri] = if (ok) "$ms ms" else "ناموفق"
+                                        freeRepoPingCache[uri] = if (probe.ok) {
+                                            formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable)
+                                        } else {
+                                            "ناموفق"
+                                        }
                                         activeFreeServerSwitcherRefreshUi?.invoke()
                                     }
                                 }
@@ -34234,7 +35503,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPingAll.setOnClickListener {
-            val targets = activeFreeRepoServers.take(10)
+            val targets = activeFreeRepoServers.take(targetPoolSize)
             if (targets.isEmpty() || delayTestExecutor.isShutdown) return@setOnClickListener
             val batchId = ++freeRepoModalBatchId
             targets.forEach { uri -> freeRepoPingCache[uri] = "در حال تست..." }
@@ -34244,8 +35513,8 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) break
                     val futures = chunk.map { uri ->
                         delayTestExecutor.submit<Pair<String, String>> {
-                            val (ok, ms) = probeFreeUriDelayOnly(uri)
-                            uri to (if (ok) "$ms ms" else "ناموفق")
+                            val probe = probeFreeUriMultiPing(uri)
+                            uri to (if (probe.ok) formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable) else "ناموفق")
                         }
                     }
                     val results = futures.mapNotNull { fut ->
@@ -35828,28 +37097,39 @@ class RamerVpnService : VpnService() {
             }
         }
 
+        private fun fastInterruptNativeTunnelAsync() {
+            Thread({
+                try {
+                    RamerNative.stopTunnel()
+                } catch (_: Throwable) {
+                }
+            }, "ramvpn-fast-stop").apply {
+                isDaemon = true
+                start()
+            }
+        }
+
         fun requestDisconnectFromUi(context: Context) {
             cancelledBeforeStart = true
             val wasPending = pendingStartRequest
             pendingStartRequest = false
             val inst = activeInstance
             if (inst != null) {
-                // Delegate atomically to active service instance before flipping state flags
+                // Delegate atomically to active service instance and interrupt native TUN immediately
                 inst.triggerUiDisconnect()
                 return
             }
             isServiceRunning = false
             currentConnectionState = "disconnected"
             persistConnectedSinceMs(context, 0L)
+            fastInterruptNativeTunnelAsync()
             try {
                 nativeExecutor.execute {
                     synchronized(nativeLifecycleLock) {
-                        if (nativeCoreStarted) {
-                            nativeCoreStarted = false
-                            try {
-                                RamerNative.stopTunnel()
-                            } catch (_: Throwable) {
-                            }
+                        nativeCoreStarted = false
+                        try {
+                            RamerNative.stopTunnel()
+                        } catch (_: Throwable) {
                         }
                     }
                 }
@@ -35907,6 +37187,11 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var lastModeLabel: String = "Aether رایگان"
 
+    private val pendingPfdLock = Any()
+
+    @Volatile
+    private var pendingEstablishedPfd: ParcelFileDescriptor? = null
+
     private var notifReceiverRegistered: Boolean = false
 
     private val notifDisconnectReceiver = object : BroadcastReceiver() {
@@ -35922,6 +37207,8 @@ class RamerVpnService : VpnService() {
 
     fun triggerUiDisconnect() {
         cancelledBeforeStart = false
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
         shutdownTunnelAndService(null, "disconnected")
     }
 
@@ -36054,8 +37341,8 @@ class RamerVpnService : VpnService() {
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
-            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1240
-            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1360
+            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
+            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
             else -> 1280
         }
 
@@ -36094,7 +37381,7 @@ class RamerVpnService : VpnService() {
                 }
             }
         } else {
-            val iranianSet = if (bypassIran) RamerConfigEngine.IRANIAN_ANDROID_PACKAGES.toSet() else emptySet()
+            val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
             val effectiveIncluded = if (splitTunnelMode == "include") {
                 splitTunnelPackages.filter { pkg ->
                     pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
@@ -36127,35 +37414,27 @@ class RamerVpnService : VpnService() {
                 }
                 if (bypassIran) {
                     iranianSet.forEach { pkg ->
-                        if (isPackageInstalled(pkg)) {
-                            try {
-                                builder.addDisallowedApplication(pkg)
-                            } catch (_: Throwable) {
-                            }
+                        try {
+                            builder.addDisallowedApplication(pkg)
+                        } catch (_: Throwable) {
                         }
                     }
                 }
             }
         }
 
+        closePendingPfdSafely()
         val established = try {
             builder.establish()
         } catch (_: Throwable) {
             null
         }
-        val tunFd = try {
-            established?.detachFd() ?: -1
-        } catch (_: Throwable) {
-            try {
-                established?.close()
-            } catch (_: Throwable) {
-            }
-            -1
-        }
-
-        if (tunFd <= 0) {
+        if (established == null) {
             shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
             return START_NOT_STICKY
+        }
+        synchronized(pendingPfdLock) {
+            pendingEstablishedPfd = established
         }
 
         isServiceRunning = true
@@ -36169,12 +37448,17 @@ class RamerVpnService : VpnService() {
                 try {
                     synchronized(nativeLifecycleLock) {
                         if (sessionToken != myToken) {
-                            closeDetachedFdSafely(tunFd)
+                            closePendingPfdSafely()
                             return@synchronized
                         }
                         stopActiveCoreLocked()
                         if (sessionToken != myToken) {
-                            closeDetachedFdSafely(tunFd)
+                            closePendingPfdSafely()
+                            return@synchronized
+                        }
+                        val tunFd = detachPendingPfdSafely()
+                        if (tunFd <= 0) {
+                            err = "ایجاد رابط VPN در سیستم ناموفق بود."
                             return@synchronized
                         }
                         nativeCoreStarted = true
@@ -36188,6 +37472,7 @@ class RamerVpnService : VpnService() {
                     }
                 } catch (t: Throwable) {
                     nativeCoreStarted = false
+                    closePendingPfdSafely()
                     if (sessionToken == myToken) {
                         shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
                     }
@@ -36197,7 +37482,7 @@ class RamerVpnService : VpnService() {
             }
         } catch (_: Throwable) {
             startFinished.set(true)
-            closeDetachedFdSafely(tunFd)
+            closePendingPfdSafely()
             shutdownTunnelAndService("اجرای هسته بومی با خطا مواجه شد.", "failed")
             return START_NOT_STICKY
         }
@@ -36318,12 +37603,37 @@ class RamerVpnService : VpnService() {
         }
     }
 
+    private fun collectInstalledIranianPackages(): Set<String> {
+        val result = LinkedHashSet<String>()
+        RamerConfigEngine.IRANIAN_ANDROID_PACKAGES.forEach { pkg ->
+            if (isPackageInstalled(pkg)) result.add(pkg)
+        }
+        try {
+            val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstalledApplications(0)
+            }
+            apps.forEach { appInfo ->
+                val pkg = appInfo.packageName ?: return@forEach
+                if (pkg != packageName && RamerConfigEngine.isDynamicIranianPackageName(pkg)) {
+                    result.add(pkg)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return result
+    }
+
     private fun findInstalledTelegramPackages(): List<String> {
         return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { isPackageInstalled(it) }
     }
 
     override fun onRevoke() {
         cancelledBeforeStart = false
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
         shutdownTunnelAndService(null, "disconnected")
         super.onRevoke()
     }
@@ -36333,6 +37643,8 @@ class RamerVpnService : VpnService() {
         watchdogThread?.interrupt()
         watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
         if (notifReceiverRegistered) {
             notifReceiverRegistered = false
             try {
@@ -36365,11 +37677,13 @@ class RamerVpnService : VpnService() {
 
     private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
         val targetStartId = latestStartId
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
+
         synchronized(shutdownLock) {
             val prevToken = sessionToken
-            if (prevToken == 0L && lastCompletedSessionToken == 0L && finalState == currentConnectionState && !isServiceRunning) {
-                return
-            }
+            val prevState = currentConnectionState
+            val wasRunning = isServiceRunning
             sessionToken = 0L
             lastCompletedSessionToken = prevToken
             isServiceRunning = false
@@ -36377,7 +37691,9 @@ class RamerVpnService : VpnService() {
             persistConnectedSinceMs(this@RamerVpnService, 0L)
             watchdogThread?.interrupt()
             watchdogThread = null
-            notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
+            if (prevToken != 0L || wasRunning || prevState != finalState || !errorMsg.isNullOrEmpty()) {
+                notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
+            }
         }
 
         val stopDoneLatch = CountDownLatch(1)
@@ -36408,10 +37724,10 @@ class RamerVpnService : VpnService() {
             }
         }
 
-        // Wait cleanly for native StopTunnel() completion (bounded by 7500ms) so service teardown never races JNI unwind
+        // Wait cleanly for native StopTunnel() completion (bounded by 4500ms) while TUN fd already dropped asynchronously
         Thread({
             try {
-                stopDoneLatch.await(7500L, TimeUnit.MILLISECONDS)
+                stopDoneLatch.await(4500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
             }
             finishForegroundAndStopSelf()
@@ -36441,20 +37757,41 @@ class RamerVpnService : VpnService() {
     }
 
     private fun stopActiveCoreLocked() {
-        if (nativeCoreStarted) {
-            nativeCoreStarted = false
+        nativeCoreStarted = false
+        try {
+            RamerNative.stopTunnel()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun closePendingPfdSafely() {
+        val pfd = synchronized(pendingPfdLock) {
+            val cur = pendingEstablishedPfd
+            pendingEstablishedPfd = null
+            cur
+        }
+        if (pfd != null) {
             try {
-                RamerNative.stopTunnel()
+                pfd.close()
             } catch (_: Throwable) {
             }
         }
     }
 
-    private fun closeDetachedFdSafely(fd: Int) {
-        if (fd <= 0) return
-        try {
-            ParcelFileDescriptor.adoptFd(fd).close()
+    private fun detachPendingPfdSafely(): Int {
+        val pfd = synchronized(pendingPfdLock) {
+            val cur = pendingEstablishedPfd
+            pendingEstablishedPfd = null
+            cur
+        } ?: return -1
+        return try {
+            pfd.detachFd()
         } catch (_: Throwable) {
+            try {
+                pfd.close()
+            } catch (_: Throwable) {
+            }
+            -1
         }
     }
 

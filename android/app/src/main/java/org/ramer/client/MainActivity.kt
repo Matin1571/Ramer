@@ -3352,8 +3352,31 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
+    private fun freeRepoTargetPoolSize(repoId: String): Int =
+        if (repoId == "homayoun") 20 else 10
+
+    private data class FreeDelayProbe(
+        val ok: Boolean,
+        val delayMs: Long,
+        val delay1Ms: Long,
+        val delay2Ms: Long,
+        val jitterMs: Long,
+        val stable: Boolean
+    )
+
+    private fun formatFreePingLabel(delayMs: Long, delay1Ms: Long, delay2Ms: Long, stable: Boolean): String {
+        return when {
+            delay1Ms > 0L && delay2Ms > 0L && stable -> "$delayMs ms ($delay1Ms/$delay2Ms · پایدار)"
+            delay1Ms > 0L && delay2Ms > 0L -> "$delayMs ms ($delay1Ms/$delay2Ms · ناپایدار)"
+            delay1Ms > 0L && !stable -> "$delayMs ms ($delay1Ms/× · ناپایدار)"
+            !stable -> "$delayMs ms (ناپایدار)"
+            else -> "$delayMs ms"
+        }
+    }
+
     private fun getFreeRepoServerPool(repoId: String): List<String> {
         if (repoId.isEmpty()) return emptyList()
+        val maxPool = freeRepoTargetPoolSize(repoId)
         val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString("$KEY_FREE_REPO_POOL_PREFIX$repoId", "[]")
             ?: "[]"
@@ -3364,7 +3387,7 @@ class MainActivity : AppCompatActivity() {
                 val u = arr.optString(i, "").trim()
                 if (u.isNotEmpty() && u !in out) {
                     out.add(u)
-                    if (out.size >= 10) break
+                    if (out.size >= maxPool) break
                 }
             }
             out
@@ -3375,7 +3398,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveFreeRepoServerPool(repoId: String, uris: List<String>) {
         if (repoId.isEmpty()) return
-        val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+        val maxPool = freeRepoTargetPoolSize(repoId)
+        val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(maxPool)
         val arr = JSONArray()
         distinct.forEach { arr.put(it) }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -3394,9 +3418,9 @@ class MainActivity : AppCompatActivity() {
     private fun persianFreeServerLabel(indexZeroBased: Int): String =
         "سرور ${toPersianDigits(indexZeroBased + 1)}"
 
-    private fun probeFreeUriDelayOnly(uriStr: String): Pair<Boolean, Long> {
+    private fun probeFreeUriMultiPing(uriStr: String): FreeDelayProbe {
         val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (err != null || parsed == null) return Pair(false, -1L)
+        if (err != null || parsed == null) return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
             regime = currentRegime,
@@ -3409,22 +3433,33 @@ class MainActivity : AppCompatActivity() {
         val payload = JSONObject()
             .put("xray_config_json", xrayJson)
             .put("speed_test", false)
+            .put("stability_check", true)
             .toString()
         return try {
             val resRaw = RamerNative.testProxyDelay(payload)
             val obj = JSONObject(resRaw)
             val ok = obj.optBoolean("ok", false)
             val ms = obj.optLong("delay_ms", -1L)
-            Pair(ok && ms > 0L, ms)
+            val d1 = obj.optLong("delay1_ms", ms)
+            val d2 = obj.optLong("delay2_ms", ms)
+            val jitter = obj.optLong("jitter_ms", 0L).coerceAtLeast(0L)
+            val stable = obj.optBoolean("stable", false)
+            FreeDelayProbe(ok && ms > 0L, ms, d1, d2, jitter, stable)
         } catch (_: Throwable) {
-            Pair(false, -1L)
+            FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
         }
+    }
+
+    private fun probeFreeUriDelayOnly(uriStr: String): Pair<Boolean, Long> {
+        val res = probeFreeUriMultiPing(uriStr)
+        return Pair(res.ok, res.delayMs)
     }
 
     private fun startFreeRepoPoolBackfillIfNeeded(repo: FreeV2rayRepo, seedUri: String) {
         if (freeRepoPoolRefreshInFlight) return
+        val targetPoolSize = freeRepoTargetPoolSize(repo.id)
         val currentSize = activeFreeRepoServers.size
-        if (currentSize >= 10) return
+        if (currentSize >= targetPoolSize) return
         freeRepoPoolRefreshInFlight = true
         val snapshotRepo = repo
         val attemptSnapshot = connectAttemptId
@@ -3432,41 +3467,41 @@ class MainActivity : AppCompatActivity() {
             try {
                 val (fetched, _) = RamerConfigEngine.fetchV2raySubscription(snapshotRepo.url)
                 if (fetched != null && fetched.uris.isNotEmpty() && !isFinishing && !isDestroyed) {
-                    val discovered = mutableListOf<Pair<String, Long>>()
-                    if (seedUri.isNotEmpty()) {
-                        discovered.add(seedUri to 0L)
-                    }
+                    val discovered = mutableListOf<Pair<String, FreeDelayProbe>>()
                     val existingSet = activeFreeRepoServers.toMutableSet()
                     if (seedUri.isNotEmpty()) existingSet.add(seedUri)
-                    val remainingNeeded = (10 - existingSet.size).coerceAtLeast(0)
+                    var stableAdded = 0
+                    val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
+                        val scanLimit = if (snapshotRepo.id == "homayoun") 220 else 140
                         val candidates = fetched.uris
                             .filter { it !in existingSet }
                             .shuffled()
-                            .take(140)
+                            .take(scanLimit)
                         val pool = Executors.newFixedThreadPool(8)
                         try {
                             for (batch in candidates.chunked(8)) {
                                 if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
-                                if (existingSet.size + (discovered.size - if (seedUri.isNotEmpty()) 1 else 0) >= 10) break
+                                if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
                                 val futures = batch.map { uri ->
-                                    pool.submit<Pair<String, Long>?> {
-                                        val (ok, ms) = probeFreeUriDelayOnly(uri)
-                                        if (ok) uri to ms else null
+                                    pool.submit<Pair<String, FreeDelayProbe>?> {
+                                        val res = probeFreeUriMultiPing(uri)
+                                        if (res.ok) uri to res else null
                                     }
                                 }
                                 for (fut in futures) {
-                                    val res = try {
+                                    val item = try {
                                         fut.get()
                                     } catch (_: Throwable) {
                                         null
                                     }
-                                    if (res != null && res.first !in existingSet) {
-                                        existingSet.add(res.first)
-                                        discovered.add(res)
-                                        if (existingSet.size >= 10) break
+                                    if (item != null && item.first !in existingSet) {
+                                        existingSet.add(item.first)
+                                        discovered.add(item)
+                                        if (item.second.stable) stableAdded++
                                     }
                                 }
+                                if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
                             }
                         } finally {
                             try {
@@ -3480,13 +3515,20 @@ class MainActivity : AppCompatActivity() {
                         if (activeFreeRepoId == snapshotRepo.id && attemptSnapshot == connectAttemptId) {
                             val merged = mutableListOf<String>()
                             if (seedUri.isNotEmpty()) merged.add(seedUri)
-                            activeFreeRepoServers.forEach { u -> if (u !in merged && merged.size < 10) merged.add(u) }
-                            discovered.sortedBy { it.second }.forEach { (u, ms) ->
-                                if (u !in merged && merged.size < 10) merged.add(u)
-                                if (ms > 0L) freeRepoPingCache[u] = "$ms ms"
-                            }
+                            activeFreeRepoServers.forEach { u -> if (u !in merged && merged.size < targetPoolSize) merged.add(u) }
+                            discovered
+                                .sortedWith(
+                                    compareByDescending<Pair<String, FreeDelayProbe>> { it.second.stable }
+                                        .thenBy { it.second.delayMs + (it.second.jitterMs * 2L) }
+                                )
+                                .forEach { (u, probe) ->
+                                    if (u !in merged && merged.size < targetPoolSize) merged.add(u)
+                                    if (probe.delayMs > 0L) {
+                                        freeRepoPingCache[u] = formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable)
+                                    }
+                                }
                             activeFreeRepoServers.clear()
-                            activeFreeRepoServers.addAll(merged.take(10))
+                            activeFreeRepoServers.addAll(merged.take(targetPoolSize))
                             saveFreeRepoServerPool(snapshotRepo.id, activeFreeRepoServers)
                             activeFreeServerSwitcherRefreshUi?.invoke()
                         }
@@ -4377,11 +4419,15 @@ class MainActivity : AppCompatActivity() {
         val uri: String,
         val parsed: ParsedProxy,
         val delayMs: Long,
+        val delay1Ms: Long,
+        val delay2Ms: Long,
+        val jitterMs: Long,
         val speedKBps: Long,
         val stable: Boolean
     )
 
     private fun startIsolatedFreeV2rayConnection(attemptId: Long, repo: FreeV2rayRepo) {
+        val targetPoolSize = freeRepoTargetPoolSize(repo.id)
         freeRepoResolvingInFlight = true
         connectionState = "connecting"
         connectedSinceMs = 0L
@@ -4405,16 +4451,20 @@ class MainActivity : AppCompatActivity() {
                 val payload = JSONObject()
                     .put("xray_config_json", xrayJson)
                     .put("speed_test", speedTest)
+                    .put("stability_check", true)
                     .toString()
                 return try {
                     val resRaw = RamerNative.testProxyDelay(payload)
                     val obj = JSONObject(resRaw)
                     val ok = obj.optBoolean("ok", false)
                     val ms = obj.optLong("delay_ms", -1L)
+                    val d1 = obj.optLong("delay1_ms", ms)
+                    val d2 = obj.optLong("delay2_ms", ms)
+                    val jitter = obj.optLong("jitter_ms", 0L).coerceAtLeast(0L)
                     val speedKBps = obj.optLong("speed_kbps", 0L).coerceAtLeast(0L)
-                    val stable = obj.optBoolean("stable", true)
+                    val stable = obj.optBoolean("stable", false)
                     if (ok && ms > 0L) {
-                        FreeRepoProbeResult(uriStr, parsed, ms, speedKBps, stable)
+                        FreeRepoProbeResult(uriStr, parsed, ms, d1, d2, jitter, speedKBps, stable)
                     } else {
                         null
                     }
@@ -4424,13 +4474,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             fun scoreFreeCandidate(r: FreeRepoProbeResult): Long {
-                val stableBonus = if (r.stable) 1_000_000L else 0L
-                val speedScore = if (r.speedKBps > 0L) 100_000L + (r.speedKBps * 100L) else 0L
-                return stableBonus + speedScore - r.delayMs
+                val stableBonus = if (r.stable) 10_000_000L else -5_000_000L
+                val speedScore = if (r.speedKBps > 0L) 200_000L + (r.speedKBps * 120L) else 0L
+                val jitterPenalty = r.jitterMs.coerceAtLeast(0L) * 4L
+                return stableBonus + speedScore - r.delayMs - jitterPenalty
             }
 
             try {
-                // 1. Verify remembered server WITH real throughput + stability benchmark (reject slow/degraded nodes)
+                // 1. Verify remembered server WITH real throughput + multi-ping stability benchmark
                 val rememberedUri = getFreeRepoLastUri(repo.id)
                 if (rememberedUri.isNotEmpty()) {
                     val remRes = probeFreeUri(rememberedUri, speedTest = true)
@@ -4444,7 +4495,7 @@ class MainActivity : AppCompatActivity() {
                         val existingPool = getFreeRepoServerPool(repo.id).toMutableList()
                         existingPool.remove(remRes.uri)
                         existingPool.add(0, remRes.uri)
-                        val boundedPool = existingPool.distinct().take(10)
+                        val boundedPool = existingPool.distinct().take(targetPoolSize)
                         saveFreeRepoServerPool(repo.id, boundedPool)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
@@ -4452,10 +4503,10 @@ class MainActivity : AppCompatActivity() {
                                 activeFreeRepoServerUri = remRes.uri
                                 activeFreeRepoServers.clear()
                                 activeFreeRepoServers.addAll(boundedPool)
-                                freeRepoPingCache[remRes.uri] = "${remRes.delayMs} ms"
-                                statsSubText.text = "سرور ذخیره‌شده پرسرعت فعال است"
+                                freeRepoPingCache[remRes.uri] = formatFreePingLabel(remRes.delayMs, remRes.delay1Ms, remRes.delay2Ms, remRes.stable)
+                                statsSubText.text = "سرور ذخیره‌شده پرسرعت و پایدار فعال است"
                                 launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
-                                if (boundedPool.size < 10) {
+                                if (boundedPool.size < targetPoolSize) {
                                     startFreeRepoPoolBackfillIfNeeded(repo, remRes.uri)
                                 }
                             }
@@ -4465,10 +4516,10 @@ class MainActivity : AppCompatActivity() {
                     clearFreeRepoLastUri(repo.id)
                 }
 
-                // 2. Fetch repository and discover lowest-latency responsive candidates across multiple batches
+                // 2. Fetch repository and discover responsive + multi-ping-stable candidates (20 servers for Homayoun, 10 for others)
                 runOnUiThread {
                     if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                        statsSubText.text = "دریافت مخزن ${repo.title} و جستجوی سرورهای پاسخگو..."
+                        statsSubText.text = "دریافت مخزن ${repo.title} و بررسی پایداری سرورها..."
                     }
                 }
                 val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
@@ -4488,19 +4539,22 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
 
+                val candidateLimit = if (repo.id == "homayoun") 260 else 200
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
-                    .take(200)
+                    .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
                 val probePool = Executors.newFixedThreadPool(8)
                 var winner: FreeRepoProbeResult? = null
+                var rankedResults = emptyList<FreeRepoProbeResult>()
                 try {
                     val chunks = candidates.chunked(8)
                     var checkedCount = 0
                     for (batch in chunks) {
-                        if (attemptId != connectAttemptId || stage1Working.size >= 10) break
+                        val stableCountNow = stage1Working.count { it.stable }
+                        if (attemptId != connectAttemptId || stableCountNow >= targetPoolSize) break
                         val futures = batch.map { uri ->
                             probePool.submit<FreeRepoProbeResult?> {
                                 if (attemptId != connectAttemptId) return@submit null
@@ -4515,26 +4569,26 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         checkedCount += batch.size
-                        for (item in workingBatch) {
-                            if (stage1Working.size >= 10) break
-                            stage1Working.add(item)
-                        }
+                        stage1Working.addAll(workingBatch)
+                        val stableFound = stage1Working.count { it.stable }
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "پایش اولیه سرورها ($checkedCount/${candidates.size}) · ${stage1Working.size}/10 سرور سالم"
+                                statsSubText.text = "پایش اولیه و پایداری ($checkedCount/${candidates.size}) · ${minOf(stableFound, targetPoolSize)}/$targetPoolSize سرور پایدار"
                             }
                         }
-                        if (stage1Working.size >= 10) {
+                        if (stableFound >= targetPoolSize) {
                             break
                         }
                     }
 
-                    // 3. Benchmark real download speed & multi-target stability across up to 10 healthy finalists (3 at a time to avoid bandwidth contention)
+                    // 3. Benchmark real download speed & second-pass multi-ping stability across finalists (3 at a time)
                     if (attemptId == connectAttemptId && stage1Working.isNotEmpty()) {
-                        val finalists = stage1Working.take(10)
+                        val finalists = stage1Working
+                            .sortedByDescending { scoreFreeCandidate(it) }
+                            .take(targetPoolSize)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "سنجش سرعت دانلود و پایداری ${finalists.size} سرور سالم..."
+                                statsSubText.text = "سنجش سرعت دانلود و پایداری نهایی ${finalists.size} سرور سالم..."
                             }
                         }
                         val benchmarked = mutableListOf<FreeRepoProbeResult>()
@@ -4554,8 +4608,9 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        winner = benchmarked.maxByOrNull { scoreFreeCandidate(it) }
-                            ?: stage1Working.minByOrNull { it.delayMs }
+                        rankedResults = benchmarked.sortedByDescending { scoreFreeCandidate(it) }
+                        winner = rankedResults.firstOrNull()
+                            ?: finalists.firstOrNull()
                     }
                 } finally {
                     try {
@@ -4570,14 +4625,16 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val chosen = winner
-                val orderedTopTen = if (stage1Working.isNotEmpty()) {
-                    val ranked = (stage1Working.sortedByDescending { item -> scoreFreeCandidate(item) }).map { it }
+                val orderedTopPool = if (stage1Working.isNotEmpty()) {
                     val uris = mutableListOf<String>()
                     if (chosen != null) uris.add(chosen.uri)
-                    ranked.forEach { item ->
-                        if (item.uri !in uris && uris.size < 10) uris.add(item.uri)
+                    rankedResults.forEach { item ->
+                        if (item.uri !in uris && uris.size < targetPoolSize) uris.add(item.uri)
                     }
-                    uris.take(10)
+                    stage1Working.sortedByDescending { scoreFreeCandidate(it) }.forEach { item ->
+                        if (item.uri !in uris && uris.size < targetPoolSize) uris.add(item.uri)
+                    }
+                    uris.take(targetPoolSize)
                 } else {
                     emptyList()
                 }
@@ -4586,19 +4643,22 @@ class MainActivity : AppCompatActivity() {
                     freeRepoResolvingInFlight = false
                     if (chosen != null) {
                         saveFreeRepoLastUri(repo.id, chosen.uri)
-                        saveFreeRepoServerPool(repo.id, orderedTopTen)
+                        saveFreeRepoServerPool(repo.id, orderedTopPool)
                         activeFreeRepoServerUri = chosen.uri
                         activeFreeRepoServers.clear()
-                        activeFreeRepoServers.addAll(orderedTopTen)
+                        activeFreeRepoServers.addAll(orderedTopPool)
                         stage1Working.forEach { item ->
-                            freeRepoPingCache[item.uri] = "${item.delayMs} ms"
+                            freeRepoPingCache[item.uri] = formatFreePingLabel(item.delayMs, item.delay1Ms, item.delay2Ms, item.stable)
                         }
-                        freeRepoPingCache[chosen.uri] = "${chosen.delayMs} ms"
+                        rankedResults.forEach { item ->
+                            freeRepoPingCache[item.uri] = formatFreePingLabel(item.delayMs, item.delay1Ms, item.delay2Ms, item.stable)
+                        }
+                        freeRepoPingCache[chosen.uri] = formatFreePingLabel(chosen.delayMs, chosen.delay1Ms, chosen.delay2Ms, chosen.stable)
                         if (activeV2rayGroup == "free") {
                             renderFreeV2rayRepos()
                         }
                         updateProtocolUI()
-                        statsSubText.text = "پرسرعت‌ترین سرور مخزن انتخاب شد"
+                        statsSubText.text = if (chosen.stable) "پایدارترین و پرسرعت‌ترین سرور مخزن انتخاب شد" else "بهترین سرور پاسخگو مخزن انتخاب شد"
                         launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
                     } else {
                         connectionState = "disconnected"
@@ -4757,9 +4817,7 @@ class MainActivity : AppCompatActivity() {
             lastCountryCode = ""
             uiHandler.removeCallbacks(statsTicker)
             try {
-                if (RamerVpnService.isServiceRunning || RamerVpnService.pendingStartRequest || RamerVpnService.currentConnectionState != "disconnected") {
-                    RamerVpnService.requestDisconnectFromUi(this)
-                }
+                RamerVpnService.requestDisconnectFromUi(this)
             } catch (_: Throwable) {
             }
             renderHeroState()
@@ -5304,6 +5362,8 @@ class MainActivity : AppCompatActivity() {
     private fun showFreeServerSwitcherDialog() {
         if (isFinishing || isDestroyed) return
         val repo = RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId } ?: return
+        val targetPoolSize = freeRepoTargetPoolSize(repo.id)
+        val targetPoolFa = toPersianDigits(targetPoolSize)
 
         if (activeFreeRepoServers.isEmpty()) {
             val pool = getFreeRepoServerPool(repo.id).toMutableList()
@@ -5311,12 +5371,12 @@ class MainActivity : AppCompatActivity() {
             if (lastUri.isNotEmpty() && lastUri !in pool) {
                 pool.add(0, lastUri)
             }
-            activeFreeRepoServers.addAll(pool.distinct().take(10))
+            activeFreeRepoServers.addAll(pool.distinct().take(targetPoolSize))
             if (activeFreeRepoServerUri.isEmpty()) {
                 activeFreeRepoServerUri = activeFreeRepoServers.firstOrNull().orEmpty()
             }
         }
-        if (activeFreeRepoServers.size < 10) {
+        if (activeFreeRepoServers.size < targetPoolSize) {
             startFreeRepoPoolBackfillIfNeeded(repo, activeFreeRepoServerUri.ifEmpty { getFreeRepoLastUri(repo.id) })
         }
 
@@ -5360,7 +5420,7 @@ class MainActivity : AppCompatActivity() {
         rootCard.addView(headerRow)
 
         val subtitleTv = TextView(this).apply {
-            text = "از بین ۱۰ سرور سالم کشف‌شده انتخاب کنید یا پینگ هرکدام را بگیرید:"
+            text = "از بین $targetPoolFa سرور سالم و پایدار انتخاب کنید یا پینگ دومرحله‌ای بگیرید:"
             textSize = 11.5f
             setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
             layoutParams = LinearLayout.LayoutParams(
@@ -5379,7 +5439,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
         }
         val btnPingAll = Button(this).apply {
-            text = "تست پینگ همه (۳ تا ۳ تا) ↻"
+            text = "تست پینگ و پایداری همه (۳ تا ۳ تا) ↻"
             textSize = 11.5f
             isAllCaps = false
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -5394,7 +5454,7 @@ class MainActivity : AppCompatActivity() {
         rootCard.addView(actionBar)
 
         val discoveryBannerTv = TextView(this).apply {
-            text = "در حال جستجوی سایر سرورهای سالم تا تکمیل ۱۰ سرور..."
+            text = "در حال جستجوی سایر سرورهای پایدار تا تکمیل $targetPoolFa سرور..."
             textSize = 11f
             setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
             layoutParams = LinearLayout.LayoutParams(
@@ -5419,8 +5479,8 @@ class MainActivity : AppCompatActivity() {
 
         fun renderServerRows() {
             if (!dialog.isShowing && isFinishing) return
-            val servers = activeFreeRepoServers.take(10)
-            discoveryBannerTv.visibility = if (freeRepoPoolRefreshInFlight && servers.size < 10) View.VISIBLE else View.GONE
+            val servers = activeFreeRepoServers.take(targetPoolSize)
+            discoveryBannerTv.visibility = if (freeRepoPoolRefreshInFlight && servers.size < targetPoolSize) View.VISIBLE else View.GONE
             listContainer.removeAllViews()
 
             if (servers.isEmpty()) {
@@ -5487,7 +5547,7 @@ class MainActivity : AppCompatActivity() {
                         Color.parseColor(
                             when {
                                 pingVal == null -> if (isDayTheme) "#64748B" else "#94A3B8"
-                                pingVal.contains("تست") -> if (isDayTheme) "#D97706" else "#FBBF24"
+                                pingVal.contains("تست") || pingVal.contains("ناپایدار") -> if (isDayTheme) "#D97706" else "#FBBF24"
                                 pingVal.contains("ناموفق") -> if (isDayTheme) "#DC2626" else "#F87171"
                                 else -> if (isDayTheme) "#047857" else "#34D399"
                             }
@@ -5517,10 +5577,14 @@ class MainActivity : AppCompatActivity() {
                         renderServerRows()
                         if (!delayTestExecutor.isShutdown) {
                             delayTestExecutor.execute {
-                                val (ok, ms) = probeFreeUriDelayOnly(uri)
+                                val probe = probeFreeUriMultiPing(uri)
                                 runOnUiThread {
                                     if (!isFinishing && !isDestroyed) {
-                                        freeRepoPingCache[uri] = if (ok) "$ms ms" else "ناموفق"
+                                        freeRepoPingCache[uri] = if (probe.ok) {
+                                            formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable)
+                                        } else {
+                                            "ناموفق"
+                                        }
                                         activeFreeServerSwitcherRefreshUi?.invoke()
                                     }
                                 }
@@ -5560,7 +5624,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPingAll.setOnClickListener {
-            val targets = activeFreeRepoServers.take(10)
+            val targets = activeFreeRepoServers.take(targetPoolSize)
             if (targets.isEmpty() || delayTestExecutor.isShutdown) return@setOnClickListener
             val batchId = ++freeRepoModalBatchId
             targets.forEach { uri -> freeRepoPingCache[uri] = "در حال تست..." }
@@ -5570,8 +5634,8 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) break
                     val futures = chunk.map { uri ->
                         delayTestExecutor.submit<Pair<String, String>> {
-                            val (ok, ms) = probeFreeUriDelayOnly(uri)
-                            uri to (if (ok) "$ms ms" else "ناموفق")
+                            val probe = probeFreeUriMultiPing(uri)
+                            uri to (if (probe.ok) formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable) else "ناموفق")
                         }
                     }
                     val results = futures.mapNotNull { fut ->

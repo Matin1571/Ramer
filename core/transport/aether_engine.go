@@ -2384,7 +2384,7 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 	}
 
 	if remote == nil {
-		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		replySocks5Outcome(conn, 0x04)
 		return
 	}
 
@@ -2395,7 +2395,10 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 	}
 	defer wrapped.Close()
 
-	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	replySocks5Outcome(conn, 0x00)
+	if fErr := flushPeekedToRemote(conn, wrapped); fErr != nil {
+		return
+	}
 	e.pipeMciBidirectional(conn, wrapped)
 }
 

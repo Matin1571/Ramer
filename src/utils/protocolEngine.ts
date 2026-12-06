@@ -1563,7 +1563,7 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
       ikev2_auto_ca: autoCa,
       aether_chain_enabled: viaAether,
       password_protected: true,
-      mtu: viaAether ? 1240 : 1360,
+      mtu: viaAether ? 1140 : 1260,
     },
   };
 }

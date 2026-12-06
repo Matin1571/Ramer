@@ -94,28 +94,39 @@ class RamerVpnService : VpnService() {
             }
         }
 
+        private fun fastInterruptNativeTunnelAsync() {
+            Thread({
+                try {
+                    RamerNative.stopTunnel()
+                } catch (_: Throwable) {
+                }
+            }, "ramvpn-fast-stop").apply {
+                isDaemon = true
+                start()
+            }
+        }
+
         fun requestDisconnectFromUi(context: Context) {
             cancelledBeforeStart = true
             val wasPending = pendingStartRequest
             pendingStartRequest = false
             val inst = activeInstance
             if (inst != null) {
-                // Delegate atomically to active service instance before flipping state flags
+                // Delegate atomically to active service instance and interrupt native TUN immediately
                 inst.triggerUiDisconnect()
                 return
             }
             isServiceRunning = false
             currentConnectionState = "disconnected"
             persistConnectedSinceMs(context, 0L)
+            fastInterruptNativeTunnelAsync()
             try {
                 nativeExecutor.execute {
                     synchronized(nativeLifecycleLock) {
-                        if (nativeCoreStarted) {
-                            nativeCoreStarted = false
-                            try {
-                                RamerNative.stopTunnel()
-                            } catch (_: Throwable) {
-                            }
+                        nativeCoreStarted = false
+                        try {
+                            RamerNative.stopTunnel()
+                        } catch (_: Throwable) {
                         }
                     }
                 }
@@ -173,6 +184,11 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var lastModeLabel: String = "Aether رایگان"
 
+    private val pendingPfdLock = Any()
+
+    @Volatile
+    private var pendingEstablishedPfd: ParcelFileDescriptor? = null
+
     private var notifReceiverRegistered: Boolean = false
 
     private val notifDisconnectReceiver = object : BroadcastReceiver() {
@@ -188,6 +204,8 @@ class RamerVpnService : VpnService() {
 
     fun triggerUiDisconnect() {
         cancelledBeforeStart = false
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
         shutdownTunnelAndService(null, "disconnected")
     }
 
@@ -320,8 +338,8 @@ class RamerVpnService : VpnService() {
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
             (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
-            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1240
-            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1360
+            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
+            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
             else -> 1280
         }
 
@@ -360,7 +378,7 @@ class RamerVpnService : VpnService() {
                 }
             }
         } else {
-            val iranianSet = if (bypassIran) RamerConfigEngine.IRANIAN_ANDROID_PACKAGES.toSet() else emptySet()
+            val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
             val effectiveIncluded = if (splitTunnelMode == "include") {
                 splitTunnelPackages.filter { pkg ->
                     pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
@@ -393,35 +411,27 @@ class RamerVpnService : VpnService() {
                 }
                 if (bypassIran) {
                     iranianSet.forEach { pkg ->
-                        if (isPackageInstalled(pkg)) {
-                            try {
-                                builder.addDisallowedApplication(pkg)
-                            } catch (_: Throwable) {
-                            }
+                        try {
+                            builder.addDisallowedApplication(pkg)
+                        } catch (_: Throwable) {
                         }
                     }
                 }
             }
         }
 
+        closePendingPfdSafely()
         val established = try {
             builder.establish()
         } catch (_: Throwable) {
             null
         }
-        val tunFd = try {
-            established?.detachFd() ?: -1
-        } catch (_: Throwable) {
-            try {
-                established?.close()
-            } catch (_: Throwable) {
-            }
-            -1
-        }
-
-        if (tunFd <= 0) {
+        if (established == null) {
             shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
             return START_NOT_STICKY
+        }
+        synchronized(pendingPfdLock) {
+            pendingEstablishedPfd = established
         }
 
         isServiceRunning = true
@@ -435,12 +445,17 @@ class RamerVpnService : VpnService() {
                 try {
                     synchronized(nativeLifecycleLock) {
                         if (sessionToken != myToken) {
-                            closeDetachedFdSafely(tunFd)
+                            closePendingPfdSafely()
                             return@synchronized
                         }
                         stopActiveCoreLocked()
                         if (sessionToken != myToken) {
-                            closeDetachedFdSafely(tunFd)
+                            closePendingPfdSafely()
+                            return@synchronized
+                        }
+                        val tunFd = detachPendingPfdSafely()
+                        if (tunFd <= 0) {
+                            err = "ایجاد رابط VPN در سیستم ناموفق بود."
                             return@synchronized
                         }
                         nativeCoreStarted = true
@@ -454,6 +469,7 @@ class RamerVpnService : VpnService() {
                     }
                 } catch (t: Throwable) {
                     nativeCoreStarted = false
+                    closePendingPfdSafely()
                     if (sessionToken == myToken) {
                         shutdownTunnelAndService(t.message ?: "خطای غیرمنتظره در هسته بومی", "failed")
                     }
@@ -463,7 +479,7 @@ class RamerVpnService : VpnService() {
             }
         } catch (_: Throwable) {
             startFinished.set(true)
-            closeDetachedFdSafely(tunFd)
+            closePendingPfdSafely()
             shutdownTunnelAndService("اجرای هسته بومی با خطا مواجه شد.", "failed")
             return START_NOT_STICKY
         }
@@ -584,12 +600,37 @@ class RamerVpnService : VpnService() {
         }
     }
 
+    private fun collectInstalledIranianPackages(): Set<String> {
+        val result = LinkedHashSet<String>()
+        RamerConfigEngine.IRANIAN_ANDROID_PACKAGES.forEach { pkg ->
+            if (isPackageInstalled(pkg)) result.add(pkg)
+        }
+        try {
+            val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstalledApplications(0)
+            }
+            apps.forEach { appInfo ->
+                val pkg = appInfo.packageName ?: return@forEach
+                if (pkg != packageName && RamerConfigEngine.isDynamicIranianPackageName(pkg)) {
+                    result.add(pkg)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return result
+    }
+
     private fun findInstalledTelegramPackages(): List<String> {
         return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { isPackageInstalled(it) }
     }
 
     override fun onRevoke() {
         cancelledBeforeStart = false
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
         shutdownTunnelAndService(null, "disconnected")
         super.onRevoke()
     }
@@ -599,6 +640,8 @@ class RamerVpnService : VpnService() {
         watchdogThread?.interrupt()
         watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
         if (notifReceiverRegistered) {
             notifReceiverRegistered = false
             try {
@@ -631,11 +674,13 @@ class RamerVpnService : VpnService() {
 
     private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
         val targetStartId = latestStartId
+        closePendingPfdSafely()
+        fastInterruptNativeTunnelAsync()
+
         synchronized(shutdownLock) {
             val prevToken = sessionToken
-            if (prevToken == 0L && lastCompletedSessionToken == 0L && finalState == currentConnectionState && !isServiceRunning) {
-                return
-            }
+            val prevState = currentConnectionState
+            val wasRunning = isServiceRunning
             sessionToken = 0L
             lastCompletedSessionToken = prevToken
             isServiceRunning = false
@@ -643,7 +688,9 @@ class RamerVpnService : VpnService() {
             persistConnectedSinceMs(this@RamerVpnService, 0L)
             watchdogThread?.interrupt()
             watchdogThread = null
-            notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
+            if (prevToken != 0L || wasRunning || prevState != finalState || !errorMsg.isNullOrEmpty()) {
+                notifyStateChanged(connected = false, state = finalState, errorMsg = errorMsg)
+            }
         }
 
         val stopDoneLatch = CountDownLatch(1)
@@ -674,10 +721,10 @@ class RamerVpnService : VpnService() {
             }
         }
 
-        // Wait cleanly for native StopTunnel() completion (bounded by 7500ms) so service teardown never races JNI unwind
+        // Wait cleanly for native StopTunnel() completion (bounded by 4500ms) while TUN fd already dropped asynchronously
         Thread({
             try {
-                stopDoneLatch.await(7500L, TimeUnit.MILLISECONDS)
+                stopDoneLatch.await(4500L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
             }
             finishForegroundAndStopSelf()
@@ -707,20 +754,41 @@ class RamerVpnService : VpnService() {
     }
 
     private fun stopActiveCoreLocked() {
-        if (nativeCoreStarted) {
-            nativeCoreStarted = false
+        nativeCoreStarted = false
+        try {
+            RamerNative.stopTunnel()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun closePendingPfdSafely() {
+        val pfd = synchronized(pendingPfdLock) {
+            val cur = pendingEstablishedPfd
+            pendingEstablishedPfd = null
+            cur
+        }
+        if (pfd != null) {
             try {
-                RamerNative.stopTunnel()
+                pfd.close()
             } catch (_: Throwable) {
             }
         }
     }
 
-    private fun closeDetachedFdSafely(fd: Int) {
-        if (fd <= 0) return
-        try {
-            ParcelFileDescriptor.adoptFd(fd).close()
+    private fun detachPendingPfdSafely(): Int {
+        val pfd = synchronized(pendingPfdLock) {
+            val cur = pendingEstablishedPfd
+            pendingEstablishedPfd = null
+            cur
+        } ?: return -1
+        return try {
+            pfd.detachFd()
         } catch (_: Throwable) {
+            try {
+                pfd.close()
+            } catch (_: Throwable) {
+            }
+            -1
         }
     }
 
