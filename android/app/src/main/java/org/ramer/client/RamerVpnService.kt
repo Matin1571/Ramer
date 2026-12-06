@@ -267,7 +267,7 @@ class RamerVpnService : VpnService() {
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
         var psiphonViaAether = true
-        var ikev2ViaAether = true
+        var ikev2ViaAether = false
         var killSwitch = false
         var bypassIran = true
         var splitTunnelMode = "all"
@@ -280,7 +280,7 @@ class RamerVpnService : VpnService() {
             tunnelMode = obj.optString("mode", "aether")
             tunnelRegime = obj.optString("regime", "auto")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
-            ikev2ViaAether = obj.optBoolean("ikev2_via_aether", true)
+            ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
             killSwitch = obj.optBoolean("kill_switch", false)
             val domArr = obj.optJSONArray("domestic_suffixes")
             bypassIran = obj.optBoolean("bypass_iran", domArr == null || domArr.length() > 0)

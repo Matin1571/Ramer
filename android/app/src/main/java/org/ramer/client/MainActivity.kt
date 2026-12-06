@@ -19,6 +19,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.Color
@@ -26,11 +27,13 @@ import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -41,6 +44,10 @@ import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -61,9 +68,14 @@ import androidx.core.widget.CompoundButtonCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 import java.util.WeakHashMap
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
     companion object {
@@ -99,10 +111,10 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_LEGACY_PSK = "legacy_psk"
         private const val KEY_IKEV2_SERVER_IDENTITY = "ikev2_server_identity"
         private const val KEY_IKEV2_SERVER_NAME = "ikev2_server_name"
-        private const val KEY_IKEV2_VIA_AETHER = "ikev2_via_aether"
         private const val KEY_IKEV2_AUTO_CA = "ikev2_auto_ca"
         private const val KEY_SAVED_IKEV2_LIST = "saved_ikev2_servers"
         private const val KEY_SELECTED_IKEV2_ID = "selected_ikev2_id"
+        private const val LAUNCH_AD_DURATION_MS = 5000L
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
         private const val KEY_PSIPHON_TURBO_PROTO = "psiphon_turbo_proto"
         private const val KEY_PSIPHON_DIRECT_PROTO = "psiphon_direct_proto"
@@ -201,6 +213,9 @@ class MainActivity : AppCompatActivity() {
     private var activeOrbAnimator: Animator? = null
     private var splashAnimator: Animator? = null
     private var splashDismissed = false
+    private var launchAdShownThisSession = false
+    private var launchAdDismissed = false
+    private var launchAdStartElapsedMs = 0L
     private var lastAnimatedState: String = ""
     private var lastMainTabIdx: Int = -1
     private val themeBgMap = WeakHashMap<View, String>()
@@ -211,6 +226,19 @@ class MainActivity : AppCompatActivity() {
     private var dockBlurWork: IntArray? = null
     private var dockBlurScheduled = false
     private var isUpdatingDockBlur = false
+
+    // 5-Second Auto-Dismiss Launch Ad Overlay
+    private lateinit var launchAdOverlay: FrameLayout
+    private lateinit var launchAdBadgeText: TextView
+    private lateinit var launchAdCountdownText: TextView
+    private lateinit var launchAdCardContainer: FrameLayout
+    private lateinit var launchAdWebView: WebView
+    private lateinit var launchAdImageView: ImageView
+    private lateinit var launchAdFallbackPanel: LinearLayout
+    private lateinit var launchAdTitleText: TextView
+    private lateinit var launchAdDescText: TextView
+    private lateinit var launchAdCtaText: TextView
+    private lateinit var launchAdProgressBar: ProgressBar
 
     // Launch Splash Overlay
     private lateinit var splashOverlay: FrameLayout
@@ -431,7 +459,6 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnLoadSampleLegacy: Button
-    private lateinit var switchIkev2ViaAether: SwitchCompat
     private lateinit var switchIkev2AutoCa: SwitchCompat
     private lateinit var legacyPortInput: EditText
     private lateinit var ikev2ServerNameInput: EditText
@@ -727,7 +754,7 @@ class MainActivity : AppCompatActivity() {
         splashDismissed = true
         try {
             splashOverlay.animate().cancel()
-            splashOverlay.animate()
+        splashOverlay.animate()
                 .alpha(0f)
                 .scaleX(1.04f)
                 .scaleY(1.04f)
@@ -751,13 +778,227 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val launchAdDismissRunnable = Runnable {
+        dismissLaunchAdOverlay()
+    }
+
+    private val launchAdTicker = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed || launchAdDismissed || !::launchAdOverlay.isInitialized) return
+            val elapsed = (SystemClock.elapsedRealtime() - launchAdStartElapsedMs).coerceAtLeast(0L)
+            val remainingMs = (LAUNCH_AD_DURATION_MS - elapsed).coerceAtLeast(0L)
+            val remainingSec = ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, 5)
+            if (remainingMs <= 0L) {
+                dismissLaunchAdOverlay()
+                return
+            }
+            launchAdCountdownText.text = "ورود خودکار تا ${toPersianDigits(remainingSec)} ثانیه"
+            launchAdProgressBar.progress = remainingMs.toInt()
+            uiHandler.postDelayed(this, 80L)
+        }
+    }
+
+    private fun startFiveSecondLaunchAd() {
+        if (launchAdShownThisSession || isFinishing || isDestroyed || !::launchAdOverlay.isInitialized) return
+        launchAdShownThisSession = true
+        launchAdDismissed = false
+        launchAdStartElapsedMs = SystemClock.elapsedRealtime()
+
+        // Theme the launch ad container cleanly for night/day mode
+        if (isDayTheme) {
+            launchAdOverlay.setBackgroundResource(R.drawable.bg_app_gradient_day)
+            launchAdCardContainer.setBackgroundResource(R.drawable.bg_card_day)
+            launchAdBadgeText.setBackgroundResource(R.drawable.bg_pill_badge_day)
+            launchAdBadgeText.setTextColor(Color.parseColor("#0369A1"))
+            launchAdCountdownText.setBackgroundResource(R.drawable.bg_pill_badge_day)
+            launchAdCountdownText.setTextColor(Color.parseColor("#0F172A"))
+            launchAdTitleText.setTextColor(Color.parseColor("#0F172A"))
+            launchAdDescText.setTextColor(Color.parseColor("#475569"))
+            launchAdCtaText.setBackgroundResource(R.drawable.bg_pill_badge_day)
+            launchAdCtaText.setTextColor(Color.parseColor("#0369A1"))
+            launchAdProgressBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+        } else {
+            launchAdOverlay.setBackgroundResource(R.drawable.bg_app_gradient)
+            launchAdCardContainer.setBackgroundResource(R.drawable.bg_card)
+            launchAdBadgeText.setBackgroundResource(R.drawable.bg_pill_badge)
+            launchAdBadgeText.setTextColor(Color.parseColor("#38BDF8"))
+            launchAdCountdownText.setBackgroundResource(R.drawable.bg_pill_badge)
+            launchAdCountdownText.setTextColor(Color.parseColor("#F8FAFC"))
+            launchAdTitleText.setTextColor(Color.parseColor("#F8FAFC"))
+            launchAdDescText.setTextColor(Color.parseColor("#94A3B8"))
+            launchAdCtaText.setBackgroundResource(R.drawable.bg_pill_badge)
+            launchAdCtaText.setTextColor(Color.parseColor("#38BDF8"))
+            launchAdProgressBar.progressTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+        }
+
+        launchAdOverlay.visibility = View.VISIBLE
+        launchAdOverlay.alpha = 1f
+        launchAdWebView.visibility = View.GONE
+        launchAdImageView.visibility = View.GONE
+        launchAdFallbackPanel.visibility = View.VISIBLE
+        launchAdCtaText.visibility = View.GONE
+        launchAdCountdownText.text = "ورود خودکار تا ۵ ثانیه"
+        launchAdProgressBar.max = LAUNCH_AD_DURATION_MS.toInt()
+        launchAdProgressBar.progress = LAUNCH_AD_DURATION_MS.toInt()
+
+        // Hard 5.0-second auto-dismiss guarantee (even if ad fails to load, finishes in 3s, or offline)
+        uiHandler.removeCallbacks(launchAdDismissRunnable)
+        uiHandler.removeCallbacks(launchAdTicker)
+        uiHandler.postDelayed(launchAdDismissRunnable, LAUNCH_AD_DURATION_MS)
+        uiHandler.post(launchAdTicker)
+
+        // Attempt optional remote sponsor/ad load within the 5s window
+        if (RamerConfigEngine.LAUNCH_AD_CONFIG_URL.isNotBlank()) {
+            Thread({
+                val payload = RamerConfigEngine.fetchLaunchAdPayload() ?: return@Thread
+                var loadedBmp: Bitmap? = null
+                if (payload.imageUrl.startsWith("http://", ignoreCase = true) ||
+                    payload.imageUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    var imgConn: HttpURLConnection? = null
+                    try {
+                        imgConn = (URL(payload.imageUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 1800
+                            readTimeout = 1800
+                        }
+                        if (imgConn.responseCode in 200..299) {
+                            imgConn.inputStream.use { input ->
+                                loadedBmp = BitmapFactory.decodeStream(input)
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        try {
+                            imgConn?.disconnect()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                runOnUiThread {
+                    if (launchAdDismissed || isFinishing || isDestroyed) return@runOnUiThread
+                    launchAdBadgeText.text = payload.badge
+                    if (payload.title.isNotEmpty()) launchAdTitleText.text = payload.title
+                    if (payload.description.isNotEmpty()) launchAdDescText.text = payload.description
+                    val clickUrl = payload.clickUrl
+                    if (clickUrl.startsWith("https://", ignoreCase = true) ||
+                        clickUrl.startsWith("http://", ignoreCase = true)
+                    ) {
+                        launchAdCtaText.text = payload.ctaText
+                        launchAdCtaText.visibility = View.VISIBLE
+                        launchAdCardContainer.setOnClickListener {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clickUrl)))
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+
+                    when {
+                        payload.htmlContent.isNotEmpty() || payload.htmlUrl.startsWith("http", ignoreCase = true) -> {
+                            try {
+                                launchAdWebView.settings.javaScriptEnabled = true
+                                launchAdWebView.settings.domStorageEnabled = true
+                                launchAdWebView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                launchAdWebView.setBackgroundColor(Color.TRANSPARENT)
+                                launchAdWebView.webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (!launchAdDismissed && !isFinishing && !isDestroyed) {
+                                            launchAdFallbackPanel.visibility = View.GONE
+                                            launchAdImageView.visibility = View.GONE
+                                            launchAdWebView.visibility = View.VISIBLE
+                                        }
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                        val target = request?.url ?: return false
+                                        val s = target.toString()
+                                        if (s.startsWith("https://", ignoreCase = true) || s.startsWith("http://", ignoreCase = true)) {
+                                            try {
+                                                startActivity(Intent(Intent.ACTION_VIEW, target))
+                                            } catch (_: Throwable) {
+                                            }
+                                            return true
+                                        }
+                                        return false
+                                    }
+                                }
+                                if (payload.htmlContent.isNotEmpty()) {
+                                    launchAdWebView.loadDataWithBaseURL("https://ramer.org/", payload.htmlContent, "text/html", "UTF-8", null)
+                                } else {
+                                    launchAdWebView.loadUrl(payload.htmlUrl)
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        loadedBmp != null -> {
+                            launchAdImageView.setImageBitmap(loadedBmp)
+                            launchAdFallbackPanel.visibility = View.GONE
+                            launchAdWebView.visibility = View.GONE
+                            launchAdImageView.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }, "ramvpn-launch-ad").start()
+        }
+    }
+
+    private fun dismissLaunchAdOverlay() {
+        if (launchAdDismissed || !::launchAdOverlay.isInitialized) return
+        launchAdDismissed = true
+        uiHandler.removeCallbacks(launchAdDismissRunnable)
+        uiHandler.removeCallbacks(launchAdTicker)
+        if (launchAdOverlay.visibility != View.VISIBLE) {
+            launchAdOverlay.visibility = View.GONE
+            scheduleBottomDockBlurUpdate()
+            return
+        }
+        try {
+            launchAdOverlay.animate().cancel()
+            launchAdOverlay.animate()
+                .alpha(0f)
+                .setDuration(240L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        launchAdOverlay.visibility = View.GONE
+                        try {
+                            launchAdWebView.stopLoading()
+                            launchAdWebView.loadUrl("about:blank")
+                        } catch (_: Throwable) {
+                        }
+                        scheduleBottomDockBlurUpdate()
+                    }
+                })
+                .start()
+        } catch (_: Throwable) {
+            launchAdOverlay.visibility = View.GONE
+            scheduleBottomDockBlurUpdate()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            launchAdShownThisSession = true
+            launchAdDismissed = true
+        }
         val launchPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         isDayTheme = (launchPrefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         window.statusBarColor = Color.parseColor(if (isDayTheme) "#E8F0FA" else "#050B18")
         window.navigationBarColor = Color.parseColor(if (isDayTheme) "#CFDCEF" else "#040812")
         setContentView(R.layout.activity_main)
+
+        launchAdOverlay = findViewById(R.id.launchAdOverlay)
+        launchAdBadgeText = findViewById(R.id.launchAdBadgeText)
+        launchAdCountdownText = findViewById(R.id.launchAdCountdownText)
+        launchAdCardContainer = findViewById(R.id.launchAdCardContainer)
+        launchAdWebView = findViewById(R.id.launchAdWebView)
+        launchAdImageView = findViewById(R.id.launchAdImageView)
+        launchAdFallbackPanel = findViewById(R.id.launchAdFallbackPanel)
+        launchAdTitleText = findViewById(R.id.launchAdTitleText)
+        launchAdDescText = findViewById(R.id.launchAdDescText)
+        launchAdCtaText = findViewById(R.id.launchAdCtaText)
+        launchAdProgressBar = findViewById(R.id.launchAdProgressBar)
 
         splashOverlay = findViewById(R.id.splashOverlay)
         splashPulseRing = findViewById(R.id.splashPulseRing)
@@ -820,6 +1061,9 @@ class MainActivity : AppCompatActivity() {
             val remainingSplashMs = (750L - elapsed).coerceAtLeast(180L)
             uiHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) {
+                    if (!launchAdShownThisSession) {
+                        startFiveSecondLaunchAd()
+                    }
                     dismissSplashAnimated()
                 }
             }, remainingSplashMs)
@@ -877,6 +1121,13 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         splashAnimator = null
+        uiHandler.removeCallbacks(launchAdDismissRunnable)
+        uiHandler.removeCallbacks(launchAdTicker)
+        try {
+            launchAdWebView.stopLoading()
+            launchAdWebView.destroy()
+        } catch (_: Throwable) {
+        }
         cancelOrbAnimations()
         uiHandler.removeCallbacks(statsTicker)
         activeFreeServerSwitcherRefreshUi = null
@@ -1114,7 +1365,6 @@ class MainActivity : AppCompatActivity() {
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
 
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
-        switchIkev2ViaAether = findViewById(R.id.switchIkev2ViaAether)
         switchIkev2AutoCa = findViewById(R.id.switchIkev2AutoCa)
         legacyPortInput = findViewById(R.id.legacyPortInput)
         ikev2ServerNameInput = findViewById(R.id.ikev2ServerNameInput)
@@ -1321,7 +1571,6 @@ class MainActivity : AppCompatActivity() {
         ikev2ServerIdentityInput.setText(prefs.getString(KEY_IKEV2_SERVER_IDENTITY, "") ?: "")
         legacyUserInput.setText(prefs.getString(KEY_LEGACY_USER, "") ?: "")
         legacyPskInput.setText(prefs.getString(KEY_LEGACY_PSK, "") ?: "")
-        switchIkev2ViaAether.isChecked = prefs.getBoolean(KEY_IKEV2_VIA_AETHER, true)
         switchIkev2AutoCa.isChecked = prefs.getBoolean(KEY_IKEV2_AUTO_CA, true)
         selectedIkev2Id = prefs.getString(KEY_SELECTED_IKEV2_ID, "") ?: ""
         try {
@@ -1463,7 +1712,6 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_IKEV2_SERVER_IDENTITY, ikev2ServerIdentityInput.text.toString().trim())
             .putString(KEY_LEGACY_USER, legacyUserInput.text.toString().trim())
             .putString(KEY_LEGACY_PSK, legacyPskInput.text.toString().trim())
-            .putBoolean(KEY_IKEV2_VIA_AETHER, switchIkev2ViaAether.isChecked)
             .putBoolean(KEY_IKEV2_AUTO_CA, switchIkev2AutoCa.isChecked)
             .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
             .apply()
@@ -2474,22 +2722,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Aether to IKEv2 + Auto CA)
-        switchIkev2ViaAether.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
-            confirmApplyWhileConnected(
-                detail = "برای تغییر مسیر Aether در IKEv2 باید اتصال دوباره برقرار شود.",
-                onConfirmApply = {
-                    saveLegacyInputs()
-                    updateProtocolUI()
-                },
-                onCancelRevert = {
-                    suppressSettingChangePrompt = true
-                    switchIkev2ViaAether.isChecked = !isChecked
-                    suppressSettingChangePrompt = false
-                }
-            )
-        }
+        // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Auto CA)
         switchIkev2AutoCa.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
             confirmApplyWhileConnected(
@@ -3418,7 +3651,7 @@ class MainActivity : AppCompatActivity() {
     private fun persianFreeServerLabel(indexZeroBased: Int): String =
         "سرور ${toPersianDigits(indexZeroBased + 1)}"
 
-    private fun probeFreeUriMultiPing(uriStr: String): FreeDelayProbe {
+    private fun probeFreeUriMultiPing(uriStr: String, probeTimeoutMs: Long = 2200L): FreeDelayProbe {
         val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
         if (err != null || parsed == null) return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
@@ -3434,6 +3667,7 @@ class MainActivity : AppCompatActivity() {
             .put("xray_config_json", xrayJson)
             .put("speed_test", false)
             .put("stability_check", true)
+            .put("probe_timeout_ms", probeTimeoutMs)
             .toString()
         return try {
             val resRaw = RamerNative.testProxyDelay(payload)
@@ -3473,37 +3707,43 @@ class MainActivity : AppCompatActivity() {
                     var stableAdded = 0
                     val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
-                        val scanLimit = if (snapshotRepo.id == "homayoun") 220 else 140
+                        val scanLimit = if (snapshotRepo.id == "homayoun") 180 else 120
                         val candidates = fetched.uris
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val pool = Executors.newFixedThreadPool(8)
+                        val pool = Executors.newFixedThreadPool(16)
+                        val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
+                        val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
                         try {
-                            for (batch in candidates.chunked(8)) {
+                            for (uri in candidates) {
+                                futures.add(ecs.submit<Pair<String, FreeDelayProbe>?> {
+                                    if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) return@submit null
+                                    val res = probeFreeUriMultiPing(uri, probeTimeoutMs = 2200L)
+                                    if (res.ok) uri to res else null
+                                })
+                            }
+                            for (i in 0 until futures.size) {
                                 if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
                                 if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
-                                val futures = batch.map { uri ->
-                                    pool.submit<Pair<String, FreeDelayProbe>?> {
-                                        val res = probeFreeUriMultiPing(uri)
-                                        if (res.ok) uri to res else null
-                                    }
+                                val completedFut = try {
+                                    ecs.poll(4200L, TimeUnit.MILLISECONDS)
+                                } catch (_: Throwable) {
+                                    null
+                                } ?: break
+                                val item = try {
+                                    completedFut.get()
+                                } catch (_: Throwable) {
+                                    null
                                 }
-                                for (fut in futures) {
-                                    val item = try {
-                                        fut.get()
-                                    } catch (_: Throwable) {
-                                        null
-                                    }
-                                    if (item != null && item.first !in existingSet) {
-                                        existingSet.add(item.first)
-                                        discovered.add(item)
-                                        if (item.second.stable) stableAdded++
-                                    }
+                                if (item != null && item.first !in existingSet) {
+                                    existingSet.add(item.first)
+                                    discovered.add(item)
+                                    if (item.second.stable) stableAdded++
                                 }
-                                if (existingSet.size >= targetPoolSize && stableAdded >= remainingNeeded) break
                             }
                         } finally {
+                            futures.forEach { it.cancel(true) }
                             try {
                                 pool.shutdownNow()
                             } catch (_: Throwable) {
@@ -3884,16 +4124,8 @@ class MainActivity : AppCompatActivity() {
             return id to null
         }
 
-        val viaAether = switchIkev2ViaAether.isChecked
+        val viaAether = false
         val autoCa = if (item.has("auto_ca")) item.optBoolean("auto_ca", true) else switchIkev2AutoCa.isChecked
-        val manualIp = warpIpInput.text.toString().trim()
-        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = when {
-            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
-            manualIp.isNotEmpty() -> manualIp
-            else -> ""
-        }
-        val junkCount = if (chkWarpJunk.isChecked) 4 else 0
 
         val payload = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "ikev2",
@@ -3908,9 +4140,9 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = 20,
-            warpCreds = if (viaAether) warpCreds else null,
-            savedWarpEndpoint = if (viaAether) manualEp else "",
-            warpJunkCount = junkCount,
+            warpCreds = null,
+            savedWarpEndpoint = "",
+            warpJunkCount = 0,
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
@@ -4436,7 +4668,7 @@ class MainActivity : AppCompatActivity() {
         statsSubText.text = "بررسی سرعت و پایداری آخرین سرور مخزن ${repo.title}..."
 
         Thread({
-            fun probeFreeUri(uriStr: String, speedTest: Boolean): FreeRepoProbeResult? {
+            fun probeFreeUri(uriStr: String, speedTest: Boolean, probeTimeoutMs: Long = 2200L): FreeRepoProbeResult? {
                 val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
                 if (err != null || parsed == null) return null
                 val xrayJson = RamerConfigEngine.buildXrayConfigJson(
@@ -4452,6 +4684,7 @@ class MainActivity : AppCompatActivity() {
                     .put("xray_config_json", xrayJson)
                     .put("speed_test", speedTest)
                     .put("stability_check", true)
+                    .put("probe_timeout_ms", probeTimeoutMs)
                     .toString()
                 return try {
                     val resRaw = RamerNative.testProxyDelay(payload)
@@ -4474,23 +4707,24 @@ class MainActivity : AppCompatActivity() {
             }
 
             fun scoreFreeCandidate(r: FreeRepoProbeResult): Long {
-                val stableBonus = if (r.stable) 10_000_000L else -5_000_000L
-                val speedScore = if (r.speedKBps > 0L) 200_000L + (r.speedKBps * 120L) else 0L
-                val jitterPenalty = r.jitterMs.coerceAtLeast(0L) * 4L
-                return stableBonus + speedScore - r.delayMs - jitterPenalty
+                val stableBonus = if (r.stable) 100_000_000L else -50_000_000L
+                val speedScore = if (r.speedKBps > 0L) 2_000_000L + (r.speedKBps * 12_000L) else 0L
+                val latencyPenalty = r.delayMs.coerceAtLeast(0L) * 400L
+                val jitterPenalty = r.jitterMs.coerceAtLeast(0L) * 1_500L
+                return stableBonus + speedScore - latencyPenalty - jitterPenalty
             }
 
             try {
-                // 1. Verify remembered server WITH real throughput + multi-ping stability benchmark
+                // 1. Verify remembered server WITH high-speed + multi-ping stability benchmark
                 val rememberedUri = getFreeRepoLastUri(repo.id)
                 if (rememberedUri.isNotEmpty()) {
-                    val remRes = probeFreeUri(rememberedUri, speedTest = true)
+                    val remRes = probeFreeUri(rememberedUri, speedTest = true, probeTimeoutMs = 2400L)
                     if (attemptId != connectAttemptId) {
                         freeRepoResolvingInFlight = false
                         return@Thread
                     }
                     val remFastAndStable = remRes != null && remRes.stable &&
-                        (remRes.speedKBps >= 80L || (remRes.speedKBps == 0L && remRes.delayMs <= 900L))
+                        (remRes.speedKBps >= 350L || (remRes.speedKBps == 0L && remRes.delayMs <= 420L))
                     if (remFastAndStable && remRes != null) {
                         val existingPool = getFreeRepoServerPool(repo.id).toMutableList()
                         existingPool.remove(remRes.uri)
@@ -4516,10 +4750,10 @@ class MainActivity : AppCompatActivity() {
                     clearFreeRepoLastUri(repo.id)
                 }
 
-                // 2. Fetch repository and discover responsive + multi-ping-stable candidates (20 servers for Homayoun, 10 for others)
+                // 2. Fetch repository and stream-discover responsive + multi-ping-stable candidates via 20-worker CompletionService
                 runOnUiThread {
                     if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                        statsSubText.text = "دریافت مخزن ${repo.title} و بررسی پایداری سرورها..."
+                        statsSubText.text = "دریافت مخزن ${repo.title} و پایش سریع سرورها..."
                     }
                 }
                 val (fetched, fetchErr) = RamerConfigEngine.fetchV2raySubscription(repo.url)
@@ -4539,73 +4773,104 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
 
-                val candidateLimit = if (repo.id == "homayoun") 260 else 200
+                val candidateLimit = if (repo.id == "homayoun") 160 else 120
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val probePool = Executors.newFixedThreadPool(8)
+                val probePool = Executors.newFixedThreadPool(20)
+                val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
+                val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
                 var winner: FreeRepoProbeResult? = null
                 var rankedResults = emptyList<FreeRepoProbeResult>()
                 try {
-                    val chunks = candidates.chunked(8)
+                    for (uri in candidates) {
+                        probeFutures.add(probeCompletion.submit<FreeRepoProbeResult?> {
+                            if (attemptId != connectAttemptId) return@submit null
+                            probeFreeUri(uri, speedTest = false, probeTimeoutMs = 2200L)
+                        })
+                    }
+                    val stage1DeadlineMs = SystemClock.elapsedRealtime() + 14_000L
+                    val hardStage1CapMs = SystemClock.elapsedRealtime() + 20_000L
                     var checkedCount = 0
-                    for (batch in chunks) {
-                        val stableCountNow = stage1Working.count { it.stable }
-                        if (attemptId != connectAttemptId || stableCountNow >= targetPoolSize) break
-                        val futures = batch.map { uri ->
-                            probePool.submit<FreeRepoProbeResult?> {
-                                if (attemptId != connectAttemptId) return@submit null
-                                probeFreeUri(uri, speedTest = false)
-                            }
+                    var lastUiProgressMs = 0L
+                    while (checkedCount < probeFutures.size) {
+                        if (attemptId != connectAttemptId) break
+                        val stableFoundNow = stage1Working.count { it.stable }
+                        if (stableFoundNow >= targetPoolSize) break
+                        val nowMs = SystemClock.elapsedRealtime()
+                        if (nowMs >= stage1DeadlineMs && stableFoundNow >= 6) break
+                        if (nowMs >= hardStage1CapMs && stage1Working.isNotEmpty()) break
+                        val waitMs = if (nowMs >= hardStage1CapMs) 500L else (hardStage1CapMs - nowMs).coerceAtMost(2600L)
+                        val fut = try {
+                            probeCompletion.poll(waitMs, TimeUnit.MILLISECONDS)
+                        } catch (_: Throwable) {
+                            null
+                        } ?: break
+                        checkedCount++
+                        val item = try {
+                            fut.get()
+                        } catch (_: Throwable) {
+                            null
                         }
-                        val workingBatch = futures.mapNotNull { fut ->
-                            try {
-                                fut.get()
-                            } catch (_: Throwable) {
-                                null
-                            }
+                        if (item != null) {
+                            stage1Working.add(item)
                         }
-                        checkedCount += batch.size
-                        stage1Working.addAll(workingBatch)
                         val stableFound = stage1Working.count { it.stable }
-                        runOnUiThread {
-                            if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "پایش اولیه و پایداری ($checkedCount/${candidates.size}) · ${minOf(stableFound, targetPoolSize)}/$targetPoolSize سرور پایدار"
+                        val uiNow = SystemClock.elapsedRealtime()
+                        if (checkedCount % 4 == 0 || uiNow - lastUiProgressMs >= 350L || stableFound >= targetPoolSize) {
+                            lastUiProgressMs = uiNow
+                            runOnUiThread {
+                                if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
+                                    statsSubText.text = "پایش سریع (${checkedCount}/${candidates.size}) · ${minOf(stableFound, targetPoolSize)}/$targetPoolSize سرور پایدار"
+                                }
                             }
                         }
                         if (stableFound >= targetPoolSize) {
                             break
                         }
                     }
+                    probeFutures.forEach { it.cancel(true) }
 
-                    // 3. Benchmark real download speed & second-pass multi-ping stability across finalists (3 at a time)
+                    // 3. Benchmark real 512KB multi-CDN download speed across top 8 lowest-latency finalists in parallel (4 speed workers)
                     if (attemptId == connectAttemptId && stage1Working.isNotEmpty()) {
+                        val finalistLimit = minOf(8, stage1Working.size)
                         val finalists = stage1Working
-                            .sortedByDescending { scoreFreeCandidate(it) }
-                            .take(targetPoolSize)
+                            .sortedBy { (if (it.stable) 0L else 50_000L) + it.delayMs + (it.jitterMs * 3L) }
+                            .take(finalistLimit)
                         runOnUiThread {
                             if (attemptId == connectAttemptId && !isFinishing && !isDestroyed) {
-                                statsSubText.text = "سنجش سرعت دانلود و پایداری نهایی ${finalists.size} سرور سالم..."
+                                statsSubText.text = "سنجش همزمان سرعت دانلود و پایداری ${finalists.size} سرور برتر..."
                             }
                         }
+                        val speedPool = Executors.newFixedThreadPool(4)
+                        val speedEcs = ExecutorCompletionService<FreeRepoProbeResult?>(speedPool)
+                        val speedFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
                         val benchmarked = mutableListOf<FreeRepoProbeResult>()
-                        for (speedChunk in finalists.chunked(3)) {
-                            if (attemptId != connectAttemptId) break
-                            val speedFutures = speedChunk.map { cand ->
-                                probePool.submit<FreeRepoProbeResult?> {
+                        try {
+                            for (cand in finalists) {
+                                speedFutures.add(speedEcs.submit<FreeRepoProbeResult?> {
                                     if (attemptId != connectAttemptId) return@submit null
-                                    probeFreeUri(cand.uri, speedTest = true) ?: cand.copy(speedKBps = 0L, stable = false)
-                                }
+                                    probeFreeUri(cand.uri, speedTest = true, probeTimeoutMs = 2800L)
+                                        ?: cand.copy(speedKBps = 0L, stable = false)
+                                })
                             }
-                            speedFutures.mapNotNullTo(benchmarked) { fut ->
-                                try {
-                                    fut.get()
+                            for (i in 0 until speedFutures.size) {
+                                if (attemptId != connectAttemptId) break
+                                val item = try {
+                                    speedEcs.take().get()
                                 } catch (_: Throwable) {
                                     null
                                 }
+                                if (item != null) benchmarked.add(item)
+                            }
+                        } finally {
+                            speedFutures.forEach { it.cancel(true) }
+                            try {
+                                speedPool.shutdownNow()
+                            } catch (_: Throwable) {
                             }
                         }
                         rankedResults = benchmarked.sortedByDescending { scoreFreeCandidate(it) }
@@ -4613,6 +4878,7 @@ class MainActivity : AppCompatActivity() {
                             ?: finalists.firstOrNull()
                     }
                 } finally {
+                    probeFutures.forEach { it.cancel(true) }
                     try {
                         probePool.shutdownNow()
                     } catch (_: Throwable) {
@@ -4695,15 +4961,7 @@ class MainActivity : AppCompatActivity() {
         val port = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: 4500
         upsertCurrentIkev2Server()
 
-        val viaAether = switchIkev2ViaAether.isChecked
-        val manualIp = warpIpInput.text.toString().trim()
-        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = when {
-            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
-            manualIp.isNotEmpty() -> manualIp
-            else -> ""
-        }
-        val junkCount = if (chkWarpJunk.isChecked) 4 else 0
+        val viaAether = false
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "ikev2",
@@ -4718,9 +4976,9 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
-            warpCreds = if (viaAether) warpCreds else null,
-            savedWarpEndpoint = if (viaAether) manualEp else "",
-            warpJunkCount = junkCount,
+            warpCreds = null,
+            savedWarpEndpoint = "",
+            warpJunkCount = 0,
             warpDeepScan = switchWarpDeepScan.isChecked,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
@@ -5846,7 +6104,7 @@ class MainActivity : AppCompatActivity() {
                 val user = legacyUserInput.text.toString().trim()
                 val idStr = ikev2ServerIdentityInput.text.toString().trim()
                 val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
-                val chainPrefix = if (switchIkev2ViaAether.isChecked) "Aether ← IKEv2" else "IKEv2 EAP"
+                val chainPrefix = "IKEv2 EAP"
                 if (host.isNotEmpty() && user.isNotEmpty()) {
                     val idSuffix = if (idStr.isNotEmpty()) " · ID: $idStr" else ""
                     homeProtocolSummaryText.text = "$chainPrefix آماده: $srvName ($host:$port · $user)$idSuffix"

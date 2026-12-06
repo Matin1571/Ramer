@@ -1545,7 +1545,7 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
 } {
   const primaryPort = input.port || 4500;
   const effIdentity = (input.serverIdentity || '').trim();
-  const viaAether = input.viaAether ?? true;
+  const viaAether = input.viaAether ?? false;
   const autoCa = input.autoCa ?? true;
 
   return {

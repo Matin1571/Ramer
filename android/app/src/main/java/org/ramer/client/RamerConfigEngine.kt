@@ -2689,7 +2689,7 @@ object RamerConfigEngine {
         ikev2Port: Int = 4500,
         ikev2User: String = "",
         ikev2Pass: String = "",
-        ikev2ViaAether: Boolean = true,
+        ikev2ViaAether: Boolean = false,
         ikev2AutoCa: Boolean = true,
         psiphonMode: String = "auto",
         psiphonDirectProto: String = "auto",
@@ -3244,5 +3244,57 @@ object RamerConfigEngine {
             uris = uris,
             customTitle = obj.optBoolean("custom_title", false)
         )
+    }
+
+    data class LaunchAdPayload(
+        val badge: String,
+        val title: String,
+        val description: String,
+        val imageUrl: String,
+        val htmlUrl: String,
+        val htmlContent: String,
+        val clickUrl: String,
+        val ctaText: String
+    )
+
+    // Configure an HTTPS JSON feed URL here to serve dynamic sponsor/ad creatives on app launch.
+    // Supported JSON fields: badge, title, description, image_url, html_url, html_content, click_url, cta_text
+    const val LAUNCH_AD_CONFIG_URL = ""
+
+    fun fetchLaunchAdPayload(configUrl: String = LAUNCH_AD_CONFIG_URL): LaunchAdPayload? {
+        val cleanUrl = configUrl.trim()
+        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+            return null
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 1500
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "RAMVPN-AdLoader/1.0")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val obj = JSONObject(body)
+            LaunchAdPayload(
+                badge = obj.optString("badge", "تبلیغ اسپانسر").trim().ifEmpty { "تبلیغ اسپانسر" },
+                title = obj.optString("title", "").trim(),
+                description = obj.optString("description", "").trim(),
+                imageUrl = obj.optString("image_url", "").trim(),
+                htmlUrl = obj.optString("html_url", "").trim(),
+                htmlContent = obj.optString("html_content", "").trim(),
+                clickUrl = obj.optString("click_url", "").trim(),
+                ctaText = obj.optString("cta_text", "مشاهده بیشتر").trim().ifEmpty { "مشاهده بیشتر" }
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+            }
+        }
     }
 }

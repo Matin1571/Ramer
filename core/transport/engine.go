@@ -1203,6 +1203,28 @@ func evaluateMultiPingStability(ping1Ms, ping2Ms int64) (avgMs int64, jitterMs i
 	return avgMs, jitterMs, stable
 }
 
+func resolveProbeTimeoutMs(requestedMs int64) time.Duration {
+	if requestedMs <= 0 {
+		return 4500 * time.Millisecond
+	}
+	if requestedMs < 1200 {
+		requestedMs = 1200
+	} else if requestedMs > 8000 {
+		requestedMs = 8000
+	}
+	return time.Duration(requestedMs) * time.Millisecond
+}
+
+func buildDownloadRequest(hostHdr, path, rangeHdr string) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\n", path, hostHdr))
+	if strings.TrimSpace(rangeHdr) != "" {
+		b.WriteString(fmt.Sprintf("Range: %s\r\n", strings.TrimSpace(rangeHdr)))
+	}
+	b.WriteString("Accept-Encoding: identity\r\nUser-Agent: RAMVPN\r\nConnection: close\r\n\r\n")
+	return b.String()
+}
+
 // TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/multi-ping stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
@@ -1239,24 +1261,31 @@ func TestProxyDelayJSON(profileJSON string) string {
 	var rawXray string
 	var wantSpeedTest bool
 	var wantStabilityCheck bool
+	var requestedProbeTimeoutMs int64
 	cleanInput := sanitizeXrayJSONText(profileJSON)
 	var wrapper struct {
 		XrayConfigJSON string `json:"xray_config_json"`
 		SpeedTest      bool   `json:"speed_test"`
 		StabilityCheck bool   `json:"stability_check"`
+		ProbeTimeoutMs int64  `json:"probe_timeout_ms"`
 	}
 	if err := json.Unmarshal([]byte(cleanInput), &wrapper); err == nil && strings.TrimSpace(wrapper.XrayConfigJSON) != "" {
 		rawXray = wrapper.XrayConfigJSON
 		wantSpeedTest = wrapper.SpeedTest
 		wantStabilityCheck = wrapper.StabilityCheck
+		requestedProbeTimeoutMs = wrapper.ProbeTimeoutMs
 	} else {
 		rawXray = cleanInput
 		wantSpeedTest = wrapper.SpeedTest
 		wantStabilityCheck = wrapper.StabilityCheck
+		requestedProbeTimeoutMs = wrapper.ProbeTimeoutMs
 	}
 	if strings.TrimSpace(rawXray) == "" {
 		return encodeResp(false, -1, -1, -1, 0, 0, false, "empty xray config")
 	}
+
+	probeTimeout := resolveProbeTimeoutMs(requestedProbeTimeoutMs)
+	fastScanMode := requestedProbeTimeoutMs > 0 && probeTimeout <= 2800*time.Millisecond
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1293,9 +1322,17 @@ func TestProxyDelayJSON(profileJSON string) string {
 		return ms, nil
 	}
 
-	delay1Ms, pErr1 := probeRTT("cp.cloudflare.com", 80, "", 5*time.Second)
+	p1Start := time.Now()
+	delay1Ms, pErr1 := probeRTT("cp.cloudflare.com", 80, "", probeTimeout)
 	if pErr1 != nil {
-		delay1Ms, pErr1 = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", 5*time.Second)
+		// In fast scan mode, only retry secondary target if probe 1 failed quickly (not a full timeout on a dead node)
+		if !fastScanMode || time.Since(p1Start) < probeTimeout-250*time.Millisecond {
+			fbTimeout := probeTimeout
+			if fbTimeout > 2600*time.Millisecond && fastScanMode {
+				fbTimeout = 2600 * time.Millisecond
+			}
+			delay1Ms, pErr1 = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", fbTimeout)
+		}
 	}
 	if pErr1 != nil || delay1Ms <= 0 {
 		errMsg := "probe failed"
@@ -1310,21 +1347,34 @@ func TestProxyDelayJSON(profileJSON string) string {
 	}
 
 	// Second distinct probe verifies multi-ping stability (rejects erratic latency spikes)
-	delay2Ms, pErr2 := probeRTT("www.gstatic.com", 80, "", 4500*time.Millisecond)
+	p2Start := time.Now()
+	delay2Ms, pErr2 := probeRTT("www.gstatic.com", 80, "", probeTimeout)
 	if pErr2 != nil {
-		delay2Ms, _ = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", 4*time.Second)
+		if !fastScanMode || time.Since(p2Start) < probeTimeout-250*time.Millisecond {
+			delay2Ms, _ = probeRTT("1.1.1.1", 443, "cloudflare-dns.com", probeTimeout)
+		}
 	}
 	avgMs, jitterMs, stable := evaluateMultiPingStability(delay1Ms, delay2Ms)
 
 	var speedKBps int64
 	if wantSpeedTest {
-		speedKBps = measureSocks5DownloadKBps(socksAddr, 262144, 4500*time.Millisecond)
+		speedTimeout := 5000 * time.Millisecond
+		if fastScanMode {
+			speedTimeout = 3600 * time.Millisecond
+		}
+		speedKBps = measureSocks5DownloadKBps(socksAddr, 524288, speedTimeout)
 	}
 	return encodeResp(true, avgMs, delay1Ms, delay2Ms, jitterMs, speedKBps, stable, "")
 }
 
-func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
-	rawConn, err := dialViaSocks5(socksAddr, dialAddr, 2800*time.Millisecond)
+func measureSocks5DownloadFromHostWithHeaders(socksAddr, dialAddr, hostHdr, path, rangeHdr string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
+	dialTimeout := timeout / 2
+	if dialTimeout < 1200*time.Millisecond {
+		dialTimeout = 1200 * time.Millisecond
+	} else if dialTimeout > 2400*time.Millisecond {
+		dialTimeout = 2400 * time.Millisecond
+	}
+	rawConn, err := dialViaSocks5(socksAddr, dialAddr, dialTimeout)
 	if err != nil {
 		return 0
 	}
@@ -1343,7 +1393,7 @@ func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, us
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: RAMVPN\r\nConnection: close\r\n\r\n", path, hostHdr)
+	req := buildDownloadRequest(hostHdr, path, rangeHdr)
 	if _, err := io.WriteString(c, req); err != nil {
 		return 0
 	}
@@ -1381,7 +1431,7 @@ func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, us
 			break
 		}
 	}
-	if !headerDone || bodyBytes < 4096 {
+	if !headerDone || bodyBytes < 16384 {
 		return 0
 	}
 	elapsedMs := time.Since(start).Milliseconds()
@@ -1395,27 +1445,53 @@ func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, us
 	return kbps
 }
 
+func measureSocks5DownloadFromHost(socksAddr, dialAddr, hostHdr, path string, useTLS bool, maxBytes int64, timeout time.Duration) int64 {
+	return measureSocks5DownloadFromHostWithHeaders(socksAddr, dialAddr, hostHdr, path, "", useTLS, maxBytes, timeout)
+}
+
 func measureSocks5DownloadKBps(socksAddr string, maxBytes int64, timeout time.Duration) int64 {
-	if kbps := measureSocks5DownloadFromHost(
-		socksAddr,
-		"speed.cloudflare.com:80",
-		"speed.cloudflare.com",
-		fmt.Sprintf("/__down?bytes=%d", maxBytes),
-		false,
-		maxBytes,
-		timeout,
-	); kbps > 0 {
-		return kbps
+	if maxBytes <= 0 {
+		maxBytes = 524288
 	}
-	return measureSocks5DownloadFromHost(
-		socksAddr,
-		"speed.cloudflare.com:443",
-		"speed.cloudflare.com",
-		fmt.Sprintf("/__down?bytes=%d", maxBytes),
-		true,
-		maxBytes,
-		timeout,
-	)
+	rangeEnd := maxBytes - 1
+	rangeHdr := fmt.Sprintf("bytes=0-%d", rangeEnd)
+	targets := []struct {
+		dialAddr string
+		hostHdr  string
+		path     string
+		rangeHdr string
+		useTLS   bool
+	}{
+		{"cachefly.cachefly.net:80", "cachefly.cachefly.net", "/10mb.test", rangeHdr, false},
+		{"speed.cloudflare.com:80", "speed.cloudflare.com", fmt.Sprintf("/__down?bytes=%d", maxBytes), "", false},
+		{"proof.ovh.net:80", "proof.ovh.net", "/files/1Mb.dat", rangeHdr, false},
+		{"speed.cloudflare.com:443", "speed.cloudflare.com", fmt.Sprintf("/__down?bytes=%d", maxBytes), "", true},
+	}
+
+	overallDeadline := time.Now().Add(timeout + 1200*time.Millisecond)
+	for idx, target := range targets {
+		rem := time.Until(overallDeadline)
+		if idx > 0 && rem < 1200*time.Millisecond {
+			break
+		}
+		attemptTimeout := timeout
+		if attemptTimeout > rem {
+			attemptTimeout = rem
+		}
+		if kbps := measureSocks5DownloadFromHostWithHeaders(
+			socksAddr,
+			target.dialAddr,
+			target.hostHdr,
+			target.path,
+			target.rangeHdr,
+			target.useTLS,
+			maxBytes,
+			attemptTimeout,
+		); kbps > 0 {
+			return kbps
+		}
+	}
+	return 0
 }
 
 // sanitizeXrayJSONText strips UTF-8 BOM, JSONC comments (// and /* */), and trailing commas outside string literals.

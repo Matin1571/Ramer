@@ -223,21 +223,21 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
   assert.equal(profile.clientConfig.legacy_protocol, 'ikev2');
   assert.equal(profile.clientConfig.auth_method, 'EAP-MSCHAPv2');
   assert.equal(profile.clientConfig.ikev2_server_identity, 'id.example.org');
-  assert.equal(profile.clientConfig.ikev2_via_aether, true);
+  assert.equal(profile.clientConfig.ikev2_via_aether, false);
   assert.equal(profile.clientConfig.ikev2_auto_ca, true);
-  assert.equal(profile.clientConfig.mtu, 1140);
+  assert.equal(profile.clientConfig.mtu, 1260);
   assert.doesNotMatch(JSON.stringify(profile), /l2tp|bridge|VpnManager/i);
 
   const directProfile = buildLegacyIkev2EapProfile({
     ...validInput,
     serverIdentity: '',
-    viaAether: false,
+    viaAether: true,
     autoCa: false,
   });
   assert.equal(directProfile.clientConfig.ikev2_server_identity, '');
-  assert.equal(directProfile.clientConfig.ikev2_via_aether, false);
+  assert.equal(directProfile.clientConfig.ikev2_via_aether, true);
   assert.equal(directProfile.clientConfig.ikev2_auto_ca, false);
-  assert.equal(directProfile.clientConfig.mtu, 1260);
+  assert.equal(directProfile.clientConfig.mtu, 1140);
 });
 
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
@@ -759,7 +759,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(mainActivityKt.content, /psiphonCdnProtoBtn/);
   assert.match(mainActivityKt.content, /regimeMasqueBtn/);
   assert.doesNotMatch(mainActivityKt.content, /Ikev2VpnProfile|VpnManager/);
-  assert.match(mainActivityKt.content, /switchIkev2ViaAether/);
+  assert.doesNotMatch(mainActivityKt.content, /switchIkev2ViaAether/);
   assert.match(mainActivityKt.content, /switchIkev2AutoCa/);
   assert.match(mainActivityKt.content, /KEY_IKEV2_AUTO_CA/);
   assert.match(mainActivityKt.content, /KEY_SAVED_IKEV2_LIST/);
@@ -845,7 +845,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(layoutXml.content, /id\/switchPsiphonBeastMode/);
   assert.match(layoutXml.content, /id\/switchPsiphonDeepScan/);
   assert.match(layoutXml.content, /id\/ikev2ServerIdentityInput/);
-  assert.match(layoutXml.content, /id\/switchIkev2ViaAether/);
+  assert.doesNotMatch(layoutXml.content, /id\/switchIkev2ViaAether/);
   assert.match(layoutXml.content, /id\/switchIkev2AutoCa/);
   assert.match(layoutXml.content, /id\/btnSaveIkev2Server/);
   assert.match(layoutXml.content, /id\/btnTestAllIkev2Delay/);
@@ -1606,7 +1606,7 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
   assert.match(mainActivityKt.content, /fun freeRepoTargetPoolSize/);
   assert.match(mainActivityKt.content, /if \(repoId == "homayoun"\) 20 else 10/);
   assert.match(mainActivityKt.content, /\.take\(targetPoolSize\)/);
-  assert.match(mainActivityKt.content, /for \(speedChunk in finalists\.chunked\(3\)\)/);
+  assert.match(mainActivityKt.content, /val speedPool = Executors\.newFixedThreadPool\(4\)/);
 });
 
 test('templates & disk implement IKEv2-only anti-throttle, animated launch splash, no duplicate Home ping, and Free server switcher modal', () => {
@@ -1831,6 +1831,56 @@ test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, 
   assert.match(ramerServiceKt, /fun fastInterruptNativeTunnelAsync/);
   assert.match(ramerServiceKt, /pendingEstablishedPfd/);
   assert.doesNotMatch(ramerServiceKt, /ParcelFileDescriptor\.adoptFd/);
+});
+
+test('templates & disk enforce fast 20-worker multi-CDN Homayoun selection, direct IKEv2 without Aether UI, and 5s auto-dismiss launch ad', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+
+  const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!.content;
+  const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const ramerServiceKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt')!.content;
+  const mainActivityKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+
+  // 1. Fast Go probe timeouts + 512KB multi-CDN download speed benchmark (CacheFly + Cloudflare + OVH)
+  assert.match(transportGo, /func resolveProbeTimeoutMs/);
+  assert.match(transportGo, /"probe_timeout_ms"/);
+  assert.match(transportGo, /cachefly\.cachefly\.net:80/);
+  assert.match(transportGo, /proof\.ovh\.net:80/);
+  assert.match(transportGo, /524288/);
+
+  // 2. 20-worker ExecutorCompletionService scanning + parallel 8-finalist high-throughput scoring
+  assert.match(mainActivityKt, /ExecutorCompletionService/);
+  assert.match(mainActivityKt, /Executors\.newFixedThreadPool\(20\)/);
+  assert.match(mainActivityKt, /Executors\.newFixedThreadPool\(4\)/);
+  assert.match(mainActivityKt, /speedKBps \* 12_000L/);
+  assert.match(mainActivityKt, /remRes\.speedKBps >= 350L/);
+  assert.match(mainActivityKt, /"probe_timeout_ms"/);
+
+  // 3. Direct IKEv2 default (Aether toggle removed from XML/MainActivity, default false in RamerConfigEngine/RamerVpnService)
+  assert.doesNotMatch(layoutXml, /switchIkev2ViaAether/);
+  assert.doesNotMatch(mainActivityKt, /switchIkev2ViaAether|KEY_IKEV2_VIA_AETHER/);
+  assert.match(ramerConfigKt, /ikev2ViaAether: Boolean = false/);
+  assert.match(ramerServiceKt, /optBoolean\("ikev2_via_aether", false\)/);
+
+  // 4. 5-second auto-dismiss launch ad overlay with zero close button required
+  assert.match(layoutXml, /id\/launchAdOverlay/);
+  assert.match(layoutXml, /id\/launchAdCountdownText/);
+  assert.match(layoutXml, /id\/launchAdWebView/);
+  assert.doesNotMatch(layoutXml, /launchAdCloseBtn/);
+  assert.match(ramerConfigKt, /LAUNCH_AD_CONFIG_URL/);
+  assert.match(ramerConfigKt, /fun fetchLaunchAdPayload/);
+  assert.match(mainActivityKt, /LAUNCH_AD_DURATION_MS = 5000L/);
+  assert.match(mainActivityKt, /fun startFiveSecondLaunchAd/);
+  assert.match(mainActivityKt, /fun dismissLaunchAdOverlay/);
 });
 
 

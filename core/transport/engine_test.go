@@ -1667,7 +1667,14 @@ func TestCustomJsonXrayConfigNormalization(t *testing.T) {
 	}
 
 	// TestProxyDelayJSON returns speed_kbps and stable fields even when speed_test=true fails on unreachable proxy
-	unreachablePayload := `{"speed_test":true,"xray_config_json":"{\"inbounds\":[{\"listen\":\"127.0.0.1\",\"port\":10808,\"protocol\":\"socks\"}],\"outbounds\":[{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":\"127.0.0.1\",\"port\":1,\"users\":[{\"id\":\"11111111-2222-3333-4444-555555555555\"}]}]}}]}"}`
+	if resolveProbeTimeoutMs(0) != 4500*time.Millisecond || resolveProbeTimeoutMs(500) != 1200*time.Millisecond || resolveProbeTimeoutMs(2200) != 2200*time.Millisecond {
+		t.Fatalf("unexpected resolveProbeTimeoutMs clamping")
+	}
+	dlReq := buildDownloadRequest("cachefly.cachefly.net", "/10mb.test", "bytes=0-524287")
+	if !strings.Contains(dlReq, "Range: bytes=0-524287\r\n") || !strings.Contains(dlReq, "Accept-Encoding: identity\r\n") {
+		t.Fatalf("unexpected download request format: %s", dlReq)
+	}
+	unreachablePayload := `{"speed_test":true,"stability_check":true,"probe_timeout_ms":1400,"xray_config_json":"{\"inbounds\":[{\"listen\":\"127.0.0.1\",\"port\":10808,\"protocol\":\"socks\"}],\"outbounds\":[{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":\"127.0.0.1\",\"port\":1,\"users\":[{\"id\":\"11111111-2222-3333-4444-555555555555\"}]}]}}]}"}`
 	speedDelayRes := TestProxyDelayJSON(unreachablePayload)
 	if !strings.Contains(speedDelayRes, `"speed_kbps"`) || !strings.Contains(speedDelayRes, `"stable"`) {
 		t.Fatalf("expected TestProxyDelayJSON to return speed_kbps and stable fields, got %s", speedDelayRes)
