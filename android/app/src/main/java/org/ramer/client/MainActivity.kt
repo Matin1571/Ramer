@@ -72,6 +72,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.WeakHashMap
+import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -4072,11 +4073,14 @@ class MainActivity : AppCompatActivity() {
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
                         try {
                             for (uri in candidates) {
-                                futures.add(ecs.submit<Pair<String, FreeDelayProbe>?> {
-                                    if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) return@submit null
-                                    val res = probeFreeUriMultiPing(uri, probeTimeoutMs = 2200L)
-                                    if (res.ok) uri to res else null
-                                })
+                                futures.add(ecs.submit(Callable {
+                                    if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) {
+                                        null
+                                    } else {
+                                        val res = probeFreeUriMultiPing(uri, probeTimeoutMs = 2200L)
+                                        if (res.ok) uri to res else null
+                                    }
+                                }))
                             }
                             for (i in 0 until futures.size) {
                                 if (isFinishing || isDestroyed || activeFreeRepoId != snapshotRepo.id) break
@@ -5211,10 +5215,13 @@ class MainActivity : AppCompatActivity() {
                 var rankedResults = emptyList<FreeRepoProbeResult>()
                 try {
                     for (uri in candidates) {
-                        probeFutures.add(probeCompletion.submit<FreeRepoProbeResult?> {
-                            if (attemptId != connectAttemptId) return@submit null
-                            probeFreeUri(uri, speedTest = false, probeTimeoutMs = 2200L)
-                        })
+                        probeFutures.add(probeCompletion.submit(Callable {
+                            if (attemptId != connectAttemptId) {
+                                null
+                            } else {
+                                probeFreeUri(uri, speedTest = false, probeTimeoutMs = 2200L)
+                            }
+                        }))
                     }
                     val stage1DeadlineMs = SystemClock.elapsedRealtime() + 14_000L
                     val hardStage1CapMs = SystemClock.elapsedRealtime() + 20_000L
@@ -5275,11 +5282,14 @@ class MainActivity : AppCompatActivity() {
                         val benchmarked = mutableListOf<FreeRepoProbeResult>()
                         try {
                             for (cand in finalists) {
-                                speedFutures.add(speedEcs.submit<FreeRepoProbeResult?> {
-                                    if (attemptId != connectAttemptId) return@submit null
-                                    probeFreeUri(cand.uri, speedTest = true, probeTimeoutMs = 2800L)
-                                        ?: cand.copy(speedKBps = 0L, stable = false)
-                                })
+                                speedFutures.add(speedEcs.submit(Callable {
+                                    if (attemptId != connectAttemptId) {
+                                        null
+                                    } else {
+                                        probeFreeUri(cand.uri, speedTest = true, probeTimeoutMs = 2800L)
+                                            ?: cand.copy(speedKBps = 0L, stable = false)
+                                    }
+                                }))
                             }
                             for (i in 0 until speedFutures.size) {
                                 if (attemptId != connectAttemptId) break

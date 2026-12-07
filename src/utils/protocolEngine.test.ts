@@ -1999,6 +1999,8 @@ test('parseDnsConfigUri, blackout DNS VPN, 2nd-connect stability, and paused lau
   assert.match(cfgKt, /"dns" -> listOf\("direct"\)/);
   assert.match(cfgKt, /fun parseDnsConfigUri/);
   assert.match(mainKt, /LAUNCH_AD_ENABLED = false/);
+  assert.doesNotMatch(mainKt, /(?:ecs|probeCompletion|speedEcs)\.submit</);
+  assert.match(mainKt, /probeCompletion\.submit\(Callable/);
   assert.match(layoutXml, /id\/regimeDirectBtn/);
   assert.match(layoutXml, /id\/dnsUriInput/);
   assert.match(layoutXml, /id\/btnScanDnsResolvers/);
