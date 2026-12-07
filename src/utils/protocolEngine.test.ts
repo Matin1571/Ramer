@@ -1989,6 +1989,9 @@ test('parseDnsConfigUri, blackout DNS VPN, 2nd-connect stability, and paused lau
   assert.match(psiphonGo, /psiphonCtrlSem/);
   assert.match(aetherGo, /buildAetherUdpCandidates/);
   assert.match(testGo, /TestDnsTunnelHelpersAndSecondConnectStability/);
+  assert.doesNotMatch(dnsGo, /"crypto\/tls"/);
+  assert.match(dnsGo, /ts\.RPS\s*=\s*float64\(e\.profile\.DnsRPS\)/);
+  assert.doesNotMatch(testGo, /close\(br\.stopCh\)/);
   assert.match(engineGo, /dns_pubkey/);
   assert.match(vpnKt, /ownsActiveSession/);
   assert.match(vpnKt, /"doh"\)\s*->\s*1320/);

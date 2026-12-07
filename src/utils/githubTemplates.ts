@@ -21339,7 +21339,6 @@ func getEmbeddedPsiphonServerList() string {
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/tls"
 	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
@@ -21980,7 +21979,7 @@ func (e *Engine) buildVaydnsTunnelForAddr(kind, domain, keyHex, targetAddr strin
 		ts.MaxNumLabels = e.profile.DnsMaxNumLabels
 	}
 	if e.profile.DnsRPS > 0 {
-		ts.RPS = e.profile.DnsRPS
+		ts.RPS = float64(e.profile.DnsRPS)
 	}
 	if e.profile.DnsClientIDSize > 0 {
 		ts.ClientIDSize = e.profile.DnsClientIDSize
@@ -24622,8 +24621,9 @@ func TestDnsTunnelHelpersAndSecondConnectStability(t *testing.T) {
 	}
 
 	// 7. psiphonSocksBridge.racePsiphonDial aborts promptly on stopCh without waiting out the dial timeout
-	br := &psiphonSocksBridge{stopCh: make(chan struct{})}
-	close(br.stopCh)
+	brStopCh := make(chan struct{})
+	br := &psiphonSocksBridge{stopCh: brStopCh}
+	close(brStopCh)
 	start := time.Now()
 	_, _, dialErr := br.racePsiphonDial([]string{"192.0.2.1:443", "192.0.2.2:443"}, 8*time.Second)
 	if dialErr == nil || time.Since(start) > 1500*time.Millisecond {

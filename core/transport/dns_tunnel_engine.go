@@ -3,7 +3,6 @@ package transport
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/tls"
 	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
@@ -644,7 +643,7 @@ func (e *Engine) buildVaydnsTunnelForAddr(kind, domain, keyHex, targetAddr strin
 		ts.MaxNumLabels = e.profile.DnsMaxNumLabels
 	}
 	if e.profile.DnsRPS > 0 {
-		ts.RPS = e.profile.DnsRPS
+		ts.RPS = float64(e.profile.DnsRPS)
 	}
 	if e.profile.DnsClientIDSize > 0 {
 		ts.ClientIDSize = e.profile.DnsClientIDSize

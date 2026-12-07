@@ -1974,8 +1974,9 @@ func TestDnsTunnelHelpersAndSecondConnectStability(t *testing.T) {
 	}
 
 	// 7. psiphonSocksBridge.racePsiphonDial aborts promptly on stopCh without waiting out the dial timeout
-	br := &psiphonSocksBridge{stopCh: make(chan struct{})}
-	close(br.stopCh)
+	brStopCh := make(chan struct{})
+	br := &psiphonSocksBridge{stopCh: brStopCh}
+	close(brStopCh)
 	start := time.Now()
 	_, _, dialErr := br.racePsiphonDial([]string{"192.0.2.1:443", "192.0.2.2:443"}, 8*time.Second)
 	if dialErr == nil || time.Since(start) > 1500*time.Millisecond {
