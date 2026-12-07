@@ -1,5 +1,6 @@
 export type ThreatRegime =
   | 'auto'
+  | 'direct'
   | 'anti-throttle'
   | 'masque'
   | 'mci'
@@ -221,8 +222,44 @@ export interface SafetyAuditResult {
   }>;
 }
 
+export type DnsEngineType =
+  | 'soar'
+  | 'vaydns'
+  | 'dnstt'
+  | 'saye'
+  | 'doh'
+  | 'soar_ssh'
+  | 'vaydns_ssh'
+  | 'dnstt_ssh';
+
+export interface DnsTunnelProfile {
+  name: string;
+  engine: DnsEngineType;
+  domain: string;
+  pubKey: string;
+  dohUrl: string;
+  resolvers: string[];
+  tcpMode: 'auto' | 'tcp' | 'udp';
+  discoveryEnabled: boolean;
+  dnsttCompat: boolean;
+  sshEnabled: boolean;
+  sshHost: string;
+  sshPort: number;
+  sshUser: string;
+  rawUri?: string;
+}
+
 export interface BlackoutDnsConfig {
+  engine?: DnsEngineType;
   tunnelDomain: string;
+  pubKey?: string;
+  dohUrl?: string;
+  tcpMode?: 'auto' | 'tcp' | 'udp';
+  useBundledIr?: boolean;
+  sshEnabled?: boolean;
+  sshHost?: string;
+  sshPort?: number;
+  sshUser?: string;
   resolvers: string[];
   qpsPerResolver: number;
   maxConcurrentPaths: number;

@@ -301,7 +301,7 @@ class RamerVpnService : VpnService() {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
-                "blackout-dns" -> "تونل DNS (فقط تلگرام)"
+                "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
             }
         } catch (_: Throwable) {
@@ -340,6 +340,7 @@ class RamerVpnService : VpnService() {
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
             (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
             tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
+            tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
             else -> 1280
         }
 
@@ -362,59 +363,42 @@ class RamerVpnService : VpnService() {
         }
 
         // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
-        if (tunnelMode == "blackout-dns") {
-            val telegramPackages = findInstalledTelegramPackages()
-            if (telegramPackages.isEmpty()) {
-                shutdownTunnelAndService(
-                    "هیچ نسخه تلگرامی روی گوشی نصب نیست؛ تونل DNS فقط مخصوص اپلیکیشن تلگرام است.",
-                    "failed"
-                )
-                return START_NOT_STICKY
+        val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
+        val effectiveIncluded = if (splitTunnelMode == "include") {
+            splitTunnelPackages.filter { pkg ->
+                pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
             }
-            telegramPackages.forEach { pkg ->
+        } else {
+            emptyList()
+        }
+
+        if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
+            effectiveIncluded.forEach { pkg ->
                 try {
                     builder.addAllowedApplication(pkg)
                 } catch (_: Throwable) {
                 }
             }
         } else {
-            val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
-            val effectiveIncluded = if (splitTunnelMode == "include") {
-                splitTunnelPackages.filter { pkg ->
-                    pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
-                }
-            } else {
-                emptyList()
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Throwable) {
             }
-
-            if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
-                effectiveIncluded.forEach { pkg ->
-                    try {
-                        builder.addAllowedApplication(pkg)
-                    } catch (_: Throwable) {
-                    }
-                }
-            } else {
-                try {
-                    builder.addDisallowedApplication(packageName)
-                } catch (_: Throwable) {
-                }
-                if (splitTunnelMode == "exclude") {
-                    splitTunnelPackages.forEach { pkg ->
-                        if (pkg != packageName && isPackageInstalled(pkg)) {
-                            try {
-                                builder.addDisallowedApplication(pkg)
-                            } catch (_: Throwable) {
-                            }
-                        }
-                    }
-                }
-                if (bypassIran) {
-                    iranianSet.forEach { pkg ->
+            if (splitTunnelMode == "exclude") {
+                splitTunnelPackages.forEach { pkg ->
+                    if (pkg != packageName && isPackageInstalled(pkg)) {
                         try {
                             builder.addDisallowedApplication(pkg)
                         } catch (_: Throwable) {
                         }
+                    }
+                }
+            }
+            if (bypassIran) {
+                iranianSet.forEach { pkg ->
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                    } catch (_: Throwable) {
                     }
                 }
             }
@@ -509,6 +493,13 @@ class RamerVpnService : VpnService() {
                     if (state == "idle") {
                         // Never exit prematurely at t=0 while nativeExecutor is still running stopActiveCoreLocked/StartTunnel!
                         if (hasSeenNonIdleState || (startFinished.get() && (nowMs - startWaitMs > 1500L))) {
+                            break
+                        }
+                        if (!hasSeenNonIdleState && (nowMs - startWaitMs > 20_000L) && sessionToken == myToken) {
+                            shutdownTunnelAndService(
+                                "آماده‌سازی هسته اتصال بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید.",
+                                "failed"
+                            )
                             break
                         }
                         try {
@@ -623,10 +614,6 @@ class RamerVpnService : VpnService() {
         return result
     }
 
-    private fun findInstalledTelegramPackages(): List<String> {
-        return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { isPackageInstalled(it) }
-    }
-
     override fun onRevoke() {
         cancelledBeforeStart = false
         closePendingPfdSafely()
@@ -640,8 +627,6 @@ class RamerVpnService : VpnService() {
         watchdogThread?.interrupt()
         watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
-        closePendingPfdSafely()
-        fastInterruptNativeTunnelAsync()
         if (notifReceiverRegistered) {
             notifReceiverRegistered = false
             try {
@@ -649,25 +634,32 @@ class RamerVpnService : VpnService() {
             } catch (_: Throwable) {
             }
         }
+        val ownsActiveSession = (activeInstance === this && !pendingStartRequest)
         if (activeInstance === this) {
             activeInstance = null
         }
-        sessionToken = 0L
-        isServiceRunning = false
-        foregroundPromoted = false
-        currentConnectionState = "disconnected"
-        persistConnectedSinceMs(this, 0L)
-        try {
-            getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
-        } catch (_: Throwable) {
-        }
-        try {
-            nativeExecutor.execute {
-                synchronized(nativeLifecycleLock) {
-                    stopActiveCoreLocked()
-                }
+        if (ownsActiveSession) {
+            closePendingPfdSafely()
+            fastInterruptNativeTunnelAsync()
+            sessionToken = 0L
+            isServiceRunning = false
+            foregroundPromoted = false
+            currentConnectionState = "disconnected"
+            persistConnectedSinceMs(this, 0L)
+            try {
+                getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
+            try {
+                nativeExecutor.execute {
+                    synchronized(nativeLifecycleLock) {
+                        if (!pendingStartRequest) {
+                            stopActiveCoreLocked()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
         super.onDestroy()
     }
@@ -699,7 +691,7 @@ class RamerVpnService : VpnService() {
         fun finishForegroundAndStopSelf() {
             if (!finished.compareAndSet(false, true)) return
             mainHandler.post {
-                if (!serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
+                if (activeInstance === this@RamerVpnService && !serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
                     try {
                         ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     } catch (_: Throwable) {

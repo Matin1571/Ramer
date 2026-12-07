@@ -95,6 +95,32 @@ type ClientProfile struct {
 	KillSwitch          bool     `json:"kill_switch"`
 	AdBlocker           bool     `json:"ad_blocker"`
 	BypassIran          *bool    `json:"bypass_iran"`
+	DnsEngine           string   `json:"dns_engine"`
+	DnsDomain           string   `json:"dns_domain"`
+	DnsPubKey           string   `json:"dns_pubkey"`
+	DnsTransport        string   `json:"dns_transport"`
+	DnsDoHUrl           string   `json:"dns_doh_url"`
+	DnsTcpMode          string   `json:"dns_tcp_mode"`
+	DnsDiscovery        *bool    `json:"dns_discovery"`
+	DnsCountry          string   `json:"dns_country"`
+	DnsResolverMode     string   `json:"dns_resolver_mode"`
+	DnsRRSpread         int      `json:"dns_rr_spread"`
+	DnsDnsttCompat      bool     `json:"dns_dnstt_compat"`
+	DnsRecordType       string   `json:"dns_record_type"`
+	DnsMaxQnameLen      int      `json:"dns_max_qname_len"`
+	DnsMaxNumLabels     int      `json:"dns_max_num_labels"`
+	DnsRPS              int      `json:"dns_rps"`
+	DnsClientIDSize     int      `json:"dns_client_id_size"`
+	DnsMaxAnswer        int      `json:"dns_max_answer"`
+	DnsSshEnabled       bool     `json:"dns_ssh_enabled"`
+	DnsSshHost          string   `json:"dns_ssh_host"`
+	DnsSshPort          int      `json:"dns_ssh_port"`
+	DnsSshUser          string   `json:"dns_ssh_user"`
+	DnsSshPass          string   `json:"dns_ssh_pass"`
+	DnsSshPrivKey       string   `json:"dns_ssh_priv_key"`
+	DnsSshPassphrase    string   `json:"dns_ssh_passphrase"`
+	DnsSocksUser        string   `json:"dns_socks_user"`
+	DnsSocksPass        string   `json:"dns_socks_pass"`
 }
 
 func isAetherMode(mode string) bool {
@@ -536,10 +562,12 @@ type Engine struct {
 	isChildUpstream    bool
 	aetherUpstream     *Engine
 	ikev2Sess          *ikev2Session
+	dnsSession         *dnsTunnelSession
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
 	psiphonReady       atomic.Bool
+	dnsReady           atomic.Bool
 	proxyReady         atomic.Bool
 	connectState       atomic.Value // "connecting" | "connected" | "failed"
 	activeWarpEP       atomic.Value
@@ -782,7 +810,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		activeMu.Unlock()
 	}
 
-	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && prof.Mode != "blackout-dns")
+	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode))
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			clearActiveOnErr()
@@ -846,8 +874,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startPsiphonSession()
 		case isIkev2Mode(prof.Mode):
 			go eng.startIkev2Session()
-		case prof.Mode == "blackout-dns":
-			go eng.verifyDnsSession()
+		case isDnsTunnelMode(prof.Mode):
+			go eng.startDnsTunnelSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
@@ -906,6 +934,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 				}
 				if rErr != nil {
 					if errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
+						if !eng.running.Load() || eng.stopping.Load() {
+							return
+						}
 						time.Sleep(150 * time.Microsecond)
 						continue
 					}
@@ -924,6 +955,7 @@ func (e *Engine) markFailed(errMsg, transportMsg string) {
 	}
 	e.warpReady.Store(false)
 	e.psiphonReady.Store(false)
+	e.dnsReady.Store(false)
 	e.proxyReady.Store(false)
 	e.lastError.Store(errMsg)
 	e.activeTransport.Store(transportMsg)
@@ -974,7 +1006,7 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 }
 
 func (e *Engine) triggerCountryProbeAsync() {
-	if !e.running.Load() || e.profile.Mode == "blackout-dns" {
+	if !e.running.Load() {
 		return
 	}
 	e.countryProbeOnce.Do(func() {
@@ -1001,7 +1033,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 					}
 				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
-						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
 						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
 						cancel()
 						if err == nil {
@@ -1010,8 +1042,17 @@ func (e *Engine) triggerCountryProbeAsync() {
 					}
 				case "ikev2", "relay", "ikev2-eap":
 					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
-						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
 						c, err := ikSess.tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
+				default:
+					if isDnsTunnelMode(e.profile.Mode) {
+						ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+						c, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:443")
 						cancel()
 						if err == nil {
 							code = fetchCloudflareTraceCountry(c)
@@ -4191,7 +4232,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		case <-prevGlobalDone:
 		case <-e.stopCh:
 			return
-		case <-time.After(2200 * time.Millisecond):
+		case <-time.After(4500 * time.Millisecond):
 		}
 	}
 
@@ -4515,7 +4556,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		case <-attemptDone:
 		case <-e.stopCh:
 			return nil, false, ""
-		case <-time.After(2200 * time.Millisecond):
+		case <-time.After(3500 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
@@ -4911,6 +4952,7 @@ type psiphonSocksBridge struct {
 	lastRxNano       atomic.Int64
 	connsMu          sync.Mutex
 	activeConns      map[net.Conn]struct{}
+	stopCh           <-chan struct{}
 }
 
 func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost string, userEdges []string) {
@@ -5201,12 +5243,6 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	if maxRace > 3 {
 		maxRace = 3
 	}
-	if maxRace == 1 {
-		c, err := net.DialTimeout("tcp", candidates[0], timeout)
-		h, _, _ := net.SplitHostPort(candidates[0])
-		return c, h, err
-	}
-
 	type dialAttempt struct {
 		c    net.Conn
 		host string
@@ -5214,6 +5250,21 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if b.stopCh != nil {
+		go func() {
+			select {
+			case <-b.stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if maxRace == 1 {
+		d := &net.Dialer{Timeout: timeout}
+		c, err := d.DialContext(ctx, "tcp", candidates[0])
+		h, _, _ := net.SplitHostPort(candidates[0])
+		return c, h, err
+	}
 	resCh := make(chan dialAttempt, maxRace)
 
 	for i := 0; i < maxRace; i++ {
@@ -5305,6 +5356,7 @@ func startPsiphonSocks5Bridge(
 		frontIp:     strings.TrimSpace(frontIp),
 		edgesByProv: make(map[string][]string),
 		activeConns: make(map[net.Conn]struct{}),
+		stopCh:      stopCh,
 	}
 
 	go func() {
@@ -6047,7 +6099,7 @@ func MeasureLivePingJSON() string {
 		return encodeResp(false, -1, "tunnel not ready")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(eng.profile.Mode), "blackout-dns") {
+	if isDnsTunnelMode(eng.profile.Mode) && resolveEffectiveDnsEngine(eng.profile) == "doh" {
 		dnsQuery := []byte{
 			0x12, 0x35, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 			10, 'c', 'l', 'o', 'u', 'd', 'f', 'l', 'a', 'r', 'e', 3, 'c', 'o', 'm', 0,
@@ -6169,6 +6221,7 @@ func (e *Engine) Stop() {
 		e.running.Store(false)
 		e.warpReady.Store(false)
 		e.psiphonReady.Store(false)
+		e.dnsReady.Store(false)
 		e.proxyReady.Store(false)
 		close(e.stopCh)
 
@@ -6188,6 +6241,8 @@ func (e *Engine) Stop() {
 		e.aetherUpstream = nil
 		ikSess := e.ikev2Sess
 		e.ikev2Sess = nil
+		dnsSess := e.dnsSession
+		e.dnsSession = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -6196,10 +6251,11 @@ func (e *Engine) Stop() {
 		e.listener = nil
 		e.mu.Unlock()
 
-		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route immediately!
+		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
 		e.closeTunAndInterruptFast()
 
-		// 2. Tear down all upstream/bridge/Xray/WireGuard/IKEv2 sockets cleanly.
+		// 2. Tear down fast local listeners & contexts synchronously, and close heavier device stacks concurrently
+		// with a tight ceiling so 2nd-connect StartTunnel() never deadlocks waiting on lifecycleMu.
 		if pCancel != nil {
 			pCancel()
 		}
@@ -6209,32 +6265,62 @@ func (e *Engine) Stop() {
 		if pBridgeSrv != nil {
 			pBridgeSrv.closeAllConns()
 		}
-		if aetherUp != nil {
-			aetherUp.Stop()
-		}
-		if ikSess != nil {
-			ikSess.Close()
-		}
-		if xsrv != nil {
-			_ = xsrv.Close()
-		}
-		if sshCli != nil {
-			_ = sshCli.Close()
-		}
 		if ln != nil {
 			_ = ln.Close()
 		}
 		e.closeAllClientConns()
-		e.closeAllMciLegs()
-		e.warpMu.Lock()
-		if e.wgDevice != nil {
-			e.wgDevice.Close()
-			e.wgDevice = nil
-		}
-		e.wgNet = nil
-		e.warpMu.Unlock()
 
 		var stopWg sync.WaitGroup
+		if aetherUp != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				aetherUp.Stop()
+			}()
+		}
+		if dnsSess != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				dnsSess.close()
+			}()
+		}
+		if ikSess != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				ikSess.Close()
+			}()
+		}
+		if xsrv != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				_ = xsrv.Close()
+			}()
+		}
+		if sshCli != nil {
+			_ = sshCli.Close()
+		}
+		stopWg.Add(1)
+		go func() {
+			defer stopWg.Done()
+			defer func() { _ = recover() }()
+			e.closeAllMciLegs()
+			e.warpMu.Lock()
+			dev := e.wgDevice
+			e.wgDevice = nil
+			e.wgNet = nil
+			e.warpMu.Unlock()
+			if dev != nil {
+				dev.Close()
+			}
+		}()
+
 		if e.tunPumpDone != nil {
 			pumpDone := e.tunPumpDone
 			stopWg.Add(1)
@@ -6262,7 +6348,7 @@ func (e *Engine) Stop() {
 		}()
 		select {
 		case <-allDone:
-		case <-time.After(4500 * time.Millisecond):
+		case <-time.After(1500 * time.Millisecond):
 		}
 		_ = pTmpDir
 	})
@@ -6445,22 +6531,11 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 
 	default:
-		// blackout-dns (Telegram-only mode): TLS fragment + DoH assistance
-		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
-		if err != nil {
-			replySocks5Outcome(clientConn, 0x04)
+		if isDnsTunnelMode(e.profile.Mode) {
+			e.handleDnsTunnelStream(clientConn, targetAddr)
 			return
 		}
-		defer upstream.Close()
-		replySocks5Outcome(clientConn, 0x00)
-		var dst net.Conn = upstream
-		if e.profile.FragmentSize > 0 {
-			dst = &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
-		}
-		if fErr := flushPeekedToRemote(clientConn, dst); fErr != nil {
-			return
-		}
-		e.pipeBidirectional(clientConn, dst)
+		replySocks5Outcome(clientConn, 0x05)
 	}
 }
 
@@ -6678,6 +6753,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		return
 	}
 
+	if isDnsTunnelMode(e.profile.Mode) {
+		if port == 53 {
+			if resp, err := e.resolveDnsViaActiveTunnel(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
 	// Prevent QUIC UDP:443 leaks when running pure TCP MASQUE without UDP WireGuard leg
 	if isAetherMode(e.profile.Mode) && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
 		return
@@ -6688,7 +6774,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		curNet = e.getWgNet()
 	}
 	if isAetherMode(e.profile.Mode) && e.warpReady.Load() && curNet != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
 		if err == nil {
@@ -6706,7 +6792,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if e.profile.KillSwitch && e.profile.Mode != "blackout-dns" {
+	if e.profile.KillSwitch {
 		return
 	}
 

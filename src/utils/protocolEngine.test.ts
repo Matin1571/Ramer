@@ -18,6 +18,7 @@ import {
   isValidVlessEncryption,
   normalizeRegimeForProtocol,
   normalizeVlessEncryption,
+  parseDnsConfigUri,
   parseProxyUri,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
@@ -243,7 +244,7 @@ test('validateLegacyServerInput and buildLegacyIkev2EapProfile produce strongSwa
 test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol regime visibility and Psiphon modes', () => {
   assert.deepEqual(allowedRegimesForProtocol('aether'), ['auto', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('warp'), ['auto', 'normal', 'severe', 'blackout']);
-  assert.deepEqual(allowedRegimesForProtocol('dns'), ['severe', 'blackout']);
+  assert.deepEqual(allowedRegimesForProtocol('dns'), ['direct']);
   assert.deepEqual(allowedRegimesForProtocol('psiphon'), ['auto', 'hyper', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('v2ray'), ['auto', 'standard', 'normal', 'severe', 'blackout']);
   assert.deepEqual(allowedRegimesForProtocol('ikev2'), ['auto', 'anti-throttle', 'standard', 'normal', 'severe', 'blackout']);
@@ -258,7 +259,7 @@ test('allowedRegimesForProtocol and buildPsiphonProfile enforce per-protocol reg
   assert.equal(normalizeRegimeForProtocol('aether', 'standard'), 'auto');
   assert.equal(normalizeRegimeForProtocol('warp', 'standard'), 'auto');
   assert.equal(normalizeRegimeForProtocol('warp', 'auto'), 'auto');
-  assert.equal(normalizeRegimeForProtocol('dns', 'normal'), 'severe');
+  assert.equal(normalizeRegimeForProtocol('dns', 'normal'), 'direct');
   assert.equal(normalizeRegimeForProtocol('psiphon', 'standard'), 'hyper');
   assert.equal(normalizeRegimeForProtocol('psiphon', 'mci'), 'auto');
   assert.equal(normalizeRegimeForProtocol('psiphon', 'hyper'), 'hyper');
@@ -613,7 +614,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 168);
+  assert.equal(files.length, 170);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -908,6 +909,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.equal(ikev2EngineGo.content, fs.readFileSync('core/transport/ikev2_engine.go', 'utf8'));
   assert.equal(psiphonEngineGo.content, fs.readFileSync('core/transport/psiphon_engine.go', 'utf8'));
   assert.equal(psiphonEmbeddedGo.content, fs.readFileSync('core/transport/psiphon_embedded.go', 'utf8'));
+  const irResolversTxt = files.find((f) => f.path === 'core/transport/ir_resolvers.txt');
+  const dnsTunnelGo = files.find((f) => f.path === 'core/transport/dns_tunnel_engine.go');
+  assert.ok(irResolversTxt && dnsTunnelGo);
+  assert.equal(irResolversTxt.content, fs.readFileSync('core/transport/ir_resolvers.txt', 'utf8'));
+  assert.equal(dnsTunnelGo.content, fs.readFileSync('core/transport/dns_tunnel_engine.go', 'utf8'));
   assert.equal(transportTestGo.content, fs.readFileSync('core/transport/engine_test.go', 'utf8'));
   assert.equal(appBuildGradle.content, fs.readFileSync('android/app/build.gradle', 'utf8'));
   assert.equal(manifestXml.content, fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8'));
@@ -1881,6 +1887,118 @@ test('templates & disk enforce fast 20-worker multi-CDN Homayoun selection, dire
   assert.match(mainActivityKt, /LAUNCH_AD_DURATION_MS = 5000L/);
   assert.match(mainActivityKt, /fun startFiveSecondLaunchAd/);
   assert.match(mainActivityKt, /fun dismissLaunchAdOverlay/);
+});
+
+test('parseDnsConfigUri, blackout DNS VPN, 2nd-connect stability, and paused launch ad pass parity checks', () => {
+  // 1. Parse unbar://, slipnet://, slipnet-enc:// rejection, dnstt://, and buildBlackoutDnsBundle
+  const unbarRes = parseDnsConfigUri(
+    'unbar://?zone=t.ramer-dns.org&key=9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d&resolver=178.22.122.100,185.51.200.2&engine=soar#Unbar-IR'
+  );
+  assert.equal(unbarRes.ok, true);
+  if (unbarRes.ok) {
+    assert.equal(unbarRes.profile.engine, 'soar');
+    assert.equal(unbarRes.profile.domain, 't.ramer-dns.org');
+    assert.deepEqual(unbarRes.profile.resolvers, ['178.22.122.100', '185.51.200.2']);
+  }
+
+  const slipPayload = Buffer.from(
+    '1|vaydns|SlipNet-Test|s.ramer.org|10.202.10.202|9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+    'utf8'
+  ).toString('base64');
+  const slipRes = parseDnsConfigUri(`slipnet://${slipPayload}#Slip-Node`);
+  assert.equal(slipRes.ok, true);
+  if (slipRes.ok) {
+    assert.equal(slipRes.profile.engine, 'vaydns');
+    assert.equal(slipRes.profile.domain, 's.ramer.org');
+    assert.equal(slipRes.profile.name, 'Slip-Node');
+  }
+
+  const encSlip = parseDnsConfigUri('slipnet-enc://AAAAABBBB');
+  assert.equal(encSlip.ok, false);
+  if (!encSlip.ok) {
+    assert.match(encSlip.error, /slipnet-enc:\/\//);
+  }
+
+  const dnsttRes = parseDnsConfigUri(
+    'dnstt://9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d@d.example.org?resolver=1.1.1.1#DNSTT-1'
+  );
+  assert.equal(dnsttRes.ok, true);
+  if (dnsttRes.ok) {
+    assert.equal(dnsttRes.profile.engine, 'dnstt');
+    assert.equal(dnsttRes.profile.domain, 'd.example.org');
+  }
+
+  const fullBundle = buildBlackoutDnsBundle({
+    engine: 'vaydns_ssh',
+    tunnelDomain: 'v.ramer-dns.org',
+    pubKey: '9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+    sshEnabled: true,
+    sshHost: '127.0.0.1',
+    sshPort: 2222,
+    sshUser: 'tunnel',
+    resolvers: ['178.22.122.100'],
+    qpsPerResolver: 8,
+    maxConcurrentPaths: 4,
+    fallbackTurnRelay: '',
+    guardrails: {
+      domesticSplitTunnel: true,
+      batterySafeQpsCap: 8,
+      enforceE2eEncryption: true,
+      nonRootVpnService: true,
+      killSwitch: false,
+      antiAmplification: true,
+      dnsLeakProtection: false,
+    },
+  });
+  assert.equal(fullBundle.ramer_profile, 'blackout-full-device-dns-vpn');
+  assert.equal(fullBundle.split_tunnel_scope, 'full-device-with-ir-bypass');
+  assert.deepEqual(fullBundle.allowed_regimes, ['direct']);
+  assert.equal(fullBundle.dns_engine, 'vaydns_ssh');
+  assert.equal((fullBundle.device_safety as Record<string, unknown>).full_device_vpn, true);
+
+  // 2. Verify generated Android/Go templates for 2nd-connect fix, paused launch ad, Direct-only DNS, and full-device DNS engines
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const goMod = files.find((f) => f.path === 'core/go.mod')!.content;
+  const jniGo = files.find((f) => f.path === 'core/ramer_jni.go')!.content;
+  const irResolvers = files.find((f) => f.path === 'core/transport/ir_resolvers.txt')!.content;
+  const dnsGo = files.find((f) => f.path === 'core/transport/dns_tunnel_engine.go')!.content;
+  const psiphonGo = files.find((f) => f.path === 'core/transport/psiphon_engine.go')!.content;
+  const aetherGo = files.find((f) => f.path === 'core/transport/aether_engine.go')!.content;
+  const engineGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const testGo = files.find((f) => f.path === 'core/transport/engine_test.go')!.content;
+  const nativeKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')!.content;
+  const vpnKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerVpnService.kt')!.content;
+  const cfgKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const mainKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!.content;
+
+  assert.match(goMod, /github\.com\/getlantern\/soar/);
+  assert.match(goMod, /github\.com\/net2share\/vaydns/);
+  assert.ok(irResolvers.split('\n').filter((l) => l.trim() && !l.startsWith('#')).length >= 2000);
+  assert.match(dnsGo, /func ScanDnsResolversJSON/);
+  assert.match(jniGo, /Java_org_ramer_client_RamerNative_scanDnsResolvers/);
+  assert.match(nativeKt, /external fun scanDnsResolvers/);
+  assert.match(psiphonGo, /psiphonCtrlSem/);
+  assert.match(aetherGo, /buildAetherUdpCandidates/);
+  assert.match(testGo, /TestDnsTunnelHelpersAndSecondConnectStability/);
+  assert.match(engineGo, /dns_pubkey/);
+  assert.match(vpnKt, /ownsActiveSession/);
+  assert.match(vpnKt, /"doh"\)\s*->\s*1320/);
+  assert.doesNotMatch(vpnKt, /telegramAppsOnly/);
+  assert.match(cfgKt, /"dns" -> listOf\("direct"\)/);
+  assert.match(cfgKt, /fun parseDnsConfigUri/);
+  assert.match(mainKt, /LAUNCH_AD_ENABLED = false/);
+  assert.match(layoutXml, /id\/regimeDirectBtn/);
+  assert.match(layoutXml, /id\/dnsUriInput/);
+  assert.match(layoutXml, /id\/btnScanDnsResolvers/);
 });
 
 

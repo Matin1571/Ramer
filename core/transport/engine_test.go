@@ -1885,3 +1885,110 @@ func TestMultiPingStabilityAndDomesticBypassAndRekey(t *testing.T) {
 	}
 }
 
+func TestDnsTunnelHelpersAndSecondConnectStability(t *testing.T) {
+	// 1. decodeDnsServerPubKey accepts both 64-hex (DNSTT/VayDNS) and 32-byte Base64/Base64URL (Soar/Unbar)
+	sampleBytes := bytes.Repeat([]byte{0x4a}, 32)
+	sampleHex := hex.EncodeToString(sampleBytes)
+	sampleB64 := base64.StdEncoding.EncodeToString(sampleBytes)
+	sampleB64Raw := base64.RawURLEncoding.EncodeToString(sampleBytes)
+
+	if raw1, hex1, err := decodeDnsServerPubKey(sampleHex); err != nil || hex1 != sampleHex || !bytes.Equal(raw1, sampleBytes) {
+		t.Fatalf("decodeDnsServerPubKey hex failed: err=%v hex=%q", err, hex1)
+	}
+	if raw2, hex2, err := decodeDnsServerPubKey(sampleB64); err != nil || hex2 != sampleHex || !bytes.Equal(raw2, sampleBytes) {
+		t.Fatalf("decodeDnsServerPubKey b64 failed: err=%v hex=%q", err, hex2)
+	}
+	if raw3, hex3, err := decodeDnsServerPubKey(sampleB64Raw); err != nil || hex3 != sampleHex || !bytes.Equal(raw3, sampleBytes) {
+		t.Fatalf("decodeDnsServerPubKey rawurl b64 failed: err=%v hex=%q", err, hex3)
+	}
+	if _, _, err := decodeDnsServerPubKey("not-a-valid-key"); err == nil {
+		t.Fatalf("expected invalid public key to fail decoding")
+	}
+
+	// 2. expandDnsResolverSpecs expands CIDR ranges, strips SlipNet :auth suffixes, and normalizes Persian digits
+	expanded := expandDnsResolverSpecs([]string{
+		"178.22.122.100:53:0, ۱85.51.200.2",
+		"192.0.2.0/30",
+	})
+	joinedExp := strings.Join(expanded, ",")
+	if !strings.Contains(joinedExp, "178.22.122.100:53") ||
+		!strings.Contains(joinedExp, "185.51.200.2:53") ||
+		!strings.Contains(joinedExp, "192.0.2.1:53") ||
+		!strings.Contains(joinedExp, "192.0.2.2:53") {
+		t.Fatalf("unexpected expandDnsResolverSpecs output: %v", expanded)
+	}
+
+	// 3. resolveEffectiveDnsEngine & isDnsTunnelMode cover Soar/Unbar, VayDNS, DNSTT, SayeDNS/NoizDNS, and DoH
+	if !isDnsTunnelMode("dns") || !isDnsTunnelMode("blackout-dns") || !isDnsTunnelMode("soar") || !isDnsTunnelMode("vaydns_ssh") || !isDnsTunnelMode("doh") {
+		t.Fatalf("expected DNS tunnel modes to be recognized")
+	}
+	if isDnsTunnelMode("vless") || isDnsTunnelMode("psiphon") {
+		t.Fatalf("non-DNS mode falsely classified as DNS tunnel")
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "unbar"}); got != "soar" {
+		t.Fatalf("expected unbar -> soar, got %q", got)
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "dns", DnsEngine: "noizdns_ssh"}); got != "sayedns_ssh" {
+		t.Fatalf("expected noizdns_ssh -> sayedns_ssh, got %q", got)
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "dns", DnsPubKey: sampleHex, DnsDnsttCompat: true}); got != "dnstt" {
+		t.Fatalf("expected hex + dnstt compat -> dnstt, got %q", got)
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "dns", DnsPubKey: sampleHex, DnsDnsttCompat: false}); got != "vaydns" {
+		t.Fatalf("expected hex -> vaydns, got %q", got)
+	}
+
+	// 4. Bundled Iranian resolvers list is embedded & populated
+	bundled := parseBundledIranianResolvers(bundledIrResolversRaw)
+	if len(bundled) < 2000 {
+		t.Fatalf("expected >= 2000 bundled Iranian resolvers, got %d", len(bundled))
+	}
+
+	// 5. VayDNS RR type validator
+	for _, rt := range []string{"TXT", "A", "AAAA", "MX", "CNAME", "SRV"} {
+		if !ensureVaydnsRRTypeValid(rt) {
+			t.Fatalf("expected VayDNS RR type %q to be valid", rt)
+		}
+	}
+	if ensureVaydnsRRTypeValid("BOGUS_RR") {
+		t.Fatalf("expected invalid RR type to return false")
+	}
+
+	// 6. Aether UDP candidates must reject MASQUE ports (:443/:8443) and chained "->" endpoint strings
+	eng := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			Endpoint: "162.159.198.183:443 -> warp",
+			WarpFallbacks: []string{
+				"162.159.199.186:443",
+				"188.114.97.3:8443",
+				"162.159.192.1:2408",
+			},
+		},
+	}
+	udpCands := eng.buildAetherUdpCandidates("162.159.199.161:443")
+	for _, c := range udpCands {
+		if strings.Contains(c, "->") || strings.HasSuffix(c, ":443") || strings.HasSuffix(c, ":8443") {
+			t.Fatalf("unexpected MASQUE/chained entry in buildAetherUdpCandidates: %q", c)
+		}
+	}
+
+	// 7. psiphonSocksBridge.racePsiphonDial aborts promptly on stopCh without waiting out the dial timeout
+	br := &psiphonSocksBridge{stopCh: make(chan struct{})}
+	close(br.stopCh)
+	start := time.Now()
+	_, _, dialErr := br.racePsiphonDial([]string{"192.0.2.1:443", "192.0.2.2:443"}, 8*time.Second)
+	if dialErr == nil || time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("expected racePsiphonDial to abort fast on closed stopCh (elapsed=%v err=%v)", time.Since(start), dialErr)
+	}
+
+	// 8. Engine.Stop() completes cleanly and fast without hanging second-connect sessions
+	stopStart := time.Now()
+	eng.running.Store(true)
+	eng.Stop()
+	if time.Since(stopStart) > 2*time.Second {
+		t.Fatalf("Engine.Stop took too long: %v", time.Since(stopStart))
+	}
+}
+
+

@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon"
 )
@@ -19,7 +18,7 @@ const (
 )
 
 var (
-	psiphonCoreControllerMu sync.Mutex
+	psiphonCtrlSem = make(chan struct{}, 1)
 )
 
 // psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
@@ -582,8 +581,12 @@ func runDirectPsiphonControllerWithChainOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
-	psiphonCoreControllerMu.Lock()
-	defer psiphonCoreControllerMu.Unlock()
+	select {
+	case psiphonCtrlSem <- struct{}{}:
+		defer func() { <-psiphonCtrlSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 
 	if ctx.Err() != nil {
 		return ctx.Err()

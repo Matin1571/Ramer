@@ -1065,7 +1065,16 @@ func (e *Engine) buildAetherUdpCandidates(savedEp string) []string {
 	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	out := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	addCand := func(raw string) {
-		nep := normalizeAetherUdpEndpoint(raw)
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.Contains(trimmed, "->") {
+			return
+		}
+		if _, p, err := net.SplitHostPort(trimmed); err == nil {
+			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+				return
+			}
+		}
+		nep := normalizeAetherUdpEndpoint(trimmed)
 		if nep != "" && !seen[nep] {
 			seen[nep] = true
 			out = append(out, nep)
@@ -1284,7 +1293,7 @@ func (e *Engine) monitorWarpHealth(
 		lastDown = curDown
 
 		curNet := e.getWgNet()
-		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+		ctx, cancel := e.contextWithStopTimeout(4500 * time.Millisecond)
 		err := probeNetstackTLS(ctx, curNet)
 		cancel()
 		if err == nil {
@@ -2357,7 +2366,7 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 		if idx >= 3 || !e.running.Load() {
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+		ctx, cancel := e.contextWithStopTimeout(7 * time.Second)
 		c, err := leg.dialTarget(ctx, targetAddr)
 		cancel()
 		if err == nil && c != nil {
@@ -2372,9 +2381,9 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 		}
 	}
 
-	if remote == nil {
+	if remote == nil && e.running.Load() {
 		if curNet := e.getWgNet(); curNet != nil && e.warpReady.Load() {
-			ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+			ctx, cancel := e.contextWithStopTimeout(9 * time.Second)
 			wgConn, err := curNet.DialContext(ctx, "tcp", targetAddr)
 			cancel()
 			if err == nil {
@@ -3549,15 +3558,19 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 
 func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) []string {
 	var prefs []string
-	if ep := normalizeAetherMaskEndpoint(e.profile.Endpoint); ep != "" {
+	if ep := normalizeAetherMaskEndpoint(strings.Split(e.profile.Endpoint, "->")[0]); ep != "" {
 		prefs = append(prefs, ep)
 	}
-	if sep := normalizeAetherMaskEndpoint(savedEp); sep != "" {
+	if sep := normalizeAetherMaskEndpoint(strings.Split(savedEp, "->")[0]); sep != "" {
 		prefs = append(prefs, sep)
 	}
 	orderedMasqueEps := buildMciMasqueCandidateList("", prefs...)
-	seenM := make(map[string]bool, len(orderedMasqueEps)+len(id.endpoints))
-	dialList := make([]string, 0, len(orderedMasqueEps)+len(id.endpoints))
+	idLen := 0
+	if id != nil {
+		idLen = len(id.endpoints)
+	}
+	seenM := make(map[string]bool, len(orderedMasqueEps)+idLen)
+	dialList := make([]string, 0, len(orderedMasqueEps)+idLen)
 	for _, ep := range orderedMasqueEps {
 		if ep != "" && !seenM[ep] {
 			seenM[ep] = true
@@ -3593,7 +3606,16 @@ func (e *Engine) startMciWarpSession(
 	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
 	wgCandidates := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
 	addWg := func(raw string) {
-		nep := normalizeAetherUdpEndpoint(raw)
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.Contains(trimmed, "->") {
+			return
+		}
+		if _, p, err := net.SplitHostPort(trimmed); err == nil {
+			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+				return
+			}
+		}
+		nep := normalizeAetherUdpEndpoint(trimmed)
 		if nep != "" && !seen[nep] {
 			seen[nep] = true
 			wgCandidates = append(wgCandidates, nep)
@@ -3638,6 +3660,20 @@ func (e *Engine) startMciWarpSession(
 
 	masqueWinCh := make(chan *mciSwarmLeg, 1)
 	masqueCtx, masqueCancel := context.WithCancel(context.Background())
+	wgCtx, wgCancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-e.stopCh:
+			masqueCancel()
+			wgCancel()
+		case <-masqueCtx.Done():
+			select {
+			case <-e.stopCh:
+				wgCancel()
+			case <-wgCtx.Done():
+			}
+		}
+	}()
 	if !plan.AllowMasque {
 		close(masqueWinCh)
 	} else {
@@ -3775,7 +3811,6 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	wgWinCh := make(chan *mciSwarmLeg, 1)
-	wgCtx, wgCancel := context.WithCancel(context.Background())
 	if !plan.AllowWireGuard {
 		close(wgWinCh)
 	} else {
@@ -3994,7 +4029,7 @@ func (e *Engine) startMciWarpSession(
 }
 
 func (e *Engine) probeLegHealth(leg *mciSwarmLeg, timeout time.Duration, deepSpeed bool) (int64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := e.contextWithStopTimeout(timeout)
 	defer cancel()
 	if err := probeMciHTTPData(ctx, leg.net); err != nil {
 		return 0, err
@@ -4102,7 +4137,7 @@ func (e *Engine) mciSwarmSupervisor(
 		if needed <= 0 {
 			return
 		}
-		idCtx, idCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		idCtx, idCancel := e.contextWithStopTimeout(5 * time.Second)
 		id, err := e.getOrEnrollMciMasque(idCtx)
 		idCancel()
 		if err != nil || id == nil || len(id.endpoints) == 0 {
@@ -4114,7 +4149,7 @@ func (e *Engine) mciSwarmSupervisor(
 			if !e.running.Load() || added >= needed {
 				break
 			}
-			dCtx, dCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
+			dCtx, dCancel := e.contextWithStopTimeout(5200 * time.Millisecond)
 			leg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-ch-%d", time.Now().UnixNano()), plan)
 			dCancel()
 			if dErr == nil && leg != nil {
@@ -4194,7 +4229,7 @@ func (e *Engine) mciSwarmSupervisor(
 
 			recovered := false
 			if allowMasquePool {
-				idCtx, idCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				idCtx, idCancel := e.contextWithStopTimeout(5 * time.Second)
 				id, idErr := e.getOrEnrollMciMasque(idCtx)
 				idCancel()
 				if idErr == nil && id != nil && len(id.endpoints) > 0 {
@@ -4209,7 +4244,7 @@ func (e *Engine) mciSwarmSupervisor(
 						if !e.running.Load() {
 							break
 						}
-						dCtx, dCancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
+						dCtx, dCancel := e.contextWithStopTimeout(5500 * time.Millisecond)
 						newLeg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()), plan)
 						dCancel()
 						if dErr == nil && newLeg != nil {
@@ -4227,7 +4262,7 @@ func (e *Engine) mciSwarmSupervisor(
 				for tried := 0; tried < 3 && len(candidates) > 0 && e.running.Load(); tried++ {
 					ep := candidates[candCursor%len(candidates)]
 					candCursor++
-					pCtx, pCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
+					pCtx, pCancel := e.contextWithStopTimeout(5200 * time.Millisecond)
 					win, newBps, pErr := e.probeMciWarpEndpointWithSpeed(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, plan.SendQuicDecoys, true)
 					pCancel()
 					if pErr == nil && win != nil {

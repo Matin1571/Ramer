@@ -162,7 +162,9 @@ go 1.26.3
 
 require (
 	github.com/Psiphon-Labs/psiphon-tunnel-core v1.0.11-0.20261126215730-97c7eb11de4e
+	github.com/getlantern/soar v0.2.6
 	github.com/gorilla/websocket v1.5.3
+	github.com/net2share/vaydns v0.2.8
 	github.com/quic-go/quic-go v0.63.0
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	github.com/xtls/xray-core v1.260327.0
@@ -177,6 +179,8 @@ require (
 )
 
 replace github.com/tailscale/netlink => ./replace/tailscale-netlink
+
+replace github.com/xtaci/kcp-go/v5 => github.com/net2share/kcp-go/v5 v5.0.0-20260325165956-416ba9d3856d
 `;
 
   const tailscaleNetlinkGoMod = `module github.com/tailscale/netlink
@@ -396,6 +400,22 @@ func Java_${jniPkg}_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclass, prov
 		C.ramerReleaseJstr(env, sniJ, sniC)
 	}
 	return returnCStringToJava(env, transport.ScanPsiphonCdnDeepJSON(provStr, sniStr, deepJ != 0))
+}
+
+//export Java_${jniPkg}_RamerNative_scanDnsResolvers
+func Java_${jniPkg}_RamerNative_scanDnsResolvers(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, \`{"ok":false,"resolvers":[],"error":"native panic recovered"}\`)
+		}
+	}()
+	cStr := C.ramerJstrToC(env, profileJ)
+	profileJSON := ""
+	if cStr != nil {
+		profileJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, profileJ, cStr)
+	}
+	return returnCStringToJava(env, transport.ScanDnsResolversJSON(profileJSON))
 }
 
 //export Java_${jniPkg}_RamerNative_measureLivePing
@@ -1488,7 +1508,16 @@ func (e *Engine) buildAetherUdpCandidates(savedEp string) []string {
 	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	out := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	addCand := func(raw string) {
-		nep := normalizeAetherUdpEndpoint(raw)
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.Contains(trimmed, "->") {
+			return
+		}
+		if _, p, err := net.SplitHostPort(trimmed); err == nil {
+			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+				return
+			}
+		}
+		nep := normalizeAetherUdpEndpoint(trimmed)
 		if nep != "" && !seen[nep] {
 			seen[nep] = true
 			out = append(out, nep)
@@ -1707,7 +1736,7 @@ func (e *Engine) monitorWarpHealth(
 		lastDown = curDown
 
 		curNet := e.getWgNet()
-		ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+		ctx, cancel := e.contextWithStopTimeout(4500 * time.Millisecond)
 		err := probeNetstackTLS(ctx, curNet)
 		cancel()
 		if err == nil {
@@ -2780,7 +2809,7 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 		if idx >= 3 || !e.running.Load() {
 			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+		ctx, cancel := e.contextWithStopTimeout(7 * time.Second)
 		c, err := leg.dialTarget(ctx, targetAddr)
 		cancel()
 		if err == nil && c != nil {
@@ -2795,9 +2824,9 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 		}
 	}
 
-	if remote == nil {
+	if remote == nil && e.running.Load() {
 		if curNet := e.getWgNet(); curNet != nil && e.warpReady.Load() {
-			ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+			ctx, cancel := e.contextWithStopTimeout(9 * time.Second)
 			wgConn, err := curNet.DialContext(ctx, "tcp", targetAddr)
 			cancel()
 			if err == nil {
@@ -3972,15 +4001,19 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 
 func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) []string {
 	var prefs []string
-	if ep := normalizeAetherMaskEndpoint(e.profile.Endpoint); ep != "" {
+	if ep := normalizeAetherMaskEndpoint(strings.Split(e.profile.Endpoint, "->")[0]); ep != "" {
 		prefs = append(prefs, ep)
 	}
-	if sep := normalizeAetherMaskEndpoint(savedEp); sep != "" {
+	if sep := normalizeAetherMaskEndpoint(strings.Split(savedEp, "->")[0]); sep != "" {
 		prefs = append(prefs, sep)
 	}
 	orderedMasqueEps := buildMciMasqueCandidateList("", prefs...)
-	seenM := make(map[string]bool, len(orderedMasqueEps)+len(id.endpoints))
-	dialList := make([]string, 0, len(orderedMasqueEps)+len(id.endpoints))
+	idLen := 0
+	if id != nil {
+		idLen = len(id.endpoints)
+	}
+	seenM := make(map[string]bool, len(orderedMasqueEps)+idLen)
+	dialList := make([]string, 0, len(orderedMasqueEps)+idLen)
 	for _, ep := range orderedMasqueEps {
 		if ep != "" && !seenM[ep] {
 			seenM[ep] = true
@@ -4016,7 +4049,16 @@ func (e *Engine) startMciWarpSession(
 	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
 	wgCandidates := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
 	addWg := func(raw string) {
-		nep := normalizeAetherUdpEndpoint(raw)
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.Contains(trimmed, "->") {
+			return
+		}
+		if _, p, err := net.SplitHostPort(trimmed); err == nil {
+			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+				return
+			}
+		}
+		nep := normalizeAetherUdpEndpoint(trimmed)
 		if nep != "" && !seen[nep] {
 			seen[nep] = true
 			wgCandidates = append(wgCandidates, nep)
@@ -4061,6 +4103,20 @@ func (e *Engine) startMciWarpSession(
 
 	masqueWinCh := make(chan *mciSwarmLeg, 1)
 	masqueCtx, masqueCancel := context.WithCancel(context.Background())
+	wgCtx, wgCancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-e.stopCh:
+			masqueCancel()
+			wgCancel()
+		case <-masqueCtx.Done():
+			select {
+			case <-e.stopCh:
+				wgCancel()
+			case <-wgCtx.Done():
+			}
+		}
+	}()
 	if !plan.AllowMasque {
 		close(masqueWinCh)
 	} else {
@@ -4198,7 +4254,6 @@ func (e *Engine) startMciWarpSession(
 	}
 
 	wgWinCh := make(chan *mciSwarmLeg, 1)
-	wgCtx, wgCancel := context.WithCancel(context.Background())
 	if !plan.AllowWireGuard {
 		close(wgWinCh)
 	} else {
@@ -4417,7 +4472,7 @@ func (e *Engine) startMciWarpSession(
 }
 
 func (e *Engine) probeLegHealth(leg *mciSwarmLeg, timeout time.Duration, deepSpeed bool) (int64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := e.contextWithStopTimeout(timeout)
 	defer cancel()
 	if err := probeMciHTTPData(ctx, leg.net); err != nil {
 		return 0, err
@@ -4525,7 +4580,7 @@ func (e *Engine) mciSwarmSupervisor(
 		if needed <= 0 {
 			return
 		}
-		idCtx, idCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		idCtx, idCancel := e.contextWithStopTimeout(5 * time.Second)
 		id, err := e.getOrEnrollMciMasque(idCtx)
 		idCancel()
 		if err != nil || id == nil || len(id.endpoints) == 0 {
@@ -4537,7 +4592,7 @@ func (e *Engine) mciSwarmSupervisor(
 			if !e.running.Load() || added >= needed {
 				break
 			}
-			dCtx, dCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
+			dCtx, dCancel := e.contextWithStopTimeout(5200 * time.Millisecond)
 			leg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-ch-%d", time.Now().UnixNano()), plan)
 			dCancel()
 			if dErr == nil && leg != nil {
@@ -4617,7 +4672,7 @@ func (e *Engine) mciSwarmSupervisor(
 
 			recovered := false
 			if allowMasquePool {
-				idCtx, idCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				idCtx, idCancel := e.contextWithStopTimeout(5 * time.Second)
 				id, idErr := e.getOrEnrollMciMasque(idCtx)
 				idCancel()
 				if idErr == nil && id != nil && len(id.endpoints) > 0 {
@@ -4632,7 +4687,7 @@ func (e *Engine) mciSwarmSupervisor(
 						if !e.running.Load() {
 							break
 						}
-						dCtx, dCancel := context.WithTimeout(context.Background(), 5500*time.Millisecond)
+						dCtx, dCancel := e.contextWithStopTimeout(5500 * time.Millisecond)
 						newLeg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()), plan)
 						dCancel()
 						if dErr == nil && newLeg != nil {
@@ -4650,7 +4705,7 @@ func (e *Engine) mciSwarmSupervisor(
 				for tried := 0; tried < 3 && len(candidates) > 0 && e.running.Load(); tried++ {
 					ep := candidates[candCursor%len(candidates)]
 					candCursor++
-					pCtx, pCancel := context.WithTimeout(context.Background(), 5200*time.Millisecond)
+					pCtx, pCancel := e.contextWithStopTimeout(5200 * time.Millisecond)
 					win, newBps, pErr := e.probeMciWarpEndpointWithSpeed(pCtx, ep, privHex, peerHex, localAddr, reservedBytes, plan.SendQuicDecoys, true)
 					pCancel()
 					if pErr == nil && win != nil {
@@ -5099,6 +5154,32 @@ type ClientProfile struct {
 	KillSwitch          bool     \`json:"kill_switch"\`
 	AdBlocker           bool     \`json:"ad_blocker"\`
 	BypassIran          *bool    \`json:"bypass_iran"\`
+	DnsEngine           string   \`json:"dns_engine"\`
+	DnsDomain           string   \`json:"dns_domain"\`
+	DnsPubKey           string   \`json:"dns_pubkey"\`
+	DnsTransport        string   \`json:"dns_transport"\`
+	DnsDoHUrl           string   \`json:"dns_doh_url"\`
+	DnsTcpMode          string   \`json:"dns_tcp_mode"\`
+	DnsDiscovery        *bool    \`json:"dns_discovery"\`
+	DnsCountry          string   \`json:"dns_country"\`
+	DnsResolverMode     string   \`json:"dns_resolver_mode"\`
+	DnsRRSpread         int      \`json:"dns_rr_spread"\`
+	DnsDnsttCompat      bool     \`json:"dns_dnstt_compat"\`
+	DnsRecordType       string   \`json:"dns_record_type"\`
+	DnsMaxQnameLen      int      \`json:"dns_max_qname_len"\`
+	DnsMaxNumLabels     int      \`json:"dns_max_num_labels"\`
+	DnsRPS              int      \`json:"dns_rps"\`
+	DnsClientIDSize     int      \`json:"dns_client_id_size"\`
+	DnsMaxAnswer        int      \`json:"dns_max_answer"\`
+	DnsSshEnabled       bool     \`json:"dns_ssh_enabled"\`
+	DnsSshHost          string   \`json:"dns_ssh_host"\`
+	DnsSshPort          int      \`json:"dns_ssh_port"\`
+	DnsSshUser          string   \`json:"dns_ssh_user"\`
+	DnsSshPass          string   \`json:"dns_ssh_pass"\`
+	DnsSshPrivKey       string   \`json:"dns_ssh_priv_key"\`
+	DnsSshPassphrase    string   \`json:"dns_ssh_passphrase"\`
+	DnsSocksUser        string   \`json:"dns_socks_user"\`
+	DnsSocksPass        string   \`json:"dns_socks_pass"\`
 }
 
 func isAetherMode(mode string) bool {
@@ -5540,10 +5621,12 @@ type Engine struct {
 	isChildUpstream    bool
 	aetherUpstream     *Engine
 	ikev2Sess          *ikev2Session
+	dnsSession         *dnsTunnelSession
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
 	psiphonReady       atomic.Bool
+	dnsReady           atomic.Bool
 	proxyReady         atomic.Bool
 	connectState       atomic.Value // "connecting" | "connected" | "failed"
 	activeWarpEP       atomic.Value
@@ -5786,7 +5869,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		activeMu.Unlock()
 	}
 
-	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && prof.Mode != "blackout-dns")
+	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode))
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			clearActiveOnErr()
@@ -5850,8 +5933,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startPsiphonSession()
 		case isIkev2Mode(prof.Mode):
 			go eng.startIkev2Session()
-		case prof.Mode == "blackout-dns":
-			go eng.verifyDnsSession()
+		case isDnsTunnelMode(prof.Mode):
+			go eng.startDnsTunnelSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
@@ -5910,6 +5993,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 				}
 				if rErr != nil {
 					if errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
+						if !eng.running.Load() || eng.stopping.Load() {
+							return
+						}
 						time.Sleep(150 * time.Microsecond)
 						continue
 					}
@@ -5928,6 +6014,7 @@ func (e *Engine) markFailed(errMsg, transportMsg string) {
 	}
 	e.warpReady.Store(false)
 	e.psiphonReady.Store(false)
+	e.dnsReady.Store(false)
 	e.proxyReady.Store(false)
 	e.lastError.Store(errMsg)
 	e.activeTransport.Store(transportMsg)
@@ -5978,7 +6065,7 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 }
 
 func (e *Engine) triggerCountryProbeAsync() {
-	if !e.running.Load() || e.profile.Mode == "blackout-dns" {
+	if !e.running.Load() {
 		return
 	}
 	e.countryProbeOnce.Do(func() {
@@ -6005,7 +6092,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 					}
 				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
-						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
 						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
 						cancel()
 						if err == nil {
@@ -6014,8 +6101,17 @@ func (e *Engine) triggerCountryProbeAsync() {
 					}
 				case "ikev2", "relay", "ikev2-eap":
 					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
-						ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
 						c, err := ikSess.tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
+					}
+				default:
+					if isDnsTunnelMode(e.profile.Mode) {
+						ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+						c, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:443")
 						cancel()
 						if err == nil {
 							code = fetchCloudflareTraceCountry(c)
@@ -9195,7 +9291,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		case <-prevGlobalDone:
 		case <-e.stopCh:
 			return
-		case <-time.After(2200 * time.Millisecond):
+		case <-time.After(4500 * time.Millisecond):
 		}
 	}
 
@@ -9519,7 +9615,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		case <-attemptDone:
 		case <-e.stopCh:
 			return nil, false, ""
-		case <-time.After(2200 * time.Millisecond):
+		case <-time.After(3500 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
@@ -9915,6 +10011,7 @@ type psiphonSocksBridge struct {
 	lastRxNano       atomic.Int64
 	connsMu          sync.Mutex
 	activeConns      map[net.Conn]struct{}
+	stopCh           <-chan struct{}
 }
 
 func (b *psiphonSocksBridge) setOptions(mode, directProto, cdnProvider, cdnHost string, userEdges []string) {
@@ -10205,12 +10302,6 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	if maxRace > 3 {
 		maxRace = 3
 	}
-	if maxRace == 1 {
-		c, err := net.DialTimeout("tcp", candidates[0], timeout)
-		h, _, _ := net.SplitHostPort(candidates[0])
-		return c, h, err
-	}
-
 	type dialAttempt struct {
 		c    net.Conn
 		host string
@@ -10218,6 +10309,21 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if b.stopCh != nil {
+		go func() {
+			select {
+			case <-b.stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if maxRace == 1 {
+		d := &net.Dialer{Timeout: timeout}
+		c, err := d.DialContext(ctx, "tcp", candidates[0])
+		h, _, _ := net.SplitHostPort(candidates[0])
+		return c, h, err
+	}
 	resCh := make(chan dialAttempt, maxRace)
 
 	for i := 0; i < maxRace; i++ {
@@ -10309,6 +10415,7 @@ func startPsiphonSocks5Bridge(
 		frontIp:     strings.TrimSpace(frontIp),
 		edgesByProv: make(map[string][]string),
 		activeConns: make(map[net.Conn]struct{}),
+		stopCh:      stopCh,
 	}
 
 	go func() {
@@ -11051,7 +11158,7 @@ func MeasureLivePingJSON() string {
 		return encodeResp(false, -1, "tunnel not ready")
 	}
 
-	if strings.EqualFold(strings.TrimSpace(eng.profile.Mode), "blackout-dns") {
+	if isDnsTunnelMode(eng.profile.Mode) && resolveEffectiveDnsEngine(eng.profile) == "doh" {
 		dnsQuery := []byte{
 			0x12, 0x35, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 			10, 'c', 'l', 'o', 'u', 'd', 'f', 'l', 'a', 'r', 'e', 3, 'c', 'o', 'm', 0,
@@ -11173,6 +11280,7 @@ func (e *Engine) Stop() {
 		e.running.Store(false)
 		e.warpReady.Store(false)
 		e.psiphonReady.Store(false)
+		e.dnsReady.Store(false)
 		e.proxyReady.Store(false)
 		close(e.stopCh)
 
@@ -11192,6 +11300,8 @@ func (e *Engine) Stop() {
 		e.aetherUpstream = nil
 		ikSess := e.ikev2Sess
 		e.ikev2Sess = nil
+		dnsSess := e.dnsSession
+		e.dnsSession = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -11200,10 +11310,11 @@ func (e *Engine) Stop() {
 		e.listener = nil
 		e.mu.Unlock()
 
-		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route immediately!
+		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
 		e.closeTunAndInterruptFast()
 
-		// 2. Tear down all upstream/bridge/Xray/WireGuard/IKEv2 sockets cleanly.
+		// 2. Tear down fast local listeners & contexts synchronously, and close heavier device stacks concurrently
+		// with a tight ceiling so 2nd-connect StartTunnel() never deadlocks waiting on lifecycleMu.
 		if pCancel != nil {
 			pCancel()
 		}
@@ -11213,32 +11324,62 @@ func (e *Engine) Stop() {
 		if pBridgeSrv != nil {
 			pBridgeSrv.closeAllConns()
 		}
-		if aetherUp != nil {
-			aetherUp.Stop()
-		}
-		if ikSess != nil {
-			ikSess.Close()
-		}
-		if xsrv != nil {
-			_ = xsrv.Close()
-		}
-		if sshCli != nil {
-			_ = sshCli.Close()
-		}
 		if ln != nil {
 			_ = ln.Close()
 		}
 		e.closeAllClientConns()
-		e.closeAllMciLegs()
-		e.warpMu.Lock()
-		if e.wgDevice != nil {
-			e.wgDevice.Close()
-			e.wgDevice = nil
-		}
-		e.wgNet = nil
-		e.warpMu.Unlock()
 
 		var stopWg sync.WaitGroup
+		if aetherUp != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				aetherUp.Stop()
+			}()
+		}
+		if dnsSess != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				dnsSess.close()
+			}()
+		}
+		if ikSess != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				ikSess.Close()
+			}()
+		}
+		if xsrv != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				_ = xsrv.Close()
+			}()
+		}
+		if sshCli != nil {
+			_ = sshCli.Close()
+		}
+		stopWg.Add(1)
+		go func() {
+			defer stopWg.Done()
+			defer func() { _ = recover() }()
+			e.closeAllMciLegs()
+			e.warpMu.Lock()
+			dev := e.wgDevice
+			e.wgDevice = nil
+			e.wgNet = nil
+			e.warpMu.Unlock()
+			if dev != nil {
+				dev.Close()
+			}
+		}()
+
 		if e.tunPumpDone != nil {
 			pumpDone := e.tunPumpDone
 			stopWg.Add(1)
@@ -11266,7 +11407,7 @@ func (e *Engine) Stop() {
 		}()
 		select {
 		case <-allDone:
-		case <-time.After(4500 * time.Millisecond):
+		case <-time.After(1500 * time.Millisecond):
 		}
 		_ = pTmpDir
 	})
@@ -11449,22 +11590,11 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 
 	default:
-		// blackout-dns (Telegram-only mode): TLS fragment + DoH assistance
-		upstream, err := net.DialTimeout("tcp", targetAddr, 8*time.Second)
-		if err != nil {
-			replySocks5Outcome(clientConn, 0x04)
+		if isDnsTunnelMode(e.profile.Mode) {
+			e.handleDnsTunnelStream(clientConn, targetAddr)
 			return
 		}
-		defer upstream.Close()
-		replySocks5Outcome(clientConn, 0x00)
-		var dst net.Conn = upstream
-		if e.profile.FragmentSize > 0 {
-			dst = &fragmentingConn{Conn: upstream, fragSize: e.profile.FragmentSize}
-		}
-		if fErr := flushPeekedToRemote(clientConn, dst); fErr != nil {
-			return
-		}
-		e.pipeBidirectional(clientConn, dst)
+		replySocks5Outcome(clientConn, 0x05)
 	}
 }
 
@@ -11682,6 +11812,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		return
 	}
 
+	if isDnsTunnelMode(e.profile.Mode) {
+		if port == 53 {
+			if resp, err := e.resolveDnsViaActiveTunnel(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
 	// Prevent QUIC UDP:443 leaks when running pure TCP MASQUE without UDP WireGuard leg
 	if isAetherMode(e.profile.Mode) && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
 		return
@@ -11692,7 +11833,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		curNet = e.getWgNet()
 	}
 	if isAetherMode(e.profile.Mode) && e.warpReady.Load() && curNet != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
 		if err == nil {
@@ -11710,7 +11851,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if e.profile.KillSwitch && e.profile.Mode != "blackout-dns" {
+	if e.profile.KillSwitch {
 		return
 	}
 
@@ -17258,7 +17399,6 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon"
 )
@@ -17269,7 +17409,7 @@ const (
 )
 
 var (
-	psiphonCoreControllerMu sync.Mutex
+	psiphonCtrlSem = make(chan struct{}, 1)
 )
 
 // psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
@@ -17832,8 +17972,12 @@ func runDirectPsiphonControllerWithChainOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
-	psiphonCoreControllerMu.Lock()
-	defer psiphonCoreControllerMu.Unlock()
+	select {
+	case psiphonCtrlSem <- struct{}{}:
+		defer func() { <-psiphonCtrlSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -18715,6 +18859,3790 @@ func getEmbeddedPsiphonServerList() string {
 		}
 	})
 	return psiphonEmbeddedText
+}
+`;
+
+  const goIrResolversTxt = `# Pre-verified Iranian DNS resolvers.
+# These are tested first because they have a higher hit rate inside Iran.
+# One IP:port per line. Lines starting with # are ignored.
+# Ports are baked in (:53) - the bundled list needs no runtime normalization.
+# Merged 2026-11-17: Soar ir.txt v0.2.5 (262) + dns_scanned_7 (71) + dns-resolvers-all-2026-10-21 (502) + DnsResolver_9 (5873) + client_resolvers_1_10 (560) = 5695.
+# Merged 2026-11-20: 192 IPs (all new, none already present) = 2499 total; 4 private IPs (192.168.88.118, 10.185.68.113, 10.185.68.114, 10.160.155.9) removed same day = 2495.
+# Live-probed 2026-11-17 from inside Iran (UDP DNS, example.com A, 3s, 2 attempts): 2307 answered; 3388 removed (backup: ir-resolvers-removed-ir-2026-11-17.txt). 2307 entries.
+
+2.176.58.21:53
+2.177.46.215:53
+2.177.203.113:53
+2.178.90.11:53
+2.179.66.154:53
+2.179.72.74:53
+2.179.72.80:53
+2.179.165.2:53
+2.179.165.56:53
+2.179.166.51:53
+2.179.166.58:53
+2.179.167.92:53
+2.179.167.214:53
+2.179.178.42:53
+2.179.181.138:53
+2.179.187.34:53
+2.179.189.112:53
+2.179.194.186:53
+2.179.194.251:53
+2.180.6.153:53
+2.180.7.153:53
+2.180.8.174:53
+2.180.8.207:53
+2.180.12.146:53
+2.180.19.225:53
+2.180.22.233:53
+2.180.23.91:53
+2.180.23.143:53
+2.180.26.19:53
+2.180.26.219:53
+2.180.31.171:53
+2.180.36.105:53
+2.180.36.215:53
+2.180.39.66:53
+2.180.41.210:53
+2.180.43.13:53
+2.180.43.198:53
+2.181.1.153:53
+2.181.1.245:53
+2.181.34.93:53
+2.181.129.23:53
+2.181.234.135:53
+2.181.234.140:53
+2.182.41.190:53
+2.182.46.187:53
+2.182.152.136:53
+2.182.152.219:53
+2.182.154.160:53
+2.182.154.207:53
+2.182.192.138:53
+2.183.8.173:53
+2.183.112.88:53
+2.183.203.2:53
+2.183.203.74:53
+2.183.203.131:53
+2.183.203.146:53
+2.184.53.203:53
+2.184.60.90:53
+2.184.70.91:53
+2.184.70.111:53
+2.184.74.62:53
+2.184.90.198:53
+2.184.156.166:53
+2.184.157.15:53
+2.184.157.89:53
+2.184.159.1:53
+2.184.182.83:53
+2.184.237.250:53
+2.184.238.161:53
+2.184.239.96:53
+2.184.239.236:53
+2.185.17.206:53
+2.185.142.5:53
+2.185.146.147:53
+2.185.239.136:53
+2.185.239.137:53
+2.186.12.205:53
+2.186.14.94:53
+2.186.15.255:53
+2.186.112.85:53
+2.186.114.196:53
+2.186.118.255:53
+2.186.121.153:53
+2.186.121.155:53
+2.186.121.158:53
+2.186.122.56:53
+2.186.122.128:53
+2.186.122.184:53
+2.186.127.68:53
+2.186.229.46:53
+2.187.16.223:53
+2.187.19.18:53
+2.187.19.241:53
+2.187.35.84:53
+2.187.39.91:53
+2.187.97.193:53
+2.187.188.97:53
+2.187.188.190:53
+2.187.249.178:53
+2.188.21.20:53
+2.188.21.100:53
+2.188.21.120:53
+2.188.21.190:53
+2.188.21.200:53
+2.188.21.230:53
+2.188.21.240:53
+2.188.26.10:53
+2.188.75.178:53
+2.188.162.71:53
+2.188.162.72:53
+2.188.162.73:53
+2.188.162.75:53
+2.188.162.76:53
+2.188.162.77:53
+2.188.163.135:53
+2.188.166.50:53
+2.188.184.19:53
+2.188.210.2:53
+2.188.210.3:53
+2.188.210.6:53
+2.188.210.8:53
+2.188.210.9:53
+2.188.210.10:53
+2.188.210.11:53
+2.188.210.12:53
+2.188.210.13:53
+2.188.210.16:53
+2.188.210.20:53
+2.188.210.21:53
+2.188.210.50:53
+2.188.210.60:53
+2.188.212.142:53
+2.188.212.146:53
+2.188.215.67:53
+2.188.215.103:53
+2.188.222.1:53
+2.188.222.2:53
+2.188.222.13:53
+2.188.225.67:53
+2.188.228.130:53
+2.188.230.210:53
+2.188.230.212:53
+2.188.231.106:53
+2.188.231.110:53
+2.189.1.0:53
+2.189.1.1:53
+2.189.1.2:53
+2.189.1.10:53
+2.189.1.11:53
+2.189.1.12:53
+2.189.1.13:53
+2.189.1.14:53
+2.189.1.15:53
+2.189.1.19:53
+2.189.1.40:53
+2.189.1.104:53
+2.189.1.251:53
+2.189.1.253:53
+2.189.44.44:53
+2.189.89.18:53
+2.189.93.224:53
+2.189.122.179:53
+2.189.130.4:53
+2.189.141.14:53
+2.189.142.70:53
+2.189.162.18:53
+2.189.162.250:53
+2.189.164.26:53
+2.189.164.30:53
+2.189.167.182:53
+2.190.59.75:53
+5.22.193.2:53
+5.22.193.5:53
+5.22.193.6:53
+5.22.198.190:53
+5.22.199.193:53
+5.22.199.225:53
+5.22.203.101:53
+5.22.203.102:53
+5.56.128.151:53
+5.61.28.239:53
+5.61.31.35:53
+5.63.15.2:53
+5.106.18.90:53
+5.106.18.134:53
+5.106.18.218:53
+5.106.19.95:53
+5.106.19.193:53
+5.159.50.50:53
+5.159.51.30:53
+5.159.52.26:53
+5.159.52.27:53
+5.159.52.29:53
+5.159.52.74:53
+5.159.55.55:53
+5.159.55.69:53
+5.159.55.225:53
+5.160.1.26:53
+5.160.2.51:53
+5.160.3.174:53
+5.160.5.207:53
+5.160.11.95:53
+5.160.32.158:53
+5.160.38.46:53
+5.160.38.78:53
+5.160.43.18:53
+5.160.43.195:53
+5.160.48.53:53
+5.160.50.34:53
+5.160.50.174:53
+5.160.56.30:53
+5.160.56.50:53
+5.160.56.244:53
+5.160.56.249:53
+5.160.59.18:53
+5.160.59.19:53
+5.160.59.20:53
+5.160.62.11:53
+5.160.63.38:53
+5.160.65.23:53
+5.160.72.22:53
+5.160.74.254:53
+5.160.75.2:53
+5.160.75.162:53
+5.160.76.226:53
+5.160.78.18:53
+5.160.78.238:53
+5.160.79.56:53
+5.160.79.219:53
+5.160.82.110:53
+5.160.85.243:53
+5.160.87.51:53
+5.160.90.86:53
+5.160.92.121:53
+5.160.93.246:53
+5.160.95.50:53
+5.160.98.130:53
+5.160.98.131:53
+5.160.102.201:53
+5.160.104.6:53
+5.160.108.74:53
+5.160.114.126:53
+5.160.115.130:53
+5.160.115.190:53
+5.160.118.138:53
+5.160.118.186:53
+5.160.119.130:53
+5.160.119.250:53
+5.160.121.70:53
+5.160.122.150:53
+5.160.126.139:53
+5.160.134.54:53
+5.160.135.66:53
+5.160.136.122:53
+5.160.159.189:53
+5.160.163.134:53
+5.160.163.154:53
+5.160.163.156:53
+5.160.168.10:53
+5.160.171.36:53
+5.160.171.47:53
+5.160.171.101:53
+5.160.172.236:53
+5.160.178.78:53
+5.160.185.118:53
+5.160.186.14:53
+5.160.186.158:53
+5.160.187.126:53
+5.160.190.34:53
+5.160.200.174:53
+5.160.211.170:53
+5.160.214.87:53
+5.160.218.117:53
+5.160.225.116:53
+5.160.231.210:53
+5.160.231.214:53
+5.160.234.189:53
+5.160.237.118:53
+5.190.1.145:53
+5.190.4.249:53
+5.190.8.113:53
+5.190.10.1:53
+5.190.86.86:53
+5.190.87.87:53
+5.190.131.230:53
+5.198.178.80:53
+5.198.178.237:53
+5.201.162.198:53
+5.201.174.227:53
+5.201.177.244:53
+5.202.18.134:53
+5.202.18.208:53
+5.202.18.213:53
+5.202.31.249:53
+5.202.33.32:53
+5.202.33.126:53
+5.202.46.74:53
+5.202.50.115:53
+5.202.53.21:53
+5.202.53.22:53
+5.202.68.34:53
+5.202.68.90:53
+5.202.68.150:53
+5.202.68.225:53
+5.202.79.197:53
+5.202.79.220:53
+5.202.84.150:53
+5.202.84.178:53
+5.202.84.219:53
+5.202.84.234:53
+5.202.90.56:53
+5.202.90.111:53
+5.202.132.55:53
+5.202.134.133:53
+5.202.136.82:53
+5.202.168.117:53
+5.202.168.133:53
+5.202.168.173:53
+5.202.170.153:53
+5.202.170.163:53
+5.202.170.181:53
+5.202.170.219:53
+5.202.171.104:53
+5.202.171.117:53
+5.202.171.163:53
+5.202.171.191:53
+5.202.172.200:53
+5.202.172.233:53
+5.202.174.229:53
+5.202.175.169:53
+5.202.177.166:53
+5.202.177.194:53
+5.202.177.195:53
+5.202.177.196:53
+5.202.177.197:53
+5.202.177.198:53
+5.202.182.222:53
+5.202.188.22:53
+5.202.191.77:53
+5.202.191.78:53
+5.202.195.168:53
+5.202.195.217:53
+5.202.196.206:53
+5.202.198.124:53
+5.202.243.191:53
+5.202.248.48:53
+5.202.248.74:53
+5.202.248.165:53
+5.202.249.21:53
+5.202.251.237:53
+5.202.252.30:53
+5.202.253.46:53
+5.202.254.18:53
+5.202.254.20:53
+5.202.254.30:53
+5.202.255.21:53
+5.233.44.58:53
+5.233.44.59:53
+5.233.44.60:53
+5.233.44.61:53
+5.233.44.62:53
+5.233.250.98:53
+5.233.250.131:53
+5.234.215.79:53
+5.236.93.48:53
+5.236.93.132:53
+5.236.96.60:53
+5.236.232.252:53
+5.238.111.134:53
+5.238.142.223:53
+5.239.161.180:53
+5.239.162.173:53
+5.239.231.128:53
+31.7.70.68:53
+31.7.78.133:53
+31.7.133.2:53
+31.7.133.3:53
+31.14.112.210:53
+31.14.112.213:53
+31.14.112.214:53
+31.14.113.237:53
+31.14.114.165:53
+31.14.115.2:53
+31.14.116.2:53
+31.14.117.18:53
+31.14.117.201:53
+31.14.123.2:53
+31.25.91.67:53
+31.25.92.31:53
+31.25.134.99:53
+31.25.135.80:53
+31.47.33.10:53
+31.47.33.58:53
+31.47.33.174:53
+31.47.33.194:53
+31.47.42.2:53
+31.47.45.2:53
+31.47.46.77:53
+31.47.46.78:53
+31.47.51.2:53
+31.47.52.38:53
+31.47.53.78:53
+31.47.55.195:53
+31.47.55.198:53
+31.47.61.190:53
+31.171.222.29:53
+31.171.223.62:53
+31.171.223.129:53
+31.171.223.162:53
+31.171.223.183:53
+31.184.131.3:53
+31.184.170.203:53
+31.214.168.234:53
+31.214.169.244:53
+31.214.169.254:53
+31.214.170.66:53
+31.214.172.78:53
+31.214.174.102:53
+31.214.174.103:53
+31.214.174.104:53
+31.214.174.105:53
+31.214.174.106:53
+31.214.174.113:53
+31.214.174.163:53
+37.10.67.10:53
+37.32.2.2:53
+37.32.2.4:53
+37.32.15.0:53
+37.32.121.76:53
+37.32.121.225:53
+37.32.124.16:53
+37.32.126.154:53
+37.32.127.133:53
+37.75.245.130:53
+37.75.245.131:53
+37.98.109.51:53
+37.114.204.154:53
+37.114.205.74:53
+37.114.225.170:53
+37.114.246.30:53
+37.148.12.202:53
+37.148.14.87:53
+37.148.16.54:53
+37.148.17.66:53
+37.148.20.117:53
+37.148.25.167:53
+37.148.28.215:53
+37.148.29.27:53
+37.148.33.131:53
+37.148.34.110:53
+37.148.36.23:53
+37.148.48.239:53
+37.148.51.30:53
+37.148.51.137:53
+37.148.57.236:53
+37.148.58.95:53
+37.148.58.138:53
+37.148.58.235:53
+37.148.87.111:53
+37.148.87.118:53
+37.148.90.224:53
+37.148.101.185:53
+37.156.8.90:53
+37.156.9.203:53
+37.156.11.220:53
+37.156.144.92:53
+37.191.76.202:53
+37.191.77.188:53
+37.191.77.219:53
+37.191.84.162:53
+37.191.84.171:53
+37.202.148.28:53
+37.202.153.21:53
+37.202.156.75:53
+37.202.169.16:53
+37.202.171.4:53
+37.202.174.142:53
+37.202.177.126:53
+37.202.185.61:53
+37.202.186.201:53
+37.202.187.48:53
+37.202.187.132:53
+37.202.187.211:53
+37.202.188.182:53
+37.202.189.103:53
+37.228.139.61:53
+37.255.149.221:53
+37.255.173.82:53
+37.255.173.83:53
+37.255.195.107:53
+37.255.198.231:53
+37.255.200.19:53
+37.255.200.105:53
+37.255.202.104:53
+37.255.203.116:53
+37.255.209.0:53
+37.255.210.168:53
+37.255.211.5:53
+37.255.212.246:53
+37.255.213.226:53
+37.255.216.22:53
+37.255.217.164:53
+37.255.218.143:53
+37.255.222.28:53
+37.255.222.90:53
+37.255.222.121:53
+37.255.224.3:53
+37.255.232.192:53
+37.255.232.233:53
+37.255.233.136:53
+37.255.237.132:53
+37.255.239.81:53
+37.255.240.124:53
+37.255.240.167:53
+37.255.240.217:53
+37.255.241.87:53
+37.255.241.102:53
+37.255.241.213:53
+37.255.242.142:53
+37.255.242.252:53
+37.255.243.165:53
+37.255.249.172:53
+37.255.255.98:53
+37.255.255.243:53
+45.81.17.190:53
+45.90.72.166:53
+45.129.37.123:53
+45.135.241.33:53
+45.135.241.251:53
+45.135.243.61:53
+45.142.191.17:53
+45.142.191.136:53
+45.147.79.36:53
+45.147.79.37:53
+45.147.79.38:53
+45.147.79.39:53
+45.149.77.44:53
+45.149.77.242:53
+45.159.113.208:53
+45.159.149.19:53
+45.159.197.99:53
+46.32.4.164:53
+46.32.12.72:53
+46.32.21.14:53
+46.32.31.30:53
+46.32.31.195:53
+46.34.166.106:53
+46.34.166.186:53
+46.34.166.187:53
+46.51.37.83:53
+46.100.5.134:53
+46.100.10.237:53
+46.100.11.168:53
+46.100.11.171:53
+46.100.11.242:53
+46.100.12.141:53
+46.100.12.145:53
+46.100.13.120:53
+46.100.15.202:53
+46.100.16.47:53
+46.100.16.186:53
+46.100.21.22:53
+46.100.23.101:53
+46.100.24.55:53
+46.100.40.59:53
+46.100.41.110:53
+46.100.45.65:53
+46.100.47.122:53
+46.100.49.96:53
+46.100.55.67:53
+46.100.57.115:53
+46.100.58.214:53
+46.100.59.189:53
+46.100.60.73:53
+46.100.61.126:53
+46.100.62.44:53
+46.100.63.28:53
+46.100.63.43:53
+46.100.63.131:53
+46.100.63.221:53
+46.100.74.110:53
+46.100.90.168:53
+46.100.92.38:53
+46.100.92.50:53
+46.100.92.84:53
+46.100.93.214:53
+46.100.107.90:53
+46.100.107.213:53
+46.100.132.34:53
+46.100.134.20:53
+46.100.134.39:53
+46.100.164.204:53
+46.100.164.249:53
+46.100.165.41:53
+46.100.165.137:53
+46.100.165.196:53
+46.100.169.49:53
+46.100.248.35:53
+46.100.249.195:53
+46.102.130.2:53
+46.102.132.92:53
+46.102.136.45:53
+46.102.137.18:53
+46.148.41.105:53
+46.148.41.139:53
+46.148.43.206:53
+46.167.141.138:53
+46.167.142.120:53
+46.209.11.30:53
+46.209.30.11:53
+46.209.44.74:53
+46.209.50.133:53
+46.209.92.54:53
+46.209.92.147:53
+46.209.141.117:53
+46.209.142.51:53
+46.209.158.174:53
+46.209.209.209:53
+46.209.240.227:53
+46.209.241.66:53
+46.209.241.81:53
+46.209.241.250:53
+46.235.76.225:53
+46.245.38.100:53
+46.245.38.101:53
+46.245.67.141:53
+46.245.67.151:53
+46.245.68.179:53
+46.245.76.162:53
+46.245.80.82:53
+46.245.92.2:53
+46.245.98.133:53
+46.249.120.43:53
+46.249.120.224:53
+46.249.122.26:53
+46.249.122.48:53
+46.249.122.77:53
+46.249.122.86:53
+46.249.122.87:53
+46.249.124.244:53
+46.249.124.245:53
+46.249.127.121:53
+46.255.216.137:53
+62.60.136.105:53
+62.60.136.158:53
+62.60.136.225:53
+62.60.137.2:53
+62.60.140.47:53
+62.60.214.134:53
+62.220.116.100:53
+77.104.76.230:53
+77.104.85.51:53
+77.104.85.163:53
+77.104.114.229:53
+77.104.114.237:53
+77.104.114.241:53
+77.104.115.161:53
+77.104.115.162:53
+77.104.115.190:53
+77.237.82.2:53
+77.237.85.193:53
+77.237.85.197:53
+77.237.91.146:53
+77.237.92.82:53
+77.237.92.90:53
+77.238.104.132:53
+77.238.104.150:53
+77.238.106.15:53
+77.238.109.92:53
+77.238.121.206:53
+77.238.123.237:53
+77.238.123.238:53
+78.38.0.82:53
+78.38.17.28:53
+78.38.26.47:53
+78.38.26.129:53
+78.38.26.130:53
+78.38.26.132:53
+78.38.26.134:53
+78.38.26.135:53
+78.38.26.138:53
+78.38.26.142:53
+78.38.26.145:53
+78.38.26.146:53
+78.38.26.156:53
+78.38.26.158:53
+78.38.26.159:53
+78.38.26.164:53
+78.38.26.168:53
+78.38.26.170:53
+78.38.26.176:53
+78.38.26.182:53
+78.38.26.188:53
+78.38.29.31:53
+78.38.29.129:53
+78.38.30.69:53
+78.38.30.179:53
+78.38.46.154:53
+78.38.49.84:53
+78.38.50.44:53
+78.38.52.74:53
+78.38.80.242:53
+78.38.80.251:53
+78.38.90.149:53
+78.38.91.164:53
+78.38.91.170:53
+78.38.99.196:53
+78.38.110.82:53
+78.38.114.69:53
+78.38.153.38:53
+78.38.153.86:53
+78.38.156.68:53
+78.38.156.72:53
+78.38.156.205:53
+78.38.166.50:53
+78.38.176.10:53
+78.38.248.214:53
+78.38.248.243:53
+78.38.251.250:53
+78.38.251.251:53
+78.38.251.252:53
+78.38.251.253:53
+78.39.11.74:53
+78.39.50.234:53
+78.39.53.162:53
+78.39.59.246:53
+78.39.80.9:53
+78.39.81.33:53
+78.39.83.6:53
+78.39.88.157:53
+78.39.99.18:53
+78.39.114.34:53
+78.39.117.48:53
+78.39.121.117:53
+78.39.124.225:53
+78.39.136.13:53
+78.39.136.50:53
+78.39.136.98:53
+78.39.159.3:53
+78.39.195.238:53
+78.39.209.115:53
+78.39.217.161:53
+78.39.217.238:53
+78.39.227.3:53
+78.39.234.140:53
+78.39.235.148:53
+78.39.252.62:53
+78.39.253.225:53
+78.109.193.2:53
+78.109.194.2:53
+78.109.196.159:53
+78.109.198.2:53
+78.109.199.2:53
+78.109.200.2:53
+78.109.201.2:53
+78.109.206.2:53
+78.111.11.11:53
+78.111.11.12:53
+78.157.41.60:53
+78.157.42.100:53
+78.157.42.101:53
+78.157.42.199:53
+78.157.42.222:53
+78.157.51.191:53
+78.157.56.101:53
+78.157.56.133:53
+78.157.57.87:53
+79.127.0.200:53
+79.127.5.11:53
+79.127.5.25:53
+79.127.5.98:53
+79.127.5.109:53
+79.127.5.127:53
+79.127.6.1:53
+79.127.6.105:53
+79.127.6.134:53
+79.127.7.200:53
+79.127.66.90:53
+79.127.75.51:53
+79.127.75.52:53
+79.127.77.51:53
+79.127.77.52:53
+79.127.92.60:53
+79.127.95.133:53
+79.132.193.144:53
+79.143.86.11:53
+79.175.129.2:53
+79.175.133.5:53
+79.175.134.2:53
+79.175.136.194:53
+79.175.145.90:53
+79.175.145.147:53
+79.175.148.242:53
+79.175.149.194:53
+79.175.151.2:53
+79.175.151.27:53
+79.175.151.56:53
+79.175.153.211:53
+79.175.153.212:53
+79.175.153.214:53
+79.175.153.216:53
+79.175.153.218:53
+79.175.155.84:53
+79.175.162.2:53
+79.175.164.171:53
+79.175.168.222:53
+79.175.169.50:53
+79.175.169.51:53
+79.175.169.52:53
+79.175.169.53:53
+79.175.169.54:53
+79.175.169.55:53
+79.175.169.56:53
+79.175.169.57:53
+79.175.169.58:53
+79.175.169.59:53
+79.175.169.61:53
+79.175.169.62:53
+79.175.172.98:53
+79.175.172.101:53
+79.175.172.147:53
+79.175.176.3:53
+79.175.177.2:53
+79.175.186.162:53
+79.175.188.2:53
+79.175.190.162:53
+79.175.190.166:53
+79.175.190.180:53
+79.175.190.181:53
+80.66.177.4:53
+80.66.177.5:53
+80.75.2.135:53
+80.75.3.86:53
+80.75.4.66:53
+80.75.4.67:53
+80.75.4.68:53
+80.75.4.69:53
+80.75.4.76:53
+80.75.4.77:53
+80.75.5.26:53
+80.75.7.10:53
+80.75.9.252:53
+80.75.14.70:53
+80.75.14.102:53
+80.75.14.108:53
+80.75.14.116:53
+80.75.14.219:53
+80.191.44.80:53
+80.191.47.2:53
+80.191.60.35:53
+80.191.92.91:53
+80.191.102.225:53
+80.191.107.5:53
+80.191.107.16:53
+80.191.110.161:53
+80.191.131.131:53
+80.191.153.41:53
+80.191.153.109:53
+80.191.162.73:53
+80.191.162.74:53
+80.191.163.249:53
+80.191.163.251:53
+80.191.169.162:53
+80.191.192.209:53
+80.191.193.178:53
+80.191.197.194:53
+80.191.202.15:53
+80.191.206.50:53
+80.191.216.2:53
+80.191.221.12:53
+80.191.221.14:53
+80.191.221.19:53
+80.191.221.21:53
+80.191.221.22:53
+80.191.221.26:53
+80.191.221.28:53
+80.191.221.29:53
+80.191.221.30:53
+80.191.221.32:53
+80.191.221.33:53
+80.191.221.61:53
+80.191.221.72:53
+80.191.221.90:53
+80.191.221.91:53
+80.191.221.93:53
+80.191.221.95:53
+80.191.235.90:53
+80.191.235.94:53
+80.191.240.138:53
+80.191.241.194:53
+80.191.241.195:53
+80.191.241.196:53
+80.191.241.198:53
+80.191.241.199:53
+80.191.241.200:53
+80.191.241.201:53
+80.191.241.202:53
+80.191.241.205:53
+80.191.241.206:53
+80.191.241.208:53
+80.191.241.209:53
+80.191.241.210:53
+80.191.241.212:53
+80.191.241.214:53
+80.191.241.217:53
+80.191.241.218:53
+80.191.241.221:53
+80.191.252.152:53
+80.191.255.18:53
+80.191.255.21:53
+80.191.255.22:53
+80.210.20.226:53
+80.210.22.27:53
+80.210.24.8:53
+80.210.26.129:53
+80.210.26.240:53
+80.210.27.213:53
+80.210.28.38:53
+80.210.28.239:53
+80.210.29.71:53
+80.210.31.74:53
+80.210.31.223:53
+80.210.32.30:53
+80.210.32.162:53
+80.210.34.5:53
+80.210.34.217:53
+80.210.36.203:53
+80.210.40.47:53
+80.210.40.54:53
+80.210.40.208:53
+80.210.43.169:53
+80.210.44.69:53
+80.210.44.105:53
+80.210.44.184:53
+80.210.44.187:53
+80.210.45.21:53
+80.210.45.234:53
+80.210.46.10:53
+80.210.46.105:53
+80.210.47.149:53
+80.210.51.202:53
+80.210.54.68:53
+80.210.54.243:53
+80.210.55.56:53
+80.210.55.120:53
+80.210.56.205:53
+80.210.58.1:53
+80.210.58.59:53
+80.210.58.93:53
+80.210.58.243:53
+80.210.63.21:53
+81.12.1.28:53
+81.12.12.201:53
+81.12.12.202:53
+81.12.13.11:53
+81.12.20.85:53
+81.12.25.25:53
+81.12.31.48:53
+81.12.34.188:53
+81.12.36.178:53
+81.12.36.180:53
+81.12.38.10:53
+81.12.40.14:53
+81.12.41.251:53
+81.12.41.253:53
+81.12.44.26:53
+81.12.63.109:53
+81.12.64.86:53
+81.12.65.135:53
+81.12.70.146:53
+81.12.71.34:53
+81.12.72.234:53
+81.12.75.30:53
+81.12.75.58:53
+81.12.75.140:53
+81.12.87.136:53
+81.12.87.140:53
+81.12.94.74:53
+81.12.99.138:53
+81.12.99.227:53
+81.12.100.10:53
+81.12.106.130:53
+81.12.109.19:53
+81.12.109.22:53
+81.12.109.134:53
+81.12.119.214:53
+81.12.121.19:53
+81.16.116.97:53
+81.16.124.73:53
+81.16.124.243:53
+81.16.125.8:53
+81.16.125.194:53
+81.16.125.221:53
+81.16.126.112:53
+81.16.126.155:53
+81.16.127.155:53
+81.28.252.59:53
+81.28.252.243:53
+81.28.253.71:53
+81.28.253.103:53
+81.28.253.157:53
+81.28.253.175:53
+81.28.253.177:53
+81.29.248.99:53
+81.29.248.102:53
+81.29.248.103:53
+81.29.249.86:53
+81.31.250.130:53
+81.90.146.66:53
+81.90.147.2:53
+81.90.149.254:53
+81.90.152.38:53
+81.90.159.158:53
+81.91.132.19:53
+81.91.136.210:53
+81.91.138.3:53
+81.91.139.18:53
+81.91.147.3:53
+81.91.154.82:53
+81.91.155.98:53
+81.91.156.186:53
+81.91.156.187:53
+81.91.157.50:53
+81.91.157.51:53
+81.91.158.202:53
+81.91.159.106:53
+81.163.0.79:53
+81.163.0.138:53
+82.99.202.216:53
+82.99.202.225:53
+82.99.204.21:53
+82.99.204.93:53
+82.99.247.45:53
+82.99.250.149:53
+83.150.192.12:53
+83.150.193.12:53
+83.150.193.79:53
+84.241.0.3:53
+84.241.0.62:53
+84.241.0.72:53
+84.241.1.76:53
+84.241.2.181:53
+84.241.3.50:53
+84.241.4.68:53
+84.241.5.178:53
+84.241.5.252:53
+84.241.6.248:53
+84.241.7.136:53
+84.241.7.150:53
+84.241.8.225:53
+84.241.8.238:53
+84.241.9.69:53
+84.241.9.200:53
+84.241.9.236:53
+84.241.10.247:53
+84.241.11.102:53
+84.241.12.104:53
+84.241.12.138:53
+84.241.12.165:53
+84.241.14.198:53
+84.241.14.215:53
+84.241.14.239:53
+84.241.15.5:53
+84.241.16.13:53
+84.241.16.25:53
+84.241.16.37:53
+84.241.16.54:53
+84.241.16.126:53
+84.241.16.203:53
+84.241.18.174:53
+84.241.19.115:53
+84.241.19.157:53
+84.241.19.172:53
+84.241.24.107:53
+84.241.24.204:53
+84.241.25.131:53
+84.241.25.187:53
+84.241.25.239:53
+84.241.26.9:53
+84.241.26.100:53
+84.241.26.149:53
+84.241.27.165:53
+84.241.27.189:53
+84.241.28.72:53
+84.241.28.209:53
+84.241.29.206:53
+84.241.32.254:53
+84.241.34.132:53
+84.241.35.82:53
+84.241.36.15:53
+84.241.36.150:53
+84.241.37.79:53
+84.241.38.131:53
+84.241.40.188:53
+84.241.41.21:53
+84.241.41.93:53
+84.241.43.18:53
+84.241.44.106:53
+84.241.44.145:53
+84.241.44.198:53
+84.241.47.156:53
+84.241.47.190:53
+84.241.63.178:53
+85.9.65.241:53
+85.9.87.50:53
+85.9.87.51:53
+85.9.87.53:53
+85.9.87.54:53
+85.9.113.76:53
+85.133.128.248:53
+85.133.128.249:53
+85.133.129.242:53
+85.133.130.99:53
+85.133.149.42:53
+85.133.154.154:53
+85.133.155.162:53
+85.133.162.17:53
+85.133.162.44:53
+85.133.167.108:53
+85.133.171.186:53
+85.133.171.187:53
+85.133.173.138:53
+85.133.173.141:53
+85.133.179.189:53
+85.133.181.26:53
+85.133.184.69:53
+85.133.185.172:53
+85.133.189.222:53
+85.185.1.10:53
+85.185.1.125:53
+85.185.4.20:53
+85.185.4.62:53
+85.185.4.146:53
+85.185.14.41:53
+85.185.41.123:53
+85.185.75.212:53
+85.185.84.226:53
+85.185.91.3:53
+85.185.98.57:53
+85.185.105.104:53
+85.185.138.154:53
+85.185.138.178:53
+85.185.138.182:53
+85.185.139.46:53
+85.185.140.67:53
+85.185.158.146:53
+85.185.159.74:53
+85.185.159.77:53
+85.185.166.18:53
+85.185.202.98:53
+85.185.218.15:53
+85.185.241.82:53
+85.185.241.236:53
+85.185.250.249:53
+85.185.251.57:53
+85.185.251.89:53
+85.185.254.15:53
+85.198.1.10:53
+85.198.28.197:53
+85.198.30.84:53
+85.204.104.238:53
+86.104.32.2:53
+86.104.108.153:53
+86.107.149.221:53
+86.109.45.154:53
+86.109.45.186:53
+86.109.45.188:53
+86.109.54.134:53
+87.107.9.233:53
+87.107.16.30:53
+87.107.16.222:53
+87.107.16.234:53
+87.107.18.1:53
+87.107.18.22:53
+87.107.29.158:53
+87.107.44.2:53
+87.107.45.9:53
+87.107.48.137:53
+87.107.49.195:53
+87.107.65.78:53
+87.107.75.32:53
+87.107.78.130:53
+87.107.79.62:53
+87.107.87.67:53
+87.107.103.250:53
+87.107.110.109:53
+87.107.110.110:53
+87.107.110.113:53
+87.107.132.35:53
+87.107.143.32:53
+87.107.146.43:53
+87.107.154.27:53
+87.107.165.222:53
+87.107.166.150:53
+87.107.166.226:53
+87.107.184.40:53
+87.107.184.98:53
+87.236.212.158:53
+87.247.171.143:53
+87.247.174.180:53
+87.247.176.22:53
+87.247.176.68:53
+87.247.177.4:53
+87.247.177.22:53
+87.247.177.23:53
+87.247.177.68:53
+87.247.177.69:53
+87.247.177.70:53
+87.247.177.72:53
+87.247.177.73:53
+87.247.177.74:53
+87.248.151.59:53
+88.218.16.4:53
+88.218.16.67:53
+88.218.16.124:53
+89.32.248.36:53
+89.32.248.70:53
+89.32.248.77:53
+89.32.248.195:53
+89.32.251.1:53
+89.32.251.161:53
+89.33.19.221:53
+89.34.201.120:53
+89.35.58.51:53
+89.37.6.162:53
+89.37.12.146:53
+89.38.102.251:53
+89.38.103.166:53
+89.38.103.219:53
+89.39.208.21:53
+89.39.208.107:53
+89.40.106.17:53
+89.40.246.59:53
+89.40.246.181:53
+89.42.208.185:53
+89.42.208.193:53
+89.42.210.1:53
+89.42.210.193:53
+89.42.210.209:53
+89.42.210.242:53
+89.42.211.1:53
+89.42.211.17:53
+89.43.3.78:53
+89.43.10.43:53
+89.45.57.8:53
+89.45.59.220:53
+89.45.89.249:53
+89.45.89.250:53
+89.46.60.49:53
+89.46.61.219:53
+89.46.61.250:53
+89.144.128.21:53
+89.144.129.234:53
+89.144.132.178:53
+89.144.135.118:53
+89.144.138.138:53
+89.144.140.34:53
+89.144.143.130:53
+89.144.145.220:53
+89.144.156.249:53
+89.144.182.3:53
+89.144.183.42:53
+89.144.187.66:53
+89.144.187.67:53
+89.165.0.138:53
+89.165.44.206:53
+91.92.121.40:53
+91.92.121.183:53
+91.92.124.248:53
+91.92.125.19:53
+91.92.126.7:53
+91.92.127.191:53
+91.92.129.59:53
+91.92.129.216:53
+91.92.131.18:53
+91.92.131.115:53
+91.92.131.126:53
+91.92.180.253:53
+91.92.181.44:53
+91.92.182.57:53
+91.92.185.232:53
+91.92.186.17:53
+91.92.208.51:53
+91.92.208.88:53
+91.92.209.57:53
+91.92.209.75:53
+91.92.209.151:53
+91.92.209.218:53
+91.92.212.69:53
+91.92.214.46:53
+91.92.214.190:53
+91.92.214.211:53
+91.92.214.236:53
+91.92.215.48:53
+91.92.215.115:53
+91.106.67.85:53
+91.106.67.252:53
+91.106.70.14:53
+91.106.78.194:53
+91.106.80.65:53
+91.108.128.18:53
+91.108.130.18:53
+91.108.155.44:53
+91.199.18.50:53
+91.199.18.60:53
+91.199.215.238:53
+91.212.174.133:53
+91.227.246.132:53
+91.240.60.60:53
+91.240.60.66:53
+91.243.160.62:53
+91.243.161.6:53
+91.243.164.4:53
+91.243.170.211:53
+91.243.170.212:53
+91.243.170.213:53
+91.243.175.129:53
+91.243.175.140:53
+91.245.229.1:53
+92.61.181.181:53
+92.242.207.43:53
+92.242.219.204:53
+92.242.219.205:53
+92.242.219.206:53
+92.246.147.75:53
+93.113.238.2:53
+93.114.104.185:53
+93.114.107.163:53
+93.115.121.223:53
+93.115.122.89:53
+93.115.122.144:53
+93.115.125.171:53
+93.115.127.9:53
+93.115.144.1:53
+93.115.144.80:53
+93.115.144.130:53
+93.115.146.70:53
+93.115.146.219:53
+93.115.146.234:53
+93.115.146.237:53
+93.115.147.230:53
+93.115.148.104:53
+93.115.148.129:53
+93.115.148.166:53
+93.115.149.166:53
+93.115.149.243:53
+93.117.127.141:53
+93.117.127.230:53
+93.118.97.63:53
+93.118.110.78:53
+93.118.110.144:53
+93.118.110.190:53
+93.118.110.215:53
+93.118.112.76:53
+93.118.113.152:53
+93.118.115.173:53
+93.118.115.236:53
+93.118.122.27:53
+93.118.122.154:53
+93.118.122.247:53
+93.118.123.9:53
+93.118.123.229:53
+93.118.125.45:53
+93.118.130.185:53
+93.118.135.61:53
+93.118.137.158:53
+93.118.137.221:53
+93.118.141.188:53
+93.118.141.232:53
+93.118.143.95:53
+93.118.143.111:53
+93.118.146.80:53
+93.118.148.30:53
+93.118.151.249:53
+93.118.152.54:53
+93.118.156.84:53
+93.118.159.114:53
+93.118.160.148:53
+93.118.162.116:53
+93.118.163.83:53
+93.118.163.230:53
+93.118.165.89:53
+93.118.167.176:53
+93.118.167.208:53
+93.118.168.69:53
+93.126.2.252:53
+93.126.3.22:53
+93.126.3.34:53
+93.126.3.98:53
+93.126.3.99:53
+93.126.4.83:53
+93.126.5.205:53
+93.126.11.129:53
+93.126.29.35:53
+93.126.29.96:53
+93.126.29.108:53
+93.126.29.109:53
+93.126.56.30:53
+94.74.128.2:53
+94.74.128.4:53
+94.74.128.110:53
+94.74.169.151:53
+94.182.18.210:53
+94.182.26.58:53
+94.182.27.101:53
+94.182.31.13:53
+94.182.31.106:53
+94.182.31.130:53
+94.182.31.136:53
+94.182.31.148:53
+94.182.31.183:53
+94.182.31.212:53
+94.182.34.59:53
+94.182.35.187:53
+94.182.35.190:53
+94.182.35.241:53
+94.182.35.249:53
+94.182.36.134:53
+94.182.37.9:53
+94.182.37.234:53
+94.182.43.2:53
+94.182.48.50:53
+94.182.49.113:53
+94.182.52.50:53
+94.182.53.237:53
+94.182.54.5:53
+94.182.54.7:53
+94.182.54.202:53
+94.182.56.16:53
+94.182.56.60:53
+94.182.56.254:53
+94.182.62.1:53
+94.182.110.250:53
+94.182.153.78:53
+94.182.154.105:53
+94.182.177.187:53
+94.182.177.195:53
+94.182.177.241:53
+94.182.177.254:53
+94.182.192.30:53
+94.182.192.220:53
+94.182.193.14:53
+94.182.193.40:53
+94.182.193.76:53
+94.182.193.78:53
+94.182.193.155:53
+94.182.193.189:53
+94.182.194.83:53
+94.182.194.149:53
+94.182.194.231:53
+94.182.196.82:53
+94.182.197.49:53
+94.182.197.50:53
+94.182.198.6:53
+94.182.198.130:53
+94.182.201.25:53
+94.182.202.193:53
+94.182.203.116:53
+94.182.214.34:53
+94.182.216.1:53
+94.182.225.157:53
+94.182.225.183:53
+94.183.0.37:53
+94.183.2.211:53
+94.183.3.130:53
+94.183.3.196:53
+94.183.6.186:53
+94.183.6.245:53
+94.183.7.199:53
+94.183.14.129:53
+94.183.14.154:53
+94.183.15.64:53
+94.183.17.89:53
+94.183.17.153:53
+94.183.21.110:53
+94.183.23.207:53
+94.183.24.50:53
+94.183.27.1:53
+94.183.27.83:53
+94.183.28.24:53
+94.183.29.37:53
+94.183.29.112:53
+94.183.29.113:53
+94.183.29.167:53
+94.183.30.26:53
+94.183.30.38:53
+94.183.30.43:53
+94.183.30.46:53
+94.183.30.88:53
+94.183.30.107:53
+94.183.30.161:53
+94.183.30.162:53
+94.183.30.170:53
+94.183.30.202:53
+94.183.31.202:53
+94.183.35.226:53
+94.183.42.239:53
+94.183.44.111:53
+94.183.49.47:53
+94.183.50.97:53
+94.183.51.96:53
+94.183.52.42:53
+94.183.52.94:53
+94.183.52.95:53
+94.183.59.32:53
+94.183.59.104:53
+94.183.59.115:53
+94.183.62.141:53
+94.183.67.57:53
+94.183.70.115:53
+94.183.72.187:53
+94.183.73.218:53
+94.183.74.78:53
+94.183.78.74:53
+94.183.80.79:53
+94.183.85.139:53
+94.183.90.221:53
+94.183.92.121:53
+94.183.93.48:53
+94.183.93.228:53
+94.183.95.75:53
+94.183.97.61:53
+94.183.99.210:53
+94.183.99.218:53
+94.183.99.237:53
+94.183.102.111:53
+94.183.107.98:53
+94.183.108.65:53
+94.183.110.118:53
+94.183.111.6:53
+94.183.114.92:53
+94.183.115.167:53
+94.183.116.18:53
+94.183.118.4:53
+94.183.118.123:53
+94.183.123.138:53
+94.183.124.187:53
+94.183.124.194:53
+94.183.124.241:53
+94.183.124.243:53
+94.183.125.56:53
+94.183.125.191:53
+94.183.126.41:53
+94.183.126.155:53
+94.183.127.13:53
+94.183.127.40:53
+94.183.127.100:53
+94.183.127.111:53
+94.183.127.114:53
+94.183.127.123:53
+94.183.127.124:53
+94.183.130.253:53
+94.183.132.119:53
+94.183.133.159:53
+94.183.134.153:53
+94.183.134.202:53
+94.183.135.140:53
+94.183.137.113:53
+94.183.141.68:53
+94.183.145.155:53
+94.183.148.238:53
+94.184.177.129:53
+94.184.225.25:53
+94.232.168.103:53
+94.232.172.109:53
+94.232.173.28:53
+94.232.173.114:53
+94.232.173.145:53
+95.38.11.94:53
+95.38.15.205:53
+95.38.15.247:53
+95.38.35.42:53
+95.38.35.43:53
+95.38.35.44:53
+95.38.96.230:53
+95.38.132.6:53
+95.38.132.9:53
+95.38.134.22:53
+95.38.134.24:53
+95.38.134.26:53
+95.38.134.50:53
+95.38.134.51:53
+95.38.134.52:53
+95.38.138.202:53
+95.38.142.34:53
+95.38.145.67:53
+95.38.145.68:53
+95.38.145.72:53
+95.38.145.78:53
+95.38.149.101:53
+95.38.155.74:53
+95.38.157.98:53
+95.38.157.120:53
+95.38.169.186:53
+95.38.201.130:53
+95.80.155.159:53
+95.80.164.5:53
+95.80.164.6:53
+95.80.164.10:53
+95.80.171.141:53
+95.80.184.15:53
+95.80.184.19:53
+95.130.59.34:53
+95.130.60.34:53
+95.142.227.231:53
+95.142.237.190:53
+95.156.236.59:53
+95.156.236.60:53
+95.215.160.157:53
+95.215.161.106:53
+103.215.222.111:53
+103.215.222.222:53
+103.215.223.64:53
+103.216.61.171:53
+109.95.60.116:53
+109.95.60.157:53
+109.95.61.211:53
+109.95.71.36:53
+109.125.136.149:53
+109.125.137.110:53
+109.125.137.170:53
+109.162.128.193:53
+109.162.251.166:53
+109.230.72.236:53
+109.230.72.242:53
+109.230.72.243:53
+109.230.72.244:53
+109.230.79.12:53
+109.230.79.248:53
+109.230.81.50:53
+109.230.81.54:53
+109.230.83.155:53
+109.230.88.22:53
+109.230.88.54:53
+109.230.88.226:53
+109.230.89.90:53
+109.230.89.106:53
+109.230.89.108:53
+109.230.89.126:53
+109.230.89.139:53
+109.230.89.140:53
+109.230.90.178:53
+109.230.92.174:53
+109.230.93.82:53
+109.230.95.62:53
+109.230.95.196:53
+109.230.223.74:53
+109.230.223.75:53
+109.230.223.170:53
+109.232.1.6:53
+109.232.1.128:53
+109.232.2.63:53
+109.232.2.227:53
+109.238.187.193:53
+128.65.176.57:53
+128.65.176.139:53
+128.65.188.209:53
+130.185.73.70:53
+130.185.74.28:53
+130.185.74.51:53
+130.185.74.168:53
+130.185.74.227:53
+130.185.74.249:53
+130.185.74.250:53
+130.185.76.150:53
+130.185.77.69:53
+134.255.206.205:53
+134.255.206.206:53
+151.233.50.143:53
+151.233.52.255:53
+151.233.54.182:53
+151.233.54.240:53
+151.233.57.13:53
+151.233.58.3:53
+151.234.87.194:53
+151.234.87.210:53
+151.234.87.211:53
+151.234.161.241:53
+157.119.188.140:53
+158.58.184.148:53
+164.138.16.1:53
+164.138.16.4:53
+164.138.16.6:53
+164.138.16.9:53
+164.138.16.89:53
+164.138.16.180:53
+164.138.17.66:53
+164.138.21.209:53
+164.138.21.210:53
+164.138.21.211:53
+164.138.23.173:53
+176.65.240.86:53
+176.65.240.130:53
+176.65.243.44:53
+176.65.252.214:53
+176.65.253.21:53
+176.65.253.55:53
+176.65.253.69:53
+176.65.253.149:53
+176.65.253.213:53
+176.65.254.212:53
+176.102.224.7:53
+176.122.210.2:53
+176.122.210.6:53
+176.122.210.10:53
+176.122.210.98:53
+176.122.210.190:53
+176.221.66.2:53
+176.221.66.9:53
+178.22.122.100:53
+178.22.122.101:53
+178.22.124.5:53
+178.22.124.11:53
+178.22.124.16:53
+178.22.126.2:53
+178.131.30.3:53
+178.131.86.133:53
+178.131.119.93:53
+178.173.128.16:53
+178.173.131.62:53
+178.173.132.117:53
+178.173.134.237:53
+178.173.142.159:53
+178.173.142.206:53
+178.173.143.161:53
+178.173.147.73:53
+178.173.172.34:53
+178.239.151.228:53
+178.239.152.177:53
+178.252.129.30:53
+178.252.132.217:53
+178.252.132.218:53
+178.252.134.106:53
+178.252.134.188:53
+178.252.140.211:53
+178.252.140.212:53
+178.252.141.50:53
+178.252.141.66:53
+178.252.141.72:53
+178.252.141.73:53
+178.252.141.74:53
+178.252.141.75:53
+178.252.141.76:53
+178.252.141.77:53
+178.252.141.78:53
+178.252.141.134:53
+178.252.141.226:53
+178.252.141.229:53
+178.252.143.122:53
+178.252.143.123:53
+178.252.143.124:53
+178.252.143.125:53
+178.252.143.126:53
+178.252.144.18:53
+178.252.146.234:53
+178.252.147.83:53
+178.252.147.84:53
+178.252.147.86:53
+178.252.147.146:53
+178.252.147.148:53
+178.252.147.150:53
+178.252.147.154:53
+178.252.149.206:53
+178.252.151.22:53
+178.252.153.34:53
+178.252.153.122:53
+178.252.165.82:53
+178.252.165.85:53
+178.252.165.86:53
+178.252.165.118:53
+178.252.166.98:53
+178.252.171.227:53
+178.252.171.228:53
+178.252.171.229:53
+178.252.171.230:53
+178.252.176.106:53
+178.252.176.130:53
+178.252.177.10:53
+178.252.178.205:53
+178.252.181.45:53
+178.252.181.101:53
+178.252.183.11:53
+178.252.184.70:53
+178.252.184.154:53
+178.252.189.82:53
+178.252.189.83:53
+185.3.124.206:53
+185.3.212.141:53
+185.8.173.53:53
+185.8.173.181:53
+185.8.174.123:53
+185.8.174.140:53
+185.8.175.145:53
+185.10.73.10:53
+185.10.73.11:53
+185.10.73.12:53
+185.11.69.22:53
+185.11.69.56:53
+185.11.69.99:53
+185.11.69.174:53
+185.11.70.51:53
+185.11.71.175:53
+185.13.230.118:53
+185.14.162.18:53
+185.14.163.234:53
+185.14.163.235:53
+185.24.252.111:53
+185.24.253.8:53
+185.24.255.80:53
+185.24.255.187:53
+185.26.34.227:53
+185.26.35.242:53
+185.39.180.90:53
+185.42.226.26:53
+185.42.226.28:53
+185.42.226.30:53
+185.44.36.248:53
+185.46.217.218:53
+185.49.84.2:53
+185.49.87.218:53
+185.49.87.219:53
+185.49.96.145:53
+185.49.96.207:53
+185.49.96.209:53
+185.49.96.223:53
+185.49.97.83:53
+185.49.97.108:53
+185.50.37.52:53
+185.51.200.1:53
+185.51.200.2:53
+185.51.201.58:53
+185.51.201.69:53
+185.51.201.195:53
+185.51.201.243:53
+185.53.142.174:53
+185.53.143.156:53
+185.55.224.24:53
+185.55.226.26:53
+185.60.59.2:53
+185.66.224.24:53
+185.66.226.83:53
+185.66.226.228:53
+185.66.226.230:53
+185.66.226.232:53
+185.66.226.235:53
+185.66.228.17:53
+185.66.228.26:53
+185.66.230.155:53
+185.66.230.255:53
+185.72.25.253:53
+185.72.26.218:53
+185.72.27.97:53
+185.73.114.232:53
+185.74.221.14:53
+185.78.21.40:53
+185.81.97.155:53
+185.81.97.191:53
+185.83.196.30:53
+185.83.196.134:53
+185.83.196.150:53
+185.83.196.247:53
+185.83.198.46:53
+185.83.198.50:53
+185.83.199.123:53
+185.88.51.17:53
+185.88.152.81:53
+185.88.153.12:53
+185.88.153.130:53
+185.88.154.171:53
+185.88.154.179:53
+185.89.112.26:53
+185.94.96.22:53
+185.94.96.110:53
+185.94.96.161:53
+185.94.98.78:53
+185.95.152.132:53
+185.95.154.130:53
+185.96.241.32:53
+185.99.213.56:53
+185.99.213.130:53
+185.100.47.11:53
+185.103.129.109:53
+185.103.129.110:53
+185.103.129.113:53
+185.103.130.202:53
+185.105.101.58:53
+185.105.121.10:53
+185.106.144.149:53
+185.106.147.227:53
+185.109.62.108:53
+185.109.74.119:53
+185.109.74.124:53
+185.109.82.15:53
+185.110.28.9:53
+185.110.30.64:53
+185.110.236.10:53
+185.112.36.134:53
+185.112.36.205:53
+185.112.36.215:53
+185.112.37.11:53
+185.112.37.128:53
+185.112.37.187:53
+185.112.38.96:53
+185.112.38.212:53
+185.112.38.225:53
+185.112.38.227:53
+185.112.39.7:53
+185.112.150.5:53
+185.113.56.1:53
+185.113.56.11:53
+185.113.56.19:53
+185.113.56.30:53
+185.113.56.35:53
+185.113.56.130:53
+185.113.59.161:53
+185.113.59.202:53
+185.114.188.34:53
+185.115.169.193:53
+185.116.160.73:53
+185.116.163.63:53
+185.117.139.84:53
+185.118.152.185:53
+185.118.155.122:53
+185.119.241.241:53
+185.120.201.34:53
+185.120.220.198:53
+185.120.221.228:53
+185.124.113.224:53
+185.124.115.104:53
+185.125.248.57:53
+185.125.248.58:53
+185.125.248.129:53
+185.125.251.205:53
+185.125.252.226:53
+185.126.5.40:53
+185.126.5.41:53
+185.126.6.204:53
+185.126.8.58:53
+185.126.201.210:53
+185.126.202.235:53
+185.126.203.103:53
+185.128.82.90:53
+185.128.138.3:53
+185.129.168.241:53
+185.129.169.89:53
+185.129.197.235:53
+185.129.213.185:53
+185.129.213.203:53
+185.129.215.165:53
+185.129.239.60:53
+185.130.79.2:53
+185.131.30.7:53
+185.131.30.82:53
+185.132.81.109:53
+185.134.96.53:53
+185.134.97.98:53
+185.134.98.166:53
+185.134.98.196:53
+185.136.180.234:53
+185.136.182.85:53
+185.136.183.104:53
+185.137.25.70:53
+185.137.25.208:53
+185.137.25.210:53
+185.137.25.213:53
+185.137.25.214:53
+185.137.25.215:53
+185.137.25.216:53
+185.137.25.223:53
+185.137.26.155:53
+185.137.27.40:53
+185.137.27.42:53
+185.137.27.43:53
+185.137.27.44:53
+185.137.27.45:53
+185.137.27.46:53
+185.137.27.47:53
+185.139.64.9:53
+185.139.64.21:53
+185.140.4.65:53
+185.140.4.67:53
+185.140.4.76:53
+185.140.4.77:53
+185.140.4.78:53
+185.140.4.79:53
+185.140.58.2:53
+185.140.240.94:53
+185.140.241.148:53
+185.140.242.133:53
+185.140.242.134:53
+185.141.36.130:53
+185.141.104.251:53
+185.141.105.100:53
+185.145.8.254:53
+185.145.186.130:53
+185.147.40.10:53
+185.147.40.160:53
+185.147.40.210:53
+185.147.161.200:53
+185.147.163.206:53
+185.153.185.11:53
+185.155.15.24:53
+185.158.172.30:53
+185.158.172.115:53
+185.161.112.33:53
+185.161.112.34:53
+185.161.113.114:53
+185.161.113.134:53
+185.161.113.226:53
+185.161.113.228:53
+185.164.72.97:53
+185.164.75.145:53
+185.165.29.240:53
+185.169.20.34:53
+185.169.20.113:53
+185.172.0.206:53
+185.172.0.218:53
+185.172.0.238:53
+185.172.0.242:53
+185.172.1.214:53
+185.172.3.162:53
+185.172.68.97:53
+185.172.68.98:53
+185.172.68.99:53
+185.172.68.100:53
+185.172.68.101:53
+185.172.68.102:53
+185.172.68.103:53
+185.172.68.104:53
+185.172.213.4:53
+185.172.213.123:53
+185.173.104.129:53
+185.173.106.239:53
+185.173.107.161:53
+185.173.129.55:53
+185.174.132.243:53
+185.176.59.201:53
+185.176.59.209:53
+185.176.59.254:53
+185.179.168.24:53
+185.179.171.216:53
+185.179.221.168:53
+185.181.180.235:53
+185.181.181.70:53
+185.181.181.71:53
+185.181.183.117:53
+185.186.240.64:53
+185.186.240.66:53
+185.186.240.67:53
+185.186.240.233:53
+185.191.79.208:53
+185.191.79.210:53
+185.191.79.211:53
+185.192.114.65:53
+185.206.229.30:53
+185.206.229.31:53
+185.206.229.32:53
+185.208.76.101:53
+185.208.76.102:53
+185.208.76.103:53
+185.208.76.105:53
+185.208.180.139:53
+185.209.42.88:53
+185.212.50.10:53
+185.213.10.99:53
+185.214.37.74:53
+185.215.125.6:53
+185.224.176.190:53
+185.224.179.47:53
+185.226.117.8:53
+185.229.28.162:53
+185.229.31.77:53
+185.229.204.52:53
+185.234.14.114:53
+185.235.196.3:53
+185.236.37.195:53
+185.237.84.188:53
+185.237.85.5:53
+185.237.85.40:53
+185.243.48.6:53
+185.252.30.130:53
+185.255.91.60:53
+185.255.208.35:53
+185.255.208.194:53
+185.255.210.151:53
+185.255.210.152:53
+185.255.210.160:53
+185.255.210.167:53
+185.255.210.168:53
+185.255.210.175:53
+185.255.210.199:53
+188.0.240.2:53
+188.0.240.3:53
+188.0.240.4:53
+188.0.240.6:53
+188.0.240.130:53
+188.0.240.131:53
+188.0.240.133:53
+188.0.240.134:53
+188.75.95.22:53
+188.75.95.66:53
+188.75.126.74:53
+188.121.112.109:53
+188.121.144.42:53
+188.121.145.94:53
+188.121.146.226:53
+188.121.147.166:53
+188.121.148.186:53
+188.121.148.190:53
+188.121.149.114:53
+188.121.149.242:53
+188.121.156.212:53
+188.121.157.181:53
+188.121.158.211:53
+188.136.130.160:53
+188.136.133.81:53
+188.136.133.82:53
+188.136.133.83:53
+188.136.133.218:53
+188.136.154.12:53
+188.136.154.137:53
+188.136.172.48:53
+188.136.174.242:53
+188.136.196.1:53
+188.136.196.125:53
+188.136.196.126:53
+188.136.208.251:53
+188.212.22.141:53
+188.212.22.237:53
+188.213.65.54:53
+188.213.66.21:53
+188.213.66.139:53
+188.213.66.140:53
+188.213.66.141:53
+188.213.155.102:53
+188.213.209.149:53
+188.253.2.184:53
+188.253.2.206:53
+193.111.235.42:53
+193.148.65.65:53
+193.186.32.32:53
+193.186.32.184:53
+193.200.148.234:53
+193.228.90.27:53
+193.228.91.116:53
+193.228.168.209:53
+193.228.169.165:53
+194.9.57.115:53
+194.31.108.88:53
+194.33.105.28:53
+194.48.198.108:53
+194.53.122.91:53
+194.53.122.139:53
+194.53.122.168:53
+194.59.170.174:53
+194.62.43.49:53
+194.147.167.221:53
+194.150.68.29:53
+194.150.68.128:53
+194.150.69.148:53
+194.150.70.38:53
+194.150.70.63:53
+194.150.71.234:53
+194.180.11.247:53
+194.225.16.3:53
+194.225.50.6:53
+194.225.62.66:53
+194.225.62.80:53
+194.225.92.17:53
+194.225.115.9:53
+194.225.115.10:53
+194.225.152.10:53
+194.225.152.12:53
+195.24.233.75:53
+195.88.189.5:53
+195.88.189.33:53
+195.177.255.60:53
+195.177.255.95:53
+195.177.255.170:53
+195.211.44.20:53
+195.211.44.225:53
+195.211.47.195:53
+195.211.47.199:53
+195.245.70.210:53
+212.16.76.19:53
+212.16.84.147:53
+212.16.84.148:53
+212.23.201.101:53
+212.23.216.123:53
+212.33.201.143:53
+212.33.203.10:53
+212.80.20.132:53
+212.86.72.72:53
+212.86.73.97:53
+212.86.74.194:53
+212.86.74.218:53
+212.86.75.94:53
+212.86.75.96:53
+213.176.5.20:53
+213.176.5.21:53
+213.176.6.153:53
+213.176.120.95:53
+213.207.196.138:53
+213.207.198.180:53
+213.207.198.254:53
+213.207.200.162:53
+213.207.204.105:53
+213.207.204.106:53
+213.207.204.107:53
+213.207.204.242:53
+213.207.250.59:53
+213.207.251.18:53
+217.11.19.10:53
+217.11.23.6:53
+217.11.27.138:53
+217.11.27.139:53
+217.11.27.140:53
+217.11.27.141:53
+217.11.27.142:53
+217.11.27.187:53
+217.11.30.34:53
+217.66.200.219:53
+217.66.203.211:53
+217.66.213.130:53
+217.66.213.132:53
+217.144.106.218:53
+217.144.107.162:53
+217.144.107.239:53
+217.146.209.50:53
+217.170.251.104:53
+217.170.254.231:53
+217.218.62.62:53
+217.218.82.140:53
+217.218.114.8:53
+217.218.127.127:53
+217.218.135.92:53
+217.218.155.155:53
+217.218.195.26:53
+217.218.200.10:53
+217.218.201.184:53
+217.218.204.130:53
+217.218.214.4:53
+217.218.214.16:53
+217.218.224.210:53
+217.218.224.211:53
+217.218.224.212:53
+217.218.227.2:53
+217.218.227.4:53
+217.218.227.5:53
+217.218.227.10:53
+217.218.236.2:53
+217.218.248.213:53
+217.218.249.240:53
+217.219.33.69:53
+217.219.34.42:53
+217.219.34.49:53
+217.219.35.7:53
+217.219.35.99:53
+217.219.35.218:53
+217.219.39.74:53
+217.219.39.75:53
+217.219.39.76:53
+217.219.39.77:53
+217.219.39.234:53
+217.219.45.222:53
+217.219.47.67:53
+217.219.47.68:53
+217.219.47.69:53
+217.219.47.138:53
+217.219.47.139:53
+217.219.47.211:53
+217.219.47.213:53
+217.219.67.130:53
+217.219.72.18:53
+217.219.77.194:53
+217.219.77.250:53
+217.219.82.226:53
+217.219.124.100:53
+217.219.124.101:53
+217.219.124.102:53
+217.219.124.103:53
+217.219.124.104:53
+217.219.124.105:53
+217.219.124.107:53
+217.219.124.110:53
+217.219.129.19:53
+217.219.136.156:53
+217.219.141.170:53
+217.219.146.132:53
+217.219.148.34:53
+217.219.150.49:53
+217.219.168.164:53
+217.219.169.180:53
+217.219.182.42:53
+217.219.187.3:53
+217.219.196.226:53
+217.219.199.51:53
+217.219.223.78:53
+217.219.223.195:53
+217.219.224.2:53
+217.219.224.194:53
+217.219.245.70:53
+217.219.245.106:53
+217.219.246.98:53
+217.219.247.182:53
+217.219.247.226:53
+217.219.254.5:53
+5.239.245.250:53
+217.219.14.162:53
+95.38.245.149:53
+92.246.146.74:53
+79.127.69.126:53
+185.129.202.131:53
+185.142.159.110:53
+79.127.52.165:53
+185.143.207.253:53
+78.38.174.30:53
+217.219.76.102:53
+185.14.161.36:53
+80.210.50.146:53
+5.190.212.245:53
+185.14.80.238:53
+5.202.79.222:53
+91.247.66.218:53
+81.12.123.66:53
+78.38.99.195:53
+185.94.98.109:53
+185.181.183.12:53
+77.237.94.202:53
+91.92.124.1:53
+87.107.111.181:53
+79.127.53.131:53
+91.92.214.161:53
+94.184.10.135:53
+94.184.10.131:53
+94.184.10.133:53
+94.184.10.132:53
+5.160.69.218:53
+80.75.4.24:53
+5.202.165.115:53
+5.202.165.113:53
+37.156.12.241:53
+185.140.240.250:53
+31.7.78.205:53
+2.188.21.90:53
+94.184.10.134:53
+185.171.53.174:53
+217.114.40.125:53
+5.202.90.79:53
+130.185.72.239:53
+84.241.29.70:53
+81.16.125.21:53
+81.31.250.232:53
+80.191.68.247:53
+82.99.195.82:53
+87.107.9.170:53
+87.107.9.173:53
+95.38.102.86:53
+2.182.253.245:53
+2.189.44.146:53
+2.189.44.101:53
+31.214.250.151:53
+31.214.250.140:53
+2.189.87.172:53
+77.238.123.179:53
+213.176.123.5:53
+95.38.102.94:53
+92.246.144.179:53
+2.189.44.68:53
+2.188.21.70:53
+2.189.44.84:53
+2.189.44.83:53
+2.188.21.138:53
+2.189.44.82:53
+2.189.44.85:53
+2.189.44.86:53
+2.188.21.46:53
+2.188.21.62:53
+2.189.44.98:53
+2.189.44.91:53
+2.188.21.58:53
+2.189.44.90:53
+2.189.44.94:53
+2.189.44.92:53
+2.189.44.93:53
+2.188.21.78:53
+185.53.141.230:53
+94.127.59.8:53
+2.188.21.146:53
+194.88.93.22:53
+2.188.21.130:53
+146.70.86.142:53
+172.253.228.134:53
+172.253.228.130:53
+172.253.228.56:53
+74.80.77.246:53
+108.162.192.0:53
+172.64.32.0:53
+162.159.38.0:53
+162.159.44.0:53
+172.253.228.147:53
+172.253.13.149:53
+172.253.13.152:53
+172.253.13.148:53
+172.253.12.147:53
+172.253.13.144:53
+172.253.12.157:53
+172.253.228.149:53
+172.253.12.150:53
+172.253.12.151:53
+172.253.13.146:53
+172.253.228.153:53
+172.253.12.153:53
+172.253.13.153:53
+172.253.12.221:53
+172.253.13.157:53
+172.253.12.210:53
+172.253.13.147:53
+172.253.12.219:53
+172.253.13.155:53
+172.253.12.216:53
+172.253.13.145:53
+172.253.13.151:53
+172.253.228.148:53
+172.253.13.156:53
+172.253.12.152:53
+172.253.12.220:53
+172.253.228.152:53
+172.253.228.154:53
+172.253.12.158:53
+172.253.228.156:53
+172.253.12.146:53
+172.253.12.154:53
+172.253.12.156:53
+172.253.13.150:53
+172.253.13.158:53
+172.253.228.145:53
+172.253.12.155:53
+172.253.228.150:53
+172.253.12.214:53
+172.253.228.158:53
+172.253.12.208:53
+172.253.12.217:53
+172.253.12.209:53
+172.253.12.149:53
+172.253.228.151:53
+172.253.13.154:53
+172.253.228.144:53
+172.253.228.146:53
+172.253.228.157:53
+172.253.12.148:53
+172.253.228.155:53
+172.253.12.213:53
+172.253.12.215:53
+172.253.12.218:53
+172.253.12.222:53
+172.253.12.211:53
+172.253.12.212:53
+172.253.12.144:53
+172.253.12.145:53
+47.252.82.250:53
+47.89.180.96:53
+`;
+
+  const goDnsTunnelEngine = `package transport
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	_ "embed"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/getlantern/soar"
+	vayclient "github.com/net2share/vaydns/client"
+	vaydnsmsg "github.com/net2share/vaydns/dns"
+	"golang.org/x/crypto/ssh"
+)
+
+//go:embed ir_resolvers.txt
+var bundledIrResolversRaw string
+
+var bundledIranianResolvers = parseBundledIranianResolvers(bundledIrResolversRaw)
+
+func parseBundledIranianResolvers(raw string) []string {
+	lines := strings.Split(raw, "\\n")
+	out := make([]string, 0, len(lines))
+	seen := make(map[string]struct{}, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		norm := normalizeDnsResolverAddr(line)
+		if norm == "" {
+			continue
+		}
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+func isDnsTunnelMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "dns", "blackout-dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizePersianDigits(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r >= '۰' && r <= '۹':
+			b.WriteRune('0' + (r - '۰'))
+		case r >= '٠' && r <= '٩':
+			b.WriteRune('0' + (r - '٠'))
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func normalizeDnsResolverAddr(raw string) string {
+	s := normalizePersianDigits(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	// Strip SlipNet auth suffix "ip:port:auth" or "host:port:0"
+	if strings.Count(s, ":") == 2 && !strings.HasPrefix(s, "[") {
+		parts := strings.Split(s, ":")
+		if net.ParseIP(parts[0]) != nil {
+			p := strings.TrimSpace(parts[1])
+			if p == "" {
+				p = "53"
+			}
+			return net.JoinHostPort(parts[0], p)
+		}
+	}
+	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "tls://") {
+		return s
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.String()
+	}
+	if a, err := netip.ParseAddr(s); err == nil {
+		return netip.AddrPortFrom(a, 53).String()
+	}
+	if host, port, err := net.SplitHostPort(s); err == nil && host != "" {
+		if port == "" {
+			port = "53"
+		}
+		return net.JoinHostPort(host, port)
+	}
+	return s + ":53"
+}
+
+const (
+	maxDnsRangeExpand     = 4096
+	maxDnsExpandedTotal   = 5000
+	defaultDnsSafeQName   = 101
+	defaultDnsMaxQName    = 253
+	defaultDnsSoarStreams = 256
+	defaultDnsSoarInflight = 512
+)
+
+func expandDnsResolverSpecs(specs []string) []string {
+	seen := make(map[string]struct{}, len(specs))
+	out := make([]string, 0, len(specs))
+	add := func(entry string) {
+		if entry == "" || len(out) >= maxDnsExpandedTotal {
+			return
+		}
+		if _, dup := seen[entry]; dup {
+			return
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+	}
+
+	for _, rawSpec := range specs {
+		for _, tok := range strings.FieldsFunc(normalizePersianDigits(rawSpec), func(r rune) bool {
+			return r == ',' || r == '\\n' || r == ';'
+		}) {
+			entry := strings.TrimSpace(tok)
+			if entry == "" {
+				continue
+			}
+			if strings.Contains(entry, "/") && !strings.HasPrefix(entry, "https://") && !strings.HasPrefix(entry, "http://") {
+				ip, ipNet, err := net.ParseCIDR(entry)
+				if err != nil {
+					continue
+				}
+				ip4 := ip.To4()
+				if ip4 == nil || len(ipNet.Mask) != 4 {
+					continue
+				}
+				ones, bits := ipNet.Mask.Size()
+				if bits-ones > 12 {
+					continue
+				}
+				base := ip4.Mask(ipNet.Mask)
+				startIP := binary.BigEndian.Uint32(base)
+				hostBits := uint32(bits - ones)
+				total := uint32(1) << hostBits
+				if total > maxDnsRangeExpand {
+					continue
+				}
+				for idx := uint32(0); idx < total; idx++ {
+					if total >= 4 && (idx == 0 || idx == total-1) {
+						continue
+					}
+					var cur [4]byte
+					binary.BigEndian.PutUint32(cur[:], startIP+idx)
+					add(fmt.Sprintf("%d.%d.%d.%d:53", cur[0], cur[1], cur[2], cur[3]))
+					if len(out) >= maxDnsExpandedTotal {
+						return out
+					}
+				}
+				continue
+			}
+			add(normalizeDnsResolverAddr(entry))
+		}
+	}
+	return out
+}
+
+// decodeDnsServerPubKey accepts either 32-byte Base64/Base64URL (Unbar/Soar)
+// or 64-character hex (DNSTT/VayDNS/NoizDNS) and returns both raw 32 bytes and canonical 64-char hex.
+func decodeDnsServerPubKey(raw string) ([]byte, string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, "", errors.New("کلید عمومی سرور DNS خالی است")
+	}
+	if len(s) == 64 {
+		if b, err := hex.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
+			return b, strings.ToLower(s), nil
+		}
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+	for _, enc := range encodings {
+		if b, err := enc.DecodeString(s); err == nil && len(b) == ed25519.PublicKeySize {
+			return b, hex.EncodeToString(b), nil
+		}
+	}
+	return nil, "", errors.New("فرمت کلید عمومی نامعتبر است؛ باید Base64 (۳۲ بایت) یا Hex (۶۴ کاراکتر) باشد")
+}
+
+func resolveEffectiveDnsEngine(prof ClientProfile) string {
+	eng := strings.ToLower(strings.TrimSpace(prof.DnsEngine))
+	mode := strings.ToLower(strings.TrimSpace(prof.Mode))
+	if eng == "" || eng == "auto" {
+		switch mode {
+		case "soar", "soar_ssh", "unbar":
+			eng = mode
+		case "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "vaydns", "vaydns_ssh", "doh":
+			eng = mode
+		}
+	}
+	switch eng {
+	case "unbar":
+		return "soar"
+	case "noizdns":
+		return "sayedns"
+	case "noizdns_ssh":
+		return "sayedns_ssh"
+	case "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "doh":
+		return eng
+	}
+	if strings.TrimSpace(prof.DnsDoHUrl) != "" && strings.TrimSpace(prof.DnsDomain) == "" && strings.TrimSpace(prof.DnsPubKey) == "" {
+		return "doh"
+	}
+	key := strings.TrimSpace(prof.DnsPubKey)
+	if len(key) == 64 {
+		if _, err := hex.DecodeString(key); err == nil {
+			if prof.DnsDnsttCompat {
+				return "dnstt"
+			}
+			return "vaydns"
+		}
+	}
+	return "soar"
+}
+
+type dnsTunnelSession struct {
+	engineKind string
+	soarClient *soar.Client
+	vayTunnel  *vayclient.Tunnel
+	sshClient  *ssh.Client
+	socksUser  string
+	socksPass  string
+	mu         sync.Mutex
+	dnsCache   map[string]cachedDnsEntry
+	closed     atomic.Bool
+	stopCh     chan struct{}
+}
+
+type cachedDnsEntry struct {
+	resp      []byte
+	expiresAt time.Time
+}
+
+func (s *dnsTunnelSession) close() {
+	if s == nil || !s.closed.CompareAndSwap(false, true) {
+		return
+	}
+	close(s.stopCh)
+	s.mu.Lock()
+	sc := s.soarClient
+	s.soarClient = nil
+	vt := s.vayTunnel
+	s.vayTunnel = nil
+	sshc := s.sshClient
+	s.sshClient = nil
+	s.mu.Unlock()
+	if sshc != nil {
+		_ = sshc.Close()
+	}
+	if vt != nil {
+		_ = vt.Close()
+	}
+	if sc != nil {
+		_ = sc.Close()
+	}
+}
+
+func (e *Engine) getDnsTunnel() *dnsTunnelSession {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.dnsSession
+}
+
+func (e *Engine) setDnsTunnel(sess *dnsTunnelSession) {
+	e.mu.Lock()
+	old := e.dnsSession
+	e.dnsSession = sess
+	e.mu.Unlock()
+	if old != nil && old != sess {
+		old.close()
+	}
+}
+
+func (e *Engine) effectiveDnsDomainAndKey() (string, []byte, string, error) {
+	domain := strings.TrimSpace(e.profile.DnsDomain)
+	if domain == "" {
+		cand := strings.TrimSpace(e.profile.SharedSecret)
+		if cand != "" && cand != "ramer-session-key" && cand != "ramer-dns-key" && strings.Contains(cand, ".") {
+			domain = cand
+		}
+	}
+	domain = strings.TrimSuffix(domain, ".")
+	if domain == "" {
+		return "", nil, "", errors.New("دامنه سرور DNS (Zone / Domain) خالی است؛ در بخش کانفیگ‌ها یک لینک Unbar / SlipNet / DNSTT وارد کنید یا دامنه و کلید عمومی را تنظیم نمایید")
+	}
+	keyBytes, keyHex, err := decodeDnsServerPubKey(e.profile.DnsPubKey)
+	if err != nil {
+		return domain, nil, "", err
+	}
+	return domain, keyBytes, keyHex, nil
+}
+
+func (e *Engine) effectiveDnsTimeout() time.Duration {
+	sec := e.timeoutSec
+	if sec < 20 {
+		sec = 25
+	}
+	if sec > 120 {
+		sec = 120
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (e *Engine) contextWithStopTimeout(d time.Duration) (context.Context, context.CancelFunc) {
+	baseCtx, cancel := context.WithTimeout(context.Background(), d)
+	if e == nil || e.stopCh == nil {
+		return baseCtx, cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-e.stopCh:
+			cancel()
+		case <-done:
+		case <-baseCtx.Done():
+		}
+	}()
+	return baseCtx, func() {
+		close(done)
+		cancel()
+	}
+}
+
+func (e *Engine) startDnsTunnelSession() {
+	defer func() { _ = recover() }()
+	kind := resolveEffectiveDnsEngine(e.profile)
+	if kind == "doh" {
+		e.startDohOnlySession()
+		return
+	}
+
+	domain, keyBytes, keyHex, err := e.effectiveDnsDomainAndKey()
+	if err != nil {
+		e.markFailed(err.Error(), "تنظیمات تانل DNS ناقص است")
+		return
+	}
+
+	if kind == "soar" || kind == "soar_ssh" {
+		e.startSoarSession(kind, domain, keyBytes)
+		return
+	}
+	e.startVaydnsEngineSession(kind, domain, keyHex)
+}
+
+func (e *Engine) startDohOnlySession() {
+	e.activeTransport.Store("در حال راه‌اندازی تانل DoH (DNS رمزنگاری‌شده)...")
+	dnsQuery := buildDNSQueryPacket("cloudflare.com", 1)
+	if _, err := e.resolveViaDoH(dnsQuery); err != nil {
+		if _, udpErr := e.resolveViaUDPResolvers(dnsQuery); udpErr != nil {
+			e.markFailed("پاسخی از سرور DoH دریافت نشد؛ لینک DoH یا اینترنت را بررسی کنید.", "DoH در دسترس نیست")
+			return
+		}
+	}
+	sess := &dnsTunnelSession{
+		engineKind: "doh",
+		dnsCache:   make(map[string]cachedDnsEntry),
+		stopCh:     make(chan struct{}),
+	}
+	e.setDnsTunnel(sess)
+	e.dnsReady.Store(true)
+	e.markConnected("تانل DoH رمزنگاری‌شده متصل (مسیر مستقیم)", true)
+	e.triggerCountryProbeAsync()
+}
+
+func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
+	e.activeTransport.Store("در حال اتصال تانل کامل Soar / Unbar روی پورت ۵۳...")
+	resolvers := expandDnsResolverSpecs(e.profile.Resolvers)
+	discoveryEnabled := true
+	if e.profile.DnsDiscovery != nil {
+		discoveryEnabled = *e.profile.DnsDiscovery
+	}
+	country := strings.TrimSpace(e.profile.DnsCountry)
+	if country == "" {
+		country = "IR"
+	}
+	tcpMode := strings.ToLower(strings.TrimSpace(e.profile.DnsTcpMode))
+	switch tcpMode {
+	case "auto", "on", "only", "off":
+	default:
+		tcpMode = "auto"
+	}
+	maxQName := e.profile.DnsMaxQnameLen
+	if maxQName <= 0 {
+		maxQName = defaultDnsMaxQName
+	}
+
+	var candidates []string
+	if discoveryEnabled {
+		candidates = append([]string(nil), bundledIranianResolvers...)
+	} else if len(resolvers) == 0 && len(bundledIranianResolvers) > 0 {
+		limit := 64
+		if len(bundledIranianResolvers) < limit {
+			limit = len(bundledIranianResolvers)
+		}
+		resolvers = append([]string(nil), bundledIranianResolvers[:limit]...)
+	}
+
+	cfg := soar.Config{
+		Zone:      zone,
+		ServerKey: ed25519.PublicKey(keyBytes),
+		Resolvers: resolvers,
+		Discovery: soar.Discovery{
+			Enabled:     discoveryEnabled,
+			Country:     country,
+			Candidates:  candidates,
+			Want:        16,
+			Concurrency: 16,
+		},
+		TCP:         tcpMode,
+		MaxStreams:  defaultDnsSoarStreams,
+		MaxInflight: defaultDnsSoarInflight,
+		MaxAnswer:   e.profile.DnsMaxAnswer,
+		SafeQName:   defaultDnsSafeQName,
+		MaxQName:    maxQName,
+	}
+
+	client, err := soar.NewClient(cfg)
+	if err != nil {
+		e.markFailed("خطای راه‌اندازی موتور Soar: "+err.Error(), "خطای Soar")
+		return
+	}
+
+	sess := &dnsTunnelSession{
+		engineKind: kind,
+		soarClient: client,
+		dnsCache:   make(map[string]cachedDnsEntry),
+		stopCh:     make(chan struct{}),
+	}
+	e.setDnsTunnel(sess)
+
+	timeout := e.effectiveDnsTimeout()
+	if timeout > 35*time.Second {
+		timeout = 35 * time.Second
+	}
+	probeCtx, probeCancel := e.contextWithStopTimeout(timeout)
+	defer probeCancel()
+
+	if kind == "soar_ssh" || e.profile.DnsSshEnabled {
+		sshHost := strings.TrimSpace(e.profile.DnsSshHost)
+		if sshHost == "" {
+			sshHost = "127.0.0.1"
+		}
+		sshPort := e.profile.DnsSshPort
+		if sshPort <= 0 {
+			sshPort = 22
+		}
+		sshTarget := net.JoinHostPort(sshHost, strconv.Itoa(sshPort))
+		rawConn, dErr := client.DialContext(probeCtx, "tcp", sshTarget)
+		if dErr != nil {
+			e.markFailed("تانل Soar به سرور SSH متصل نشد: "+dErr.Error(), "خطای اتصال Soar+SSH")
+			return
+		}
+		sshCli, sErr := dialSSHOverExistingConn(rawConn, sshTarget, e.profile)
+		if sErr != nil {
+			_ = rawConn.Close()
+			e.markFailed("احراز هویت SSH روی تانل Soar ناموفق بود: "+sErr.Error(), "خطای SSH روی Soar")
+			return
+		}
+		sess.mu.Lock()
+		sess.sshClient = sshCli
+		sess.mu.Unlock()
+		e.dnsReady.Store(true)
+		e.markConnected("تانل کامل DNS (Soar + SSH) متصل شد", true)
+		e.triggerCountryProbeAsync()
+		return
+	}
+
+	probeConn, pErr := client.DialContext(probeCtx, "tcp", "1.1.1.1:443")
+	if pErr != nil && e.running.Load() && !e.stopping.Load() {
+		// Retry once with example.com:443 in case 1.1.1.1:443 is blocked on exit
+		probeCtx2, probeCancel2 := e.contextWithStopTimeout(12 * time.Second)
+		probeConn, pErr = client.DialContext(probeCtx2, "tcp", "example.com:443")
+		probeCancel2()
+		if pErr != nil {
+			e.markFailed("دست‌دهی با سرور Soar انجام نشد (ریزالور سالم یا دامنه/کلید عمومی را بررسی کنید): "+pErr.Error(), "خطای اتصال Soar")
+			return
+		}
+	} else if pErr != nil {
+		return
+	}
+	_ = probeConn.Close()
+	e.dnsReady.Store(true)
+	e.markConnected("تانل کامل DNS (Soar / Unbar) متصل شد", true)
+	e.triggerCountryProbeAsync()
+}
+
+func dialSSHOverExistingConn(conn net.Conn, addr string, prof ClientProfile) (*ssh.Client, error) {
+	user := strings.TrimSpace(prof.DnsSshUser)
+	if user == "" {
+		user = strings.TrimSpace(prof.DnsSocksUser)
+	}
+	if user == "" {
+		return nil, errors.New("نام کاربری SSH خالی است")
+	}
+	var auths []ssh.AuthMethod
+	if strings.TrimSpace(prof.DnsSshPrivKey) != "" {
+		var signer ssh.Signer
+		var kErr error
+		if prof.DnsSshPassphrase != "" {
+			signer, kErr = ssh.ParsePrivateKeyWithPassphrase([]byte(prof.DnsSshPrivKey), []byte(prof.DnsSshPassphrase))
+		} else {
+			signer, kErr = ssh.ParsePrivateKey([]byte(prof.DnsSshPrivKey))
+		}
+		if kErr == nil && signer != nil {
+			auths = append(auths, ssh.PublicKeys(signer))
+		}
+	}
+	if prof.DnsSshPass != "" {
+		auths = append(auths, ssh.Password(prof.DnsSshPass))
+	}
+	if len(auths) == 0 {
+		return nil, errors.New("رمز یا کلید خصوصی SSH تنظیم نشده است")
+	}
+	cfg := &ssh.ClientConfig{
+		User:            user,
+		Auth:            auths,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         20 * time.Second,
+	}
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		return nil, err
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	go func() {
+		defer func() { _ = recover() }()
+		t := time.NewTicker(25 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+				return
+			}
+		}
+	}()
+	return client, nil
+}
+
+func buildVaydnsResolver(transportKind string, targetAddr string, dohURL string) (vayclient.Resolver, error) {
+	t := strings.ToLower(strings.TrimSpace(transportKind))
+	utlsID, _ := vayclient.SampleUTLSDistribution("4*random,3*Firefox_120,3*Chrome_120,1*iOS_14")
+	switch t {
+	case "doh", "https":
+		u := strings.TrimSpace(dohURL)
+		if u == "" {
+			if strings.HasPrefix(targetAddr, "https://") {
+				u = targetAddr
+			} else {
+				host, _, err := net.SplitHostPort(targetAddr)
+				if err != nil || host == "" {
+					host = "1.1.1.1"
+				}
+				u = "https://" + host + "/dns-query"
+			}
+		}
+		r, err := vayclient.NewResolver(vayclient.ResolverTypeDOH, u)
+		if err != nil {
+			return vayclient.Resolver{}, err
+		}
+		r.UTLSClientHelloID = utlsID
+		return r, nil
+	case "dot", "tls":
+		addr := strings.TrimPrefix(strings.TrimSpace(targetAddr), "tls://")
+		if h, p, err := net.SplitHostPort(addr); err == nil && (p == "" || p == "53") {
+			addr = net.JoinHostPort(h, "853")
+		} else if !strings.Contains(addr, ":") {
+			addr += ":853"
+		}
+		r, err := vayclient.NewResolver(vayclient.ResolverTypeDOT, addr)
+		if err != nil {
+			return vayclient.Resolver{}, err
+		}
+		r.UTLSClientHelloID = utlsID
+		return r, nil
+	default:
+		r, err := vayclient.NewResolver(vayclient.ResolverTypeUDP, normalizeDnsResolverAddr(targetAddr))
+		if err != nil {
+			return vayclient.Resolver{}, err
+		}
+		r.UDPWorkers = 48
+		r.UDPTimeout = 900 * time.Millisecond
+		return r, nil
+	}
+}
+
+func (e *Engine) buildVaydnsTunnelForAddr(kind, domain, keyHex, targetAddr string) (*vayclient.Tunnel, error) {
+	tKind := strings.ToLower(strings.TrimSpace(e.profile.DnsTransport))
+	if tKind == "" {
+		tKind = "udp"
+	}
+	res, err := buildVaydnsResolver(tKind, targetAddr, e.profile.DnsDoHUrl)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := vayclient.NewTunnelServer(domain, keyHex)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "dnstt" || kind == "dnstt_ssh" || kind == "sayedns" || kind == "sayedns_ssh" || e.profile.DnsDnsttCompat {
+		ts.DnsttCompat = true
+	}
+	if rt := strings.TrimSpace(e.profile.DnsRecordType); rt != "" {
+		ts.RecordType = rt
+	}
+	if e.profile.DnsMaxQnameLen > 0 {
+		ts.MaxQnameLen = e.profile.DnsMaxQnameLen
+	}
+	if e.profile.DnsMaxNumLabels > 0 {
+		ts.MaxNumLabels = e.profile.DnsMaxNumLabels
+	}
+	if e.profile.DnsRPS > 0 {
+		ts.RPS = e.profile.DnsRPS
+	}
+	if e.profile.DnsClientIDSize > 0 {
+		ts.ClientIDSize = e.profile.DnsClientIDSize
+	}
+
+	tun, err := vayclient.NewTunnel(res, ts)
+	if err != nil {
+		return nil, err
+	}
+	if err := tun.InitiateResolverConnection(); err != nil {
+		_ = tun.Close()
+		return nil, err
+	}
+	if err := tun.InitiateDNSPacketConn(ts.Addr); err != nil {
+		_ = tun.Close()
+		return nil, err
+	}
+	if err := tun.InitiateKCPConn(0); err != nil {
+		_ = tun.Close()
+		return nil, err
+	}
+	if err := tun.InitiateNoiseChannel(); err != nil {
+		_ = tun.Close()
+		return nil, err
+	}
+	if err := tun.InitiateSmuxSession(); err != nil {
+		_ = tun.Close()
+		return nil, err
+	}
+	return tun, nil
+}
+
+func (e *Engine) startVaydnsEngineSession(kind, domain, keyHex string) {
+	label := "VayDNS"
+	if kind == "dnstt" || kind == "dnstt_ssh" {
+		label = "DNSTT"
+	} else if kind == "sayedns" || kind == "sayedns_ssh" {
+		label = "NoizDNS"
+	}
+	e.activeTransport.Store("در حال اتصال تانل کامل " + label + " (Noise + KCP + Smux)...")
+
+	candidates := expandDnsResolverSpecs(e.profile.Resolvers)
+	tKind := strings.ToLower(strings.TrimSpace(e.profile.DnsTransport))
+	if tKind == "doh" || tKind == "https" {
+		if len(candidates) == 0 {
+			candidates = []string{strings.TrimSpace(e.profile.DnsDoHUrl)}
+		}
+	} else {
+		if len(candidates) == 0 {
+			// Pre-select responsive Iranian resolvers from bundled list
+			probe := scanDnsResolversStage1(bundledIranianResolvers, 80, "udp", 1200*time.Millisecond)
+			for _, p := range probe {
+				if p.Responding {
+					candidates = append(candidates, p.Addr)
+				}
+				if len(candidates) >= 12 {
+					break
+				}
+			}
+			if len(candidates) == 0 && len(bundledIranianResolvers) > 0 {
+				limit := 8
+				if len(bundledIranianResolvers) < limit {
+					limit = len(bundledIranianResolvers)
+				}
+				candidates = append([]string(nil), bundledIranianResolvers[:limit]...)
+			}
+		} else if len(candidates) > 4 {
+			// Sort user-provided resolvers by stage-1 speed while keeping all in fallback queue
+			probe := scanDnsResolversStage1(candidates, 24, "udp", 1100*time.Millisecond)
+			sorted := make([]string, 0, len(candidates))
+			seen := make(map[string]struct{}, len(candidates))
+			for _, p := range probe {
+				if p.Responding {
+					sorted = append(sorted, p.Addr)
+					seen[p.Addr] = struct{}{}
+				}
+			}
+			for _, c := range candidates {
+				if _, ok := seen[c]; !ok {
+					sorted = append(sorted, c)
+				}
+			}
+			candidates = sorted
+		}
+	}
+
+	sshNeeded := strings.HasSuffix(kind, "_ssh") || e.profile.DnsSshEnabled
+	var lastErr error
+	maxTries := len(candidates)
+	if maxTries > 10 {
+		maxTries = 10
+	}
+
+	for i := 0; i < maxTries && e.running.Load() && !e.stopping.Load(); i++ {
+		resAddr := candidates[i]
+		tun, err := e.buildVaydnsTunnelForAddr(kind, domain, keyHex, resAddr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+
+		sess := &dnsTunnelSession{
+			engineKind: kind,
+			vayTunnel:  tun,
+			socksUser:  strings.TrimSpace(e.profile.DnsSocksUser),
+			socksPass:  e.profile.DnsSocksPass,
+			dnsCache:   make(map[string]cachedDnsEntry),
+			stopCh:     make(chan struct{}),
+		}
+
+		if sshNeeded {
+			rawStream, sErr := tun.OpenStream()
+			if sErr != nil {
+				_ = tun.Close()
+				lastErr = sErr
+				continue
+			}
+			sshHost := strings.TrimSpace(e.profile.DnsSshHost)
+			if sshHost == "" {
+				sshHost = "127.0.0.1"
+			}
+			sshPort := e.profile.DnsSshPort
+			if sshPort <= 0 {
+				sshPort = 22
+			}
+			sshTarget := net.JoinHostPort(sshHost, strconv.Itoa(sshPort))
+			sshCli, authErr := dialSSHOverExistingConn(rawStream, sshTarget, e.profile)
+			if authErr != nil {
+				_ = rawStream.Close()
+				_ = tun.Close()
+				lastErr = authErr
+				continue
+			}
+			sess.sshClient = sshCli
+			e.setDnsTunnel(sess)
+			e.dnsReady.Store(true)
+			e.markConnected(fmt.Sprintf("تانل کامل %s+SSH متصل (%s)", label, resAddr), true)
+			e.triggerCountryProbeAsync()
+			return
+		}
+
+		// Verify SOCKS5 forwarding over stream works cleanly
+		verifyConn, vErr := openSocks5TargetOverVaydns(tun, sess.socksUser, sess.socksPass, "1.1.1.1:443")
+		if vErr == nil {
+			_ = verifyConn.Close()
+			e.setDnsTunnel(sess)
+			e.dnsReady.Store(true)
+			e.markConnected(fmt.Sprintf("تانل کامل %s متصل (%s)", label, resAddr), true)
+			e.triggerCountryProbeAsync()
+			return
+		}
+		// Fallback check: perhaps server only allows DNS port or example.com:443
+		verifyConn2, vErr2 := openSocks5TargetOverVaydns(tun, sess.socksUser, sess.socksPass, "example.com:443")
+		if vErr2 == nil {
+			_ = verifyConn2.Close()
+			e.setDnsTunnel(sess)
+			e.dnsReady.Store(true)
+			e.markConnected(fmt.Sprintf("تانل کامل %s متصل (%s)", label, resAddr), true)
+			e.triggerCountryProbeAsync()
+			return
+		}
+		_ = tun.Close()
+		lastErr = vErr2
+	}
+
+	errText := "ریزالورهای DNS پاسخ دست‌دهی ندادند"
+	if lastErr != nil {
+		errText += ": " + lastErr.Error()
+	}
+	e.markFailed(errText, "خطای اتصال "+label)
+}
+
+func openSocks5TargetOverVaydns(tun *vayclient.Tunnel, user, pass, targetAddr string) (net.Conn, error) {
+	if tun == nil {
+		return nil, errors.New("vaydns tunnel not initialized")
+	}
+	stream, err := tun.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	_ = stream.SetDeadline(time.Now().Add(12 * time.Second))
+	if err := performSocks5ClientHandshake(stream, user, pass, targetAddr); err != nil {
+		_ = stream.Close()
+		return nil, err
+	}
+	_ = stream.SetDeadline(time.Time{})
+	return stream, nil
+}
+
+func performSocks5ClientHandshake(conn net.Conn, user, pass, targetAddr string) error {
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return err
+	}
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil || portNum <= 0 || portNum > 65535 {
+		return errors.New("invalid target port")
+	}
+
+	if user != "" {
+		if _, err := conn.Write([]byte{0x05, 0x02, 0x00, 0x02}); err != nil {
+			return err
+		}
+	} else {
+		if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+			return err
+		}
+	}
+	var authMethod [2]byte
+	if _, err := io.ReadFull(conn, authMethod[:]); err != nil {
+		return err
+	}
+	if authMethod[0] != 0x05 {
+		return errors.New("unexpected upstream socks version")
+	}
+	switch authMethod[1] {
+	case 0x00:
+	case 0x02:
+		if len(user) > 255 || len(pass) > 255 {
+			return errors.New("socks credentials too long")
+		}
+		req := make([]byte, 0, 3+len(user)+len(pass))
+		req = append(req, 0x01, byte(len(user)))
+		req = append(req, user...)
+		req = append(req, byte(len(pass)))
+		req = append(req, pass...)
+		if _, err := conn.Write(req); err != nil {
+			return err
+		}
+		var authRes [2]byte
+		if _, err := io.ReadFull(conn, authRes[:]); err != nil || authRes[1] != 0x00 {
+			return errors.New("socks5 upstream auth rejected")
+		}
+	default:
+		return errors.New("socks5 auth method rejected")
+	}
+
+	req := make([]byte, 0, 10+len(host))
+	req = append(req, 0x05, 0x01, 0x00)
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			req = append(req, 0x01)
+			req = append(req, ip4...)
+		} else {
+			req = append(req, 0x04)
+			req = append(req, ip.To16()...)
+		}
+	} else {
+		if len(host) > 255 {
+			return errors.New("target hostname too long")
+		}
+		req = append(req, 0x03, byte(len(host)))
+		req = append(req, host...)
+	}
+	req = append(req, byte(portNum>>8), byte(portNum&0xff))
+	if _, err := conn.Write(req); err != nil {
+		return err
+	}
+
+	var hdr [4]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return err
+	}
+	if hdr[1] != 0x00 {
+		return fmt.Errorf("socks5 upstream connect status %d", hdr[1])
+	}
+	switch hdr[3] {
+	case 0x01:
+		var rest [6]byte
+		_, err = io.ReadFull(conn, rest[:])
+	case 0x03:
+		var dLen [1]byte
+		if _, err = io.ReadFull(conn, dLen[:]); err == nil {
+			rest := make([]byte, int(dLen[0])+2)
+			_, err = io.ReadFull(conn, rest)
+		}
+	case 0x04:
+		var rest [18]byte
+		_, err = io.ReadFull(conn, rest[:])
+	}
+	return err
+}
+
+func (e *Engine) dialDnsTunnelTarget(ctx context.Context, targetAddr string) (net.Conn, error) {
+	sess := e.getDnsTunnel()
+	if sess == nil || sess.closed.Load() {
+		return nil, errors.New("dns tunnel not ready")
+	}
+	sess.mu.Lock()
+	sc := sess.soarClient
+	vt := sess.vayTunnel
+	sshCli := sess.sshClient
+	user := sess.socksUser
+	pass := sess.socksPass
+	kind := sess.engineKind
+	sess.mu.Unlock()
+
+	if sshCli != nil {
+		type dialRes struct {
+			c   net.Conn
+			err error
+		}
+		ch := make(chan dialRes, 1)
+		go func() {
+			c, err := sshCli.Dial("tcp", targetAddr)
+			ch <- dialRes{c: c, err: err}
+		}()
+		select {
+		case res := <-ch:
+			return res.c, res.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if sc != nil {
+		return sc.DialContext(ctx, "tcp", targetAddr)
+	}
+	if vt != nil {
+		return openSocks5TargetOverVaydns(vt, user, pass, targetAddr)
+	}
+	if kind == "doh" {
+		d := &net.Dialer{Timeout: 8 * time.Second}
+		return d.DialContext(ctx, "tcp", targetAddr)
+	}
+	return nil, errors.New("dns tunnel transport unavailable")
+}
+
+func (e *Engine) handleDnsTunnelStream(clientConn net.Conn, targetAddr string) {
+	if !e.dnsReady.Load() {
+		replySocks5Outcome(clientConn, 0x05)
+		return
+	}
+	ctx, cancel := e.contextWithStopTimeout(14 * time.Second)
+	defer cancel()
+	remote, err := e.dialDnsTunnelTarget(ctx, targetAddr)
+	if err != nil {
+		replySocks5Outcome(clientConn, 0x04)
+		return
+	}
+	defer remote.Close()
+	replySocks5Outcome(clientConn, 0x00)
+	if err := flushPeekedToRemote(clientConn, remote); err != nil {
+		return
+	}
+	e.pipeBidirectional(clientConn, remote)
+}
+
+// resolveDnsViaActiveTunnel tunnels DNS UDP queries through the active DNS VPN stream
+// (DNS-over-TCP inside the encrypted DNS tunnel + fast TTL cache) so zero DNS leaks occur.
+func (e *Engine) resolveDnsViaActiveTunnel(query []byte) ([]byte, error) {
+	sess := e.getDnsTunnel()
+	if sess == nil || sess.closed.Load() {
+		return nil, errors.New("dns tunnel not active")
+	}
+	if sess.engineKind == "doh" {
+		return e.resolveViaDoH(query)
+	}
+
+	cacheKey := ""
+	if len(query) >= 12 {
+		cacheKey = extractDNSQueryDomain(query) + ":" + strconv.Itoa(int(extractDNSQueryType(query)))
+		sess.mu.Lock()
+		ent, ok := sess.dnsCache[cacheKey]
+		sess.mu.Unlock()
+		if ok && time.Now().Before(ent.expiresAt) && len(ent.resp) >= 12 {
+			cloned := append([]byte(nil), ent.resp...)
+			cloned[0] = query[0]
+			cloned[1] = query[1]
+			return cloned, nil
+		}
+	}
+
+	ctx, cancel := e.contextWithStopTimeout(8 * time.Second)
+	defer cancel()
+	conn, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:53")
+	if err != nil {
+		conn, err = e.dialDnsTunnelTarget(ctx, "8.8.8.8:53")
+		if err != nil {
+			return nil, err
+		}
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(7 * time.Second))
+
+	frame := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(query)))
+	copy(frame[2:], query)
+	if _, err := conn.Write(frame); err != nil {
+		return nil, err
+	}
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if respLen < 12 || respLen > 8192 {
+		return nil, errors.New("invalid dns over tcp response size")
+	}
+	resp := make([]byte, respLen)
+	if _, err := io.ReadFull(conn, resp); err != nil {
+		return nil, err
+	}
+	if cacheKey != "" {
+		sess.mu.Lock()
+		if len(sess.dnsCache) > 256 {
+			sess.dnsCache = make(map[string]cachedDnsEntry)
+		}
+		sess.dnsCache[cacheKey] = cachedDnsEntry{
+			resp:      append([]byte(nil), resp...),
+			expiresAt: time.Now().Add(45 * time.Second),
+		}
+		sess.mu.Unlock()
+	}
+	return resp, nil
+}
+
+func extractDNSQueryType(pkt []byte) uint16 {
+	if len(pkt) < 17 {
+		return 1
+	}
+	off := 12
+	for off < len(pkt) {
+		l := int(pkt[off])
+		if l == 0 {
+			off++
+			break
+		}
+		if l&0xc0 == 0xc0 {
+			off += 2
+			break
+		}
+		off += 1 + l
+	}
+	if off+2 <= len(pkt) {
+		return binary.BigEndian.Uint16(pkt[off : off+2])
+	}
+	return 1
+}
+
+type dnsResolverProbeItem struct {
+	Addr       string \`json:"addr"\`
+	RTTMs      int64  \`json:"rtt_ms"\`
+	Transport  string \`json:"transport"\`
+	Verified   bool   \`json:"verified"\`
+	Responding bool   \`json:"responding"\`
+}
+
+func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsResolverProbeItem {
+	query := buildDNSQueryPacket("example.com", 1)
+	if mode != "tcp" {
+		start := time.Now()
+		c, err := net.DialTimeout("udp", addr, timeout)
+		if err == nil {
+			_ = c.SetDeadline(time.Now().Add(timeout))
+			if _, wErr := c.Write(query); wErr == nil {
+				buf := make([]byte, 512)
+				if n, rErr := c.Read(buf); rErr == nil && n >= 12 {
+					_ = c.Close()
+					return dnsResolverProbeItem{
+						Addr:       addr,
+						RTTMs:      max(int64(1), time.Since(start).Milliseconds()),
+						Transport:  "udp",
+						Responding: true,
+					}
+				}
+			}
+			_ = c.Close()
+		}
+	}
+	if mode == "tcp" || mode == "auto" {
+		start := time.Now()
+		c, err := net.DialTimeout("tcp", addr, timeout)
+		if err == nil {
+			_ = c.SetDeadline(time.Now().Add(timeout))
+			frame := make([]byte, 2+len(query))
+			binary.BigEndian.PutUint16(frame[:2], uint16(len(query)))
+			copy(frame[2:], query)
+			if _, wErr := c.Write(frame); wErr == nil {
+				var lenBuf [2]byte
+				if _, rErr := io.ReadFull(c, lenBuf[:]); rErr == nil {
+					_ = c.Close()
+					return dnsResolverProbeItem{
+						Addr:       addr,
+						RTTMs:      max(int64(1), time.Since(start).Milliseconds()),
+						Transport:  "tcp",
+						Responding: true,
+					}
+				}
+			}
+			_ = c.Close()
+		}
+	}
+	return dnsResolverProbeItem{Addr: addr}
+}
+
+func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout time.Duration) []dnsResolverProbeItem {
+	if limit > 0 && len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	workers := 28
+	if len(candidates) < workers {
+		workers = len(candidates)
+	}
+	var idx atomic.Int64
+	var mu sync.Mutex
+	out := make([]dnsResolverProbeItem, 0, len(candidates))
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(idx.Add(1) - 1)
+				if i >= len(candidates) {
+					return
+				}
+				res := probePlainDnsResolver(candidates[i], mode, timeout)
+				if res.Responding {
+					mu.Lock()
+					out = append(out, res)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].RTTMs < out[j].RTTMs
+	})
+	return out
+}
+
+// ScanDnsResolversJSON probes Iranian/custom DNS resolvers for Stage-1 UDP/TCP reachability
+// and optional Stage-2 authenticated Soar handshake vetting when domain + pubkey are present.
+func ScanDnsResolversJSON(profileJSON string) string {
+	type scanResp struct {
+		Ok          bool                   \`json:"ok"\`
+		TotalTested int                    \`json:"total_tested"\`
+		Stage1Ok    int                    \`json:"stage1_ok"\`
+		VerifiedCnt int                    \`json:"verified_count"\`
+		Resolvers   []dnsResolverProbeItem \`json:"resolvers"\`
+		Error       string                 \`json:"error,omitempty"\`
+	}
+	encode := func(r scanResp) string {
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	defer func() { _ = recover() }()
+
+	var prof ClientProfile
+	if strings.TrimSpace(profileJSON) != "" {
+		_ = json.Unmarshal([]byte(profileJSON), &prof)
+	}
+
+	pool := make([]string, 0, 320)
+	seen := make(map[string]struct{}, 320)
+	for _, r := range expandDnsResolverSpecs(prof.Resolvers) {
+		if _, ok := seen[r]; !ok {
+			seen[r] = struct{}{}
+			pool = append(pool, r)
+		}
+	}
+	for _, r := range bundledIranianResolvers {
+		if len(pool) >= 280 {
+			break
+		}
+		if _, ok := seen[r]; !ok {
+			seen[r] = struct{}{}
+			pool = append(pool, r)
+		}
+	}
+	if len(pool) == 0 {
+		return encode(scanResp{Ok: false, Error: "لیست ریزالور خالی است"})
+	}
+
+	tcpMode := strings.ToLower(strings.TrimSpace(prof.DnsTcpMode))
+	if tcpMode == "" {
+		tcpMode = "auto"
+	}
+	stage1 := scanDnsResolversStage1(pool, len(pool), tcpMode, 1300*time.Millisecond)
+	if len(stage1) == 0 {
+		return encode(scanResp{
+			Ok:          false,
+			TotalTested: len(pool),
+			Error:       "هیچ ریزالور پاسخگویی یافت نشد؛ اتصال شبکه یا لیست را بررسی کنید.",
+		})
+	}
+
+	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 32 responders
+	verifiedMap := make(map[string]int64)
+	zone := strings.TrimSuffix(strings.TrimSpace(prof.DnsDomain), ".")
+	if zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
+		if keyBytes, _, err := decodeDnsServerPubKey(prof.DnsPubKey); err == nil {
+			engKind := resolveEffectiveDnsEngine(prof)
+			if engKind == "soar" || engKind == "soar_ssh" {
+				vetList := make([]string, 0, 32)
+				for _, item := range stage1 {
+					vetList = append(vetList, item.Addr)
+					if len(vetList) >= 32 {
+						break
+					}
+				}
+				vc, vErr := soar.NewClient(soar.Config{
+					Zone:        zone,
+					ServerKey:   ed25519.PublicKey(keyBytes),
+					Resolvers:   vetList,
+					TCP:         tcpMode,
+					MaxStreams:  32,
+					MaxInflight: 64,
+				})
+				if vErr == nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+					if conn, dErr := vc.DialContext(ctx, "tcp", "example.com:443"); dErr == nil {
+						_ = conn.Close()
+					}
+					cancel()
+					for _, ps := range vc.PathStats() {
+						if ps.Verified && !ps.Suspended {
+							verifiedMap[ps.Resolver] = max(int64(1), ps.RTT.Milliseconds())
+						}
+					}
+					_ = vc.Close()
+				}
+			}
+		}
+	}
+
+	for i := range stage1 {
+		if rtt, ok := verifiedMap[stage1[i].Addr]; ok {
+			stage1[i].Verified = true
+			stage1[i].RTTMs = rtt
+		}
+	}
+	sort.Slice(stage1, func(i, j int) bool {
+		if stage1[i].Verified != stage1[j].Verified {
+			return stage1[i].Verified
+		}
+		return stage1[i].RTTMs < stage1[j].RTTMs
+	})
+	if len(stage1) > 40 {
+		stage1 = stage1[:40]
+	}
+
+	return encode(scanResp{
+		Ok:          true,
+		TotalTested: len(pool),
+		Stage1Ok:    len(stage1),
+		VerifiedCnt: len(verifiedMap),
+		Resolvers:   stage1,
+	})
+}
+
+func isValidDoHHttpStatus(code int) bool {
+	return code == http.StatusOK || code == http.StatusNoContent
+}
+
+func ensureVaydnsRRTypeValid(rt string) bool {
+	_, err := vaydnsmsg.ParseRecordType(rt)
+	return err == nil
 }
 `;
 
@@ -20604,6 +24532,113 @@ func TestMultiPingStabilityAndDomesticBypassAndRekey(t *testing.T) {
 		t.Fatalf("deriveRekeyedIKESAKeys failed: %v", rErr)
 	}
 }
+
+func TestDnsTunnelHelpersAndSecondConnectStability(t *testing.T) {
+	// 1. decodeDnsServerPubKey accepts both 64-hex (DNSTT/VayDNS) and 32-byte Base64/Base64URL (Soar/Unbar)
+	sampleBytes := bytes.Repeat([]byte{0x4a}, 32)
+	sampleHex := hex.EncodeToString(sampleBytes)
+	sampleB64 := base64.StdEncoding.EncodeToString(sampleBytes)
+	sampleB64Raw := base64.RawURLEncoding.EncodeToString(sampleBytes)
+
+	if raw1, hex1, err := decodeDnsServerPubKey(sampleHex); err != nil || hex1 != sampleHex || !bytes.Equal(raw1, sampleBytes) {
+		t.Fatalf("decodeDnsServerPubKey hex failed: err=%v hex=%q", err, hex1)
+	}
+	if raw2, hex2, err := decodeDnsServerPubKey(sampleB64); err != nil || hex2 != sampleHex || !bytes.Equal(raw2, sampleBytes) {
+		t.Fatalf("decodeDnsServerPubKey b64 failed: err=%v hex=%q", err, hex2)
+	}
+	if raw3, hex3, err := decodeDnsServerPubKey(sampleB64Raw); err != nil || hex3 != sampleHex || !bytes.Equal(raw3, sampleBytes) {
+		t.Fatalf("decodeDnsServerPubKey rawurl b64 failed: err=%v hex=%q", err, hex3)
+	}
+	if _, _, err := decodeDnsServerPubKey("not-a-valid-key"); err == nil {
+		t.Fatalf("expected invalid public key to fail decoding")
+	}
+
+	// 2. expandDnsResolverSpecs expands CIDR ranges, strips SlipNet :auth suffixes, and normalizes Persian digits
+	expanded := expandDnsResolverSpecs([]string{
+		"178.22.122.100:53:0, ۱85.51.200.2",
+		"192.0.2.0/30",
+	})
+	joinedExp := strings.Join(expanded, ",")
+	if !strings.Contains(joinedExp, "178.22.122.100:53") ||
+		!strings.Contains(joinedExp, "185.51.200.2:53") ||
+		!strings.Contains(joinedExp, "192.0.2.1:53") ||
+		!strings.Contains(joinedExp, "192.0.2.2:53") {
+		t.Fatalf("unexpected expandDnsResolverSpecs output: %v", expanded)
+	}
+
+	// 3. resolveEffectiveDnsEngine & isDnsTunnelMode cover Soar/Unbar, VayDNS, DNSTT, SayeDNS/NoizDNS, and DoH
+	if !isDnsTunnelMode("dns") || !isDnsTunnelMode("blackout-dns") || !isDnsTunnelMode("soar") || !isDnsTunnelMode("vaydns_ssh") || !isDnsTunnelMode("doh") {
+		t.Fatalf("expected DNS tunnel modes to be recognized")
+	}
+	if isDnsTunnelMode("vless") || isDnsTunnelMode("psiphon") {
+		t.Fatalf("non-DNS mode falsely classified as DNS tunnel")
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "unbar"}); got != "soar" {
+		t.Fatalf("expected unbar -> soar, got %q", got)
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "dns", DnsEngine: "noizdns_ssh"}); got != "sayedns_ssh" {
+		t.Fatalf("expected noizdns_ssh -> sayedns_ssh, got %q", got)
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "dns", DnsPubKey: sampleHex, DnsDnsttCompat: true}); got != "dnstt" {
+		t.Fatalf("expected hex + dnstt compat -> dnstt, got %q", got)
+	}
+	if got := resolveEffectiveDnsEngine(ClientProfile{Mode: "dns", DnsPubKey: sampleHex, DnsDnsttCompat: false}); got != "vaydns" {
+		t.Fatalf("expected hex -> vaydns, got %q", got)
+	}
+
+	// 4. Bundled Iranian resolvers list is embedded & populated
+	bundled := parseBundledIranianResolvers(bundledIrResolversRaw)
+	if len(bundled) < 2000 {
+		t.Fatalf("expected >= 2000 bundled Iranian resolvers, got %d", len(bundled))
+	}
+
+	// 5. VayDNS RR type validator
+	for _, rt := range []string{"TXT", "A", "AAAA", "MX", "CNAME", "SRV"} {
+		if !ensureVaydnsRRTypeValid(rt) {
+			t.Fatalf("expected VayDNS RR type %q to be valid", rt)
+		}
+	}
+	if ensureVaydnsRRTypeValid("BOGUS_RR") {
+		t.Fatalf("expected invalid RR type to return false")
+	}
+
+	// 6. Aether UDP candidates must reject MASQUE ports (:443/:8443) and chained "->" endpoint strings
+	eng := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			Endpoint: "162.159.198.183:443 -> warp",
+			WarpFallbacks: []string{
+				"162.159.199.186:443",
+				"188.114.97.3:8443",
+				"162.159.192.1:2408",
+			},
+		},
+	}
+	udpCands := eng.buildAetherUdpCandidates("162.159.199.161:443")
+	for _, c := range udpCands {
+		if strings.Contains(c, "->") || strings.HasSuffix(c, ":443") || strings.HasSuffix(c, ":8443") {
+			t.Fatalf("unexpected MASQUE/chained entry in buildAetherUdpCandidates: %q", c)
+		}
+	}
+
+	// 7. psiphonSocksBridge.racePsiphonDial aborts promptly on stopCh without waiting out the dial timeout
+	br := &psiphonSocksBridge{stopCh: make(chan struct{})}
+	close(br.stopCh)
+	start := time.Now()
+	_, _, dialErr := br.racePsiphonDial([]string{"192.0.2.1:443", "192.0.2.2:443"}, 8*time.Second)
+	if dialErr == nil || time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("expected racePsiphonDial to abort fast on closed stopCh (elapsed=%v err=%v)", time.Since(start), dialErr)
+	}
+
+	// 8. Engine.Stop() completes cleanly and fast without hanging second-connect sessions
+	stopStart := time.Now()
+	eng.running.Store(true)
+	eng.Stop()
+	if time.Since(stopStart) > 2*time.Second {
+		t.Fatalf("Engine.Stop took too long: %v", time.Since(stopStart))
+	}
+}
+
 
 `;
 
@@ -22832,7 +26867,7 @@ dependencies {
                         android:paddingStart="14dp"
                         android:paddingEnd="14dp"
                         android:stateListAnimator="@null"
-                        android:text="تونل DNS (فقط تلگرام در زمان قطعی)"
+                        android:text="تونل کامل DNS (ضدقطعی)"
                         android:textAllCaps="false"
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
@@ -23073,6 +27108,22 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="11dp"
                         android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/regimeDirectBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="42dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:stateListAnimator="@null"
+                            android:text="مستقیم (Direct)"
+                            android:textAllCaps="false"
+                            android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
 
                         <Button
                             android:id="@+id/regimeAutoBtn"
@@ -25749,7 +29800,7 @@ dependencies {
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Sub-panel D: Blackout Multi-DNS Tunnel (Telegram Only!) -->
+                <!-- Sub-panel D: Full-Device Blackout-Proof DNS VPN Tunnel (Unbar/Soar + SlipNet/VayDNS/DNSTT/DoH/SSH) -->
                 <LinearLayout
                     android:id="@+id/panelConfigDns"
                     android:layout_width="match_parent"
@@ -25763,7 +29814,7 @@ dependencies {
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="تونل DNS اضطراری (فقط مخصوص تلگرام)"
+                        android:text="تونل کامل DNS (ضدقطعی سراسری · Unbar / SlipNet)"
                         android:textColor="#F8FAFC"
                         android:textSize="14.5sp"
                         android:textStyle="bold" />
@@ -25774,7 +29825,7 @@ dependencies {
                         android:layout_marginTop="4dp"
                         android:background="@drawable/bg_card_accent"
                         android:padding="10dp"
-                        android:text="این حالت برای باز کردن تلگرام در زمان قطعی شدید طراحی شده و فقط ترافیک تلگرام را از تونل عبور می‌دهد تا مصرف باتری و گرمای گوشی به حداقل برسد."
+                        android:text="کل ترافیک گوشی (وب، تلگرام و همه اپ‌ها با دورزدن برنامه‌های ایرانی) از روی پورت ۵۳ با موتورهای Soar (Unbar)، VayDNS، DNSTT، SayeDNS، DoH و تونل SSH عبور می‌کند."
                         android:textColor="#6EE7B7"
                         android:textSize="11.5sp" />
 
@@ -25803,11 +29854,223 @@ dependencies {
                             android:textSize="12sp" />
                     </LinearLayout>
 
+                    <!-- Universal DNS URI Importer (unbar://, slipnet://, dnstt://, vaydns://, JSON) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="ایمپورت لینک آماده DNS (unbar:// · slipnet:// · dnstt:// · vaydns:// · JSON)"
+                            android:textColor="#E2E8F0"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <EditText
+                            android:id="@+id/dnsUriInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="68dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:gravity="top|start"
+                            android:hint="unbar://... یا slipnet://... یا dnstt://... یا JSON"
+                            android:padding="9dp"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="11.5sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnPasteDnsUri"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="جایگذاری"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnImportDnsUri"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1.2"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="تحلیل و ذخیره"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnClearDnsForm"
+                                android:layout_width="wrap_content"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="پاک"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsUriStatusText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:textColor="#34D399"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/savedDnsProfilesContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="موتور تونل DNS"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/dnsEngineSoarBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_active_indigo"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="Soar"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineVaydnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="VayDNS"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineDnsttBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="DNSTT"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineSayeBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="Noiz/Saye"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineDohBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="0.85"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="DoH"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/dnsProfileNameInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="نام پروفایل (اختیاری، مثلاً Unbar IR)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textSize="11.5sp" />
+
                     <EditText
                         android:id="@+id/tunnelDomainInput"
                         android:layout_width="match_parent"
                         android:layout_height="40dp"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
                         android:hint="دامنه NS تونل (t.ramer-dns.org)"
                         android:paddingStart="12dp"
@@ -25818,6 +30081,172 @@ dependencies {
                         android:textColorHint="#64748B"
                         android:textDirection="ltr"
                         android:textSize="12sp" />
+
+                    <EditText
+                        android:id="@+id/dnsPubKeyInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="کلید عمومی سرور (64-hex یا Base64 برای Soar/DNSTT)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/dnsDohUrlInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="آدرس DoH اختیاری (https://1.1.1.1/dns-query)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="https://1.1.1.1/dns-query"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="11.5sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchDnsTcpMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:checked="false"
+                        android:text="حالت پشتیبان TCP-DNS (برای ریزالورهایی که روی UDP جواب بزرگ نمی‌دهند)"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchDnsBundledIr"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:checked="true"
+                        android:text="جستجوی خودکار از میان ۲۳۰۰+ ریزالور ایرانی داخلی (کشف ضدقطعی Unbar)"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/btnToggleDnsSsh"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تونل SSH روی DNS (اختیاری) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/dnsSshBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <androidx.appcompat.widget.SwitchCompat
+                            android:id="@+id/switchDnsSshEnabled"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="فعال‌سازی لایه SSH روی تونل DNS"
+                            android:textColor="#E2E8F0"
+                            android:textSize="11.5sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSshHostInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="2"
+                                android:background="@drawable/bg_input"
+                                android:hint="هاست SSH (127.0.0.1)"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:text="127.0.0.1"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSshPortInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:hint="22"
+                                android:inputType="number"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:text="22"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSshUserInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:hint="نام کاربری SSH"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSshPassInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:hint="رمز SSH"
+                                android:inputType="textPassword"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
 
                     <TextView
                         android:id="@+id/qpsLabelText"
@@ -25841,6 +30270,34 @@ dependencies {
                         android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
+                        <Button
+                            android:id="@+id/btnScanDnsResolvers"
+                            android:layout_width="match_parent"
+                            android:layout_height="38dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="🔍 اسکن هوشمند ریزالورهای سالم ایرانی"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/dnsScanStatusText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textColor="#94A3B8"
+                        android:textSize="11sp"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
                         <EditText
                             android:id="@+id/newResolverInput"
                             android:layout_width="0dp"
@@ -25848,7 +30305,7 @@ dependencies {
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
-                            android:hint="افزودن IPv4 ریزالور"
+                            android:hint="افزودن IPv4 یا رنج CIDR ریزالور"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
                             android:singleLine="true"
@@ -25895,7 +30352,7 @@ dependencies {
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_btn_cta_emerald"
                         android:stateListAnimator="@null"
-                        android:text="انتخاب تونل DNS (تلگرام) برای اتصال"
+                        android:text="انتخاب تونل کامل DNS برای اتصال"
                         android:textAllCaps="false"
                         android:textColor="#042F2E"
                         android:textSize="13.5sp"
@@ -26823,6 +31280,9 @@ object RamerNative {
     external fun measureLivePing(): String
 
     @JvmStatic
+    external fun scanDnsResolvers(profileJson: String): String
+
+    @JvmStatic
     external fun version(): String
 }
 `;
@@ -26984,6 +31444,31 @@ data class FreeV2rayRepo(
     val title: String,
     val subtitle: String,
     val url: String
+)
+
+data class DnsTunnelProfile(
+    val id: String,
+    val name: String,
+    val engine: String = "soar", // "soar" | "soar_ssh" | "vaydns" | "vaydns_ssh" | "dnstt" | "dnstt_ssh" | "sayedns" | "sayedns_ssh" | "doh"
+    val domain: String = "",
+    val pubKey: String = "",
+    val dohUrl: String = "https://1.1.1.1/dns-query",
+    val transport: String = "udp", // "udp" | "doh" | "dot"
+    val resolvers: List<String> = emptyList(),
+    val tcpMode: String = "auto",
+    val discoveryEnabled: Boolean = true,
+    val dnsttCompat: Boolean = false,
+    val recordType: String = "",
+    val maxQnameLen: Int = 0,
+    val maxNumLabels: Int = 0,
+    val clientIdSize: Int = 0,
+    val rps: Int = 0,
+    val sshEnabled: Boolean = false,
+    val sshHost: String = "127.0.0.1",
+    val sshPort: Int = 22,
+    val sshUser: String = "",
+    val sshPass: String = "",
+    val rawUri: String = ""
 )
 
 object RamerConfigEngine {
@@ -27432,7 +31917,7 @@ object RamerConfigEngine {
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
-        "dns" -> listOf("severe", "blackout")
+        "dns" -> listOf("direct")
         "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
@@ -27443,12 +31928,13 @@ object RamerConfigEngine {
         return when (proto) {
             "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
-            "dns" -> "severe"
+            "dns" -> "direct"
             else -> "auto"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
+        "direct" -> "مستقیم (Direct · اتصال مستقیم بدون واسطه)"
         "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
         "anti-throttle" -> "ضد افت سرعت IKEv2"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
@@ -27459,6 +31945,9 @@ object RamerConfigEngine {
     }
 
     fun regimeTitleForProtocol(proto: String, regime: String): String {
+        if (proto == "dns") {
+            return "مستقیم (Direct · بدون وابستگی به شبکه‌های دیگر)"
+        }
         if (regime == "auto") {
             return when (proto) {
                 "v2ray" -> "خودکار V2Ray (انتخاب هوشمند مسیر شبکه)"
@@ -27477,7 +31966,7 @@ object RamerConfigEngine {
         "v2ray" -> "کانفیگ V2Ray / Xray"
         "psiphon" -> "Psiphon رایگان"
         "relay" -> "IKEv2 (EAP)"
-        "dns" -> "تونل DNS (فقط تلگرام)"
+        "dns" -> "تونل کامل DNS (ضدقطعی)"
         else -> "Aether رایگان"
     }
 
@@ -29536,7 +34025,25 @@ object RamerConfigEngine {
         killSwitch: Boolean = false,
         adBlocker: Boolean = false,
         splitTunnelMode: String = "all",
-        splitTunnelPackages: List<String> = emptyList()
+        splitTunnelPackages: List<String> = emptyList(),
+        dnsEngine: String = "soar",
+        dnsDomain: String = "",
+        dnsPubKey: String = "",
+        dnsDoHUrl: String = "",
+        dnsTransport: String = "udp",
+        dnsTcpMode: String = "auto",
+        dnsRecordType: String = "",
+        dnsMaxQname: Int = 0,
+        dnsMaxLabels: Int = 0,
+        dnsClientIdSize: Int = 0,
+        dnsRps: Int = 0,
+        dnsDnsttCompat: Boolean = false,
+        dnsDiscovery: Boolean = true,
+        dnsSshEnabled: Boolean = false,
+        dnsSshHost: String = "",
+        dnsSshPort: Int = 22,
+        dnsSshUser: String = "",
+        dnsSshPass: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -29654,6 +34161,27 @@ object RamerConfigEngine {
                     put("proxy_network", proxyNetwork)
                     put("proxy_path", proxyPath)
                     put("proxy_security", proxySecurity)
+                }
+                "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> {
+                    put("dns_engine", dnsEngine.ifEmpty { "soar" })
+                    put("dns_domain", dnsDomain.trim())
+                    put("dns_pubkey", dnsPubKey.trim())
+                    if (dnsDoHUrl.trim().isNotEmpty()) put("dns_doh_url", dnsDoHUrl.trim())
+                    put("dns_transport", dnsTransport.ifEmpty { "udp" })
+                    put("dns_tcp_mode", dnsTcpMode.ifEmpty { "auto" })
+                    put("dns_discovery", dnsDiscovery)
+                    put("dns_country", "IR")
+                    put("dns_dnstt_compat", dnsDnsttCompat || dnsEngine.startsWith("dnstt") || dnsEngine.startsWith("sayedns") || dnsEngine.startsWith("noizdns"))
+                    if (dnsRecordType.trim().isNotEmpty()) put("dns_record_type", dnsRecordType.trim().uppercase(Locale.US))
+                    if (dnsMaxQname > 0) put("dns_max_qname_len", dnsMaxQname)
+                    if (dnsMaxLabels > 0) put("dns_max_num_labels", dnsMaxLabels)
+                    if (dnsClientIdSize > 0) put("dns_client_id_size", dnsClientIdSize)
+                    if (dnsRps > 0) put("dns_rps", dnsRps)
+                    put("dns_ssh_enabled", dnsSshEnabled || dnsEngine.endsWith("_ssh"))
+                    if (dnsSshHost.trim().isNotEmpty()) put("dns_ssh_host", dnsSshHost.trim())
+                    put("dns_ssh_port", dnsSshPort.coerceIn(1, 65535))
+                    if (dnsSshUser.trim().isNotEmpty()) put("dns_ssh_user", dnsSshUser.trim())
+                    if (dnsSshPass.isNotEmpty()) put("dns_ssh_pass", dnsSshPass)
                 }
             }
         }.toString(2)
@@ -30075,6 +34603,394 @@ object RamerConfigEngine {
         )
     }
 
+    private fun normalizeDnsEngineName(raw: String, pubKey: String, dnsttCompat: Boolean, hasSsh: Boolean): String {
+        val e = raw.trim().lowercase(Locale.US)
+        val base = when (e) {
+            "unbar", "soar", "soar_ssh" -> if (hasSsh || e.endsWith("_ssh")) "soar_ssh" else "soar"
+            "vaydns", "vaydns_ssh" -> if (hasSsh || e.endsWith("_ssh")) "vaydns_ssh" else "vaydns"
+            "dnstt", "dnstt_ssh", "dnst", "slipnet" -> if (hasSsh || e.endsWith("_ssh")) "dnstt_ssh" else "dnstt"
+            "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh" -> if (hasSsh || e.endsWith("_ssh")) "sayedns_ssh" else "sayedns"
+            "doh" -> "doh"
+            else -> {
+                val cleanKey = pubKey.trim()
+                if (cleanKey.length == 64 && cleanKey.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                    if (dnsttCompat) {
+                        if (hasSsh) "dnstt_ssh" else "dnstt"
+                    } else {
+                        if (hasSsh) "vaydns_ssh" else "vaydns"
+                    }
+                } else {
+                    if (hasSsh) "soar_ssh" else "soar"
+                }
+            }
+        }
+        return base
+    }
+
+    private fun splitResolverCsv(raw: String): List<String> {
+        return raw.split(',', ';', '\\n', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { tok ->
+                val parts = tok.split(':')
+                if (parts.size == 3 && parts[0].count { it == '.' } == 3) {
+                    "\${parts[0]}:\${parts[1].ifEmpty { "53" }}"
+                } else {
+                    tok
+                }
+            }
+            .distinct()
+    }
+
+    fun parseDnsConfigUri(rawInput: String): Pair<DnsTunnelProfile?, String?> {
+        val raw = rawInput.trim().trimStart('\\uFEFF')
+        if (raw.isEmpty()) {
+            return Pair(null, "لطفاً لینک unbar://، slipnet://، dnstt://، vaydns:// یا JSON را وارد کنید.")
+        }
+        if (raw.startsWith("slipnet-enc://", ignoreCase = true)) {
+            return Pair(null, "لینک‌های رمزگذاری‌شده slipnet-enc:// پشتیبانی نمی‌شوند؛ نسخه بازشده slipnet:// یا لینک unbar:// را وارد کنید.")
+        }
+
+        val cleanedJson = sanitizeJsonText(raw)
+        if (cleanedJson.startsWith("{")) {
+            return parseDnsJsonObject(cleanedJson, raw)
+        }
+
+        val lower = raw.lowercase(Locale.US)
+        if (lower.startsWith("unbar://")) {
+            val rest = raw.substring("unbar://".length)
+            if (!rest.contains("?") && !rest.contains("@") && !rest.contains(".")) {
+                try {
+                    val decoded = decodeBase64Flexible(rest).trim()
+                    if (decoded.startsWith("{")) {
+                        return parseDnsJsonObject(decoded, raw)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            return try {
+                val uri = Uri.parse(raw)
+                val q = parseRawQueryMap(uri.encodedQuery)
+                val domain = (q["zone"] ?: q["domain"] ?: q["ns"] ?: uri.host ?: "").trim().trimEnd('.')
+                val pubKey = (q["key"] ?: q["pubkey"] ?: q["server_key"] ?: uri.userInfo ?: "").trim()
+                val resRaw = q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: ""
+                val resList = splitResolverCsv(resRaw).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+                val sshUser = (q["ssh_user"] ?: "").trim()
+                val sshPass = (q["ssh_pass"] ?: "").trim()
+                val sshHost = (q["ssh_host"] ?: "127.0.0.1").trim()
+                val sshPort = (q["ssh_port"] ?: "22").toIntOrNull()?.coerceIn(1, 65535) ?: 22
+                val hasSsh = (q["ssh"] == "1" || q["ssh"] == "true" || sshUser.isNotEmpty())
+                val eng = normalizeDnsEngineName(q["engine"] ?: "soar", pubKey, false, hasSsh)
+                val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: q["remark"] ?: domain }.ifEmpty { "Unbar ($domain)" }
+                if (domain.isEmpty() || pubKey.isEmpty()) {
+                    Pair(null, "لینک unbar:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.")
+                } else {
+                    Pair(
+                        DnsTunnelProfile(
+                            id = "dns_\${System.currentTimeMillis()}_\${absHashShort(raw)}",
+                            name = name,
+                            engine = eng,
+                            domain = domain,
+                            pubKey = pubKey,
+                            resolvers = resList,
+                            tcpMode = (q["tcp"] ?: "auto").lowercase(Locale.US),
+                            discoveryEnabled = (q["discovery"] ?: "1") != "0",
+                            sshEnabled = hasSsh,
+                            sshHost = sshHost,
+                            sshPort = sshPort,
+                            sshUser = sshUser,
+                            sshPass = sshPass,
+                            rawUri = raw
+                        ),
+                        null
+                    )
+                }
+            } catch (t: Throwable) {
+                Pair(null, "خطا در خواندن لینک unbar://: \${t.message ?: "نامعتبر"}")
+            }
+        }
+
+        if (lower.startsWith("slipnet://")) {
+            val payloadPart = raw.substring("slipnet://".length).substringBefore("#").trim()
+            val remarkFrag = raw.substringAfter("#", "").let { urlDecodePreservePlus(it) }
+            val decoded = try {
+                decodeBase64Flexible(payloadPart).trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (decoded.startsWith("{")) {
+                return parseDnsJsonObject(decoded, raw)
+            }
+            if (decoded.isNotEmpty()) {
+                val pipeParts = decoded.split('|')
+                if (pipeParts.size >= 4) {
+                    // Format family: version|tunnelType|name|domain|resolvers|... (SlipNet multi-version profile)
+                    val verOrType = pipeParts[0].trim()
+                    val offset = if (verOrType.toIntOrNull() != null) 1 else 0
+                    val rawType = pipeParts.getOrNull(offset)?.trim().orEmpty()
+                    val name = remarkFrag.ifEmpty { pipeParts.getOrNull(offset + 1)?.trim().orEmpty() }
+                    val domain = pipeParts.getOrNull(offset + 2)?.trim().orEmpty().trimEnd('.')
+                    val rawRes = pipeParts.getOrNull(offset + 3)?.trim().orEmpty()
+                    val extraFields = pipeParts.drop(offset + 4)
+                    var pubKey = ""
+                    var dohUrl = "https://1.1.1.1/dns-query"
+                    var sshHost = "127.0.0.1"
+                    var sshPort = 22
+                    var sshUser = ""
+                    var sshPass = ""
+                    var transport = if (rawType.equals("doh", ignoreCase = true)) "doh" else "udp"
+                    var recordType = ""
+                    var dnsttCompat = rawType.contains("dnstt", ignoreCase = true) || rawType.contains("noiz", ignoreCase = true) || rawType.contains("saye", ignoreCase = true)
+
+                    for (f in extraFields) {
+                        val tf = f.trim()
+                        if (tf.isEmpty() || tf == "0" || tf == "false" || tf == "true") continue
+                        when {
+                            tf.startsWith("https://", ignoreCase = true) -> dohUrl = tf
+                            (tf.length == 64 && tf.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) ||
+                                (tf.length in 43..44 && !tf.contains("://") && !tf.contains(".")) -> {
+                                if (pubKey.isEmpty()) pubKey = tf
+                            }
+                            tf.uppercase(Locale.US) in listOf("TXT", "A", "AAAA", "CNAME", "MX", "SRV") -> recordType = tf.uppercase(Locale.US)
+                            tf == "doh" || tf == "dot" || tf == "udp" -> transport = tf
+                        }
+                    }
+                    if (rawType.contains("ssh", ignoreCase = true) && extraFields.size >= 3) {
+                        val candUser = extraFields.lastOrNull { it.isNotBlank() && it != pubKey && !it.startsWith("http") }.orEmpty()
+                        if (sshUser.isEmpty() && candUser.isNotEmpty() && candUser.length < 32) {
+                            // Keep any manual credentials editable while enabling SSH mode cleanly
+                            sshHost = "127.0.0.1"
+                        }
+                    }
+                    val hasSsh = rawType.contains("ssh", ignoreCase = true)
+                    val engine = normalizeDnsEngineName(rawType, pubKey, dnsttCompat, hasSsh)
+                    val resList = splitResolverCsv(rawRes).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+                    if (domain.isEmpty() && engine != "doh") {
+                        return Pair(null, "دامنه سرور DNS در لینک slipnet:// پیدا نشد.")
+                    }
+                    return Pair(
+                        DnsTunnelProfile(
+                            id = "dns_\${System.currentTimeMillis()}_\${absHashShort(raw)}",
+                            name = name.ifEmpty { "SlipNet ($domain)" },
+                            engine = engine,
+                            domain = domain,
+                            pubKey = pubKey,
+                            dohUrl = dohUrl,
+                            transport = transport,
+                            resolvers = resList,
+                            dnsttCompat = dnsttCompat,
+                            recordType = recordType,
+                            sshEnabled = hasSsh,
+                            sshHost = sshHost,
+                            sshPort = sshPort,
+                            sshUser = sshUser,
+                            sshPass = sshPass,
+                            rawUri = raw
+                        ),
+                        null
+                    )
+                }
+            }
+        }
+
+        if (lower.startsWith("dnstt://") || lower.startsWith("dnst://") || lower.startsWith("vaydns://") || lower.startsWith("dns://")) {
+            val scheme = raw.substringBefore("://").lowercase(Locale.US)
+            val rest = raw.substringAfter("://")
+            if (!rest.contains("?") && !rest.contains(".")) {
+                try {
+                    val decoded = decodeBase64Flexible(rest.substringBefore("#")).trim()
+                    if (decoded.startsWith("{")) {
+                        return parseDnsJsonObject(decoded, raw)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            return try {
+                val uri = Uri.parse(raw)
+                val q = parseRawQueryMap(uri.encodedQuery)
+                val domain = (q["domain"] ?: q["ns"] ?: q["zone"] ?: uri.host ?: "").trim().trimEnd('.')
+                val pubKey = (q["key"] ?: q["pubkey"] ?: q["pk"] ?: uri.userInfo ?: "").trim()
+                val resList = splitResolverCsv(q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: "").ifEmpty {
+                    DEFAULT_DOMESTIC_RESOLVERS.toList()
+                }
+                val dohUrl = (q["doh"] ?: q["doh_url"] ?: "https://1.1.1.1/dns-query").trim()
+                val dnsttCompat = scheme.startsWith("dnst") || q["dnstt"] == "1" || q["dnstt"] == "true"
+                val sshUser = (q["ssh_user"] ?: "").trim()
+                val hasSsh = q["ssh"] == "1" || q["ssh"] == "true" || sshUser.isNotEmpty()
+                val defaultEng = if (scheme.startsWith("vaydns")) "vaydns" else "dnstt"
+                val engine = normalizeDnsEngineName(q["engine"] ?: defaultEng, pubKey, dnsttCompat, hasSsh)
+                val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: domain }.ifEmpty { "\${engine.uppercase(Locale.US)} ($domain)" }
+                if (domain.isEmpty() || (engine != "doh" && pubKey.isEmpty())) {
+                    Pair(null, "لینک $scheme:// نیاز به دامنه (domain) و کلید عمومی (key/pubkey) دارد.")
+                } else {
+                    Pair(
+                        DnsTunnelProfile(
+                            id = "dns_\${System.currentTimeMillis()}_\${absHashShort(raw)}",
+                            name = name,
+                            engine = engine,
+                            domain = domain,
+                            pubKey = pubKey,
+                            dohUrl = dohUrl,
+                            transport = if (q["doh"] != null || q["transport"] == "doh") "doh" else (q["transport"] ?: "udp"),
+                            resolvers = resList,
+                            dnsttCompat = dnsttCompat,
+                            recordType = (q["type"] ?: q["record_type"] ?: "").uppercase(Locale.US),
+                            maxQnameLen = (q["qname"] ?: q["max_qname"] ?: "0").toIntOrNull() ?: 0,
+                            maxNumLabels = (q["labels"] ?: q["max_labels"] ?: "0").toIntOrNull() ?: 0,
+                            clientIdSize = (q["clientid"] ?: q["client_id_size"] ?: "0").toIntOrNull() ?: 0,
+                            rps = (q["rps"] ?: "0").toIntOrNull() ?: 0,
+                            sshEnabled = hasSsh,
+                            sshHost = (q["ssh_host"] ?: "127.0.0.1").trim(),
+                            sshPort = (q["ssh_port"] ?: "22").toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                            sshUser = sshUser,
+                            sshPass = (q["ssh_pass"] ?: "").trim(),
+                            rawUri = raw
+                        ),
+                        null
+                    )
+                }
+            } catch (t: Throwable) {
+                Pair(null, "خطا در تحلیل لینک $scheme://: \${t.message ?: "نامعتبر"}")
+            }
+        }
+
+        return Pair(null, "فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، dnstt://، vaydns:// یا JSON استفاده کنید.")
+    }
+
+    private fun parseDnsJsonObject(jsonText: String, rawOrig: String): Pair<DnsTunnelProfile?, String?> {
+        return try {
+            val obj = JSONObject(sanitizeJsonText(jsonText))
+            val domain = obj.optString("zone", "")
+                .ifEmpty { obj.optString("domain", "") }
+                .ifEmpty { obj.optString("dns_domain", "") }
+                .ifEmpty { obj.optString("tunnel_domain", "") }
+                .trim()
+                .trimEnd('.')
+            val pubKey = obj.optString("server_key", "")
+                .ifEmpty { obj.optString("pubkey", "") }
+                .ifEmpty { obj.optString("dns_pubkey", "") }
+                .ifEmpty { obj.optString("public_key", "") }
+                .trim()
+            val dohUrl = obj.optString("doh_url", "")
+                .ifEmpty { obj.optString("dns_doh_url", "https://1.1.1.1/dns-query") }
+                .trim()
+            val resolvers = mutableListOf<String>()
+            val rArr = obj.optJSONArray("resolvers")
+            if (rArr != null) {
+                for (i in 0 until rArr.length()) {
+                    val v = rArr.optString(i, "").trim()
+                    if (v.isNotEmpty()) resolvers.add(v)
+                }
+            } else {
+                resolvers.addAll(splitResolverCsv(obj.optString("resolvers", "")))
+            }
+            if (resolvers.isEmpty()) resolvers.addAll(DEFAULT_DOMESTIC_RESOLVERS)
+            val sshUser = obj.optString("ssh_user", "").ifEmpty { obj.optString("dns_ssh_user", "") }.trim()
+            val sshPass = obj.optString("ssh_pass", "").ifEmpty { obj.optString("dns_ssh_pass", "") }
+            val sshHost = obj.optString("ssh_host", "").ifEmpty { obj.optString("dns_ssh_host", "127.0.0.1") }.trim()
+            val sshPort = jsonOptIntFlexible(obj, "ssh_port", jsonOptIntFlexible(obj, "dns_ssh_port", 22))
+            val hasSsh = obj.optBoolean("ssh_enabled", obj.optBoolean("dns_ssh_enabled", sshUser.isNotEmpty()))
+            val dnsttCompat = obj.optBoolean("dnstt_compat", obj.optBoolean("dns_dnstt_compat", false))
+            val rawEng = obj.optString("engine", "").ifEmpty { obj.optString("dns_engine", "") }
+            val engine = normalizeDnsEngineName(rawEng, pubKey, dnsttCompat, hasSsh)
+            if (domain.isEmpty() && engine != "doh") {
+                return Pair(null, "فیلد دامنه (zone یا domain) در JSON پیدا نشد.")
+            }
+            val name = obj.optString("name", "").ifEmpty { obj.optString("remarks", domain) }.ifEmpty { "DNS ($domain)" }
+            Pair(
+                DnsTunnelProfile(
+                    id = "dns_\${System.currentTimeMillis()}_\${absHashShort(rawOrig)}",
+                    name = name,
+                    engine = engine,
+                    domain = domain,
+                    pubKey = pubKey,
+                    dohUrl = dohUrl,
+                    transport = obj.optString("transport", obj.optString("dns_transport", "udp")),
+                    resolvers = resolvers,
+                    tcpMode = obj.optString("tcp", obj.optString("dns_tcp_mode", "auto")),
+                    discoveryEnabled = obj.optBoolean("dns_discovery", true),
+                    dnsttCompat = dnsttCompat,
+                    recordType = obj.optString("record_type", obj.optString("dns_record_type", "")),
+                    maxQnameLen = obj.optInt("max_qname_len", obj.optInt("dns_max_qname_len", 0)),
+                    maxNumLabels = obj.optInt("max_num_labels", obj.optInt("dns_max_num_labels", 0)),
+                    clientIdSize = obj.optInt("client_id_size", obj.optInt("dns_client_id_size", 0)),
+                    rps = obj.optInt("rps", obj.optInt("dns_rps", 0)),
+                    sshEnabled = hasSsh,
+                    sshHost = sshHost,
+                    sshPort = sshPort,
+                    sshUser = sshUser,
+                    sshPass = sshPass,
+                    rawUri = rawOrig
+                ),
+                null
+            )
+        } catch (t: Throwable) {
+            Pair(null, "ساختار JSON پروفایل DNS معتبر نیست: \${t.message ?: ""}")
+        }
+    }
+
+    fun dnsProfileToJson(p: DnsTunnelProfile): JSONObject = JSONObject().apply {
+        put("id", p.id)
+        put("name", p.name)
+        put("engine", p.engine)
+        put("domain", p.domain)
+        put("pubkey", p.pubKey)
+        put("doh_url", p.dohUrl)
+        put("transport", p.transport)
+        put("resolvers", JSONArray(p.resolvers))
+        put("tcp_mode", p.tcpMode)
+        put("discovery", p.discoveryEnabled)
+        put("dnstt_compat", p.dnsttCompat)
+        put("record_type", p.recordType)
+        put("max_qname", p.maxQnameLen)
+        put("max_labels", p.maxNumLabels)
+        put("client_id_size", p.clientIdSize)
+        put("rps", p.rps)
+        put("ssh_enabled", p.sshEnabled)
+        put("ssh_host", p.sshHost)
+        put("ssh_port", p.sshPort)
+        put("ssh_user", p.sshUser)
+        put("ssh_pass", p.sshPass)
+        put("raw_uri", p.rawUri)
+    }
+
+    fun dnsProfileFromJson(obj: JSONObject): DnsTunnelProfile? {
+        val id = obj.optString("id", "").trim()
+        if (id.isEmpty()) return null
+        val rArr = obj.optJSONArray("resolvers")
+        val resList = mutableListOf<String>()
+        if (rArr != null) {
+            for (i in 0 until rArr.length()) {
+                val r = rArr.optString(i, "").trim()
+                if (r.isNotEmpty()) resList.add(r)
+            }
+        }
+        return DnsTunnelProfile(
+            id = id,
+            name = obj.optString("name", "پروفایل DNS"),
+            engine = obj.optString("engine", "soar"),
+            domain = obj.optString("domain", ""),
+            pubKey = obj.optString("pubkey", ""),
+            dohUrl = obj.optString("doh_url", "https://1.1.1.1/dns-query"),
+            transport = obj.optString("transport", "udp"),
+            resolvers = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() },
+            tcpMode = obj.optString("tcp_mode", "auto"),
+            discoveryEnabled = obj.optBoolean("discovery", true),
+            dnsttCompat = obj.optBoolean("dnstt_compat", false),
+            recordType = obj.optString("record_type", ""),
+            maxQnameLen = obj.optInt("max_qname", 0),
+            maxNumLabels = obj.optInt("max_labels", 0),
+            clientIdSize = obj.optInt("client_id_size", 0),
+            rps = obj.optInt("rps", 0),
+            sshEnabled = obj.optBoolean("ssh_enabled", false),
+            sshHost = obj.optString("ssh_host", "127.0.0.1"),
+            sshPort = obj.optInt("ssh_port", 22),
+            sshUser = obj.optString("ssh_user", ""),
+            sshPass = obj.optString("ssh_pass", ""),
+            rawUri = obj.optString("raw_uri", "")
+        )
+    }
+
     data class LaunchAdPayload(
         val badge: String,
         val title: String,
@@ -30245,6 +35161,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_IKEV2_AUTO_CA = "ikev2_auto_ca"
         private const val KEY_SAVED_IKEV2_LIST = "saved_ikev2_servers"
         private const val KEY_SELECTED_IKEV2_ID = "selected_ikev2_id"
+        private const val LAUNCH_AD_ENABLED = false
         private const val LAUNCH_AD_DURATION_MS = 5000L
         private const val KEY_PSIPHON_MODE = "psiphon_mode"
         private const val KEY_PSIPHON_TURBO_PROTO = "psiphon_turbo_proto"
@@ -30260,6 +35177,22 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
+        private const val KEY_DNS_ENGINE = "dns_engine"
+        private const val KEY_DNS_DOMAIN = "dns_domain"
+        private const val KEY_DNS_PUBKEY = "dns_pubkey"
+        private const val KEY_DNS_DOH_URL = "dns_doh_url"
+        private const val KEY_DNS_PROFILE_NAME = "dns_profile_name"
+        private const val KEY_DNS_TCP_MODE = "dns_tcp_mode"
+        private const val KEY_DNS_BUNDLED_IR = "dns_bundled_ir"
+        private const val KEY_DNS_SSH_ENABLED = "dns_ssh_enabled"
+        private const val KEY_DNS_SSH_HOST = "dns_ssh_host"
+        private const val KEY_DNS_SSH_PORT = "dns_ssh_port"
+        private const val KEY_DNS_SSH_USER = "dns_ssh_user"
+        private const val KEY_DNS_SSH_PASS = "dns_ssh_pass"
+        private const val KEY_DNS_RESOLVERS_LIST = "dns_resolvers_list"
+        private const val KEY_DNS_QPS = "dns_qps_per_resolver"
+        private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
+        private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
         private const val KEY_APP_THEME = "app_theme"
     }
 
@@ -30321,6 +35254,13 @@ class MainActivity : AppCompatActivity() {
     private var connectAttemptId = 0L
     private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
     private var qpsPerResolver = 8
+    private var dnsEngine = "soar"
+    private var dnsSshSectionOpen = false
+    @Volatile
+    private var dnsScanInFlight = false
+    private var savedDnsProfiles = mutableListOf<DnsTunnelProfile>()
+    private var selectedDnsProfileId = ""
+    private var isSyncingDnsFields = false
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
     private var splitTunnelMode = "all" // "all" | "include" | "exclude"
@@ -30433,6 +35373,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHomeQuickAction: Button
 
     private lateinit var homeRegimeHintText: TextView
+    private lateinit var regimeDirectBtn: Button
     private lateinit var regimeAutoBtn: Button
     private lateinit var regimeAntiThrottleBtn: Button
     private lateinit var regimeMasqueBtn: Button
@@ -30604,12 +35545,37 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTestAllIkev2Delay: Button
     private lateinit var savedIkev2ServersContainer: LinearLayout
 
-    // Tab 1D: Blackout DNS (Telegram Only)
+    // Tab 1D: Full-Device Blackout-Proof DNS VPN (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
     private lateinit var safetyScoreText: TextView
     private lateinit var batteryImpactText: TextView
+    private lateinit var dnsUriInput: EditText
+    private lateinit var btnPasteDnsUri: Button
+    private lateinit var btnImportDnsUri: Button
+    private lateinit var btnClearDnsForm: Button
+    private lateinit var dnsUriStatusText: TextView
+    private lateinit var savedDnsProfilesContainer: LinearLayout
+    private lateinit var dnsEngineSoarBtn: Button
+    private lateinit var dnsEngineVaydnsBtn: Button
+    private lateinit var dnsEngineDnsttBtn: Button
+    private lateinit var dnsEngineSayeBtn: Button
+    private lateinit var dnsEngineDohBtn: Button
+    private lateinit var dnsProfileNameInput: EditText
     private lateinit var tunnelDomainInput: EditText
+    private lateinit var dnsPubKeyInput: EditText
+    private lateinit var dnsDohUrlInput: EditText
+    private lateinit var switchDnsTcpMode: SwitchCompat
+    private lateinit var switchDnsBundledIr: SwitchCompat
+    private lateinit var btnToggleDnsSsh: Button
+    private lateinit var dnsSshBox: LinearLayout
+    private lateinit var switchDnsSshEnabled: SwitchCompat
+    private lateinit var dnsSshHostInput: EditText
+    private lateinit var dnsSshPortInput: EditText
+    private lateinit var dnsSshUserInput: EditText
+    private lateinit var dnsSshPassInput: EditText
     private lateinit var qpsLabelText: TextView
     private lateinit var qpsSeekBar: SeekBar
+    private lateinit var btnScanDnsResolvers: Button
+    private lateinit var dnsScanStatusText: TextView
     private lateinit var newResolverInput: EditText
     private lateinit var btnAddResolver: Button
     private lateinit var resolverErrorText: TextView
@@ -30746,7 +35712,7 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 // Auto-cache working WARP endpoint so next connect uses it FIRST!
-                                if (warpOk && activeEp.isNotEmpty() && activeEp != savedWarpEndpoint) {
+                                if (warpOk && activeEp.isNotEmpty() && !activeEp.contains("->") && activeEp != savedWarpEndpoint) {
                                     saveWorkingWarpEndpoint(activeEp)
                                 }
 
@@ -30930,7 +35896,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startFiveSecondLaunchAd() {
-        if (launchAdShownThisSession || isFinishing || isDestroyed || !::launchAdOverlay.isInitialized) return
+        if (!LAUNCH_AD_ENABLED || launchAdShownThisSession || isFinishing || isDestroyed || !::launchAdOverlay.isInitialized) return
         launchAdShownThisSession = true
         launchAdDismissed = false
         launchAdStartElapsedMs = SystemClock.elapsedRealtime()
@@ -31192,7 +36158,7 @@ class MainActivity : AppCompatActivity() {
             val remainingSplashMs = (750L - elapsed).coerceAtLeast(180L)
             uiHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) {
-                    if (!launchAdShownThisSession) {
+                    if (LAUNCH_AD_ENABLED && !launchAdShownThisSession) {
                         startFiveSecondLaunchAd()
                     }
                     dismissSplashAnimated()
@@ -31344,6 +36310,7 @@ class MainActivity : AppCompatActivity() {
         btnHomeQuickAction = findViewById(R.id.btnHomeQuickAction)
 
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
+        regimeDirectBtn = findViewById(R.id.regimeDirectBtn)
         regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
         regimeAntiThrottleBtn = findViewById(R.id.regimeAntiThrottleBtn)
         regimeMasqueBtn = findViewById(R.id.regimeMasqueBtn)
@@ -31512,9 +36479,34 @@ class MainActivity : AppCompatActivity() {
 
         safetyScoreText = findViewById(R.id.safetyScoreText)
         batteryImpactText = findViewById(R.id.batteryImpactText)
+        dnsUriInput = findViewById(R.id.dnsUriInput)
+        btnPasteDnsUri = findViewById(R.id.btnPasteDnsUri)
+        btnImportDnsUri = findViewById(R.id.btnImportDnsUri)
+        btnClearDnsForm = findViewById(R.id.btnClearDnsForm)
+        dnsUriStatusText = findViewById(R.id.dnsUriStatusText)
+        savedDnsProfilesContainer = findViewById(R.id.savedDnsProfilesContainer)
+        dnsEngineSoarBtn = findViewById(R.id.dnsEngineSoarBtn)
+        dnsEngineVaydnsBtn = findViewById(R.id.dnsEngineVaydnsBtn)
+        dnsEngineDnsttBtn = findViewById(R.id.dnsEngineDnsttBtn)
+        dnsEngineSayeBtn = findViewById(R.id.dnsEngineSayeBtn)
+        dnsEngineDohBtn = findViewById(R.id.dnsEngineDohBtn)
+        dnsProfileNameInput = findViewById(R.id.dnsProfileNameInput)
         tunnelDomainInput = findViewById(R.id.tunnelDomainInput)
+        dnsPubKeyInput = findViewById(R.id.dnsPubKeyInput)
+        dnsDohUrlInput = findViewById(R.id.dnsDohUrlInput)
+        switchDnsTcpMode = findViewById(R.id.switchDnsTcpMode)
+        switchDnsBundledIr = findViewById(R.id.switchDnsBundledIr)
+        btnToggleDnsSsh = findViewById(R.id.btnToggleDnsSsh)
+        dnsSshBox = findViewById(R.id.dnsSshBox)
+        switchDnsSshEnabled = findViewById(R.id.switchDnsSshEnabled)
+        dnsSshHostInput = findViewById(R.id.dnsSshHostInput)
+        dnsSshPortInput = findViewById(R.id.dnsSshPortInput)
+        dnsSshUserInput = findViewById(R.id.dnsSshUserInput)
+        dnsSshPassInput = findViewById(R.id.dnsSshPassInput)
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
+        btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
+        dnsScanStatusText = findViewById(R.id.dnsScanStatusText)
         newResolverInput = findViewById(R.id.newResolverInput)
         btnAddResolver = findViewById(R.id.btnAddResolver)
         resolverErrorText = findViewById(R.id.resolverErrorText)
@@ -31666,9 +36658,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (savedWarpEndpoint.contains("->")) {
+            savedWarpEndpoint = ""
+            prefs.edit().remove(KEY_SAVED_WARP_EP).apply()
+        }
+        // Only prefill manual UDP inputs if savedWarpEndpoint is an explicit non-MASQUE WireGuard UDP port
         if (savedWarpEndpoint.contains(":")) {
             val parts = savedWarpEndpoint.split(":")
-            if (parts.size == 2) {
+            val portNum = parts.getOrNull(1)?.toIntOrNull()
+            if (parts.size == 2 && portNum != null && portNum !in listOf(443, 8443, 4443, 8095)) {
                 warpIpInput.setText(parts[0])
                 warpPortInput.setText(parts[1])
             }
@@ -31731,6 +36729,50 @@ class MainActivity : AppCompatActivity() {
             }
             savedIkev2Servers.add(item)
             selectedIkev2Id = item.optString("id", "")
+        }
+
+        // Restore Full-Device DNS Tunnel State & Saved Profiles
+        isSyncingDnsFields = true
+        try {
+            dnsEngine = prefs.getString(KEY_DNS_ENGINE, "soar") ?: "soar"
+            dnsProfileNameInput.setText(prefs.getString(KEY_DNS_PROFILE_NAME, "") ?: "")
+            val restoredDom = prefs.getString(KEY_DNS_DOMAIN, "") ?: ""
+            if (restoredDom.isNotEmpty()) tunnelDomainInput.setText(restoredDom)
+            dnsPubKeyInput.setText(prefs.getString(KEY_DNS_PUBKEY, "") ?: "")
+            dnsDohUrlInput.setText(prefs.getString(KEY_DNS_DOH_URL, "https://1.1.1.1/dns-query") ?: "https://1.1.1.1/dns-query")
+            switchDnsTcpMode.isChecked = prefs.getBoolean(KEY_DNS_TCP_MODE, false)
+            switchDnsBundledIr.isChecked = prefs.getBoolean(KEY_DNS_BUNDLED_IR, true)
+            switchDnsSshEnabled.isChecked = prefs.getBoolean(KEY_DNS_SSH_ENABLED, false)
+            dnsSshHostInput.setText(prefs.getString(KEY_DNS_SSH_HOST, "127.0.0.1") ?: "127.0.0.1")
+            dnsSshPortInput.setText(prefs.getInt(KEY_DNS_SSH_PORT, 22).toString())
+            dnsSshUserInput.setText(prefs.getString(KEY_DNS_SSH_USER, "") ?: "")
+            dnsSshPassInput.setText(prefs.getString(KEY_DNS_SSH_PASS, "") ?: "")
+            qpsPerResolver = prefs.getInt(KEY_DNS_QPS, 8).coerceIn(2, 15)
+            qpsSeekBar.progress = (qpsPerResolver - 2).coerceIn(0, 13)
+            qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
+            val rArr = JSONArray(prefs.getString(KEY_DNS_RESOLVERS_LIST, "[]") ?: "[]")
+            if (rArr.length() > 0) {
+                val restoredRes = mutableListOf<String>()
+                for (i in 0 until rArr.length()) {
+                    val v = rArr.optString(i, "").trim()
+                    if (v.isNotEmpty()) restoredRes.add(v)
+                }
+                if (restoredRes.isNotEmpty()) {
+                    resolversList.clear()
+                    resolversList.addAll(restoredRes.distinct())
+                }
+            }
+            selectedDnsProfileId = prefs.getString(KEY_SELECTED_DNS_PROFILE_ID, "") ?: ""
+            val dnsArr = JSONArray(prefs.getString(KEY_SAVED_DNS_PROFILES, "[]") ?: "[]")
+            savedDnsProfiles.clear()
+            for (i in 0 until dnsArr.length()) {
+                val obj = dnsArr.optJSONObject(i) ?: continue
+                val p = RamerConfigEngine.dnsProfileFromJson(obj) ?: continue
+                savedDnsProfiles.add(p)
+            }
+        } catch (_: Throwable) {
+        } finally {
+            isSyncingDnsFields = false
         }
 
         currentNativeProfileJson = prefs.getString(KEY_ACTIVE_PROFILE, "") ?: ""
@@ -31798,18 +36840,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveWorkingWarpEndpoint(ep: String) {
-        savedWarpEndpoint = ep
+        val cleanEp = ep.trim()
+        if (cleanEp.isEmpty() || cleanEp.contains("->")) return
+        savedWarpEndpoint = cleanEp
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_SAVED_WARP_EP, ep)
+            .putString(KEY_SAVED_WARP_EP, cleanEp)
             .apply()
-        if (ep.contains(":")) {
-            val parts = ep.split(":")
-            if (parts.size == 2) {
-                warpIpInput.setText(parts[0])
-                warpPortInput.setText(parts[1])
-            }
-        }
         updateSavedWarpBanner()
         updateProtocolUI()
     }
@@ -32160,6 +37197,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        regimeDirectBtn.setOnClickListener { pickRegime("direct") }
         regimeAutoBtn.setOnClickListener { pickRegime("auto") }
         regimeAntiThrottleBtn.setOnClickListener { pickRegime("anti-throttle") }
         regimeMasqueBtn.setOnClickListener { pickRegime("masque") }
@@ -32951,11 +37989,212 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Blackout DNS Section (Telegram Only)
+        // Full-Device Blackout-Proof DNS VPN Section (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
+        fun saveDnsState() {
+            if (isSyncingDnsFields) return
+            val arr = JSONArray().apply { resolversList.forEach { put(it) } }
+            val profilesArr = JSONArray().apply {
+                savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) }
+            }
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DNS_ENGINE, dnsEngine)
+                .putString(KEY_DNS_PROFILE_NAME, dnsProfileNameInput.text.toString().trim())
+                .putString(KEY_DNS_DOMAIN, tunnelDomainInput.text.toString().trim())
+                .putString(KEY_DNS_PUBKEY, dnsPubKeyInput.text.toString().trim())
+                .putString(KEY_DNS_DOH_URL, dnsDohUrlInput.text.toString().trim())
+                .putBoolean(KEY_DNS_TCP_MODE, switchDnsTcpMode.isChecked)
+                .putBoolean(KEY_DNS_BUNDLED_IR, switchDnsBundledIr.isChecked)
+                .putBoolean(KEY_DNS_SSH_ENABLED, switchDnsSshEnabled.isChecked)
+                .putString(KEY_DNS_SSH_HOST, dnsSshHostInput.text.toString().trim())
+                .putInt(KEY_DNS_SSH_PORT, dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22)
+                .putString(KEY_DNS_SSH_USER, dnsSshUserInput.text.toString().trim())
+                .putString(KEY_DNS_SSH_PASS, dnsSshPassInput.text.toString())
+                .putString(KEY_DNS_RESOLVERS_LIST, arr.toString())
+                .putInt(KEY_DNS_QPS, qpsPerResolver)
+                .putString(KEY_SAVED_DNS_PROFILES, profilesArr.toString())
+                .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
+                .apply()
+        }
+
+        val dnsFieldWatcher = simpleWatcher {
+            if (!isSyncingDnsFields) {
+                saveDnsState()
+                updateProtocolUI()
+            }
+        }
+        dnsProfileNameInput.addTextChangedListener(dnsFieldWatcher)
+        tunnelDomainInput.addTextChangedListener(dnsFieldWatcher)
+        dnsPubKeyInput.addTextChangedListener(dnsFieldWatcher)
+        dnsDohUrlInput.addTextChangedListener(dnsFieldWatcher)
+        dnsSshHostInput.addTextChangedListener(dnsFieldWatcher)
+        dnsSshPortInput.addTextChangedListener(dnsFieldWatcher)
+        dnsSshUserInput.addTextChangedListener(dnsFieldWatcher)
+        dnsSshPassInput.addTextChangedListener(dnsFieldWatcher)
+
+        fun pickDnsEngine(baseEngine: String) {
+            dnsEngine = if (switchDnsSshEnabled.isChecked && baseEngine != "doh") "\${baseEngine}_ssh" else baseEngine
+            saveDnsState()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+        }
+        dnsEngineSoarBtn.setOnClickListener { pickDnsEngine("soar") }
+        dnsEngineVaydnsBtn.setOnClickListener { pickDnsEngine("vaydns") }
+        dnsEngineDnsttBtn.setOnClickListener { pickDnsEngine("dnstt") }
+        dnsEngineSayeBtn.setOnClickListener { pickDnsEngine("sayedns") }
+        dnsEngineDohBtn.setOnClickListener { pickDnsEngine("doh") }
+
+        btnToggleDnsSsh.setOnClickListener {
+            dnsSshSectionOpen = !dnsSshSectionOpen
+            dnsSshBox.visibility = if (dnsSshSectionOpen) View.VISIBLE else View.GONE
+            btnToggleDnsSsh.text = if (dnsSshSectionOpen) "بستن تنظیمات SSH روی DNS ▴" else "تونل SSH روی DNS (اختیاری) ▾"
+        }
+
+        switchDnsTcpMode.setOnCheckedChangeListener { _, _ -> saveDnsState() }
+        switchDnsBundledIr.setOnCheckedChangeListener { _, _ -> saveDnsState() }
+        switchDnsSshEnabled.setOnCheckedChangeListener { _, isChecked ->
+            val base = dnsEngine.removeSuffix("_ssh")
+            dnsEngine = if (isChecked && base != "doh") "\${base}_ssh" else base
+            saveDnsState()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+        }
+
+        btnPasteDnsUri.setOnClickListener {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+                if (clip.isNotEmpty()) {
+                    dnsUriInput.setText(clip)
+                    btnImportDnsUri.performClick()
+                } else {
+                    Toast.makeText(this, "متنی در حافظه (Clipboard) نیست.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        btnClearDnsForm.setOnClickListener {
+            isSyncingDnsFields = true
+            dnsUriInput.setText("")
+            dnsProfileNameInput.setText("")
+            tunnelDomainInput.setText("")
+            dnsPubKeyInput.setText("")
+            dnsSshUserInput.setText("")
+            dnsSshPassInput.setText("")
+            selectedDnsProfileId = ""
+            dnsUriStatusText.visibility = View.GONE
+            isSyncingDnsFields = false
+            saveDnsState()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+        }
+
+        btnImportDnsUri.setOnClickListener {
+            val rawUri = dnsUriInput.text.toString().trim()
+            val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(rawUri)
+            if (parsed == null || err != null) {
+                dnsUriStatusText.text = err ?: "لینک DNS معتبر نیست."
+                dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
+                dnsUriStatusText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            applyDnsProfileToForm(parsed)
+            savedDnsProfiles.removeAll { it.domain == parsed.domain && it.engine == parsed.engine && it.pubKey == parsed.pubKey }
+            savedDnsProfiles.add(0, parsed)
+            if (savedDnsProfiles.size > 20) savedDnsProfiles.removeAt(savedDnsProfiles.lastIndex)
+            selectedDnsProfileId = parsed.id
+            saveDnsState()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+            dnsUriStatusText.text = "✓ پروفایل «\${parsed.name}» با موتور \${parsed.engine.uppercase(Locale.US)} ذخیره و انتخاب شد."
+            dnsUriStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+            dnsUriStatusText.visibility = View.VISIBLE
+            dnsUriInput.setText("")
+        }
+
+        btnScanDnsResolvers.setOnClickListener {
+            if (dnsScanInFlight) return@setOnClickListener
+            dnsScanInFlight = true
+            btnScanDnsResolvers.isEnabled = false
+            btnScanDnsResolvers.text = "در حال اسکن ریزالورهای ایرانی..."
+            dnsScanStatusText.text = "در حال تست سلامت و پینگ ۲۸۰+ ریزالور ایرانی روی شبکه فعلی..."
+            dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+            dnsScanStatusText.visibility = View.VISIBLE
+
+            val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
+                mode = "dns",
+                regime = "direct",
+                endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+                sni = "cloudflare-dns.com",
+                sharedSecret = tunnelDomainInput.text.toString().trim(),
+                fragmentSize = 5,
+                maxQps = qpsPerResolver,
+                resolvers = resolversList,
+                domesticSplit = chkDomesticSplit.isChecked,
+                enforceE2E = true,
+                antiAmp = true,
+                dnsEngine = dnsEngine,
+                dnsDomain = tunnelDomainInput.text.toString().trim(),
+                dnsPubKey = dnsPubKeyInput.text.toString().trim(),
+                dnsTcpMode = if (switchDnsTcpMode.isChecked) "auto" else "off",
+                dnsDiscovery = switchDnsBundledIr.isChecked
+            )
+            Thread({
+                val rawResp = try {
+                    RamerNative.scanDnsResolvers(scanProfile)
+                } catch (t: Throwable) {
+                    JSONObject().put("ok", false).put("error", t.message ?: "خطای بومی").toString()
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    dnsScanInFlight = false
+                    btnScanDnsResolvers.isEnabled = true
+                    btnScanDnsResolvers.text = "🔍 اسکن هوشمند ریزالورهای سالم ایرانی"
+                    try {
+                        val obj = JSONObject(rawResp)
+                        val arr = obj.optJSONArray("resolvers")
+                        if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
+                            val topAddrs = mutableListOf<String>()
+                            for (i in 0 until minOf(12, arr.length())) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val addr = item.optString("addr", "").trim().substringBefore(":")
+                                if (addr.isNotEmpty() && !topAddrs.contains(addr)) topAddrs.add(addr)
+                            }
+                            if (topAddrs.isNotEmpty()) {
+                                resolversList.clear()
+                                resolversList.addAll(topAddrs)
+                                saveDnsState()
+                                refreshDnsConfigSection()
+                                updateProtocolUI()
+                            }
+                            val tested = obj.optInt("total_tested", 0)
+                            val okCnt = obj.optInt("stage1_ok", topAddrs.size)
+                            val verCnt = obj.optInt("verified_count", 0)
+                            dnsScanStatusText.text = if (verCnt > 0) {
+                                "✓ از $tested ریزالور، $okCnt پاسخگو و $verCnt ریزالور تأییدشده برای دامنه شما پیدا شد."
+                            } else {
+                                "✓ از $tested ریزالور ایرانی، $okCnt ریزالور پاسخگو با کمترین پینگ انتخاب شد."
+                            }
+                            dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                        } else {
+                            dnsScanStatusText.text = obj.optString("error", "ریزالور پاسخگویی یافت نشد.")
+                            dnsScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                        }
+                    } catch (_: Throwable) {
+                        dnsScanStatusText.text = "پاسخ اسکنر قابل خواندن نبود."
+                        dnsScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                    }
+                    dnsScanStatusText.visibility = View.VISIBLE
+                }
+            }, "ramvpn-dns-resolver-scan").start()
+        }
+
         qpsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 qpsPerResolver = progress + 2
                 qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
+                saveDnsState()
                 refreshDnsConfigSection()
             }
 
@@ -32964,27 +38203,30 @@ class MainActivity : AppCompatActivity() {
         })
 
         btnAddResolver.setOnClickListener {
-            val ip = newResolverInput.text.toString().trim()
-            if (!Regex("""^(\\d{1,3}\\.){3}\\d{1,3}$""").matches(ip)) {
-                resolverErrorText.text = "لطفاً یک IPv4 معتبر وارد کنید."
+            val rawRes = newResolverInput.text.toString().trim()
+            val validIpOrCidr = Regex("""^(\\d{1,3}\\.){3}\\d{1,3}(/\\d{1,2}|:\\d{1,5})?$""").matches(rawRes)
+            if (!validIpOrCidr) {
+                resolverErrorText.text = "لطفاً یک IPv4 یا رنج CIDR معتبر وارد کنید (مثلاً 178.22.122.100 یا 178.22.122.0/24)."
                 resolverErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
-            if (resolversList.contains(ip)) {
+            if (resolversList.contains(rawRes)) {
                 resolverErrorText.text = "این ریزالور قبلاً اضافه شده است."
                 resolverErrorText.visibility = View.VISIBLE
                 return@setOnClickListener
             }
             resolverErrorText.visibility = View.GONE
-            resolversList.add(ip)
+            resolversList.add(rawRes)
             newResolverInput.setText("")
+            saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
         }
 
         btnApplyDns.setOnClickListener {
+            saveDnsState()
             confirmApplyWhileConnected(
-                detail = "برای اعمال تونل DNS (فقط تلگرام) باید اتصال دوباره برقرار شود.",
+                detail = "برای اعمال تونل کامل DNS باید اتصال دوباره برقرار شود.",
                 onConfirmApply = {
                     selectedProtocol = "dns"
                     currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("dns", currentRegime)
@@ -32993,10 +38235,39 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "تونل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "تونل کامل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
                     }
                 }
             )
+        }
+    }
+
+    private fun applyDnsProfileToForm(p: DnsTunnelProfile) {
+        isSyncingDnsFields = true
+        try {
+            dnsEngine = p.engine
+            dnsProfileNameInput.setText(p.name)
+            tunnelDomainInput.setText(p.domain)
+            dnsPubKeyInput.setText(p.pubKey)
+            dnsDohUrlInput.setText(p.dohUrl.ifEmpty { "https://1.1.1.1/dns-query" })
+            switchDnsTcpMode.isChecked = p.tcpMode != "off"
+            switchDnsBundledIr.isChecked = p.discoveryEnabled
+            switchDnsSshEnabled.isChecked = p.sshEnabled || p.engine.endsWith("_ssh")
+            dnsSshHostInput.setText(p.sshHost.ifEmpty { "127.0.0.1" })
+            dnsSshPortInput.setText((if (p.sshPort > 0) p.sshPort else 22).toString())
+            dnsSshUserInput.setText(p.sshUser)
+            dnsSshPassInput.setText(p.sshPass)
+            if (p.sshEnabled || p.engine.endsWith("_ssh")) {
+                dnsSshSectionOpen = true
+                dnsSshBox.visibility = View.VISIBLE
+                btnToggleDnsSsh.text = "بستن تنظیمات SSH روی DNS ▴"
+            }
+            if (p.resolvers.isNotEmpty()) {
+                resolversList.clear()
+                resolversList.addAll(p.resolvers.distinct())
+            }
+        } finally {
+            isSyncingDnsFields = false
         }
     }
 
@@ -34491,6 +39762,71 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshDnsConfigSection() {
+        val baseEng = dnsEngine.removeSuffix("_ssh")
+        val engButtons = listOf(
+            "soar" to dnsEngineSoarBtn,
+            "vaydns" to dnsEngineVaydnsBtn,
+            "dnstt" to dnsEngineDnsttBtn,
+            "sayedns" to dnsEngineSayeBtn,
+            "doh" to dnsEngineDohBtn
+        )
+        engButtons.forEach { (key, btn) ->
+            val active = baseEng == key
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+            )
+        }
+
+        savedDnsProfilesContainer.removeAllViews()
+        savedDnsProfiles.forEach { prof ->
+            val selected = prof.id == selectedDnsProfileId
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(10, 8, 10, 8)
+                setBackgroundResource(if (selected) R.drawable.bg_card_accent else idleTileBgRes())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 8 }
+                setOnClickListener {
+                    selectedDnsProfileId = prof.id
+                    applyDnsProfileToForm(prof)
+                    refreshDnsConfigSection()
+                    updateProtocolUI()
+                }
+            }
+            val label = TextView(this).apply {
+                text = "\${if (selected) "✓ " else ""}\${prof.name} · \${prof.engine.uppercase(Locale.US)} (\${prof.domain.ifEmpty { "DoH" }})"
+                textSize = 11.5f
+                setTextColor(Color.parseColor(if (selected) "#6EE7B7" else idleTileTextHex()))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val delBtn = Button(this).apply {
+                text = "حذف"
+                textSize = 10.5f
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor("#EF4444"))
+                setOnClickListener {
+                    savedDnsProfiles.removeAll { it.id == prof.id }
+                    if (selectedDnsProfileId == prof.id) selectedDnsProfileId = ""
+                    val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
+                        .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
+                        .apply()
+                    refreshDnsConfigSection()
+                }
+            }
+            row.addView(label)
+            row.addView(delBtn)
+            savedDnsProfilesContainer.addView(row)
+        }
+
         resolversContainer.removeAllViews()
         val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         resolversList.forEach { ip ->
@@ -34500,7 +39836,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(6, 4, 6, 4)
             }
             val tv = TextView(this).apply {
-                text = "$ip:53"
+                text = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
                 textSize = 12f
                 setTextColor(Color.parseColor(ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -34516,6 +39852,10 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     if (resolversList.size > 1) {
                         resolversList.remove(ip)
+                        val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
+                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                            .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
+                            .apply()
                         refreshDnsConfigSection()
                     }
                 }
@@ -34543,7 +39883,7 @@ class MainActivity : AppCompatActivity() {
     // Strict protocol-isolated connection entry point
     private fun connectSelectedProtocol() {
         hideHomeError()
-        if (selectedProtocol != "dns" && splitTunnelMode == "include" && splitTunnelPackages.isEmpty()) {
+        if (splitTunnelMode == "include" && splitTunnelPackages.isEmpty()) {
             showHomeError("در حالت «فقط برنامه‌های انتخابی» باید حداقل یک برنامه را در تنظیمات انتخاب کنید.")
             switchMainTab(2)
             updateSplitTunnelUI()
@@ -35129,12 +40469,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startIsolatedDnsConnection() {
+        val domain = tunnelDomainInput.text.toString().trim()
+        val pubKey = dnsPubKeyInput.text.toString().trim()
+        val dohUrl = dnsDohUrlInput.text.toString().trim()
+        val effBase = dnsEngine.removeSuffix("_ssh")
+        val sshEnabled = switchDnsSshEnabled.isChecked && effBase != "doh"
+        val effEngine = if (sshEnabled) "\${effBase}_ssh" else effBase
+        val activeSaved = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
+
+        if (effBase != "doh" && (domain.isEmpty() || pubKey.isEmpty())) {
+            showHomeError("برای اتصال با موتور \${effEngine.uppercase(Locale.US)}، ابتدا در بخش کانفیگ‌ها یک لینک Unbar / SlipNet / DNSTT وارد کنید یا دامنه و کلید عمومی را تکمیل نمایید.")
+            switchMainTab(1)
+            switchConfigSubTab("dns")
+            return
+        }
+
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-            mode = "blackout-dns",
-            regime = currentRegime,
+            mode = "dns",
+            regime = "direct",
             endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
             sni = "cloudflare-dns.com",
-            sharedSecret = tunnelDomainInput.text.toString().trim().ifEmpty { "ramer-dns-key" },
+            sharedSecret = domain.ifEmpty { "ramer-dns-key" },
             fragmentSize = 5,
             maxQps = qpsPerResolver,
             resolvers = resolversList,
@@ -35143,7 +40498,27 @@ class MainActivity : AppCompatActivity() {
             antiAmp = true,
             connectTimeoutSec = connectTimeoutSec,
             killSwitch = chkKillSwitch.isChecked,
-            adBlocker = chkAdBlocker.isChecked
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            dnsEngine = effEngine,
+            dnsDomain = domain,
+            dnsPubKey = pubKey,
+            dnsDoHUrl = dohUrl,
+            dnsTransport = if (effBase == "doh") "doh" else (activeSaved?.transport ?: "udp"),
+            dnsTcpMode = if (switchDnsTcpMode.isChecked) "auto" else "off",
+            dnsRecordType = activeSaved?.recordType ?: "",
+            dnsMaxQname = activeSaved?.maxQnameLen ?: 0,
+            dnsMaxLabels = activeSaved?.maxNumLabels ?: 0,
+            dnsClientIdSize = activeSaved?.clientIdSize ?: 0,
+            dnsRps = activeSaved?.rps ?: 0,
+            dnsDnsttCompat = (activeSaved?.dnsttCompat == true) || effBase == "dnstt" || effBase == "sayedns",
+            dnsDiscovery = switchDnsBundledIr.isChecked,
+            dnsSshEnabled = sshEnabled,
+            dnsSshHost = dnsSshHostInput.text.toString().trim().ifEmpty { "127.0.0.1" },
+            dnsSshPort = dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+            dnsSshUser = dnsSshUserInput.text.toString().trim(),
+            dnsSshPass = dnsSshPassInput.text.toString()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -36247,9 +41622,15 @@ class MainActivity : AppCompatActivity() {
                 btnHomeQuickAction.text = "پیکربندی"
             }
             "dns" -> {
-                homeProtocolSummaryText.text = "تونل DNS مخصوص تلگرام (\${resolversList.size} ریزالور فعال · فقط ترافیک تلگرام)"
-                homeProtocolSummaryText.setTextColor(Color.parseColor(mintAccentColor))
-                btnHomeQuickAction.text = "ریزالورها"
+                val dom = tunnelDomainInput.text.toString().trim()
+                val engLabel = dnsEngine.uppercase(Locale.US)
+                homeProtocolSummaryText.text = if (dom.isNotEmpty()) {
+                    "تونل کامل DNS ($engLabel · $dom · \${resolversList.size} ریزالور + ۲۳۰۰+ داخلی)"
+                } else {
+                    "تونل کامل DNS ($engLabel · آماده وارد کردن لینک Unbar / SlipNet / DNSTT)"
+                }
+                homeProtocolSummaryText.setTextColor(Color.parseColor(if (dom.isNotEmpty()) mintAccentColor else warnColor))
+                btnHomeQuickAction.text = "تنظیم DNS"
             }
             else -> {
                 if (savedWarpEndpoint.isNotEmpty()) {
@@ -36311,6 +41692,7 @@ class MainActivity : AppCompatActivity() {
             else -> "خودکار مستقیم (Auto)"
         }
         val btns = listOf(
+            "direct" to regimeDirectBtn,
             "auto" to regimeAutoBtn,
             "anti-throttle" to regimeAntiThrottleBtn,
             "masque" to regimeMasqueBtn,
@@ -36328,7 +41710,7 @@ class MainActivity : AppCompatActivity() {
                 val active = currentRegime == key
                 val activeBg = when (key) {
                     "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "anti-throttle", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    "direct", "anti-throttle", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
                     else -> R.drawable.bg_btn_tile_active_sky
                 }
                 applyLayeredTileStyle(
@@ -36347,7 +41729,7 @@ class MainActivity : AppCompatActivity() {
                 "severe" -> "Aether اختلال شدید: ترکیب MASQUE HTTP/2 چندمسیره و چرخش ۱۲ پورت ضدتراتل."
                 else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
             }
-            "dns" -> "تونل DNS تلگرام فقط در ۲ حالت اختلال شدید و قطعی ۱۸-۱۹ دی کار می‌کند."
+            "dns" -> "در پروتکل تونل DNS فقط حالت مستقیم (Direct) فعال است تا در زمان قطعی بدون وابستگی به شبکه‌های دیگر کار کند."
             "psiphon" -> when (currentRegime) {
                 "auto" -> "Psiphon خودکار هوشمند (Auto): رقابت همزمان پروتکل‌ها و سرورهای Psiphon در یک پاس سریع بدون معطلی کشوربه‌کشور."
                 "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB بدون افت سرعت."
@@ -37410,25 +42792,26 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
+                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnToggleDnsSsh, btnScanDnsResolvers,
                     btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnDismissError, btnDeleteActiveV2raySub -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
@@ -37814,7 +43197,7 @@ class RamerVpnService : VpnService() {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
-                "blackout-dns" -> "تونل DNS (فقط تلگرام)"
+                "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
             }
         } catch (_: Throwable) {
@@ -37853,6 +43236,7 @@ class RamerVpnService : VpnService() {
             tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
             (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
             tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
+            tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
             else -> 1280
         }
 
@@ -37875,59 +43259,42 @@ class RamerVpnService : VpnService() {
         }
 
         // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
-        if (tunnelMode == "blackout-dns") {
-            val telegramPackages = findInstalledTelegramPackages()
-            if (telegramPackages.isEmpty()) {
-                shutdownTunnelAndService(
-                    "هیچ نسخه تلگرامی روی گوشی نصب نیست؛ تونل DNS فقط مخصوص اپلیکیشن تلگرام است.",
-                    "failed"
-                )
-                return START_NOT_STICKY
+        val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
+        val effectiveIncluded = if (splitTunnelMode == "include") {
+            splitTunnelPackages.filter { pkg ->
+                pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
             }
-            telegramPackages.forEach { pkg ->
+        } else {
+            emptyList()
+        }
+
+        if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
+            effectiveIncluded.forEach { pkg ->
                 try {
                     builder.addAllowedApplication(pkg)
                 } catch (_: Throwable) {
                 }
             }
         } else {
-            val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
-            val effectiveIncluded = if (splitTunnelMode == "include") {
-                splitTunnelPackages.filter { pkg ->
-                    pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
-                }
-            } else {
-                emptyList()
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Throwable) {
             }
-
-            if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
-                effectiveIncluded.forEach { pkg ->
-                    try {
-                        builder.addAllowedApplication(pkg)
-                    } catch (_: Throwable) {
-                    }
-                }
-            } else {
-                try {
-                    builder.addDisallowedApplication(packageName)
-                } catch (_: Throwable) {
-                }
-                if (splitTunnelMode == "exclude") {
-                    splitTunnelPackages.forEach { pkg ->
-                        if (pkg != packageName && isPackageInstalled(pkg)) {
-                            try {
-                                builder.addDisallowedApplication(pkg)
-                            } catch (_: Throwable) {
-                            }
-                        }
-                    }
-                }
-                if (bypassIran) {
-                    iranianSet.forEach { pkg ->
+            if (splitTunnelMode == "exclude") {
+                splitTunnelPackages.forEach { pkg ->
+                    if (pkg != packageName && isPackageInstalled(pkg)) {
                         try {
                             builder.addDisallowedApplication(pkg)
                         } catch (_: Throwable) {
                         }
+                    }
+                }
+            }
+            if (bypassIran) {
+                iranianSet.forEach { pkg ->
+                    try {
+                        builder.addDisallowedApplication(pkg)
+                    } catch (_: Throwable) {
                     }
                 }
             }
@@ -38022,6 +43389,13 @@ class RamerVpnService : VpnService() {
                     if (state == "idle") {
                         // Never exit prematurely at t=0 while nativeExecutor is still running stopActiveCoreLocked/StartTunnel!
                         if (hasSeenNonIdleState || (startFinished.get() && (nowMs - startWaitMs > 1500L))) {
+                            break
+                        }
+                        if (!hasSeenNonIdleState && (nowMs - startWaitMs > 20_000L) && sessionToken == myToken) {
+                            shutdownTunnelAndService(
+                                "آماده‌سازی هسته اتصال بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید.",
+                                "failed"
+                            )
                             break
                         }
                         try {
@@ -38136,10 +43510,6 @@ class RamerVpnService : VpnService() {
         return result
     }
 
-    private fun findInstalledTelegramPackages(): List<String> {
-        return RamerConfigEngine.TELEGRAM_ANDROID_PACKAGES.filter { isPackageInstalled(it) }
-    }
-
     override fun onRevoke() {
         cancelledBeforeStart = false
         closePendingPfdSafely()
@@ -38153,8 +43523,6 @@ class RamerVpnService : VpnService() {
         watchdogThread?.interrupt()
         watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
-        closePendingPfdSafely()
-        fastInterruptNativeTunnelAsync()
         if (notifReceiverRegistered) {
             notifReceiverRegistered = false
             try {
@@ -38162,25 +43530,32 @@ class RamerVpnService : VpnService() {
             } catch (_: Throwable) {
             }
         }
+        val ownsActiveSession = (activeInstance === this && !pendingStartRequest)
         if (activeInstance === this) {
             activeInstance = null
         }
-        sessionToken = 0L
-        isServiceRunning = false
-        foregroundPromoted = false
-        currentConnectionState = "disconnected"
-        persistConnectedSinceMs(this, 0L)
-        try {
-            getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
-        } catch (_: Throwable) {
-        }
-        try {
-            nativeExecutor.execute {
-                synchronized(nativeLifecycleLock) {
-                    stopActiveCoreLocked()
-                }
+        if (ownsActiveSession) {
+            closePendingPfdSafely()
+            fastInterruptNativeTunnelAsync()
+            sessionToken = 0L
+            isServiceRunning = false
+            foregroundPromoted = false
+            currentConnectionState = "disconnected"
+            persistConnectedSinceMs(this, 0L)
+            try {
+                getSystemService(NotificationManager::class.java)?.cancel(NOTIF_ID)
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
+            try {
+                nativeExecutor.execute {
+                    synchronized(nativeLifecycleLock) {
+                        if (!pendingStartRequest) {
+                            stopActiveCoreLocked()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
         super.onDestroy()
     }
@@ -38212,7 +43587,7 @@ class RamerVpnService : VpnService() {
         fun finishForegroundAndStopSelf() {
             if (!finished.compareAndSet(false, true)) return
             mainHandler.post {
-                if (!serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
+                if (activeInstance === this@RamerVpnService && !serviceDestroyed && sessionToken == 0L && !pendingStartRequest) {
                     try {
                         ServiceCompat.stopForeground(this@RamerVpnService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     } catch (_: Throwable) {
@@ -38611,6 +43986,18 @@ class RamerVpnService : VpnService() {
       language: "go",
       description: "لیست ۷۲ سرور امضاشده و فشرده Psiphon (شامل مسیرهای Fastly/Akamai Fronted-Meek، OSSH و QUIC)",
       content: goPsiphonEmbedded,
+    },
+    {
+      path: "core/transport/ir_resolvers.txt",
+      language: "text",
+      description: "فهرست جامع ۲۳۰۰+ ریزالور و رنج شبکه داخلی ایران برای تونل ضدقطعی DNS",
+      content: goIrResolversTxt,
+    },
+    {
+      path: "core/transport/dns_tunnel_engine.go",
+      language: "go",
+      description: "موتور تمام‌سیستم DNS VPN (Soar/Unbar، VayDNS/SlipNet، DNSTT، Noiz/SayeDNS، DoH و SSH-over-DNS)",
+      content: goDnsTunnelEngine,
     },
     {
       path: "core/transport/engine_test.go",

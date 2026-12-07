@@ -4,7 +4,9 @@ go 1.26.3
 
 require (
 	github.com/Psiphon-Labs/psiphon-tunnel-core v1.0.11-0.20261126215730-97c7eb11de4e
+	github.com/getlantern/soar v0.2.6
 	github.com/gorilla/websocket v1.5.3
+	github.com/net2share/vaydns v0.2.8
 	github.com/quic-go/quic-go v0.63.0
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
 	github.com/xtls/xray-core v1.260327.0
@@ -19,3 +21,5 @@ require (
 )
 
 replace github.com/tailscale/netlink => ./replace/tailscale-netlink
+
+replace github.com/xtaci/kcp-go/v5 => github.com/net2share/kcp-go/v5 v5.0.0-20260325165956-416ba9d3856d

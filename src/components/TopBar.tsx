@@ -12,7 +12,7 @@ const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'warp', label: 'Aether رایگان و شبکه' },
   { id: 'psiphon', label: 'Psiphon رایگان' },
   { id: 'hardener', label: 'مبدل V2Ray و IKEv2' },
-  { id: 'blackout', label: 'DNS تلگرام و ایمنی' },
+  { id: 'blackout', label: 'تونل کامل DNS (ضدقطعی)' },
   { id: 'github', label: 'دریافت از GitHub Actions' },
 ];
 

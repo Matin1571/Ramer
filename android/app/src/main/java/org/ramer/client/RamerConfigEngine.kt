@@ -157,6 +157,31 @@ data class FreeV2rayRepo(
     val url: String
 )
 
+data class DnsTunnelProfile(
+    val id: String,
+    val name: String,
+    val engine: String = "soar", // "soar" | "soar_ssh" | "vaydns" | "vaydns_ssh" | "dnstt" | "dnstt_ssh" | "sayedns" | "sayedns_ssh" | "doh"
+    val domain: String = "",
+    val pubKey: String = "",
+    val dohUrl: String = "https://1.1.1.1/dns-query",
+    val transport: String = "udp", // "udp" | "doh" | "dot"
+    val resolvers: List<String> = emptyList(),
+    val tcpMode: String = "auto",
+    val discoveryEnabled: Boolean = true,
+    val dnsttCompat: Boolean = false,
+    val recordType: String = "",
+    val maxQnameLen: Int = 0,
+    val maxNumLabels: Int = 0,
+    val clientIdSize: Int = 0,
+    val rps: Int = 0,
+    val sshEnabled: Boolean = false,
+    val sshHost: String = "127.0.0.1",
+    val sshPort: Int = 22,
+    val sshUser: String = "",
+    val sshPass: String = "",
+    val rawUri: String = ""
+)
+
 object RamerConfigEngine {
     val IRANIAN_ANDROID_PACKAGES = listOf(
         "ir.eitaa.messenger",
@@ -603,7 +628,7 @@ object RamerConfigEngine {
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
-        "dns" -> listOf("severe", "blackout")
+        "dns" -> listOf("direct")
         "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
@@ -614,12 +639,13 @@ object RamerConfigEngine {
         return when (proto) {
             "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
-            "dns" -> "severe"
+            "dns" -> "direct"
             else -> "auto"
         }
     }
 
     fun regimeTitle(regime: String): String = when (regime) {
+        "direct" -> "مستقیم (Direct · اتصال مستقیم بدون واسطه)"
         "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
         "anti-throttle" -> "ضد افت سرعت IKEv2"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
@@ -630,6 +656,9 @@ object RamerConfigEngine {
     }
 
     fun regimeTitleForProtocol(proto: String, regime: String): String {
+        if (proto == "dns") {
+            return "مستقیم (Direct · بدون وابستگی به شبکه‌های دیگر)"
+        }
         if (regime == "auto") {
             return when (proto) {
                 "v2ray" -> "خودکار V2Ray (انتخاب هوشمند مسیر شبکه)"
@@ -648,7 +677,7 @@ object RamerConfigEngine {
         "v2ray" -> "کانفیگ V2Ray / Xray"
         "psiphon" -> "Psiphon رایگان"
         "relay" -> "IKEv2 (EAP)"
-        "dns" -> "تونل DNS (فقط تلگرام)"
+        "dns" -> "تونل کامل DNS (ضدقطعی)"
         else -> "Aether رایگان"
     }
 
@@ -2707,7 +2736,25 @@ object RamerConfigEngine {
         killSwitch: Boolean = false,
         adBlocker: Boolean = false,
         splitTunnelMode: String = "all",
-        splitTunnelPackages: List<String> = emptyList()
+        splitTunnelPackages: List<String> = emptyList(),
+        dnsEngine: String = "soar",
+        dnsDomain: String = "",
+        dnsPubKey: String = "",
+        dnsDoHUrl: String = "",
+        dnsTransport: String = "udp",
+        dnsTcpMode: String = "auto",
+        dnsRecordType: String = "",
+        dnsMaxQname: Int = 0,
+        dnsMaxLabels: Int = 0,
+        dnsClientIdSize: Int = 0,
+        dnsRps: Int = 0,
+        dnsDnsttCompat: Boolean = false,
+        dnsDiscovery: Boolean = true,
+        dnsSshEnabled: Boolean = false,
+        dnsSshHost: String = "",
+        dnsSshPort: Int = 22,
+        dnsSshUser: String = "",
+        dnsSshPass: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -2825,6 +2872,27 @@ object RamerConfigEngine {
                     put("proxy_network", proxyNetwork)
                     put("proxy_path", proxyPath)
                     put("proxy_security", proxySecurity)
+                }
+                "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> {
+                    put("dns_engine", dnsEngine.ifEmpty { "soar" })
+                    put("dns_domain", dnsDomain.trim())
+                    put("dns_pubkey", dnsPubKey.trim())
+                    if (dnsDoHUrl.trim().isNotEmpty()) put("dns_doh_url", dnsDoHUrl.trim())
+                    put("dns_transport", dnsTransport.ifEmpty { "udp" })
+                    put("dns_tcp_mode", dnsTcpMode.ifEmpty { "auto" })
+                    put("dns_discovery", dnsDiscovery)
+                    put("dns_country", "IR")
+                    put("dns_dnstt_compat", dnsDnsttCompat || dnsEngine.startsWith("dnstt") || dnsEngine.startsWith("sayedns") || dnsEngine.startsWith("noizdns"))
+                    if (dnsRecordType.trim().isNotEmpty()) put("dns_record_type", dnsRecordType.trim().uppercase(Locale.US))
+                    if (dnsMaxQname > 0) put("dns_max_qname_len", dnsMaxQname)
+                    if (dnsMaxLabels > 0) put("dns_max_num_labels", dnsMaxLabels)
+                    if (dnsClientIdSize > 0) put("dns_client_id_size", dnsClientIdSize)
+                    if (dnsRps > 0) put("dns_rps", dnsRps)
+                    put("dns_ssh_enabled", dnsSshEnabled || dnsEngine.endsWith("_ssh"))
+                    if (dnsSshHost.trim().isNotEmpty()) put("dns_ssh_host", dnsSshHost.trim())
+                    put("dns_ssh_port", dnsSshPort.coerceIn(1, 65535))
+                    if (dnsSshUser.trim().isNotEmpty()) put("dns_ssh_user", dnsSshUser.trim())
+                    if (dnsSshPass.isNotEmpty()) put("dns_ssh_pass", dnsSshPass)
                 }
             }
         }.toString(2)
@@ -3243,6 +3311,394 @@ object RamerConfigEngine {
             updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
             uris = uris,
             customTitle = obj.optBoolean("custom_title", false)
+        )
+    }
+
+    private fun normalizeDnsEngineName(raw: String, pubKey: String, dnsttCompat: Boolean, hasSsh: Boolean): String {
+        val e = raw.trim().lowercase(Locale.US)
+        val base = when (e) {
+            "unbar", "soar", "soar_ssh" -> if (hasSsh || e.endsWith("_ssh")) "soar_ssh" else "soar"
+            "vaydns", "vaydns_ssh" -> if (hasSsh || e.endsWith("_ssh")) "vaydns_ssh" else "vaydns"
+            "dnstt", "dnstt_ssh", "dnst", "slipnet" -> if (hasSsh || e.endsWith("_ssh")) "dnstt_ssh" else "dnstt"
+            "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh" -> if (hasSsh || e.endsWith("_ssh")) "sayedns_ssh" else "sayedns"
+            "doh" -> "doh"
+            else -> {
+                val cleanKey = pubKey.trim()
+                if (cleanKey.length == 64 && cleanKey.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                    if (dnsttCompat) {
+                        if (hasSsh) "dnstt_ssh" else "dnstt"
+                    } else {
+                        if (hasSsh) "vaydns_ssh" else "vaydns"
+                    }
+                } else {
+                    if (hasSsh) "soar_ssh" else "soar"
+                }
+            }
+        }
+        return base
+    }
+
+    private fun splitResolverCsv(raw: String): List<String> {
+        return raw.split(',', ';', '\n', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { tok ->
+                val parts = tok.split(':')
+                if (parts.size == 3 && parts[0].count { it == '.' } == 3) {
+                    "${parts[0]}:${parts[1].ifEmpty { "53" }}"
+                } else {
+                    tok
+                }
+            }
+            .distinct()
+    }
+
+    fun parseDnsConfigUri(rawInput: String): Pair<DnsTunnelProfile?, String?> {
+        val raw = rawInput.trim().trimStart('\uFEFF')
+        if (raw.isEmpty()) {
+            return Pair(null, "لطفاً لینک unbar://، slipnet://، dnstt://، vaydns:// یا JSON را وارد کنید.")
+        }
+        if (raw.startsWith("slipnet-enc://", ignoreCase = true)) {
+            return Pair(null, "لینک‌های رمزگذاری‌شده slipnet-enc:// پشتیبانی نمی‌شوند؛ نسخه بازشده slipnet:// یا لینک unbar:// را وارد کنید.")
+        }
+
+        val cleanedJson = sanitizeJsonText(raw)
+        if (cleanedJson.startsWith("{")) {
+            return parseDnsJsonObject(cleanedJson, raw)
+        }
+
+        val lower = raw.lowercase(Locale.US)
+        if (lower.startsWith("unbar://")) {
+            val rest = raw.substring("unbar://".length)
+            if (!rest.contains("?") && !rest.contains("@") && !rest.contains(".")) {
+                try {
+                    val decoded = decodeBase64Flexible(rest).trim()
+                    if (decoded.startsWith("{")) {
+                        return parseDnsJsonObject(decoded, raw)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            return try {
+                val uri = Uri.parse(raw)
+                val q = parseRawQueryMap(uri.encodedQuery)
+                val domain = (q["zone"] ?: q["domain"] ?: q["ns"] ?: uri.host ?: "").trim().trimEnd('.')
+                val pubKey = (q["key"] ?: q["pubkey"] ?: q["server_key"] ?: uri.userInfo ?: "").trim()
+                val resRaw = q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: ""
+                val resList = splitResolverCsv(resRaw).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+                val sshUser = (q["ssh_user"] ?: "").trim()
+                val sshPass = (q["ssh_pass"] ?: "").trim()
+                val sshHost = (q["ssh_host"] ?: "127.0.0.1").trim()
+                val sshPort = (q["ssh_port"] ?: "22").toIntOrNull()?.coerceIn(1, 65535) ?: 22
+                val hasSsh = (q["ssh"] == "1" || q["ssh"] == "true" || sshUser.isNotEmpty())
+                val eng = normalizeDnsEngineName(q["engine"] ?: "soar", pubKey, false, hasSsh)
+                val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: q["remark"] ?: domain }.ifEmpty { "Unbar ($domain)" }
+                if (domain.isEmpty() || pubKey.isEmpty()) {
+                    Pair(null, "لینک unbar:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.")
+                } else {
+                    Pair(
+                        DnsTunnelProfile(
+                            id = "dns_${System.currentTimeMillis()}_${absHashShort(raw)}",
+                            name = name,
+                            engine = eng,
+                            domain = domain,
+                            pubKey = pubKey,
+                            resolvers = resList,
+                            tcpMode = (q["tcp"] ?: "auto").lowercase(Locale.US),
+                            discoveryEnabled = (q["discovery"] ?: "1") != "0",
+                            sshEnabled = hasSsh,
+                            sshHost = sshHost,
+                            sshPort = sshPort,
+                            sshUser = sshUser,
+                            sshPass = sshPass,
+                            rawUri = raw
+                        ),
+                        null
+                    )
+                }
+            } catch (t: Throwable) {
+                Pair(null, "خطا در خواندن لینک unbar://: ${t.message ?: "نامعتبر"}")
+            }
+        }
+
+        if (lower.startsWith("slipnet://")) {
+            val payloadPart = raw.substring("slipnet://".length).substringBefore("#").trim()
+            val remarkFrag = raw.substringAfter("#", "").let { urlDecodePreservePlus(it) }
+            val decoded = try {
+                decodeBase64Flexible(payloadPart).trim()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (decoded.startsWith("{")) {
+                return parseDnsJsonObject(decoded, raw)
+            }
+            if (decoded.isNotEmpty()) {
+                val pipeParts = decoded.split('|')
+                if (pipeParts.size >= 4) {
+                    // Format family: version|tunnelType|name|domain|resolvers|... (SlipNet multi-version profile)
+                    val verOrType = pipeParts[0].trim()
+                    val offset = if (verOrType.toIntOrNull() != null) 1 else 0
+                    val rawType = pipeParts.getOrNull(offset)?.trim().orEmpty()
+                    val name = remarkFrag.ifEmpty { pipeParts.getOrNull(offset + 1)?.trim().orEmpty() }
+                    val domain = pipeParts.getOrNull(offset + 2)?.trim().orEmpty().trimEnd('.')
+                    val rawRes = pipeParts.getOrNull(offset + 3)?.trim().orEmpty()
+                    val extraFields = pipeParts.drop(offset + 4)
+                    var pubKey = ""
+                    var dohUrl = "https://1.1.1.1/dns-query"
+                    var sshHost = "127.0.0.1"
+                    var sshPort = 22
+                    var sshUser = ""
+                    var sshPass = ""
+                    var transport = if (rawType.equals("doh", ignoreCase = true)) "doh" else "udp"
+                    var recordType = ""
+                    var dnsttCompat = rawType.contains("dnstt", ignoreCase = true) || rawType.contains("noiz", ignoreCase = true) || rawType.contains("saye", ignoreCase = true)
+
+                    for (f in extraFields) {
+                        val tf = f.trim()
+                        if (tf.isEmpty() || tf == "0" || tf == "false" || tf == "true") continue
+                        when {
+                            tf.startsWith("https://", ignoreCase = true) -> dohUrl = tf
+                            (tf.length == 64 && tf.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) ||
+                                (tf.length in 43..44 && !tf.contains("://") && !tf.contains(".")) -> {
+                                if (pubKey.isEmpty()) pubKey = tf
+                            }
+                            tf.uppercase(Locale.US) in listOf("TXT", "A", "AAAA", "CNAME", "MX", "SRV") -> recordType = tf.uppercase(Locale.US)
+                            tf == "doh" || tf == "dot" || tf == "udp" -> transport = tf
+                        }
+                    }
+                    if (rawType.contains("ssh", ignoreCase = true) && extraFields.size >= 3) {
+                        val candUser = extraFields.lastOrNull { it.isNotBlank() && it != pubKey && !it.startsWith("http") }.orEmpty()
+                        if (sshUser.isEmpty() && candUser.isNotEmpty() && candUser.length < 32) {
+                            // Keep any manual credentials editable while enabling SSH mode cleanly
+                            sshHost = "127.0.0.1"
+                        }
+                    }
+                    val hasSsh = rawType.contains("ssh", ignoreCase = true)
+                    val engine = normalizeDnsEngineName(rawType, pubKey, dnsttCompat, hasSsh)
+                    val resList = splitResolverCsv(rawRes).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+                    if (domain.isEmpty() && engine != "doh") {
+                        return Pair(null, "دامنه سرور DNS در لینک slipnet:// پیدا نشد.")
+                    }
+                    return Pair(
+                        DnsTunnelProfile(
+                            id = "dns_${System.currentTimeMillis()}_${absHashShort(raw)}",
+                            name = name.ifEmpty { "SlipNet ($domain)" },
+                            engine = engine,
+                            domain = domain,
+                            pubKey = pubKey,
+                            dohUrl = dohUrl,
+                            transport = transport,
+                            resolvers = resList,
+                            dnsttCompat = dnsttCompat,
+                            recordType = recordType,
+                            sshEnabled = hasSsh,
+                            sshHost = sshHost,
+                            sshPort = sshPort,
+                            sshUser = sshUser,
+                            sshPass = sshPass,
+                            rawUri = raw
+                        ),
+                        null
+                    )
+                }
+            }
+        }
+
+        if (lower.startsWith("dnstt://") || lower.startsWith("dnst://") || lower.startsWith("vaydns://") || lower.startsWith("dns://")) {
+            val scheme = raw.substringBefore("://").lowercase(Locale.US)
+            val rest = raw.substringAfter("://")
+            if (!rest.contains("?") && !rest.contains(".")) {
+                try {
+                    val decoded = decodeBase64Flexible(rest.substringBefore("#")).trim()
+                    if (decoded.startsWith("{")) {
+                        return parseDnsJsonObject(decoded, raw)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            return try {
+                val uri = Uri.parse(raw)
+                val q = parseRawQueryMap(uri.encodedQuery)
+                val domain = (q["domain"] ?: q["ns"] ?: q["zone"] ?: uri.host ?: "").trim().trimEnd('.')
+                val pubKey = (q["key"] ?: q["pubkey"] ?: q["pk"] ?: uri.userInfo ?: "").trim()
+                val resList = splitResolverCsv(q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: "").ifEmpty {
+                    DEFAULT_DOMESTIC_RESOLVERS.toList()
+                }
+                val dohUrl = (q["doh"] ?: q["doh_url"] ?: "https://1.1.1.1/dns-query").trim()
+                val dnsttCompat = scheme.startsWith("dnst") || q["dnstt"] == "1" || q["dnstt"] == "true"
+                val sshUser = (q["ssh_user"] ?: "").trim()
+                val hasSsh = q["ssh"] == "1" || q["ssh"] == "true" || sshUser.isNotEmpty()
+                val defaultEng = if (scheme.startsWith("vaydns")) "vaydns" else "dnstt"
+                val engine = normalizeDnsEngineName(q["engine"] ?: defaultEng, pubKey, dnsttCompat, hasSsh)
+                val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: domain }.ifEmpty { "${engine.uppercase(Locale.US)} ($domain)" }
+                if (domain.isEmpty() || (engine != "doh" && pubKey.isEmpty())) {
+                    Pair(null, "لینک $scheme:// نیاز به دامنه (domain) و کلید عمومی (key/pubkey) دارد.")
+                } else {
+                    Pair(
+                        DnsTunnelProfile(
+                            id = "dns_${System.currentTimeMillis()}_${absHashShort(raw)}",
+                            name = name,
+                            engine = engine,
+                            domain = domain,
+                            pubKey = pubKey,
+                            dohUrl = dohUrl,
+                            transport = if (q["doh"] != null || q["transport"] == "doh") "doh" else (q["transport"] ?: "udp"),
+                            resolvers = resList,
+                            dnsttCompat = dnsttCompat,
+                            recordType = (q["type"] ?: q["record_type"] ?: "").uppercase(Locale.US),
+                            maxQnameLen = (q["qname"] ?: q["max_qname"] ?: "0").toIntOrNull() ?: 0,
+                            maxNumLabels = (q["labels"] ?: q["max_labels"] ?: "0").toIntOrNull() ?: 0,
+                            clientIdSize = (q["clientid"] ?: q["client_id_size"] ?: "0").toIntOrNull() ?: 0,
+                            rps = (q["rps"] ?: "0").toIntOrNull() ?: 0,
+                            sshEnabled = hasSsh,
+                            sshHost = (q["ssh_host"] ?: "127.0.0.1").trim(),
+                            sshPort = (q["ssh_port"] ?: "22").toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                            sshUser = sshUser,
+                            sshPass = (q["ssh_pass"] ?: "").trim(),
+                            rawUri = raw
+                        ),
+                        null
+                    )
+                }
+            } catch (t: Throwable) {
+                Pair(null, "خطا در تحلیل لینک $scheme://: ${t.message ?: "نامعتبر"}")
+            }
+        }
+
+        return Pair(null, "فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، dnstt://، vaydns:// یا JSON استفاده کنید.")
+    }
+
+    private fun parseDnsJsonObject(jsonText: String, rawOrig: String): Pair<DnsTunnelProfile?, String?> {
+        return try {
+            val obj = JSONObject(sanitizeJsonText(jsonText))
+            val domain = obj.optString("zone", "")
+                .ifEmpty { obj.optString("domain", "") }
+                .ifEmpty { obj.optString("dns_domain", "") }
+                .ifEmpty { obj.optString("tunnel_domain", "") }
+                .trim()
+                .trimEnd('.')
+            val pubKey = obj.optString("server_key", "")
+                .ifEmpty { obj.optString("pubkey", "") }
+                .ifEmpty { obj.optString("dns_pubkey", "") }
+                .ifEmpty { obj.optString("public_key", "") }
+                .trim()
+            val dohUrl = obj.optString("doh_url", "")
+                .ifEmpty { obj.optString("dns_doh_url", "https://1.1.1.1/dns-query") }
+                .trim()
+            val resolvers = mutableListOf<String>()
+            val rArr = obj.optJSONArray("resolvers")
+            if (rArr != null) {
+                for (i in 0 until rArr.length()) {
+                    val v = rArr.optString(i, "").trim()
+                    if (v.isNotEmpty()) resolvers.add(v)
+                }
+            } else {
+                resolvers.addAll(splitResolverCsv(obj.optString("resolvers", "")))
+            }
+            if (resolvers.isEmpty()) resolvers.addAll(DEFAULT_DOMESTIC_RESOLVERS)
+            val sshUser = obj.optString("ssh_user", "").ifEmpty { obj.optString("dns_ssh_user", "") }.trim()
+            val sshPass = obj.optString("ssh_pass", "").ifEmpty { obj.optString("dns_ssh_pass", "") }
+            val sshHost = obj.optString("ssh_host", "").ifEmpty { obj.optString("dns_ssh_host", "127.0.0.1") }.trim()
+            val sshPort = jsonOptIntFlexible(obj, "ssh_port", jsonOptIntFlexible(obj, "dns_ssh_port", 22))
+            val hasSsh = obj.optBoolean("ssh_enabled", obj.optBoolean("dns_ssh_enabled", sshUser.isNotEmpty()))
+            val dnsttCompat = obj.optBoolean("dnstt_compat", obj.optBoolean("dns_dnstt_compat", false))
+            val rawEng = obj.optString("engine", "").ifEmpty { obj.optString("dns_engine", "") }
+            val engine = normalizeDnsEngineName(rawEng, pubKey, dnsttCompat, hasSsh)
+            if (domain.isEmpty() && engine != "doh") {
+                return Pair(null, "فیلد دامنه (zone یا domain) در JSON پیدا نشد.")
+            }
+            val name = obj.optString("name", "").ifEmpty { obj.optString("remarks", domain) }.ifEmpty { "DNS ($domain)" }
+            Pair(
+                DnsTunnelProfile(
+                    id = "dns_${System.currentTimeMillis()}_${absHashShort(rawOrig)}",
+                    name = name,
+                    engine = engine,
+                    domain = domain,
+                    pubKey = pubKey,
+                    dohUrl = dohUrl,
+                    transport = obj.optString("transport", obj.optString("dns_transport", "udp")),
+                    resolvers = resolvers,
+                    tcpMode = obj.optString("tcp", obj.optString("dns_tcp_mode", "auto")),
+                    discoveryEnabled = obj.optBoolean("dns_discovery", true),
+                    dnsttCompat = dnsttCompat,
+                    recordType = obj.optString("record_type", obj.optString("dns_record_type", "")),
+                    maxQnameLen = obj.optInt("max_qname_len", obj.optInt("dns_max_qname_len", 0)),
+                    maxNumLabels = obj.optInt("max_num_labels", obj.optInt("dns_max_num_labels", 0)),
+                    clientIdSize = obj.optInt("client_id_size", obj.optInt("dns_client_id_size", 0)),
+                    rps = obj.optInt("rps", obj.optInt("dns_rps", 0)),
+                    sshEnabled = hasSsh,
+                    sshHost = sshHost,
+                    sshPort = sshPort,
+                    sshUser = sshUser,
+                    sshPass = sshPass,
+                    rawUri = rawOrig
+                ),
+                null
+            )
+        } catch (t: Throwable) {
+            Pair(null, "ساختار JSON پروفایل DNS معتبر نیست: ${t.message ?: ""}")
+        }
+    }
+
+    fun dnsProfileToJson(p: DnsTunnelProfile): JSONObject = JSONObject().apply {
+        put("id", p.id)
+        put("name", p.name)
+        put("engine", p.engine)
+        put("domain", p.domain)
+        put("pubkey", p.pubKey)
+        put("doh_url", p.dohUrl)
+        put("transport", p.transport)
+        put("resolvers", JSONArray(p.resolvers))
+        put("tcp_mode", p.tcpMode)
+        put("discovery", p.discoveryEnabled)
+        put("dnstt_compat", p.dnsttCompat)
+        put("record_type", p.recordType)
+        put("max_qname", p.maxQnameLen)
+        put("max_labels", p.maxNumLabels)
+        put("client_id_size", p.clientIdSize)
+        put("rps", p.rps)
+        put("ssh_enabled", p.sshEnabled)
+        put("ssh_host", p.sshHost)
+        put("ssh_port", p.sshPort)
+        put("ssh_user", p.sshUser)
+        put("ssh_pass", p.sshPass)
+        put("raw_uri", p.rawUri)
+    }
+
+    fun dnsProfileFromJson(obj: JSONObject): DnsTunnelProfile? {
+        val id = obj.optString("id", "").trim()
+        if (id.isEmpty()) return null
+        val rArr = obj.optJSONArray("resolvers")
+        val resList = mutableListOf<String>()
+        if (rArr != null) {
+            for (i in 0 until rArr.length()) {
+                val r = rArr.optString(i, "").trim()
+                if (r.isNotEmpty()) resList.add(r)
+            }
+        }
+        return DnsTunnelProfile(
+            id = id,
+            name = obj.optString("name", "پروفایل DNS"),
+            engine = obj.optString("engine", "soar"),
+            domain = obj.optString("domain", ""),
+            pubKey = obj.optString("pubkey", ""),
+            dohUrl = obj.optString("doh_url", "https://1.1.1.1/dns-query"),
+            transport = obj.optString("transport", "udp"),
+            resolvers = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() },
+            tcpMode = obj.optString("tcp_mode", "auto"),
+            discoveryEnabled = obj.optBoolean("discovery", true),
+            dnsttCompat = obj.optBoolean("dnstt_compat", false),
+            recordType = obj.optString("record_type", ""),
+            maxQnameLen = obj.optInt("max_qname", 0),
+            maxNumLabels = obj.optInt("max_labels", 0),
+            clientIdSize = obj.optInt("client_id_size", 0),
+            rps = obj.optInt("rps", 0),
+            sshEnabled = obj.optBoolean("ssh_enabled", false),
+            sshHost = obj.optString("ssh_host", "127.0.0.1"),
+            sshPort = obj.optInt("ssh_port", 22),
+            sshUser = obj.optString("ssh_user", ""),
+            sshPass = obj.optString("ssh_pass", ""),
+            rawUri = obj.optString("raw_uri", "")
         )
     }
 

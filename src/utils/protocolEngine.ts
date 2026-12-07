@@ -1,5 +1,7 @@
 import type {
   BlackoutDnsConfig,
+  DnsEngineType,
+  DnsTunnelProfile,
   FreeV2rayRepo,
   HardenerOptions,
   LegacyServerInput,
@@ -116,6 +118,13 @@ export const REGIME_PROFILES: Record<
     transportStrategy: 'Aether Diversified Multi-Subnet Race (MASQUE H2/H3 + WireGuard)',
     expectedThroughput: 'سرعت بالا و اتصال مستقیم روی همه شبکه‌ها بدون زنجیره‌سازی بین هسته‌ها',
   },
+  direct: {
+    id: 'direct',
+    title: 'مستقیم (Direct · ضدقطعی DNS)',
+    summary: 'ارسال مستقیم بسته‌های DNS بدون واسطه روی ریزالورهای سالم داخلی ایران (Soar/Unbar, VayDNS, DNSTT, SayeDNS, DoH) برای عبور کل دستگاه هنگام قطعی سراسری.',
+    transportStrategy: 'Direct UDP/TCP/DoH DNS Tunnel (Soar + VayDNS + DNSTT + Bundled IR Resolvers)',
+    expectedThroughput: 'پایدار در شرایط قطعی کامل بین‌الملل با تونل تمام‌سیستم',
+  },
   'anti-throttle': {
     id: 'anti-throttle',
     title: 'ضد افت سرعت (Anti-Throttle)',
@@ -191,7 +200,7 @@ export function allowedRegimesForProtocol(
     return ['auto', 'hyper', 'normal', 'severe', 'blackout'];
   }
   if (protocol === 'dns') {
-    return ['severe', 'blackout'];
+    return ['direct'];
   }
   if (protocol === 'ikev2') {
     return ['auto', 'anti-throttle', 'standard', 'normal', 'severe', 'blackout'];
@@ -207,7 +216,7 @@ export function normalizeRegimeForProtocol(
   if (allowed.includes(current)) return current;
   if (protocol === 'aether' || protocol === 'warp') return 'auto';
   if (protocol === 'psiphon') return current === 'standard' ? 'hyper' : 'auto';
-  if (protocol === 'dns') return 'severe';
+  if (protocol === 'dns') return 'direct';
   return 'auto';
 }
 
@@ -215,6 +224,9 @@ export function regimeTitleForProtocol(
   protocol: 'aether' | 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns',
   regime: ThreatRegime
 ): string {
+  if (protocol === 'dns') {
+    return 'مستقیم (Direct)';
+  }
   if (regime === 'auto') {
     if (protocol === 'v2ray') return 'خودکار V2Ray (انتخاب هوشمند بهترین مسیر شبکه)';
     if (protocol === 'ikev2') return 'خودکار IKEv2 (انتخاب هوشمند بهترین مسیر شبکه)';
@@ -1606,9 +1618,9 @@ export function evaluateSafetyGuardrails(
 
   checks.push({
     id: 'non-root',
-    title: 'اجرای ایمن با VpnService استاندارد (فقط تلگرام در حالت DNS قطعی)',
+    title: 'اجرای تمام‌سیستم با VpnService استاندارد (Soar / VayDNS / DNSTT / DoH + بایپس داخلی)',
     detail: guardrails.nonRootVpnService
-      ? 'از API رسمی اندروید استفاده می‌شود و در تونل DNS فقط تلگرام از VPN عبور می‌کند.'
+      ? 'از API رسمی اندروید استفاده می‌شود و کل ترافیک دستگاه با استثنای برنامه‌ها و بانک‌های ایرانی از تونل DNS عبور می‌کند.'
       : 'حالت غیر استاندارد فعال است که ریسک ناسازگاری روی برخی گوشی‌ها دارد.',
     status: guardrails.nonRootVpnService ? 'pass' : 'warn',
   });
@@ -1648,31 +1660,320 @@ export function evaluateSafetyGuardrails(
 
 export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, unknown> {
   const cleanResolvers = cfg.resolvers.map((r) => r.trim()).filter(Boolean);
+  const engine: DnsEngineType = cfg.engine || 'soar';
   return {
-    ramer_profile: 'blackout-multipath-dns-quic-telegram-only',
-    tunnel_domain: cfg.tunnelDomain.trim() || 't.example-relay.org',
-    split_tunnel_scope: 'telegram-only',
+    ramer_profile: 'blackout-full-device-dns-vpn',
+    dns_engine: engine,
+    dns_domain: cfg.tunnelDomain.trim() || 't.example-relay.org',
+    dns_pubkey: (cfg.pubKey || '').trim(),
+    dns_doh_url: (cfg.dohUrl || 'https://1.1.1.1/dns-query').trim(),
+    dns_tcp_mode: cfg.tcpMode || 'auto',
+    dns_discovery_bundled_ir: cfg.useBundledIr ?? true,
+    split_tunnel_scope: 'full-device-with-ir-bypass',
     allowed_regimes: allowedRegimesForProtocol('dns'),
     multipath_scheduler: {
-      strategy: 'adaptive-rtt-weighted',
+      strategy: 'adaptive-rtt-stability-scanner',
       max_concurrent_resolvers: Math.min(cfg.maxConcurrentPaths, cleanResolvers.length || 1),
       qps_cap_per_resolver: Math.min(cfg.qpsPerResolver, cfg.guardrails.batterySafeQpsCap),
       resolvers: cleanResolvers.length > 0 ? cleanResolvers : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
     },
     transport: {
-      outer: 'dns-over-quic-udp53',
+      outer: engine === 'doh' ? 'dns-over-https' : `${engine}-dns-tunnel`,
       fallback_relay: cfg.fallbackTurnRelay.trim() || 'turn:stun.ramer-relay.org:3478',
       encryption: cfg.guardrails.enforceE2eEncryption ? 'noise-ik-chacha20poly1305' : 'none',
       anti_amplification: cfg.guardrails.antiAmplification,
+      ssh_over_dns: Boolean(cfg.sshEnabled)
+        ? {
+            enabled: true,
+            host: (cfg.sshHost || '127.0.0.1').trim(),
+            port: cfg.sshPort || 22,
+            user: (cfg.sshUser || '').trim(),
+          }
+        : { enabled: false },
     },
     device_safety: {
       android_vpn_service_non_root: cfg.guardrails.nonRootVpnService,
-      telegram_only_allowed_apps: true,
+      full_device_vpn: true,
       domestic_split_tunnel_ir: cfg.guardrails.domesticSplitTunnel,
       kill_switch: cfg.guardrails.killSwitch,
       ad_blocker: Boolean(cfg.guardrails.adBlocker),
       dns_leak_guard: cfg.guardrails.dnsLeakProtection,
     },
+  };
+}
+
+function normalizeDnsEngineName(
+  raw: string,
+  pubKey: string,
+  dnsttCompat: boolean,
+  hasSsh: boolean
+): DnsEngineType {
+  const v = raw.trim().toLowerCase();
+  if (v === 'doh') return 'doh';
+  if (v.includes('saye') || v.includes('noiz')) return 'saye';
+  if (v.includes('soar') || v.includes('unbar') || v.includes('slipstream')) {
+    return hasSsh || v.includes('ssh') ? 'soar_ssh' : 'soar';
+  }
+  if (v.includes('dnst')) {
+    return hasSsh || v.includes('ssh') ? 'dnstt_ssh' : 'dnstt';
+  }
+  if (v.includes('vay')) {
+    return hasSsh || v.includes('ssh') ? 'vaydns_ssh' : 'vaydns';
+  }
+  if (dnsttCompat) return hasSsh ? 'dnstt_ssh' : 'dnstt';
+  if (pubKey.trim().length === 64) return hasSsh ? 'dnstt_ssh' : 'dnstt';
+  return hasSsh ? 'soar_ssh' : 'soar';
+}
+
+function splitResolverList(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,;\n\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+export function parseDnsConfigUri(
+  rawInput: string
+): { ok: true; profile: DnsTunnelProfile } | { ok: false; error: string } {
+  const raw = (rawInput || '').trim().replace(/^\uFEFF/, '');
+  if (!raw) {
+    return {
+      ok: false,
+      error: 'لطفاً لینک unbar://، slipnet://، dnstt://، vaydns:// یا JSON را وارد کنید.',
+    };
+  }
+  if (/^slipnet-enc:\/\//i.test(raw)) {
+    return {
+      ok: false,
+      error:
+        'لینک‌های رمزگذاری‌شده slipnet-enc:// پشتیبانی نمی‌شوند؛ نسخه بازشده slipnet:// یا لینک unbar:// را وارد کنید.',
+    };
+  }
+
+  const parseJsonObj = (jsonText: string): { ok: true; profile: DnsTunnelProfile } | { ok: false; error: string } => {
+    try {
+      const obj = JSON.parse(stripJsonCommentsAndTrailingCommas(jsonText)) as Record<string, unknown>;
+      const domain = String(obj.zone || obj.domain || obj.dns_domain || obj.tunnel_domain || '')
+        .trim()
+        .replace(/\.+$/, '');
+      const pubKey = String(obj.server_key || obj.pubkey || obj.dns_pubkey || obj.public_key || '').trim();
+      const dohUrl = String(obj.doh_url || obj.dns_doh_url || 'https://1.1.1.1/dns-query').trim();
+      const resRaw = obj.resolvers;
+      const resolvers = Array.isArray(resRaw)
+        ? resRaw.map((x) => String(x).trim()).filter(Boolean)
+        : typeof resRaw === 'string'
+          ? splitResolverList(resRaw)
+          : [];
+      const sshUser = String(obj.ssh_user || obj.dns_ssh_user || '').trim();
+      const sshHost = String(obj.ssh_host || obj.dns_ssh_host || '127.0.0.1').trim();
+      const sshPort = Number(obj.ssh_port || obj.dns_ssh_port || 22) || 22;
+      const hasSsh = Boolean(obj.ssh_enabled ?? obj.dns_ssh_enabled ?? sshUser.length > 0);
+      const dnsttCompat = Boolean(obj.dnstt_compat ?? obj.dns_dnstt_compat ?? false);
+      const engine = normalizeDnsEngineName(
+        String(obj.engine || obj.dns_engine || ''),
+        pubKey,
+        dnsttCompat,
+        hasSsh
+      );
+      if (!domain && engine !== 'doh') {
+        return { ok: false, error: 'فیلد دامنه (zone یا domain) در JSON پیدا نشد.' };
+      }
+      return {
+        ok: true,
+        profile: {
+          name: String(obj.name || obj.remarks || domain || 'DNS Profile').trim(),
+          engine,
+          domain,
+          pubKey,
+          dohUrl,
+          resolvers: resolvers.length > 0 ? resolvers : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+          tcpMode: (String(obj.tcp || obj.dns_tcp_mode || 'auto').toLowerCase() === 'tcp'
+            ? 'tcp'
+            : String(obj.tcp || obj.dns_tcp_mode || 'auto').toLowerCase() === 'udp'
+              ? 'udp'
+              : 'auto'),
+          discoveryEnabled: obj.dns_discovery !== false,
+          dnsttCompat,
+          sshEnabled: hasSsh,
+          sshHost,
+          sshPort,
+          sshUser,
+          rawUri: raw,
+        },
+      };
+    } catch {
+      return { ok: false, error: 'ساختار JSON پروفایل DNS معتبر نیست.' };
+    }
+  };
+
+  if (raw.startsWith('{')) {
+    return parseJsonObj(raw);
+  }
+
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('unbar://')) {
+    const rest = raw.slice('unbar://'.length);
+    if (!rest.includes('?') && !rest.includes('@') && !rest.includes('.')) {
+      try {
+        const decoded = decodeBase64Utf8(rest).trim();
+        if (decoded.startsWith('{')) return parseJsonObj(decoded);
+      } catch {
+        // ignore base64 fallback error
+      }
+    }
+    try {
+      const hasExplicitHost = !rest.startsWith('?') && !rest.startsWith('#') && !rest.startsWith('/');
+      const normalized = hasExplicitHost
+        ? `https://${rest}`
+        : `https://ramer-empty-host.invalid${rest.startsWith('/') ? '' : '/'}${rest}`;
+      const u = new URL(normalized);
+      const q = u.searchParams;
+      const hostFallback = u.hostname === 'ramer-empty-host.invalid' ? '' : u.hostname;
+      const domain = (q.get('zone') || q.get('domain') || q.get('ns') || hostFallback || '').trim().replace(/\.+$/, '');
+      const pubKey = (q.get('key') || q.get('pubkey') || q.get('server_key') || decodeURIComponent(u.username || '')).trim();
+      const resList = splitResolverList(q.get('resolver') || q.get('resolvers') || q.get('dns') || '');
+      const sshUser = (q.get('ssh_user') || '').trim();
+      const hasSsh = q.get('ssh') === '1' || q.get('ssh') === 'true' || sshUser.length > 0;
+      const engine = normalizeDnsEngineName(q.get('engine') || 'soar', pubKey, false, hasSsh);
+      const name = decodeURIComponent(u.hash.replace(/^#/, '') || '') || q.get('name') || `Unbar (${domain})`;
+      if (!domain || !pubKey) {
+        return { ok: false, error: 'لینک unbar:// باید شامل دامنه (zone/domain) و کلید عمومی (key/pubkey) باشد.' };
+      }
+      return {
+        ok: true,
+        profile: {
+          name,
+          engine,
+          domain,
+          pubKey,
+          dohUrl: 'https://1.1.1.1/dns-query',
+          resolvers: resList.length > 0 ? resList : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+          tcpMode: q.get('tcp') === 'tcp' ? 'tcp' : q.get('tcp') === 'udp' ? 'udp' : 'auto',
+          discoveryEnabled: q.get('discovery') !== '0',
+          dnsttCompat: false,
+          sshEnabled: hasSsh,
+          sshHost: (q.get('ssh_host') || '127.0.0.1').trim(),
+          sshPort: Number(q.get('ssh_port') || 22) || 22,
+          sshUser,
+          rawUri: raw,
+        },
+      };
+    } catch {
+      return { ok: false, error: 'خطا در خواندن لینک unbar://.' };
+    }
+  }
+
+  if (lower.startsWith('slipnet://')) {
+    const bodyPart = raw.slice('slipnet://'.length).split('#')[0].trim();
+    const frag = raw.includes('#') ? decodeURIComponent(raw.split('#')[1] || '').trim() : '';
+    let decoded = '';
+    try {
+      decoded = decodeBase64Utf8(bodyPart).trim();
+    } catch {
+      return { ok: false, error: 'محتوای Base64 لینک slipnet:// نامعتبر است.' };
+    }
+    if (decoded.startsWith('{')) return parseJsonObj(decoded);
+    const parts = decoded.split('|');
+    if (parts.length < 4) {
+      return { ok: false, error: 'ساختار پروفایل slipnet:// کامل نیست.' };
+    }
+    const offset = /^\d+$/.test(parts[0].trim()) ? 1 : 0;
+    const rawType = (parts[offset] || '').trim();
+    const name = frag || (parts[offset + 1] || '').trim();
+    const domain = (parts[offset + 2] || '').trim().replace(/\.+$/, '');
+    const resList = splitResolverList(parts[offset + 3] || '');
+    const extra = parts.slice(offset + 4);
+    let pubKey = '';
+    let dohUrl = 'https://1.1.1.1/dns-query';
+    for (const f of extra) {
+      const tf = f.trim();
+      if (!tf) continue;
+      if (tf.startsWith('https://')) dohUrl = tf;
+      else if (/^[0-9a-fA-F]{64}$/.test(tf) || (tf.length >= 43 && tf.length <= 44 && !tf.includes('://') && !tf.includes('.'))) {
+        if (!pubKey) pubKey = tf;
+      }
+    }
+    const hasSsh = /ssh/i.test(rawType);
+    const dnsttCompat = /dnstt|noiz|saye/i.test(rawType);
+    const engine = normalizeDnsEngineName(rawType, pubKey, dnsttCompat, hasSsh);
+    if (!domain && engine !== 'doh') {
+      return { ok: false, error: 'دامنه سرور DNS در لینک slipnet:// پیدا نشد.' };
+    }
+    return {
+      ok: true,
+      profile: {
+        name: name || `SlipNet (${domain})`,
+        engine,
+        domain,
+        pubKey,
+        dohUrl,
+        resolvers: resList.length > 0 ? resList : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+        tcpMode: 'auto',
+        discoveryEnabled: true,
+        dnsttCompat,
+        sshEnabled: hasSsh,
+        sshHost: '127.0.0.1',
+        sshPort: 22,
+        sshUser: '',
+        rawUri: raw,
+      },
+    };
+  }
+
+  if (/^(dnstt|dnst|vaydns|dns):\/\//i.test(raw)) {
+    const scheme = raw.split('://')[0].toLowerCase();
+    const rest = raw.slice(scheme.length + 3);
+    try {
+      const hasExplicitHost = !rest.startsWith('?') && !rest.startsWith('#') && !rest.startsWith('/');
+      const normalized = hasExplicitHost
+        ? `https://${rest}`
+        : `https://ramer-empty-host.invalid${rest.startsWith('/') ? '' : '/'}${rest}`;
+      const u = new URL(normalized);
+      const q = u.searchParams;
+      const hostFallback = u.hostname === 'ramer-empty-host.invalid' ? '' : u.hostname;
+      const domain = (q.get('domain') || q.get('ns') || q.get('zone') || hostFallback || '').trim().replace(/\.+$/, '');
+      const pubKey = (q.get('key') || q.get('pubkey') || q.get('pk') || decodeURIComponent(u.username || '')).trim();
+      const resList = splitResolverList(q.get('resolver') || q.get('resolvers') || q.get('dns') || '');
+      const dohUrl = (q.get('doh') || q.get('doh_url') || 'https://1.1.1.1/dns-query').trim();
+      const dnsttCompat = scheme.startsWith('dnst') || q.get('dnstt') === '1' || q.get('dnstt') === 'true';
+      const sshUser = (q.get('ssh_user') || '').trim();
+      const hasSsh = q.get('ssh') === '1' || q.get('ssh') === 'true' || sshUser.length > 0;
+      const defaultEng = scheme === 'vaydns' ? 'vaydns' : 'dnstt';
+      const engine = normalizeDnsEngineName(q.get('engine') || defaultEng, pubKey, dnsttCompat, hasSsh);
+      if (!domain || (engine !== 'doh' && !pubKey)) {
+        return { ok: false, error: `لینک ${scheme}:// نیاز به دامنه (domain) و کلید عمومی (key/pubkey) دارد.` };
+      }
+      return {
+        ok: true,
+        profile: {
+          name: decodeURIComponent(u.hash.replace(/^#/, '') || '') || q.get('name') || `${engine.toUpperCase()} (${domain})`,
+          engine,
+          domain,
+          pubKey,
+          dohUrl,
+          resolvers: resList.length > 0 ? resList : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+          tcpMode: 'auto',
+          discoveryEnabled: true,
+          dnsttCompat,
+          sshEnabled: hasSsh,
+          sshHost: (q.get('ssh_host') || '127.0.0.1').trim(),
+          sshPort: Number(q.get('ssh_port') || 22) || 22,
+          sshUser,
+          rawUri: raw,
+        },
+      };
+    } catch {
+      return { ok: false, error: `خطا در تحلیل لینک ${scheme}://.` };
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، dnstt://، vaydns:// یا JSON استفاده کنید.',
   };
 }
 

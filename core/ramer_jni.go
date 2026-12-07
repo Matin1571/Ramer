@@ -159,6 +159,22 @@ func Java_org_ramer_client_RamerNative_scanPsiphonCdn(env *C.JNIEnv, cls C.jclas
 	return returnCStringToJava(env, transport.ScanPsiphonCdnDeepJSON(provStr, sniStr, deepJ != 0))
 }
 
+//export Java_org_ramer_client_RamerNative_scanDnsResolvers
+func Java_org_ramer_client_RamerNative_scanDnsResolvers(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"resolvers":[],"error":"native panic recovered"}`)
+		}
+	}()
+	cStr := C.ramerJstrToC(env, profileJ)
+	profileJSON := ""
+	if cStr != nil {
+		profileJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, profileJ, cStr)
+	}
+	return returnCStringToJava(env, transport.ScanDnsResolversJSON(profileJSON))
+}
+
 //export Java_org_ramer_client_RamerNative_measureLivePing
 func Java_org_ramer_client_RamerNative_measureLivePing(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {
