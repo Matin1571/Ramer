@@ -2105,6 +2105,15 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(layoutXml, /id\/btnPingDnsConfig/);
   assert.match(layoutXml, /id\/btnDnsRecordTypePicker/);
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
+
+  const pickerCalls = [...mainKt.matchAll(/showOptionPickerDialog\(([\s\S]*?)\)\s*\{([^->\n]+)->/g)];
+  assert.equal(pickerCalls.length, 14);
+  for (const call of pickerCalls) {
+    assert.ok(
+      call[2].includes(','),
+      `Expected 2-arg lambda (index, key) on showOptionPickerDialog call, got: ${call[2].trim()}`
+    );
+  }
 });
 
 

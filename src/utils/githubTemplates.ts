@@ -39209,7 +39209,7 @@ class MainActivity : AppCompatActivity() {
                 title = "انتخاب بستر انتقال DNS",
                 options = opts,
                 selectedKey = dnsTransport
-            ) { chosen ->
+            ) { _, chosen ->
                 dnsTransport = chosen
                 saveDnsState()
                 refreshDnsConfigSection()
@@ -39224,7 +39224,7 @@ class MainActivity : AppCompatActivity() {
                 title = "نوع رکورد کوئری DNS",
                 options = opts,
                 selectedKey = dnsRecordType
-            ) { chosen ->
+            ) { _, chosen ->
                 dnsRecordType = chosen
                 saveDnsState()
                 refreshDnsConfigSection()
@@ -39243,7 +39243,7 @@ class MainActivity : AppCompatActivity() {
                 title = "حالت TCP-DNS پورت ۵۳",
                 options = opts,
                 selectedKey = dnsTcpMode
-            ) { chosen ->
+            ) { _, chosen ->
                 dnsTcpMode = chosen
                 isSyncingDnsFields = true
                 switchDnsTcpMode.isChecked = chosen != "off"
@@ -39265,7 +39265,7 @@ class MainActivity : AppCompatActivity() {
                 title = "کشور استخر کشف خودکار Soar / SlipNet",
                 options = opts,
                 selectedKey = dnsCountry
-            ) { chosen ->
+            ) { _, chosen ->
                 dnsCountry = chosen
                 saveDnsState()
                 refreshDnsConfigSection()
@@ -39281,7 +39281,7 @@ class MainActivity : AppCompatActivity() {
                 title = "نحوه توزیع روی ریزالورها",
                 options = opts,
                 selectedKey = dnsResolverMode
-            ) { chosen ->
+            ) { _, chosen ->
                 dnsResolverMode = chosen
                 saveDnsState()
                 refreshDnsConfigSection()
@@ -39298,7 +39298,7 @@ class MainActivity : AppCompatActivity() {
                 title = "منبع لیست کشف ریزالور",
                 options = opts,
                 selectedKey = dnsDiscoveryList
-            ) { chosen ->
+            ) { _, chosen ->
                 dnsDiscoveryList = chosen
                 saveDnsState()
                 refreshDnsConfigSection()
