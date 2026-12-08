@@ -2101,6 +2101,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(cfgKt, /slipnet-bundle-enc:\/\//);
   assert.match(mainKt, /fun showFreeV2rayWarningDialog/);
   assert.match(mainKt, /import kotlin\.math\.roundToInt/);
+  assert.match(mainKt, /import android\.text\.InputType/);
   assert.match(layoutXml, /id\/btnPingDnsConfig/);
   assert.match(layoutXml, /id\/btnDnsRecordTypePicker/);
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
