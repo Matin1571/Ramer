@@ -16,6 +16,11 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -166,19 +171,35 @@ data class DnsTunnelProfile(
     val dohUrl: String = "https://1.1.1.1/dns-query",
     val transport: String = "udp", // "udp" | "doh" | "dot"
     val resolvers: List<String> = emptyList(),
-    val tcpMode: String = "auto",
+    val tcpMode: String = "auto", // "auto" | "on" | "only" | "off"
     val discoveryEnabled: Boolean = true,
+    val discoveryCountry: String = "IR", // "IR" | "RU" | "CN" | "GLOBAL"
+    val discoveryList: String = "soar", // "soar" | "app" | "custom"
+    val discoveryCustom: String = "",
+    val resolverMode: String = "roundrobin", // "roundrobin" | "fanout"
+    val rrSpreadCount: Int = 0,
     val dnsttCompat: Boolean = false,
-    val recordType: String = "",
+    val recordType: String = "", // "" | "TXT" | "AAAA" | "CNAME" | "A" | "MX" | "NS" | "SRV" | "NULL" | "CAA"
+    val dnsPayloadSize: Int = 0,
     val maxQnameLen: Int = 0,
     val maxNumLabels: Int = 0,
     val clientIdSize: Int = 0,
     val rps: Int = 0,
+    val idleTimeoutSec: Int = 0,
+    val keepaliveSec: Int = 0,
+    val udpTimeoutMs: Int = 0,
+    val maxAnswer: Int = 0,
+    val safeQname: Int = 0,
+    val socksUser: String = "",
+    val socksPass: String = "",
     val sshEnabled: Boolean = false,
     val sshHost: String = "127.0.0.1",
     val sshPort: Int = 22,
     val sshUser: String = "",
     val sshPass: String = "",
+    val sshAuthType: String = "password",
+    val sshPrivKey: String = "",
+    val sshPassphrase: String = "",
     val rawUri: String = ""
 )
 
@@ -2744,17 +2765,32 @@ object RamerConfigEngine {
         dnsTransport: String = "udp",
         dnsTcpMode: String = "auto",
         dnsRecordType: String = "",
+        dnsPayloadSize: Int = 0,
         dnsMaxQname: Int = 0,
         dnsMaxLabels: Int = 0,
         dnsClientIdSize: Int = 0,
         dnsRps: Int = 0,
+        dnsIdleTimeoutSec: Int = 0,
+        dnsKeepaliveSec: Int = 0,
+        dnsUdpTimeoutMs: Int = 0,
+        dnsMaxAnswer: Int = 0,
+        dnsSafeQname: Int = 0,
+        dnsCountry: String = "IR",
+        dnsDiscoveryList: String = "soar",
+        dnsDiscoveryCustom: String = "",
+        dnsResolverMode: String = "roundrobin",
+        dnsRrSpread: Int = 0,
         dnsDnsttCompat: Boolean = false,
         dnsDiscovery: Boolean = true,
+        dnsSocksUser: String = "",
+        dnsSocksPass: String = "",
         dnsSshEnabled: Boolean = false,
         dnsSshHost: String = "",
         dnsSshPort: Int = 22,
         dnsSshUser: String = "",
-        dnsSshPass: String = ""
+        dnsSshPass: String = "",
+        dnsSshPrivKey: String = "",
+        dnsSshPassphrase: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -2881,18 +2917,32 @@ object RamerConfigEngine {
                     put("dns_transport", dnsTransport.ifEmpty { "udp" })
                     put("dns_tcp_mode", dnsTcpMode.ifEmpty { "auto" })
                     put("dns_discovery", dnsDiscovery)
-                    put("dns_country", "IR")
+                    put("dns_country", dnsCountry.ifEmpty { "IR" })
+                    put("dns_discovery_list", dnsDiscoveryList.ifEmpty { "soar" })
+                    if (dnsDiscoveryCustom.trim().isNotEmpty()) put("dns_discovery_custom", dnsDiscoveryCustom.trim())
+                    put("dns_resolver_mode", dnsResolverMode.ifEmpty { "roundrobin" })
+                    if (dnsRrSpread > 0) put("dns_rr_spread", dnsRrSpread)
                     put("dns_dnstt_compat", dnsDnsttCompat || dnsEngine.startsWith("dnstt") || dnsEngine.startsWith("sayedns") || dnsEngine.startsWith("noizdns"))
                     if (dnsRecordType.trim().isNotEmpty()) put("dns_record_type", dnsRecordType.trim().uppercase(Locale.US))
+                    if (dnsPayloadSize > 0) put("dns_payload_size", dnsPayloadSize)
                     if (dnsMaxQname > 0) put("dns_max_qname_len", dnsMaxQname)
                     if (dnsMaxLabels > 0) put("dns_max_num_labels", dnsMaxLabels)
                     if (dnsClientIdSize > 0) put("dns_client_id_size", dnsClientIdSize)
                     if (dnsRps > 0) put("dns_rps", dnsRps)
+                    if (dnsIdleTimeoutSec > 0) put("dns_idle_timeout_sec", dnsIdleTimeoutSec)
+                    if (dnsKeepaliveSec > 0) put("dns_keepalive_sec", dnsKeepaliveSec)
+                    if (dnsUdpTimeoutMs > 0) put("dns_udp_timeout_ms", dnsUdpTimeoutMs)
+                    if (dnsMaxAnswer > 0) put("dns_max_answer", dnsMaxAnswer)
+                    if (dnsSafeQname > 0) put("dns_safe_qname", dnsSafeQname)
+                    if (dnsSocksUser.trim().isNotEmpty()) put("dns_socks_user", dnsSocksUser.trim())
+                    if (dnsSocksPass.isNotEmpty()) put("dns_socks_pass", dnsSocksPass)
                     put("dns_ssh_enabled", dnsSshEnabled || dnsEngine.endsWith("_ssh"))
                     if (dnsSshHost.trim().isNotEmpty()) put("dns_ssh_host", dnsSshHost.trim())
                     put("dns_ssh_port", dnsSshPort.coerceIn(1, 65535))
                     if (dnsSshUser.trim().isNotEmpty()) put("dns_ssh_user", dnsSshUser.trim())
                     if (dnsSshPass.isNotEmpty()) put("dns_ssh_pass", dnsSshPass)
+                    if (dnsSshPrivKey.trim().isNotEmpty()) put("dns_ssh_priv_key", dnsSshPrivKey.trim())
+                    if (dnsSshPassphrase.isNotEmpty()) put("dns_ssh_passphrase", dnsSshPassphrase)
                 }
             }
         }.toString(2)
@@ -3353,13 +3403,130 @@ object RamerConfigEngine {
             .distinct()
     }
 
-    fun parseDnsConfigUri(rawInput: String): Pair<DnsTunnelProfile?, String?> {
+    const val FREE_V2RAY_WARNING_TEXT =
+        "🚨 هشدار: کانفیگ‌های این مخزن های رایگان و موارد مشابه، از منابع آنلاین عمومی دستچین شده، بدون مالک/مدیر مشخص بوده، و همچنین شرایط حریم خصوصی مشخصی ندارند.\nبرخی کانفیگ‌ها حتی رمزنگاری هم ندارند.\nهنگام استفاده از سایت‌های حساس، از جمله صرافی، به این موارد توجه کنید و سازنده این اپلیکیشن هیچ مسئولیتی در قبال امنیت این مخزن ها ندارد."
+
+    val DNS_RECORD_TYPES = listOf("TXT", "AAAA", "CNAME", "A", "MX", "NS", "SRV", "NULL", "CAA")
+
+    fun detectDnsEncryptedScheme(rawInput: String): String? {
+        val raw = rawInput.trim()
+        return when {
+            raw.startsWith("slipnet-enc://", ignoreCase = true) -> "hex"
+            raw.startsWith("slipnet-bundle-enc://", ignoreCase = true) -> "password"
+            else -> null
+        }
+    }
+
+    private fun safeDecodeB64Bytes(raw: String): ByteArray {
+        val clean = raw.trim().replace('-', '+').replace('_', '/')
+        val pad = (4 - clean.length % 4) % 4
+        return Base64.decode(clean + "=".repeat(pad), Base64.DEFAULT)
+    }
+
+    private fun safeTryB64Utf8(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        return try {
+            String(safeDecodeB64Bytes(t), Charsets.UTF_8).trim()
+        } catch (_: Throwable) {
+            t
+        }
+    }
+
+    private fun decryptSlipnetEncryptedPayload(rawInput: String, decryptSecret: String): Pair<String?, String?> {
+        val raw = rawInput.trim()
+        val secret = decryptSecret.trim()
+        if (raw.startsWith("slipnet-enc://", ignoreCase = true)) {
+            if (secret.length != 64 || !secret.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                return Pair(null, "لینک slipnet-enc:// نیازمند کلید رمزگشایی ۶۴ کاراکتری Hex ناشر است.")
+            }
+            return try {
+                val b64 = raw.substring("slipnet-enc://".length).substringBefore("#").trim()
+                val payload = safeDecodeB64Bytes(b64)
+                if (payload.size < 1 + 12 + 16 || payload[0].toInt() != 0x01) {
+                    return Pair(null, "فرمت باینری slipnet-enc:// نامعتبر است.")
+                }
+                val keyBytes = ByteArray(32) { i ->
+                    secret.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+                }
+                val iv = payload.copyOfRange(1, 13)
+                val ct = payload.copyOfRange(13, payload.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                Pair(String(cipher.doFinal(ct), Charsets.UTF_8).trim(), null)
+            } catch (_: Throwable) {
+                Pair(null, "رمزگشایی slipnet-enc:// ناموفق بود؛ کلید ۶۴ کاراکتری را بررسی کنید.")
+            }
+        }
+        if (raw.startsWith("slipnet-bundle-enc://", ignoreCase = true)) {
+            if (secret.isEmpty()) {
+                return Pair(null, "برای باز کردن لینک slipnet-bundle-enc:// باید رمز عبور بسته را وارد کنید.")
+            }
+            return try {
+                val b64 = raw.substring("slipnet-bundle-enc://".length).substringBefore("#").trim()
+                val payload = safeDecodeB64Bytes(b64)
+                if (payload.size < 1 + 16 + 12 + 16 || payload[0].toInt() != 0x01) {
+                    return Pair(null, "فرمت باینری slipnet-bundle-enc:// نامعتبر است.")
+                }
+                val salt = payload.copyOfRange(1, 17)
+                val iv = payload.copyOfRange(17, 29)
+                val ct = payload.copyOfRange(29, payload.size)
+                val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                val spec = PBEKeySpec(secret.toCharArray(), salt, 600000, 256)
+                val keyBytes = factory.generateSecret(spec).encoded
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+                Pair(String(cipher.doFinal(ct), Charsets.UTF_8).trim(), null)
+            } catch (_: Throwable) {
+                Pair(null, "رمز عبور slipnet-bundle-enc:// اشتباه است یا فایل بسته خراب است.")
+            }
+        }
+        return Pair(raw, null)
+    }
+
+    private fun normalizeDnsRecordType(raw: String?): String {
+        val clean = (raw ?: "").trim().uppercase(Locale.US)
+        return if (clean in DNS_RECORD_TYPES) clean else ""
+    }
+
+    private fun normalizeDnsTcpMode(raw: String?): String {
+        return when ((raw ?: "").trim().lowercase(Locale.US)) {
+            "on", "tcp" -> "on"
+            "only" -> "only"
+            "off", "udp" -> "off"
+            else -> "auto"
+        }
+    }
+
+    fun parseDnsConfigUri(rawInput: String, decryptSecret: String = ""): Pair<DnsTunnelProfile?, String?> {
         val raw = rawInput.trim().trimStart('\uFEFF')
         if (raw.isEmpty()) {
-            return Pair(null, "لطفاً لینک unbar://، slipnet://، dnstt://، vaydns:// یا JSON را وارد کنید.")
+            return Pair(null, "لطفاً لینک unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON را وارد کنید.")
         }
-        if (raw.startsWith("slipnet-enc://", ignoreCase = true)) {
-            return Pair(null, "لینک‌های رمزگذاری‌شده slipnet-enc:// پشتیبانی نمی‌شوند؛ نسخه بازشده slipnet:// یا لینک unbar:// را وارد کنید.")
+        val encScheme = detectDnsEncryptedScheme(raw)
+        if (encScheme != null) {
+            if (decryptSecret.trim().isEmpty()) {
+                val msg = if (encScheme == "hex") {
+                    "لینک‌های رمزگذاری‌شده slipnet-enc:// نیازمند کلید رمزگشایی ۶۴ کاراکتری Hex هستند."
+                } else {
+                    "لینک slipnet-bundle-enc:// با رمز عبور محافظت شده است؛ رمز عبور را وارد کنید."
+                }
+                return Pair(null, msg)
+            }
+            val (plain, decErr) = decryptSlipnetEncryptedPayload(raw, decryptSecret)
+            if (plain == null || decErr != null) {
+                return Pair(null, decErr ?: "خطا در رمزگشایی لینک.")
+            }
+            val innerTarget = if (
+                plain.startsWith("slipnet://", ignoreCase = true) ||
+                plain.startsWith("unbar://", ignoreCase = true) ||
+                plain.startsWith("{")
+            ) {
+                plain
+            } else {
+                "slipnet://$plain"
+            }
+            return parseDnsConfigUri(innerTarget)
         }
 
         val cleanedJson = sanitizeJsonText(raw)
@@ -3382,6 +3549,14 @@ object RamerConfigEngine {
             return try {
                 val uri = Uri.parse(raw)
                 val q = parseRawQueryMap(uri.encodedQuery)
+                val dataParam = q["data"]
+                if (!dataParam.isNullOrEmpty()) {
+                    try {
+                        val decData = decodeBase64Flexible(dataParam).trim()
+                        if (decData.startsWith("{")) return parseDnsJsonObject(decData, raw)
+                    } catch (_: Throwable) {
+                    }
+                }
                 val domain = (q["zone"] ?: q["domain"] ?: q["ns"] ?: uri.host ?: "").trim().trimEnd('.')
                 val pubKey = (q["key"] ?: q["pubkey"] ?: q["server_key"] ?: uri.userInfo ?: "").trim()
                 val resRaw = q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: ""
@@ -3403,9 +3578,25 @@ object RamerConfigEngine {
                             engine = eng,
                             domain = domain,
                             pubKey = pubKey,
+                            dohUrl = (q["doh"] ?: q["doh_url"] ?: "https://1.1.1.1/dns-query").trim(),
+                            transport = when ((q["transport"] ?: "udp").lowercase(Locale.US)) {
+                                "doh" -> "doh"
+                                "dot" -> "dot"
+                                else -> "udp"
+                            },
                             resolvers = resList,
-                            tcpMode = (q["tcp"] ?: "auto").lowercase(Locale.US),
+                            tcpMode = normalizeDnsTcpMode(q["tcp"] ?: "auto"),
                             discoveryEnabled = (q["discovery"] ?: "1") != "0",
+                            discoveryCountry = (q["country"] ?: "IR").uppercase(Locale.US),
+                            discoveryList = when ((q["list"] ?: q["discovery_list"] ?: "soar").lowercase(Locale.US)) {
+                                "app" -> "app"
+                                "custom" -> "custom"
+                                else -> "soar"
+                            },
+                            recordType = normalizeDnsRecordType(q["type"] ?: q["record_type"] ?: q["rr"]),
+                            maxQnameLen = (q["max_qname"] ?: "0").toIntOrNull() ?: 0,
+                            maxAnswer = (q["max_answer"] ?: "0").toIntOrNull() ?: 0,
+                            safeQname = (q["safe_qname"] ?: "0").toIntOrNull() ?: 0,
                             sshEnabled = hasSsh,
                             sshHost = sshHost,
                             sshPort = sshPort,
@@ -3435,47 +3626,94 @@ object RamerConfigEngine {
             if (decoded.isNotEmpty()) {
                 val pipeParts = decoded.split('|')
                 if (pipeParts.size >= 4) {
-                    // Format family: version|tunnelType|name|domain|resolvers|... (SlipNet multi-version profile)
                     val verOrType = pipeParts[0].trim()
                     val offset = if (verOrType.toIntOrNull() != null) 1 else 0
-                    val rawType = pipeParts.getOrNull(offset)?.trim().orEmpty()
-                    val name = remarkFrag.ifEmpty { pipeParts.getOrNull(offset + 1)?.trim().orEmpty() }
-                    val domain = pipeParts.getOrNull(offset + 2)?.trim().orEmpty().trimEnd('.')
-                    val rawRes = pipeParts.getOrNull(offset + 3)?.trim().orEmpty()
-                    val extraFields = pipeParts.drop(offset + 4)
-                    var pubKey = ""
-                    var dohUrl = "https://1.1.1.1/dns-query"
-                    var sshHost = "127.0.0.1"
-                    var sshPort = 22
-                    var sshUser = ""
-                    var sshPass = ""
-                    var transport = if (rawType.equals("doh", ignoreCase = true)) "doh" else "udp"
-                    var recordType = ""
-                    var dnsttCompat = rawType.contains("dnstt", ignoreCase = true) || rawType.contains("noiz", ignoreCase = true) || rawType.contains("saye", ignoreCase = true)
+                    fun fieldAt(v1IdxWithVer: Int): String {
+                        val idx = if (offset == 1) v1IdxWithVer else v1IdxWithVer - 1
+                        return pipeParts.getOrNull(idx)?.trim().orEmpty()
+                    }
 
-                    for (f in extraFields) {
-                        val tf = f.trim()
-                        if (tf.isEmpty() || tf == "0" || tf == "false" || tf == "true") continue
-                        when {
-                            tf.startsWith("https://", ignoreCase = true) -> dohUrl = tf
-                            (tf.length == 64 && tf.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) ||
-                                (tf.length in 43..44 && !tf.contains("://") && !tf.contains(".")) -> {
-                                if (pubKey.isEmpty()) pubKey = tf
+                    val rawType = fieldAt(1)
+                    val name = remarkFrag.ifEmpty { fieldAt(2) }
+                    val domain = fieldAt(3).trimEnd('.')
+                    val baseRes = splitResolverCsv(fieldAt(4))
+                    var pubKey = fieldAt(8)
+                    val isValidPub = (pubKey.length == 64 && pubKey.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) ||
+                        (pubKey.length in 43..44 && !pubKey.contains("://") && !pubKey.contains("."))
+                    if (!isValidPub) {
+                        pubKey = ""
+                        for (i in (offset + 4) until pipeParts.size) {
+                            val tf = pipeParts[i].trim()
+                            if ((tf.length == 64 && tf.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) ||
+                                (tf.length in 43..44 && !tf.contains("://") && !tf.contains("."))) {
+                                pubKey = tf
+                                break
                             }
-                            tf.uppercase(Locale.US) in listOf("TXT", "A", "AAAA", "CNAME", "MX", "SRV") -> recordType = tf.uppercase(Locale.US)
-                            tf == "doh" || tf == "dot" || tf == "udp" -> transport = tf
                         }
                     }
-                    if (rawType.contains("ssh", ignoreCase = true) && extraFields.size >= 3) {
-                        val candUser = extraFields.lastOrNull { it.isNotBlank() && it != pubKey && !it.startsWith("http") }.orEmpty()
-                        if (sshUser.isEmpty() && candUser.isNotEmpty() && candUser.length < 32) {
-                            // Keep any manual credentials editable while enabling SSH mode cleanly
-                            sshHost = "127.0.0.1"
-                        }
+
+                    var dohUrl = fieldAt(10)
+                    if (!dohUrl.startsWith("https://", ignoreCase = true)) {
+                        dohUrl = pipeParts.drop(offset + 4).map { it.trim() }
+                            .firstOrNull { it.startsWith("https://", ignoreCase = true) }
+                            ?: "https://1.1.1.1/dns-query"
                     }
-                    val hasSsh = rawType.contains("ssh", ignoreCase = true)
+
+                    val socksUser = fieldAt(12)
+                    val socksPass = fieldAt(13)
+                    val sshHost = fieldAt(15).ifEmpty { "127.0.0.1" }
+                    val sshPort = fieldAt(16).toIntOrNull()?.coerceIn(1, 65535) ?: 22
+                    val sshUser = fieldAt(17)
+                    val sshPass = fieldAt(18)
+                    val rawTransport = fieldAt(22).lowercase(Locale.US)
+                    val transport = when {
+                        rawTransport == "doh" || rawType.equals("doh", ignoreCase = true) -> "doh"
+                        rawTransport == "dot" -> "dot"
+                        else -> "udp"
+                    }
+                    val sshAuthType = if (fieldAt(23).equals("key", ignoreCase = true)) "key" else "password"
+                    val sshPrivKey = if (fieldAt(24).isNotEmpty()) safeTryB64Utf8(fieldAt(24)) else ""
+                    val sshPassphrase = if (fieldAt(25).isNotEmpty()) safeTryB64Utf8(fieldAt(25)) else ""
+
+                    val hiddenFlag = fieldAt(36) == "1" || fieldAt(36).equals("true", ignoreCase = true)
+                    val hiddenRes = if (hiddenFlag && fieldAt(37).isNotEmpty()) {
+                        splitResolverCsv(safeTryB64Utf8(fieldAt(37)))
+                    } else {
+                        emptyList()
+                    }
+                    val resList = (baseRes + hiddenRes).distinct().ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+
+                    val dnsPayloadSize = fieldAt(39).toIntOrNull() ?: 0
+                    val compatFlag = fieldAt(41) == "1" || fieldAt(41).equals("true", ignoreCase = true)
+                    var recordType = normalizeDnsRecordType(fieldAt(42))
+                    if (recordType.isEmpty()) {
+                        recordType = pipeParts.drop(offset + 4).map { normalizeDnsRecordType(it) }.firstOrNull { it.isNotEmpty() }.orEmpty()
+                    }
+                    val maxQnameLen = fieldAt(43).toIntOrNull() ?: 0
+                    val rps = fieldAt(44).toIntOrNull() ?: 0
+                    val idleTimeoutSec = fieldAt(45).toIntOrNull() ?: 0
+                    val keepaliveSec = fieldAt(46).toIntOrNull() ?: 0
+                    val udpTimeoutMs = fieldAt(47).toIntOrNull() ?: 0
+                    val maxNumLabels = fieldAt(48).toIntOrNull() ?: 0
+                    val clientIdSize = fieldAt(49).toIntOrNull() ?: 0
+                    val resolverMode = if (fieldAt(60).equals("fanout", ignoreCase = true)) "fanout" else "roundrobin"
+                    val rrSpreadCount = fieldAt(61).toIntOrNull() ?: 0
+                    val discRaw = fieldAt(79)
+                    val discoveryEnabled = if (discRaw.isNotEmpty()) (discRaw != "0" && !discRaw.equals("false", ignoreCase = true)) else true
+                    val discoveryCountry = fieldAt(80).ifEmpty { "IR" }.uppercase(Locale.US)
+                    val tcpMode = normalizeDnsTcpMode(fieldAt(81).ifEmpty { "auto" })
+                    val discoveryList = when (fieldAt(82).lowercase(Locale.US)) {
+                        "app" -> "app"
+                        "custom" -> "custom"
+                        else -> "soar"
+                    }
+                    val discoveryCustom = fieldAt(83)
+
+                    val hasSsh = rawType.contains("ssh", ignoreCase = true) || sshUser.isNotEmpty() || sshPrivKey.isNotEmpty()
+                    val dnsttCompat = compatFlag || rawType.contains("dnstt", ignoreCase = true) ||
+                        rawType.contains("noiz", ignoreCase = true) || rawType.contains("saye", ignoreCase = true) ||
+                        rawType.contains("slipstream", ignoreCase = true)
                     val engine = normalizeDnsEngineName(rawType, pubKey, dnsttCompat, hasSsh)
-                    val resList = splitResolverCsv(rawRes).ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
                     if (domain.isEmpty() && engine != "doh") {
                         return Pair(null, "دامنه سرور DNS در لینک slipnet:// پیدا نشد.")
                     }
@@ -3489,13 +3727,33 @@ object RamerConfigEngine {
                             dohUrl = dohUrl,
                             transport = transport,
                             resolvers = resList,
+                            tcpMode = tcpMode,
+                            discoveryEnabled = discoveryEnabled,
+                            discoveryCountry = discoveryCountry,
+                            discoveryList = discoveryList,
+                            discoveryCustom = discoveryCustom,
+                            resolverMode = resolverMode,
+                            rrSpreadCount = rrSpreadCount,
                             dnsttCompat = dnsttCompat,
                             recordType = recordType,
+                            dnsPayloadSize = dnsPayloadSize,
+                            maxQnameLen = maxQnameLen,
+                            maxNumLabels = maxNumLabels,
+                            clientIdSize = clientIdSize,
+                            rps = rps,
+                            idleTimeoutSec = idleTimeoutSec,
+                            keepaliveSec = keepaliveSec,
+                            udpTimeoutMs = udpTimeoutMs,
+                            socksUser = socksUser,
+                            socksPass = socksPass,
                             sshEnabled = hasSsh,
                             sshHost = sshHost,
                             sshPort = sshPort,
                             sshUser = sshUser,
                             sshPass = sshPass,
+                            sshAuthType = sshAuthType,
+                            sshPrivKey = sshPrivKey,
+                            sshPassphrase = sshPassphrase,
                             rawUri = raw
                         ),
                         null
@@ -3504,7 +3762,10 @@ object RamerConfigEngine {
             }
         }
 
-        if (lower.startsWith("dnstt://") || lower.startsWith("dnst://") || lower.startsWith("vaydns://") || lower.startsWith("dns://")) {
+        if (lower.startsWith("dnstt://") || lower.startsWith("dnst://") || lower.startsWith("vaydns://") ||
+            lower.startsWith("sayedns://") || lower.startsWith("noizdns://") || lower.startsWith("slipstream://") ||
+            lower.startsWith("doh://") || lower.startsWith("dns://")
+        ) {
             val scheme = raw.substringBefore("://").lowercase(Locale.US)
             val rest = raw.substringAfter("://")
             if (!rest.contains("?") && !rest.contains(".")) {
@@ -3524,14 +3785,20 @@ object RamerConfigEngine {
                 val resList = splitResolverCsv(q["resolver"] ?: q["resolvers"] ?: q["dns"] ?: "").ifEmpty {
                     DEFAULT_DOMESTIC_RESOLVERS.toList()
                 }
-                val dohUrl = (q["doh"] ?: q["doh_url"] ?: "https://1.1.1.1/dns-query").trim()
-                val dnsttCompat = scheme.startsWith("dnst") || q["dnstt"] == "1" || q["dnstt"] == "true"
+                val dohUrl = (q["doh"] ?: q["doh_url"] ?: if (scheme == "doh" && domain.isNotEmpty()) "https://$domain/dns-query" else "https://1.1.1.1/dns-query").trim()
+                val dnsttCompat = scheme.startsWith("dnst") || scheme.startsWith("sayedns") || scheme.startsWith("noizdns") ||
+                    q["dnstt"] == "1" || q["dnstt"] == "true"
                 val sshUser = (q["ssh_user"] ?: "").trim()
                 val hasSsh = q["ssh"] == "1" || q["ssh"] == "true" || sshUser.isNotEmpty()
-                val defaultEng = if (scheme.startsWith("vaydns")) "vaydns" else "dnstt"
+                val defaultEng = when (scheme) {
+                    "vaydns" -> "vaydns"
+                    "doh" -> "doh"
+                    "sayedns", "noizdns" -> "sayedns"
+                    else -> "dnstt"
+                }
                 val engine = normalizeDnsEngineName(q["engine"] ?: defaultEng, pubKey, dnsttCompat, hasSsh)
                 val name = urlDecodePreservePlus(uri.fragment).ifEmpty { q["name"] ?: domain }.ifEmpty { "${engine.uppercase(Locale.US)} ($domain)" }
-                if (domain.isEmpty() || (engine != "doh" && pubKey.isEmpty())) {
+                if ((domain.isEmpty() && engine != "doh") || (engine != "doh" && pubKey.isEmpty())) {
                     Pair(null, "لینک $scheme:// نیاز به دامنه (domain) و کلید عمومی (key/pubkey) دارد.")
                 } else {
                     Pair(
@@ -3542,14 +3809,17 @@ object RamerConfigEngine {
                             domain = domain,
                             pubKey = pubKey,
                             dohUrl = dohUrl,
-                            transport = if (q["doh"] != null || q["transport"] == "doh") "doh" else (q["transport"] ?: "udp"),
+                            transport = if (q["doh"] != null || q["transport"] == "doh" || engine == "doh") "doh" else (q["transport"] ?: "udp"),
                             resolvers = resList,
+                            tcpMode = normalizeDnsTcpMode(q["tcp"] ?: "auto"),
                             dnsttCompat = dnsttCompat,
-                            recordType = (q["type"] ?: q["record_type"] ?: "").uppercase(Locale.US),
+                            recordType = normalizeDnsRecordType(q["type"] ?: q["record_type"] ?: q["rr"]),
                             maxQnameLen = (q["qname"] ?: q["max_qname"] ?: "0").toIntOrNull() ?: 0,
                             maxNumLabels = (q["labels"] ?: q["max_labels"] ?: "0").toIntOrNull() ?: 0,
                             clientIdSize = (q["clientid"] ?: q["client_id_size"] ?: "0").toIntOrNull() ?: 0,
                             rps = (q["rps"] ?: "0").toIntOrNull() ?: 0,
+                            idleTimeoutSec = (q["idle"] ?: "0").toIntOrNull() ?: 0,
+                            keepaliveSec = (q["keepalive"] ?: "0").toIntOrNull() ?: 0,
                             sshEnabled = hasSsh,
                             sshHost = (q["ssh_host"] ?: "127.0.0.1").trim(),
                             sshPort = (q["ssh_port"] ?: "22").toIntOrNull()?.coerceIn(1, 65535) ?: 22,
@@ -3565,7 +3835,7 @@ object RamerConfigEngine {
             }
         }
 
-        return Pair(null, "فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، dnstt://، vaydns:// یا JSON استفاده کنید.")
+        return Pair(null, "فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON استفاده کنید.")
     }
 
     private fun parseDnsJsonObject(jsonText: String, rawOrig: String): Pair<DnsTunnelProfile?, String?> {
@@ -3618,14 +3888,21 @@ object RamerConfigEngine {
                     dohUrl = dohUrl,
                     transport = obj.optString("transport", obj.optString("dns_transport", "udp")),
                     resolvers = resolvers,
-                    tcpMode = obj.optString("tcp", obj.optString("dns_tcp_mode", "auto")),
+                    tcpMode = normalizeDnsTcpMode(obj.optString("tcp", obj.optString("dns_tcp_mode", "auto"))),
                     discoveryEnabled = obj.optBoolean("dns_discovery", true),
+                    discoveryCountry = obj.optString("country", obj.optString("dns_country", "IR")).uppercase(Locale.US),
                     dnsttCompat = dnsttCompat,
-                    recordType = obj.optString("record_type", obj.optString("dns_record_type", "")),
+                    recordType = normalizeDnsRecordType(obj.optString("record_type", obj.optString("dns_record_type", obj.optString("rr", "")))),
+                    dnsPayloadSize = obj.optInt("payload_size", obj.optInt("dns_payload_size", 0)),
                     maxQnameLen = obj.optInt("max_qname_len", obj.optInt("dns_max_qname_len", 0)),
                     maxNumLabels = obj.optInt("max_num_labels", obj.optInt("dns_max_num_labels", 0)),
                     clientIdSize = obj.optInt("client_id_size", obj.optInt("dns_client_id_size", 0)),
                     rps = obj.optInt("rps", obj.optInt("dns_rps", 0)),
+                    idleTimeoutSec = obj.optInt("idle_timeout", obj.optInt("dns_idle_timeout_sec", 0)),
+                    keepaliveSec = obj.optInt("keepalive", obj.optInt("dns_keepalive_sec", 0)),
+                    udpTimeoutMs = obj.optInt("udp_timeout", obj.optInt("dns_udp_timeout_ms", 0)),
+                    maxAnswer = obj.optInt("max_answer", obj.optInt("dns_max_answer", 0)),
+                    safeQname = obj.optInt("safe_qname", obj.optInt("dns_safe_qname", 0)),
                     sshEnabled = hasSsh,
                     sshHost = sshHost,
                     sshPort = sshPort,
@@ -3651,17 +3928,33 @@ object RamerConfigEngine {
         put("resolvers", JSONArray(p.resolvers))
         put("tcp_mode", p.tcpMode)
         put("discovery", p.discoveryEnabled)
+        put("discovery_country", p.discoveryCountry)
+        put("discovery_list", p.discoveryList)
+        put("discovery_custom", p.discoveryCustom)
+        put("resolver_mode", p.resolverMode)
+        put("rr_spread", p.rrSpreadCount)
         put("dnstt_compat", p.dnsttCompat)
         put("record_type", p.recordType)
+        put("payload_size", p.dnsPayloadSize)
         put("max_qname", p.maxQnameLen)
         put("max_labels", p.maxNumLabels)
         put("client_id_size", p.clientIdSize)
         put("rps", p.rps)
+        put("idle_timeout", p.idleTimeoutSec)
+        put("keepalive", p.keepaliveSec)
+        put("udp_timeout", p.udpTimeoutMs)
+        put("max_answer", p.maxAnswer)
+        put("safe_qname", p.safeQname)
+        put("socks_user", p.socksUser)
+        put("socks_pass", p.socksPass)
         put("ssh_enabled", p.sshEnabled)
         put("ssh_host", p.sshHost)
         put("ssh_port", p.sshPort)
         put("ssh_user", p.sshUser)
         put("ssh_pass", p.sshPass)
+        put("ssh_auth_type", p.sshAuthType)
+        put("ssh_priv_key", p.sshPrivKey)
+        put("ssh_passphrase", p.sshPassphrase)
         put("raw_uri", p.rawUri)
     }
 
@@ -3685,19 +3978,35 @@ object RamerConfigEngine {
             dohUrl = obj.optString("doh_url", "https://1.1.1.1/dns-query"),
             transport = obj.optString("transport", "udp"),
             resolvers = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() },
-            tcpMode = obj.optString("tcp_mode", "auto"),
+            tcpMode = normalizeDnsTcpMode(obj.optString("tcp_mode", "auto")),
             discoveryEnabled = obj.optBoolean("discovery", true),
+            discoveryCountry = obj.optString("discovery_country", "IR"),
+            discoveryList = obj.optString("discovery_list", "soar"),
+            discoveryCustom = obj.optString("discovery_custom", ""),
+            resolverMode = obj.optString("resolver_mode", "roundrobin"),
+            rrSpreadCount = obj.optInt("rr_spread", 0),
             dnsttCompat = obj.optBoolean("dnstt_compat", false),
-            recordType = obj.optString("record_type", ""),
+            recordType = normalizeDnsRecordType(obj.optString("record_type", "")),
+            dnsPayloadSize = obj.optInt("payload_size", 0),
             maxQnameLen = obj.optInt("max_qname", 0),
             maxNumLabels = obj.optInt("max_labels", 0),
             clientIdSize = obj.optInt("client_id_size", 0),
             rps = obj.optInt("rps", 0),
+            idleTimeoutSec = obj.optInt("idle_timeout", 0),
+            keepaliveSec = obj.optInt("keepalive", 0),
+            udpTimeoutMs = obj.optInt("udp_timeout", 0),
+            maxAnswer = obj.optInt("max_answer", 0),
+            safeQname = obj.optInt("safe_qname", 0),
+            socksUser = obj.optString("socks_user", ""),
+            socksPass = obj.optString("socks_pass", ""),
             sshEnabled = obj.optBoolean("ssh_enabled", false),
             sshHost = obj.optString("ssh_host", "127.0.0.1"),
             sshPort = obj.optInt("ssh_port", 22),
             sshUser = obj.optString("ssh_user", ""),
             sshPass = obj.optString("ssh_pass", ""),
+            sshAuthType = obj.optString("ssh_auth_type", "password"),
+            sshPrivKey = obj.optString("ssh_priv_key", ""),
+            sshPassphrase = obj.optString("ssh_passphrase", ""),
             rawUri = obj.optString("raw_uri", "")
         )
     }

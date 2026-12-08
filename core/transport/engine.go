@@ -112,6 +112,13 @@ type ClientProfile struct {
 	DnsRPS              int      `json:"dns_rps"`
 	DnsClientIDSize     int      `json:"dns_client_id_size"`
 	DnsMaxAnswer        int      `json:"dns_max_answer"`
+	DnsSafeQName        int      `json:"dns_safe_qname"`
+	DnsIdleTimeoutSec   int      `json:"dns_idle_timeout_sec"`
+	DnsKeepaliveSec     int      `json:"dns_keepalive_sec"`
+	DnsUdpTimeoutMs     int      `json:"dns_udp_timeout_ms"`
+	DnsPayloadSize      int      `json:"dns_payload_size"`
+	DnsDiscoveryList    string   `json:"dns_discovery_list"`
+	DnsDiscoveryCustom  string   `json:"dns_discovery_custom"`
 	DnsSshEnabled       bool     `json:"dns_ssh_enabled"`
 	DnsSshHost          string   `json:"dns_ssh_host"`
 	DnsSshPort          int      `json:"dns_ssh_port"`

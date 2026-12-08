@@ -101,6 +101,52 @@ export const DEFAULT_DOMESTIC_RESOLVERS = [
   '9.9.9.9',
 ];
 
+export const FREE_V2RAY_WARNING_TEXT =
+  '🚨 هشدار: کانفیگ‌های این مخزن های رایگان و موارد مشابه، از منابع آنلاین عمومی دستچین شده، بدون مالک/مدیر مشخص بوده، و همچنین شرایط حریم خصوصی مشخصی ندارند.\nبرخی کانفیگ‌ها حتی رمزنگاری هم ندارند.\nهنگام استفاده از سایت‌های حساس، از جمله صرافی، به این موارد توجه کنید و سازنده این اپلیکیشن هیچ مسئولیتی در قبال امنیت این مخزن ها ندارد.';
+
+export const DNS_RECORD_TYPES = [
+  'TXT',
+  'AAAA',
+  'CNAME',
+  'A',
+  'MX',
+  'NS',
+  'SRV',
+  'NULL',
+  'CAA',
+] as const;
+
+export const EXTENDED_OFFLINE_RESOLVERS = [
+  { ip: '178.22.122.100', label: 'Shecan IR Primary (شکن)' },
+  { ip: '185.51.200.2', label: 'Shecan IR Secondary (شکن ۲)' },
+  { ip: '10.202.10.202', label: '403.online IR (۴۰۳ آنلاین)' },
+  { ip: '10.202.10.102', label: '403.online IR Backup' },
+  { ip: '10.202.10.10', label: 'Radar Game IR Primary' },
+  { ip: '10.202.10.11', label: 'Radar Game IR Secondary' },
+  { ip: '78.157.42.100', label: 'Electro Team IR (الکترو)' },
+  { ip: '78.157.42.101', label: 'Electro Team IR 2' },
+  { ip: '185.55.226.26', label: 'Begzar IR Primary (بگذر)' },
+  { ip: '185.55.225.25', label: 'Begzar IR Secondary' },
+  { ip: '217.218.155.155', label: 'TCI / Mokhaberat IR' },
+  { ip: '217.218.127.127', label: 'TCI / Mokhaberat IR 2' },
+  { ip: '85.15.1.14', label: 'Shatel IR (شاتل)' },
+  { ip: '85.15.1.15', label: 'Shatel IR 2' },
+  { ip: '91.99.101.1', label: 'ParsOnline IR (پارس‌آنلاین)' },
+  { ip: '185.143.232.143', label: 'AbrArvan Anycast IR' },
+  { ip: '94.182.226.1', label: 'Asiatech IR (آسیاتک)' },
+  { ip: '5.202.100.100', label: 'Rightel / IR Core' },
+  { ip: '194.225.0.1', label: 'IRANET Academic Core' },
+  { ip: '193.189.123.1', label: 'IPM / IR Academic' },
+  { ip: '1.1.1.1', label: 'Cloudflare Anycast' },
+  { ip: '1.0.0.1', label: 'Cloudflare Secondary' },
+  { ip: '8.8.8.8', label: 'Google Public DNS' },
+  { ip: '8.8.4.4', label: 'Google Public DNS 2' },
+  { ip: '9.9.9.9', label: 'Quad9 Filtered/Unfiltered' },
+  { ip: '94.140.14.14', label: 'AdGuard Public DNS' },
+  { ip: '77.88.8.8', label: 'Yandex DNS' },
+  { ip: '156.154.70.1', label: 'Neustar UltraDNS' },
+] as const;
+
 export const REGIME_PROFILES: Record<
   ThreatRegime,
   {
@@ -1661,14 +1707,32 @@ export function evaluateSafetyGuardrails(
 export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, unknown> {
   const cleanResolvers = cfg.resolvers.map((r) => r.trim()).filter(Boolean);
   const engine: DnsEngineType = cfg.engine || 'soar';
+  const rrType = (cfg.recordType || '').trim().toUpperCase();
   return {
     ramer_profile: 'blackout-full-device-dns-vpn',
     dns_engine: engine,
     dns_domain: cfg.tunnelDomain.trim() || 't.example-relay.org',
     dns_pubkey: (cfg.pubKey || '').trim(),
     dns_doh_url: (cfg.dohUrl || 'https://1.1.1.1/dns-query').trim(),
+    dns_transport: cfg.transport || (engine === 'doh' ? 'doh' : 'udp'),
+    dns_record_type: rrType || undefined,
     dns_tcp_mode: cfg.tcpMode || 'auto',
     dns_discovery_bundled_ir: cfg.useBundledIr ?? true,
+    dns_country: cfg.discoveryCountry ?? 'IR',
+    dns_discovery_list: cfg.discoveryList || 'soar',
+    dns_resolver_mode: cfg.resolverMode || 'roundrobin',
+    dns_rr_spread: cfg.rrSpreadCount ?? 0,
+    dns_dnstt_compat: Boolean(cfg.dnsttCompat),
+    dns_payload_size: cfg.dnsPayloadSize || undefined,
+    dns_max_qname_len: cfg.maxQnameLen || undefined,
+    dns_max_num_labels: cfg.maxNumLabels || undefined,
+    dns_client_id_size: cfg.clientIdSize || undefined,
+    dns_rps: cfg.rps || undefined,
+    dns_idle_timeout_sec: cfg.idleTimeout || undefined,
+    dns_keepalive_sec: cfg.keepalive || undefined,
+    dns_udp_timeout_ms: cfg.udpTimeout || undefined,
+    dns_max_answer: cfg.maxAnswer || undefined,
+    dns_safe_qname: cfg.safeQname || undefined,
     split_tunnel_scope: 'full-device-with-ir-bypass',
     allowed_regimes: allowedRegimesForProtocol('dns'),
     multipath_scheduler: {
@@ -1679,6 +1743,8 @@ export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, u
     },
     transport: {
       outer: engine === 'doh' ? 'dns-over-https' : `${engine}-dns-tunnel`,
+      dns_transport: cfg.transport || 'udp',
+      record_type: rrType || 'auto',
       fallback_relay: cfg.fallbackTurnRelay.trim() || 'turn:stun.ramer-relay.org:3478',
       encryption: cfg.guardrails.enforceE2eEncryption ? 'noise-ik-chacha20poly1305' : 'none',
       anti_amplification: cfg.guardrails.antiAmplification,
@@ -1688,6 +1754,7 @@ export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, u
             host: (cfg.sshHost || '127.0.0.1').trim(),
             port: cfg.sshPort || 22,
             user: (cfg.sshUser || '').trim(),
+            auth_type: cfg.sshAuthType || 'password',
           }
         : { enabled: false },
     },
@@ -1710,18 +1777,20 @@ function normalizeDnsEngineName(
 ): DnsEngineType {
   const v = raw.trim().toLowerCase();
   if (v === 'doh') return 'doh';
-  if (v.includes('saye') || v.includes('noiz')) return 'saye';
-  if (v.includes('soar') || v.includes('unbar') || v.includes('slipstream')) {
+  if (v.includes('saye') || v.includes('noiz')) {
+    return hasSsh || v.includes('ssh') ? 'sayedns_ssh' : 'sayedns';
+  }
+  if (v.includes('soar') || v.includes('unbar')) {
     return hasSsh || v.includes('ssh') ? 'soar_ssh' : 'soar';
   }
-  if (v.includes('dnst')) {
+  if (v.includes('dnst') || v.includes('slipstream')) {
     return hasSsh || v.includes('ssh') ? 'dnstt_ssh' : 'dnstt';
   }
   if (v.includes('vay')) {
     return hasSsh || v.includes('ssh') ? 'vaydns_ssh' : 'vaydns';
   }
   if (dnsttCompat) return hasSsh ? 'dnstt_ssh' : 'dnstt';
-  if (pubKey.trim().length === 64) return hasSsh ? 'dnstt_ssh' : 'dnstt';
+  if (pubKey.trim().length === 64) return hasSsh ? 'vaydns_ssh' : 'vaydns';
   return hasSsh ? 'soar_ssh' : 'soar';
 }
 
@@ -1730,27 +1799,192 @@ function splitResolverList(raw: string): string[] {
     new Set(
       raw
         .split(/[,;\n\s]+/)
-        .map((s) => s.trim())
+        .map((s) => {
+          const t = s.trim();
+          if (!t) return '';
+          const parts = t.split(':');
+          if (parts.length === 3 && /^\d+\.\d+\.\d+\.\d+$/.test(parts[0])) {
+            return parts[1] && parts[1] !== '53' ? `${parts[0]}:${parts[1]}` : parts[0];
+          }
+          return t;
+        })
         .filter(Boolean)
     )
   );
 }
 
+function normalizeDnsRecordType(raw?: string | null): DnsTunnelProfile['recordType'] {
+  const clean = (raw || '').trim().toUpperCase();
+  if ((DNS_RECORD_TYPES as readonly string[]).includes(clean)) {
+    return clean as DnsTunnelProfile['recordType'];
+  }
+  return '';
+}
+
+function normalizeTcpMode(raw?: string | null): DnsTunnelProfile['tcpMode'] {
+  const v = (raw || '').trim().toLowerCase();
+  if (v === 'on' || v === 'tcp') return 'on';
+  if (v === 'only') return 'only';
+  if (v === 'off' || v === 'udp') return 'off';
+  return 'auto';
+}
+
+function safeTryBase64Utf8(raw?: string | null): string {
+  const t = (raw || '').trim();
+  if (!t) return '';
+  try {
+    return decodeBase64Utf8(t).trim();
+  } catch {
+    return t;
+  }
+}
+
+export function detectDnsEncryptedScheme(rawInput: string): 'hex' | 'password' | null {
+  const raw = (rawInput || '').trim();
+  if (/^slipnet-enc:\/\//i.test(raw)) return 'hex';
+  if (/^slipnet-bundle-enc:\/\//i.test(raw)) return 'password';
+  return null;
+}
+
+function decodeBase64Bytes(raw: string): Uint8Array {
+  const clean = raw.trim().replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (clean.length % 4)) % 4;
+  const padded = clean + '='.repeat(padLen);
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(padded, 'base64'));
+  }
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function decryptSlipnetEncryptedUri(
+  rawInput: string,
+  secret: string
+): Promise<{ ok: true; decrypted: string } | { ok: false; error: string }> {
+  const raw = (rawInput || '').trim();
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    return { ok: false, error: 'مرورگر از Web Crypto AES-GCM پشتیبانی نمی‌کند.' };
+  }
+  const cleanSecret = (secret || '').trim();
+  if (/^slipnet-enc:\/\//i.test(raw)) {
+    const b64 = raw.slice('slipnet-enc://'.length).split('#')[0].trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(cleanSecret)) {
+      return {
+        ok: false,
+        error: 'لینک slipnet-enc:// نیازمند کلید رمزگشایی ۶۴ کاراکتری Hex ناشر است.',
+      };
+    }
+    try {
+      const payload = decodeBase64Bytes(b64);
+      if (payload.length < 1 + 12 + 16 || payload[0] !== 0x01) {
+        return { ok: false, error: 'فرمت باینری slipnet-enc:// نامعتبر است.' };
+      }
+      const keyBytes = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) {
+        keyBytes[i] = parseInt(cleanSecret.slice(i * 2, i * 2 + 2), 16);
+      }
+      const iv = payload.slice(1, 13);
+      const ct = payload.slice(13);
+      const key = await subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['decrypt']);
+      const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+      return { ok: true, decrypted: new TextDecoder().decode(plainBuf).trim() };
+    } catch {
+      return { ok: false, error: 'رمزگشایی slipnet-enc:// ناموفق بود؛ کلید ۶۴ کاراکتری را بررسی کنید.' };
+    }
+  }
+  if (/^slipnet-bundle-enc:\/\//i.test(raw)) {
+    const b64 = raw.slice('slipnet-bundle-enc://'.length).split('#')[0].trim();
+    if (!cleanSecret) {
+      return { ok: false, error: 'برای باز کردن لینک slipnet-bundle-enc:// باید رمز عبور بسته را وارد کنید.' };
+    }
+    try {
+      const payload = decodeBase64Bytes(b64);
+      if (payload.length < 1 + 16 + 12 + 16 || payload[0] !== 0x01) {
+        return { ok: false, error: 'فرمت باینری slipnet-bundle-enc:// نامعتبر است.' };
+      }
+      const salt = payload.slice(1, 17);
+      const iv = payload.slice(17, 29);
+      const ct = payload.slice(29);
+      const baseKey = await subtle.importKey(
+        'raw',
+        new TextEncoder().encode(cleanSecret),
+        'PBKDF2',
+        false,
+        ['deriveKey']
+      );
+      const aesKey = await subtle.deriveKey(
+        { name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, ct);
+      return { ok: true, decrypted: new TextDecoder().decode(plainBuf).trim() };
+    } catch {
+      return { ok: false, error: 'رمز عبور slipnet-bundle-enc:// اشتباه است یا محتوا خراب است.' };
+    }
+  }
+  return { ok: true, decrypted: raw };
+}
+
+export async function parseDnsConfigUriAsync(
+  rawInput: string,
+  secret?: string
+): Promise<{ ok: true; profile: DnsTunnelProfile } | { ok: false; error: string; needsSecret?: 'hex' | 'password' }> {
+  const kind = detectDnsEncryptedScheme(rawInput);
+  if (kind) {
+    if (!secret || !secret.trim()) {
+      return {
+        ok: false,
+        needsSecret: kind,
+        error:
+          kind === 'hex'
+            ? 'این لینک رمزگذاری‌شده (slipnet-enc://) است؛ کلید ۶۴ کاراکتری Hex ناشر را وارد کنید.'
+            : 'این لینک بسته رمزنگاری‌شده (slipnet-bundle-enc://) است؛ رمز عبور را وارد کنید.',
+      };
+    }
+    const dec = await decryptSlipnetEncryptedUri(rawInput, secret);
+    if (!dec.ok) {
+      return { ok: false, needsSecret: kind, error: dec.error };
+    }
+    const inner = dec.decrypted;
+    const target = /^(slipnet|unbar|dnstt|vaydns|sayedns|noizdns|doh):\/\//i.test(inner) || inner.startsWith('{')
+      ? inner
+      : `slipnet://${inner}`;
+    return parseDnsConfigUri(target);
+  }
+  return parseDnsConfigUri(rawInput);
+}
+
 export function parseDnsConfigUri(
   rawInput: string
-): { ok: true; profile: DnsTunnelProfile } | { ok: false; error: string } {
+): { ok: true; profile: DnsTunnelProfile } | { ok: false; error: string; needsSecret?: 'hex' | 'password' } {
   const raw = (rawInput || '').trim().replace(/^\uFEFF/, '');
   if (!raw) {
     return {
       ok: false,
-      error: 'لطفاً لینک unbar://، slipnet://، dnstt://، vaydns:// یا JSON را وارد کنید.',
+      error: 'لطفاً لینک unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON را وارد کنید.',
     };
   }
   if (/^slipnet-enc:\/\//i.test(raw)) {
     return {
       ok: false,
+      needsSecret: 'hex',
       error:
-        'لینک‌های رمزگذاری‌شده slipnet-enc:// پشتیبانی نمی‌شوند؛ نسخه بازشده slipnet:// یا لینک unbar:// را وارد کنید.',
+        'لینک slipnet-enc:// با کلید خصوصی ناشر رمزگذاری شده است؛ کلید ۶۴ کاراکتری را وارد کنید یا نسخه slipnet:// باز را وارد نمایید.',
+    };
+  }
+  if (/^slipnet-bundle-enc:\/\//i.test(raw)) {
+    return {
+      ok: false,
+      needsSecret: 'password',
+      error: 'لینک slipnet-bundle-enc:// با رمز عبور محافظت شده است؛ رمز بسته را وارد کنید.',
     };
   }
 
@@ -1771,6 +2005,7 @@ export function parseDnsConfigUri(
       const sshUser = String(obj.ssh_user || obj.dns_ssh_user || '').trim();
       const sshHost = String(obj.ssh_host || obj.dns_ssh_host || '127.0.0.1').trim();
       const sshPort = Number(obj.ssh_port || obj.dns_ssh_port || 22) || 22;
+      const sshPass = String(obj.ssh_pass || obj.dns_ssh_pass || '');
       const hasSsh = Boolean(obj.ssh_enabled ?? obj.dns_ssh_enabled ?? sshUser.length > 0);
       const dnsttCompat = Boolean(obj.dnstt_compat ?? obj.dns_dnstt_compat ?? false);
       const engine = normalizeDnsEngineName(
@@ -1782,6 +2017,7 @@ export function parseDnsConfigUri(
       if (!domain && engine !== 'doh') {
         return { ok: false, error: 'فیلد دامنه (zone یا domain) در JSON پیدا نشد.' };
       }
+      const modeVal = String(obj.resolverMode || obj.resolver_mode || obj.dns_resolver_mode || 'roundrobin').toLowerCase();
       return {
         ok: true,
         profile: {
@@ -1790,18 +2026,36 @@ export function parseDnsConfigUri(
           domain,
           pubKey,
           dohUrl,
+          transport: String(obj.transport || obj.dns_transport || 'udp').toLowerCase() === 'doh'
+            ? 'doh'
+            : String(obj.transport || obj.dns_transport || 'udp').toLowerCase() === 'dot'
+              ? 'dot'
+              : 'udp',
+          recordType: normalizeDnsRecordType(String(obj.record_type || obj.dns_record_type || obj.rr || '')),
           resolvers: resolvers.length > 0 ? resolvers : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
-          tcpMode: (String(obj.tcp || obj.dns_tcp_mode || 'auto').toLowerCase() === 'tcp'
-            ? 'tcp'
-            : String(obj.tcp || obj.dns_tcp_mode || 'auto').toLowerCase() === 'udp'
-              ? 'udp'
-              : 'auto'),
+          tcpMode: normalizeTcpMode(String(obj.tcp || obj.dns_tcp_mode || 'auto')),
           discoveryEnabled: obj.dns_discovery !== false,
+          discoveryCountry: String(obj.country || obj.dns_country || 'IR').toUpperCase(),
+          discoveryList: (String(obj.discovery_list || obj.dns_discovery_list || 'soar').toLowerCase() as 'soar' | 'app' | 'custom'),
+          discoveryCustom: String(obj.discovery_custom || obj.dns_discovery_custom || ''),
+          resolverMode: modeVal === 'fanout' ? 'fanout' : 'roundrobin',
+          rrSpreadCount: Number(obj.rr_spread || obj.dns_rr_spread || 0) || 0,
           dnsttCompat,
+          dnsPayloadSize: Number(obj.payload_size || obj.dns_payload_size || 0) || 0,
+          maxQnameLen: Number(obj.max_qname_len || obj.dns_max_qname_len || 0) || 0,
+          maxNumLabels: Number(obj.max_num_labels || obj.dns_max_num_labels || 0) || 0,
+          clientIdSize: Number(obj.client_id_size || obj.dns_client_id_size || 0) || 0,
+          rps: Number(obj.rps || obj.dns_rps || 0) || 0,
+          idleTimeout: Number(obj.idle_timeout || obj.dns_idle_timeout_sec || 0) || 0,
+          keepalive: Number(obj.keepalive || obj.dns_keepalive_sec || 0) || 0,
+          udpTimeout: Number(obj.udp_timeout || obj.dns_udp_timeout_ms || 0) || 0,
+          maxAnswer: Number(obj.max_answer || obj.dns_max_answer || 0) || 0,
+          safeQname: Number(obj.safe_qname || obj.dns_safe_qname || 0) || 0,
           sshEnabled: hasSsh,
           sshHost,
           sshPort,
           sshUser,
+          sshPass,
           rawUri: raw,
         },
       };
@@ -1832,6 +2086,15 @@ export function parseDnsConfigUri(
         : `https://ramer-empty-host.invalid${rest.startsWith('/') ? '' : '/'}${rest}`;
       const u = new URL(normalized);
       const q = u.searchParams;
+      const dataParam = q.get('data');
+      if (dataParam) {
+        try {
+          const decodedData = decodeBase64Utf8(dataParam).trim();
+          if (decodedData.startsWith('{')) return parseJsonObj(decodedData);
+        } catch {
+          // continue param parsing
+        }
+      }
       const hostFallback = u.hostname === 'ramer-empty-host.invalid' ? '' : u.hostname;
       const domain = (q.get('zone') || q.get('domain') || q.get('ns') || hostFallback || '').trim().replace(/\.+$/, '');
       const pubKey = (q.get('key') || q.get('pubkey') || q.get('server_key') || decodeURIComponent(u.username || '')).trim();
@@ -1850,15 +2113,26 @@ export function parseDnsConfigUri(
           engine,
           domain,
           pubKey,
-          dohUrl: 'https://1.1.1.1/dns-query',
+          dohUrl: q.get('doh') || q.get('doh_url') || 'https://1.1.1.1/dns-query',
+          transport: q.get('transport') === 'doh' ? 'doh' : q.get('transport') === 'dot' ? 'dot' : 'udp',
+          recordType: normalizeDnsRecordType(q.get('type') || q.get('record_type') || q.get('rr')),
           resolvers: resList.length > 0 ? resList : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
-          tcpMode: q.get('tcp') === 'tcp' ? 'tcp' : q.get('tcp') === 'udp' ? 'udp' : 'auto',
+          tcpMode: normalizeTcpMode(q.get('tcp')),
           discoveryEnabled: q.get('discovery') !== '0',
+          discoveryCountry: (q.get('country') || 'IR').toUpperCase(),
+          discoveryList: ((): 'soar' | 'app' | 'custom' => {
+            const v = (q.get('list') || q.get('discovery_list') || 'soar').toLowerCase();
+            return v === 'app' || v === 'custom' ? v : 'soar';
+          })(),
           dnsttCompat: false,
+          maxQnameLen: Number(q.get('max_qname') || 0) || 0,
+          maxAnswer: Number(q.get('max_answer') || 0) || 0,
+          safeQname: Number(q.get('safe_qname') || 0) || 0,
           sshEnabled: hasSsh,
           sshHost: (q.get('ssh_host') || '127.0.0.1').trim(),
           sshPort: Number(q.get('ssh_port') || 22) || 22,
           sshUser,
+          sshPass: q.get('ssh_pass') || '',
           rawUri: raw,
         },
       };
@@ -1877,28 +2151,89 @@ export function parseDnsConfigUri(
       return { ok: false, error: 'محتوای Base64 لینک slipnet:// نامعتبر است.' };
     }
     if (decoded.startsWith('{')) return parseJsonObj(decoded);
-    const parts = decoded.split('|');
-    if (parts.length < 4) {
+    const f = decoded.split('|');
+    if (f.length < 4) {
       return { ok: false, error: 'ساختار پروفایل slipnet:// کامل نیست.' };
     }
-    const offset = /^\d+$/.test(parts[0].trim()) ? 1 : 0;
-    const rawType = (parts[offset] || '').trim();
-    const name = frag || (parts[offset + 1] || '').trim();
-    const domain = (parts[offset + 2] || '').trim().replace(/\.+$/, '');
-    const resList = splitResolverList(parts[offset + 3] || '');
-    const extra = parts.slice(offset + 4);
-    let pubKey = '';
-    let dohUrl = 'https://1.1.1.1/dns-query';
-    for (const f of extra) {
-      const tf = f.trim();
-      if (!tf) continue;
-      if (tf.startsWith('https://')) dohUrl = tf;
-      else if (/^[0-9a-fA-F]{64}$/.test(tf) || (tf.length >= 43 && tf.length <= 44 && !tf.includes('://') && !tf.includes('.'))) {
-        if (!pubKey) pubKey = tf;
+    const versionNum = /^\d+$/.test((f[0] || '').trim()) ? Number(f[0].trim()) : 0;
+    const off = versionNum > 0 ? 1 : 0;
+    const rawType = (f[off] || '').trim();
+    const name = frag || (f[off + 1] || '').trim();
+    const domain = (f[off + 2] || '').trim().replace(/\.+$/, '');
+    const resBase = splitResolverList(f[off + 3] || '');
+    // Full SlipNet pipe field map (v1-v30, offsets shifted relative to version field `off`)
+    const fieldAt = (v1IndexWithVersion: number): string => {
+      const idx = off === 1 ? v1IndexWithVersion : v1IndexWithVersion - 1;
+      return idx >= 0 && idx < f.length ? (f[idx] || '').trim() : '';
+    };
+
+    let pubKey = fieldAt(8);
+    if (!pubKey || (!/^[0-9a-fA-F]{64}$/.test(pubKey) && pubKey.length < 40)) {
+      pubKey = '';
+      for (let i = off + 4; i < f.length; i++) {
+        const tf = (f[i] || '').trim();
+        if (/^[0-9a-fA-F]{64}$/.test(tf) || (tf.length >= 43 && tf.length <= 44 && !tf.includes('://') && !tf.includes('.'))) {
+          pubKey = tf;
+          break;
+        }
       }
     }
-    const hasSsh = /ssh/i.test(rawType);
-    const dnsttCompat = /dnstt|noiz|saye/i.test(rawType);
+    let dohUrl = fieldAt(10);
+    if (!dohUrl.startsWith('https://')) {
+      dohUrl =
+        f
+          .slice(off + 4)
+          .map((x) => x.trim())
+          .find((x) => x.startsWith('https://')) || 'https://1.1.1.1/dns-query';
+    }
+
+    const socksUser = fieldAt(12);
+    const socksPass = fieldAt(13);
+    const sshHost = fieldAt(15) || '127.0.0.1';
+    const sshPort = Number(fieldAt(16) || 22) || 22;
+    const sshUser = fieldAt(17);
+    const sshPass = fieldAt(18);
+    const rawTransport = fieldAt(22).toLowerCase();
+    const transport: DnsTunnelProfile['transport'] =
+      rawTransport === 'doh' ? 'doh' : rawTransport === 'dot' ? 'dot' : /doh/i.test(rawType) ? 'doh' : 'udp';
+    const sshAuthRaw = fieldAt(23).toLowerCase();
+    const sshAuthType: 'password' | 'key' = sshAuthRaw === 'key' ? 'key' : 'password';
+    const sshPrivKey = fieldAt(24) ? safeTryBase64Utf8(fieldAt(24)) : '';
+    const sshPassphrase = fieldAt(25) ? safeTryBase64Utf8(fieldAt(25)) : '';
+    const hiddenFlag = fieldAt(36) === '1' || fieldAt(36) === 'true';
+    const hiddenRes = hiddenFlag && fieldAt(37) ? splitResolverList(safeTryBase64Utf8(fieldAt(37))) : [];
+    const resolvers = Array.from(new Set([...resBase, ...hiddenRes]));
+
+    const dnsPayloadSize = Number(fieldAt(39) || 0) || 0;
+    const vaydnsDnsttCompatFlag = fieldAt(41) === '1' || fieldAt(41) === 'true';
+    let recordType = normalizeDnsRecordType(fieldAt(42));
+    if (!recordType) {
+      const scanRr = f
+        .slice(off + 4)
+        .map((x) => normalizeDnsRecordType(x))
+        .find(Boolean);
+      recordType = scanRr || '';
+    }
+    const maxQnameLen = Number(fieldAt(43) || 0) || 0;
+    const rps = Number(fieldAt(44) || 0) || 0;
+    const idleTimeout = Number(fieldAt(45) || 0) || 0;
+    const keepalive = Number(fieldAt(46) || 0) || 0;
+    const udpTimeout = Number(fieldAt(47) || 0) || 0;
+    const maxNumLabels = Number(fieldAt(48) || 0) || 0;
+    const clientIdSize = Number(fieldAt(49) || 0) || 0;
+    const resolverMode = fieldAt(60).toLowerCase() === 'fanout' ? 'fanout' : 'roundrobin';
+    const rrSpreadCount = Number(fieldAt(61) || 0) || 0;
+    const soarDiscoveryRaw = fieldAt(79);
+    const discoveryEnabled = soarDiscoveryRaw ? soarDiscoveryRaw !== '0' && soarDiscoveryRaw !== 'false' : true;
+    const discoveryCountry = (fieldAt(80) || 'IR').toUpperCase();
+    const tcpMode = normalizeTcpMode(fieldAt(81) || 'auto');
+    const discListRaw = fieldAt(82).toLowerCase();
+    const discoveryList: 'soar' | 'app' | 'custom' =
+      discListRaw === 'app' ? 'app' : discListRaw === 'custom' ? 'custom' : 'soar';
+    const discoveryCustom = fieldAt(83);
+
+    const hasSsh = /ssh/i.test(rawType) || sshUser.length > 0 || sshPrivKey.length > 0;
+    const dnsttCompat = vaydnsDnsttCompatFlag || /dnstt|noiz|saye|slipstream/i.test(rawType);
     const engine = normalizeDnsEngineName(rawType, pubKey, dnsttCompat, hasSsh);
     if (!domain && engine !== 'doh') {
       return { ok: false, error: 'دامنه سرور DNS در لینک slipnet:// پیدا نشد.' };
@@ -1911,20 +2246,41 @@ export function parseDnsConfigUri(
         domain,
         pubKey,
         dohUrl,
-        resolvers: resList.length > 0 ? resList : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
-        tcpMode: 'auto',
-        discoveryEnabled: true,
+        transport,
+        recordType,
+        resolvers: resolvers.length > 0 ? resolvers : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+        tcpMode,
+        discoveryEnabled,
+        discoveryCountry,
+        discoveryList,
+        discoveryCustom,
+        resolverMode,
+        rrSpreadCount,
         dnsttCompat,
+        dnsPayloadSize,
+        maxQnameLen,
+        maxNumLabels,
+        clientIdSize,
+        rps,
+        idleTimeout,
+        keepalive,
+        udpTimeout,
+        socksUser,
+        socksPass,
         sshEnabled: hasSsh,
-        sshHost: '127.0.0.1',
-        sshPort: 22,
-        sshUser: '',
+        sshHost,
+        sshPort,
+        sshUser,
+        sshPass,
+        sshAuthType,
+        sshPrivKey,
+        sshPassphrase,
         rawUri: raw,
       },
     };
   }
 
-  if (/^(dnstt|dnst|vaydns|dns):\/\//i.test(raw)) {
+  if (/^(dnstt|dnst|vaydns|sayedns|noizdns|slipstream|doh|dns):\/\//i.test(raw)) {
     const scheme = raw.split('://')[0].toLowerCase();
     const rest = raw.slice(scheme.length + 3);
     try {
@@ -1938,15 +2294,25 @@ export function parseDnsConfigUri(
       const domain = (q.get('domain') || q.get('ns') || q.get('zone') || hostFallback || '').trim().replace(/\.+$/, '');
       const pubKey = (q.get('key') || q.get('pubkey') || q.get('pk') || decodeURIComponent(u.username || '')).trim();
       const resList = splitResolverList(q.get('resolver') || q.get('resolvers') || q.get('dns') || '');
-      const dohUrl = (q.get('doh') || q.get('doh_url') || 'https://1.1.1.1/dns-query').trim();
-      const dnsttCompat = scheme.startsWith('dnst') || q.get('dnstt') === '1' || q.get('dnstt') === 'true';
+      const dohUrl = (q.get('doh') || q.get('doh_url') || (scheme === 'doh' && domain ? `https://${domain}/dns-query` : 'https://1.1.1.1/dns-query')).trim();
+      const dnsttCompat = scheme.startsWith('dnst') || scheme.startsWith('sayedns') || scheme.startsWith('noizdns') || q.get('dnstt') === '1' || q.get('dnstt') === 'true';
       const sshUser = (q.get('ssh_user') || '').trim();
       const hasSsh = q.get('ssh') === '1' || q.get('ssh') === 'true' || sshUser.length > 0;
-      const defaultEng = scheme === 'vaydns' ? 'vaydns' : 'dnstt';
+      const defaultEng = scheme === 'vaydns'
+        ? 'vaydns'
+        : scheme === 'doh'
+          ? 'doh'
+          : scheme === 'sayedns' || scheme === 'noizdns'
+            ? 'sayedns'
+            : 'dnstt';
       const engine = normalizeDnsEngineName(q.get('engine') || defaultEng, pubKey, dnsttCompat, hasSsh);
-      if (!domain || (engine !== 'doh' && !pubKey)) {
+      if (!domain && engine !== 'doh') {
         return { ok: false, error: `لینک ${scheme}:// نیاز به دامنه (domain) و کلید عمومی (key/pubkey) دارد.` };
       }
+      if (engine !== 'doh' && !pubKey) {
+        return { ok: false, error: `لینک ${scheme}:// نیاز به کلید عمومی (key/pubkey) دارد.` };
+      }
+      const trRaw = (q.get('transport') || (engine === 'doh' || q.get('doh') ? 'doh' : 'udp')).toLowerCase();
       return {
         ok: true,
         profile: {
@@ -1955,14 +2321,23 @@ export function parseDnsConfigUri(
           domain,
           pubKey,
           dohUrl,
+          transport: trRaw === 'doh' ? 'doh' : trRaw === 'dot' ? 'dot' : 'udp',
+          recordType: normalizeDnsRecordType(q.get('type') || q.get('record_type') || q.get('rr')),
           resolvers: resList.length > 0 ? resList : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
-          tcpMode: 'auto',
-          discoveryEnabled: true,
+          tcpMode: normalizeTcpMode(q.get('tcp') || 'auto'),
+          discoveryEnabled: q.get('discovery') !== '0',
           dnsttCompat,
+          maxQnameLen: Number(q.get('qname') || q.get('max_qname') || 0) || 0,
+          maxNumLabels: Number(q.get('labels') || q.get('max_labels') || 0) || 0,
+          clientIdSize: Number(q.get('clientid') || q.get('client_id_size') || 0) || 0,
+          rps: Number(q.get('rps') || 0) || 0,
+          idleTimeout: Number(q.get('idle') || 0) || 0,
+          keepalive: Number(q.get('keepalive') || 0) || 0,
           sshEnabled: hasSsh,
           sshHost: (q.get('ssh_host') || '127.0.0.1').trim(),
           sshPort: Number(q.get('ssh_port') || 22) || 22,
           sshUser,
+          sshPass: q.get('ssh_pass') || '',
           rawUri: raw,
         },
       };
@@ -1973,7 +2348,7 @@ export function parseDnsConfigUri(
 
   return {
     ok: false,
-    error: 'فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، dnstt://، vaydns:// یا JSON استفاده کنید.',
+    error: 'فرمت لینک DNS پشتیبانی نمی‌شود. از unbar://، slipnet://، slipnet-enc://، slipnet-bundle-enc://، dnstt://، vaydns:// یا JSON استفاده کنید.',
   };
 }
 

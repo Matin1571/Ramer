@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	_ "embed"
@@ -30,7 +32,27 @@ import (
 //go:embed ir_resolvers.txt
 var bundledIrResolversRaw string
 
+//go:embed slipnet_resolvers.txt.gz
+var bundledSlipnetResolversGz []byte
+
 var bundledIranianResolvers = parseBundledIranianResolvers(bundledIrResolversRaw)
+var bundledSlipnetResolvers = parseBundledSlipnetGzipResolvers(bundledSlipnetResolversGz)
+
+func parseBundledSlipnetGzipResolvers(gz []byte) []string {
+	if len(gz) == 0 {
+		return nil
+	}
+	r, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	rawBytes, err := io.ReadAll(r)
+	if err != nil {
+		return nil
+	}
+	return parseBundledIranianResolvers(string(rawBytes))
+}
 
 func parseBundledIranianResolvers(raw string) []string {
 	lines := strings.Split(raw, "\n")
@@ -404,8 +426,11 @@ func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
 	if e.profile.DnsDiscovery != nil {
 		discoveryEnabled = *e.profile.DnsDiscovery
 	}
-	country := strings.TrimSpace(e.profile.DnsCountry)
-	if country == "" {
+	country := strings.ToUpper(strings.TrimSpace(e.profile.DnsCountry))
+	switch country {
+	case "GLOBAL", "ALL", "NONE":
+		country = ""
+	case "":
 		country = "IR"
 	}
 	tcpMode := strings.ToLower(strings.TrimSpace(e.profile.DnsTcpMode))
@@ -418,10 +443,36 @@ func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
 	if maxQName <= 0 {
 		maxQName = defaultDnsMaxQName
 	}
+	safeQName := e.profile.DnsSafeQName
+	if safeQName <= 0 {
+		safeQName = defaultDnsSafeQName
+	}
 
+	discListMode := strings.ToLower(strings.TrimSpace(e.profile.DnsDiscoveryList))
 	var candidates []string
-	if discoveryEnabled {
-		candidates = append([]string(nil), bundledIranianResolvers...)
+	if discListMode == "custom" && strings.TrimSpace(e.profile.DnsDiscoveryCustom) != "" {
+		candidates = expandDnsResolverSpecs([]string{e.profile.DnsDiscoveryCustom})
+	} else if discoveryEnabled {
+		pool := make([]string, 0, 2600)
+		seenC := make(map[string]struct{}, 2600)
+		for _, r := range bundledIranianResolvers {
+			if _, ok := seenC[r]; !ok {
+				seenC[r] = struct{}{}
+				pool = append(pool, r)
+			}
+		}
+		if discListMode == "app" || len(pool) < 1200 {
+			for _, r := range bundledSlipnetResolvers {
+				if _, ok := seenC[r]; !ok {
+					seenC[r] = struct{}{}
+					pool = append(pool, r)
+					if len(pool) >= 2600 {
+						break
+					}
+				}
+			}
+		}
+		candidates = pool
 	} else if len(resolvers) == 0 && len(bundledIranianResolvers) > 0 {
 		limit := 64
 		if len(bundledIranianResolvers) < limit {
@@ -438,14 +489,14 @@ func (e *Engine) startSoarSession(kind, zone string, keyBytes []byte) {
 			Enabled:     discoveryEnabled,
 			Country:     country,
 			Candidates:  candidates,
-			Want:        16,
-			Concurrency: 16,
+			Want:        20,
+			Concurrency: 20,
 		},
 		TCP:         tcpMode,
 		MaxStreams:  defaultDnsSoarStreams,
 		MaxInflight: defaultDnsSoarInflight,
 		MaxAnswer:   e.profile.DnsMaxAnswer,
-		SafeQName:   defaultDnsSafeQName,
+		SafeQName:   safeQName,
 		MaxQName:    maxQName,
 	}
 
@@ -570,7 +621,7 @@ func dialSSHOverExistingConn(conn net.Conn, addr string, prof ClientProfile) (*s
 	return client, nil
 }
 
-func buildVaydnsResolver(transportKind string, targetAddr string, dohURL string) (vayclient.Resolver, error) {
+func buildVaydnsResolver(transportKind string, targetAddr string, dohURL string, udpTimeoutMs int) (vayclient.Resolver, error) {
 	t := strings.ToLower(strings.TrimSpace(transportKind))
 	utlsID, _ := vayclient.SampleUTLSDistribution("4*random,3*Firefox_120,3*Chrome_120,1*iOS_14")
 	switch t {
@@ -612,7 +663,11 @@ func buildVaydnsResolver(transportKind string, targetAddr string, dohURL string)
 			return vayclient.Resolver{}, err
 		}
 		r.UDPWorkers = 48
-		r.UDPTimeout = 900 * time.Millisecond
+		if udpTimeoutMs > 0 {
+			r.UDPTimeout = time.Duration(udpTimeoutMs) * time.Millisecond
+		} else {
+			r.UDPTimeout = 900 * time.Millisecond
+		}
 		return r, nil
 	}
 }
@@ -622,7 +677,7 @@ func (e *Engine) buildVaydnsTunnelForAddr(kind, domain, keyHex, targetAddr strin
 	if tKind == "" {
 		tKind = "udp"
 	}
-	res, err := buildVaydnsResolver(tKind, targetAddr, e.profile.DnsDoHUrl)
+	res, err := buildVaydnsResolver(tKind, targetAddr, e.profile.DnsDoHUrl, e.profile.DnsUdpTimeoutMs)
 	if err != nil {
 		return nil, err
 	}
@@ -633,7 +688,7 @@ func (e *Engine) buildVaydnsTunnelForAddr(kind, domain, keyHex, targetAddr strin
 	if kind == "dnstt" || kind == "dnstt_ssh" || kind == "sayedns" || kind == "sayedns_ssh" || e.profile.DnsDnsttCompat {
 		ts.DnsttCompat = true
 	}
-	if rt := strings.TrimSpace(e.profile.DnsRecordType); rt != "" {
+	if rt := strings.ToUpper(strings.TrimSpace(e.profile.DnsRecordType)); rt != "" && ensureVaydnsRRTypeValid(rt) {
 		ts.RecordType = rt
 	}
 	if e.profile.DnsMaxQnameLen > 0 {
@@ -648,10 +703,19 @@ func (e *Engine) buildVaydnsTunnelForAddr(kind, domain, keyHex, targetAddr strin
 	if e.profile.DnsClientIDSize > 0 {
 		ts.ClientIDSize = e.profile.DnsClientIDSize
 	}
+	if e.profile.DnsPayloadSize >= 512 && e.profile.DnsPayloadSize <= 1400 {
+		ts.MTU = e.profile.DnsPayloadSize
+	}
 
 	tun, err := vayclient.NewTunnel(res, ts)
 	if err != nil {
 		return nil, err
+	}
+	if e.profile.DnsIdleTimeoutSec > 0 {
+		tun.IdleTimeout = time.Duration(e.profile.DnsIdleTimeoutSec) * time.Second
+	}
+	if e.profile.DnsKeepaliveSec > 0 {
+		tun.KeepAlive = time.Duration(e.profile.DnsKeepaliveSec) * time.Second
 	}
 	if err := tun.InitiateResolverConnection(); err != nil {
 		_ = tun.Close()
@@ -1201,21 +1265,45 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		_ = json.Unmarshal([]byte(profileJSON), &prof)
 	}
 
-	pool := make([]string, 0, 320)
-	seen := make(map[string]struct{}, 320)
+	pool := make([]string, 0, 520)
+	seen := make(map[string]struct{}, 520)
+	discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
+	if discMode == "custom" && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
+		for _, r := range expandDnsResolverSpecs([]string{prof.DnsDiscoveryCustom}) {
+			if _, ok := seen[r]; !ok {
+				seen[r] = struct{}{}
+				pool = append(pool, r)
+			}
+		}
+	}
 	for _, r := range expandDnsResolverSpecs(prof.Resolvers) {
 		if _, ok := seen[r]; !ok {
 			seen[r] = struct{}{}
 			pool = append(pool, r)
 		}
 	}
-	for _, r := range bundledIranianResolvers {
-		if len(pool) >= 280 {
-			break
+	if discMode != "single" {
+		for _, r := range bundledIranianResolvers {
+			if len(pool) >= 320 {
+				break
+			}
+			if _, ok := seen[r]; !ok {
+				seen[r] = struct{}{}
+				pool = append(pool, r)
+			}
 		}
-		if _, ok := seen[r]; !ok {
-			seen[r] = struct{}{}
-			pool = append(pool, r)
+		targetCap := 520
+		if discMode == "app" {
+			targetCap = 900
+		}
+		for _, r := range bundledSlipnetResolvers {
+			if len(pool) >= targetCap {
+				break
+			}
+			if _, ok := seen[r]; !ok {
+				seen[r] = struct{}{}
+				pool = append(pool, r)
+			}
 		}
 	}
 	if len(pool) == 0 {
@@ -1286,8 +1374,8 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		}
 		return stage1[i].RTTMs < stage1[j].RTTMs
 	})
-	if len(stage1) > 40 {
-		stage1 = stage1[:40]
+	if len(stage1) > 60 {
+		stage1 = stage1[:60]
 	}
 
 	return encode(scanResp{
@@ -1297,6 +1385,174 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		VerifiedCnt: len(verifiedMap),
 		Resolvers:   stage1,
 	})
+}
+
+// PingDnsConfigJSON runs an end-to-end handshake + RTT test against the configured DNS tunnel profile
+// (Soar/Unbar, VayDNS, DNSTT, NoizDNS, or DoH) without replacing an active VPN session.
+func PingDnsConfigJSON(profileJSON string) string {
+	type pingResp struct {
+		Ok          bool   `json:"ok"`
+		DelayMs     int64  `json:"delay_ms"`
+		Engine      string `json:"engine"`
+		Resolver    string `json:"resolver,omitempty"`
+		VerifiedCnt int    `json:"verified_count,omitempty"`
+		Error       string `json:"error,omitempty"`
+	}
+	encode := func(r pingResp) string {
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	defer func() { _ = recover() }()
+
+	var prof ClientProfile
+	if strings.TrimSpace(profileJSON) == "" {
+		return encode(pingResp{Ok: false, DelayMs: -1, Error: "پروفایل DNS خالی است"})
+	}
+	if err := json.Unmarshal([]byte(profileJSON), &prof); err != nil {
+		return encode(pingResp{Ok: false, DelayMs: -1, Error: "خطا در خواندن JSON پروفایل DNS"})
+	}
+	tmpEng := &Engine{profile: prof, stopCh: make(chan struct{})}
+	kind := resolveEffectiveDnsEngine(prof)
+
+	if kind == "doh" {
+		start := time.Now()
+		q := buildDNSQueryPacket("cloudflare.com", 1)
+		if _, err := tmpEng.resolveViaDoH(q); err != nil {
+			return encode(pingResp{Ok: false, DelayMs: -1, Engine: "doh", Error: err.Error()})
+		}
+		return encode(pingResp{
+			Ok:          true,
+			DelayMs:     max(int64(1), time.Since(start).Milliseconds()),
+			Engine:      "doh",
+			Resolver:    strings.TrimSpace(prof.DnsDoHUrl),
+			VerifiedCnt: 1,
+		})
+	}
+
+	domain, keyBytes, keyHex, dErr := tmpEng.effectiveDnsDomainAndKey()
+	if dErr != nil {
+		return encode(pingResp{Ok: false, DelayMs: -1, Engine: kind, Error: dErr.Error()})
+	}
+
+	candidates := expandDnsResolverSpecs(prof.Resolvers)
+	if len(candidates) == 0 && len(bundledIranianResolvers) > 0 {
+		probe := scanDnsResolversStage1(bundledIranianResolvers, 48, "udp", 1000*time.Millisecond)
+		for _, item := range probe {
+			if item.Responding {
+				candidates = append(candidates, item.Addr)
+			}
+			if len(candidates) >= 8 {
+				break
+			}
+		}
+		if len(candidates) == 0 {
+			limit := min(8, len(bundledIranianResolvers))
+			candidates = append(candidates, bundledIranianResolvers[:limit]...)
+		}
+	}
+
+	if kind == "soar" || kind == "soar_ssh" {
+		tcpMode := strings.ToLower(strings.TrimSpace(prof.DnsTcpMode))
+		switch tcpMode {
+		case "auto", "on", "only", "off":
+		default:
+			tcpMode = "auto"
+		}
+		maxQName := prof.DnsMaxQnameLen
+		if maxQName <= 0 {
+			maxQName = defaultDnsMaxQName
+		}
+		safeQName := prof.DnsSafeQName
+		if safeQName <= 0 {
+			safeQName = defaultDnsSafeQName
+		}
+		start := time.Now()
+		vc, err := soar.NewClient(soar.Config{
+			Zone:        domain,
+			ServerKey:   ed25519.PublicKey(keyBytes),
+			Resolvers:   candidates,
+			TCP:         tcpMode,
+			MaxStreams:  32,
+			MaxInflight: 64,
+			MaxAnswer:   prof.DnsMaxAnswer,
+			SafeQName:   safeQName,
+			MaxQName:    maxQName,
+		})
+		if err != nil {
+			return encode(pingResp{Ok: false, DelayMs: -1, Engine: kind, Error: err.Error()})
+		}
+		defer vc.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		conn, pErr := vc.DialContext(ctx, "tcp", "1.1.1.1:443")
+		if pErr != nil {
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 6*time.Second)
+			conn, pErr = vc.DialContext(ctx2, "tcp", "example.com:443")
+			cancel2()
+		}
+		cancel()
+		elapsed := max(int64(1), time.Since(start).Milliseconds())
+		var bestRes string
+		var bestRtt int64
+		verifiedCnt := 0
+		for _, ps := range vc.PathStats() {
+			if ps.Verified && !ps.Suspended {
+				verifiedCnt++
+				ms := max(int64(1), ps.RTT.Milliseconds())
+				if bestRtt == 0 || ms < bestRtt {
+					bestRtt = ms
+					bestRes = ps.Resolver
+				}
+			}
+		}
+		if pErr != nil && verifiedCnt == 0 {
+			return encode(pingResp{Ok: false, DelayMs: -1, Engine: kind, Error: pErr.Error()})
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if bestRtt > 0 {
+			elapsed = bestRtt
+		}
+		return encode(pingResp{
+			Ok:          true,
+			DelayMs:     elapsed,
+			Engine:      kind,
+			Resolver:    bestRes,
+			VerifiedCnt: verifiedCnt,
+		})
+	}
+
+	// VayDNS / DNSTT / NoizDNS
+	tKind := strings.ToLower(strings.TrimSpace(prof.DnsTransport))
+	if tKind == "doh" || tKind == "https" {
+		candidates = []string{strings.TrimSpace(prof.DnsDoHUrl)}
+	}
+	maxTries := min(4, len(candidates))
+	var lastErr error
+	for i := 0; i < maxTries; i++ {
+		resAddr := candidates[i]
+		start := time.Now()
+		tun, err := tmpEng.buildVaydnsTunnelForAddr(kind, domain, keyHex, resAddr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		elapsed := max(int64(1), time.Since(start).Milliseconds())
+		_ = tun.Close()
+		return encode(pingResp{
+			Ok:          true,
+			DelayMs:     elapsed,
+			Engine:      kind,
+			Resolver:    resAddr,
+			VerifiedCnt: 1,
+		})
+	}
+	errMsg := "پاسخی از سرور DNS دریافت نشد"
+	if lastErr != nil {
+		errMsg = lastErr.Error()
+	}
+	return encode(pingResp{Ok: false, DelayMs: -1, Engine: kind, Error: errMsg})
 }
 
 func isValidDoHHttpStatus(code int) bool {

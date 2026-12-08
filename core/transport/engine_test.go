@@ -1938,20 +1938,33 @@ func TestDnsTunnelHelpersAndSecondConnectStability(t *testing.T) {
 		t.Fatalf("expected hex -> vaydns, got %q", got)
 	}
 
-	// 4. Bundled Iranian resolvers list is embedded & populated
+	// 4. Bundled Iranian + SlipNet/Unbar gzipped resolvers lists are embedded & populated cleanly
 	bundled := parseBundledIranianResolvers(bundledIrResolversRaw)
 	if len(bundled) < 2000 {
 		t.Fatalf("expected >= 2000 bundled Iranian resolvers, got %d", len(bundled))
 	}
+	slipnetPool := parseBundledSlipnetGzipResolvers(bundledSlipnetResolversGz)
+	if len(slipnetPool) < 50000 {
+		t.Fatalf("expected >= 50000 bundled SlipNet/Unbar offline resolvers, got %d", len(slipnetPool))
+	}
+	for _, r := range slipnetPool[:500] {
+		if strings.HasPrefix(r, "10.") || strings.HasPrefix(r, "192.168.") || strings.HasPrefix(r, "127.") {
+			t.Fatalf("unexpected private/loopback IP in bundled SlipNet resolvers: %q", r)
+		}
+	}
 
-	// 5. VayDNS RR type validator
-	for _, rt := range []string{"TXT", "A", "AAAA", "MX", "CNAME", "SRV"} {
+	// 5. VayDNS RR type validator across all 9 supported types + PingDnsConfigJSON validation
+	for _, rt := range []string{"TXT", "A", "AAAA", "MX", "CNAME", "SRV", "NS", "NULL", "CAA"} {
 		if !ensureVaydnsRRTypeValid(rt) {
 			t.Fatalf("expected VayDNS RR type %q to be valid", rt)
 		}
 	}
 	if ensureVaydnsRRTypeValid("BOGUS_RR") {
 		t.Fatalf("expected invalid RR type to return false")
+	}
+	pingEmpty := PingDnsConfigJSON(`{"mode":"dns","dns_engine":"vaydns"}`)
+	if !strings.Contains(pingEmpty, `"ok":false`) {
+		t.Fatalf("expected PingDnsConfigJSON with missing domain/key to return ok:false, got %s", pingEmpty)
 	}
 
 	// 6. Aether UDP candidates must reject MASQUE ports (:443/:8443) and chained "->" endpoint strings

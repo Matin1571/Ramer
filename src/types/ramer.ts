@@ -227,10 +227,17 @@ export type DnsEngineType =
   | 'vaydns'
   | 'dnstt'
   | 'saye'
+  | 'sayedns'
+  | 'noizdns'
   | 'doh'
   | 'soar_ssh'
   | 'vaydns_ssh'
-  | 'dnstt_ssh';
+  | 'dnstt_ssh'
+  | 'sayedns_ssh';
+
+export type DnsRecordType = '' | 'TXT' | 'CNAME' | 'A' | 'AAAA' | 'MX' | 'NS' | 'SRV' | 'NULL' | 'CAA';
+
+export type DnsTransportType = 'udp' | 'dot' | 'doh';
 
 export interface DnsTunnelProfile {
   name: string;
@@ -238,14 +245,37 @@ export interface DnsTunnelProfile {
   domain: string;
   pubKey: string;
   dohUrl: string;
+  transport?: DnsTransportType;
+  recordType?: DnsRecordType;
   resolvers: string[];
-  tcpMode: 'auto' | 'tcp' | 'udp';
+  tcpMode: 'auto' | 'on' | 'only' | 'off' | 'tcp' | 'udp';
   discoveryEnabled: boolean;
+  discoveryCountry?: string;
+  discoveryList?: 'soar' | 'app' | 'custom';
+  discoveryCustom?: string;
+  resolverMode?: 'roundrobin' | 'fanout';
+  rrSpreadCount?: number;
   dnsttCompat: boolean;
+  dnsPayloadSize?: number;
+  maxQnameLen?: number;
+  maxNumLabels?: number;
+  clientIdSize?: number;
+  rps?: number;
+  idleTimeout?: number;
+  keepalive?: number;
+  udpTimeout?: number;
+  maxAnswer?: number;
+  safeQname?: number;
+  socksUser?: string;
+  socksPass?: string;
   sshEnabled: boolean;
   sshHost: string;
   sshPort: number;
   sshUser: string;
+  sshPass?: string;
+  sshAuthType?: 'password' | 'key';
+  sshPrivKey?: string;
+  sshPassphrase?: string;
   rawUri?: string;
 }
 
@@ -254,12 +284,36 @@ export interface BlackoutDnsConfig {
   tunnelDomain: string;
   pubKey?: string;
   dohUrl?: string;
-  tcpMode?: 'auto' | 'tcp' | 'udp';
+  transport?: DnsTransportType;
+  recordType?: DnsRecordType;
+  tcpMode?: 'auto' | 'on' | 'only' | 'off' | 'tcp' | 'udp';
   useBundledIr?: boolean;
+  discoveryCountry?: string;
+  discoveryList?: 'soar' | 'app' | 'custom';
+  discoveryCustom?: string;
+  resolverMode?: 'roundrobin' | 'fanout';
+  rrSpreadCount?: number;
+  dnsttCompat?: boolean;
+  dnsPayloadSize?: number;
+  maxQnameLen?: number;
+  maxNumLabels?: number;
+  clientIdSize?: number;
+  rps?: number;
+  idleTimeout?: number;
+  keepalive?: number;
+  udpTimeout?: number;
+  maxAnswer?: number;
+  safeQname?: number;
+  socksUser?: string;
+  socksPass?: string;
   sshEnabled?: boolean;
   sshHost?: string;
   sshPort?: number;
   sshUser?: string;
+  sshPass?: string;
+  sshAuthType?: 'password' | 'key';
+  sshPrivKey?: string;
+  sshPassphrase?: string;
   resolvers: string[];
   qpsPerResolver: number;
   maxConcurrentPaths: number;

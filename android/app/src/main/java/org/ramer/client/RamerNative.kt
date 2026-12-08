@@ -33,5 +33,8 @@ object RamerNative {
     external fun scanDnsResolvers(profileJson: String): String
 
     @JvmStatic
+    external fun pingDnsConfig(profileJson: String): String
+
+    @JvmStatic
     external fun version(): String
 }

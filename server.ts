@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import tls from 'node:tls';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -209,8 +211,18 @@ async function fetchGithubActionsStatus(owner: string, repo: string): Promise<Gi
   }
 }
 
-function isDisallowedIpAddress(ip: string): boolean {
+const ALLOWLISTED_IR_DNS_IPS = new Set([
+  '10.202.10.202',
+  '10.202.10.102',
+  '10.202.10.10',
+  '10.202.10.11',
+]);
+
+function isDisallowedIpAddress(ip: string, allowIrPublicDns = false): boolean {
   const clean = ip.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (allowIrPublicDns && ALLOWLISTED_IR_DNS_IPS.has(clean)) {
+    return false;
+  }
   if (net.isIPv4(clean)) {
     const parts = clean.split('.').map((p) => Number(p));
     if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
@@ -227,11 +239,69 @@ function isDisallowedIpAddress(ip: string): boolean {
     if (clean === '::' || clean === '::1') return true;
     if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
     if (clean.startsWith('::ffff:')) {
-      return isDisallowedIpAddress(clean.slice('::ffff:'.length));
+      return isDisallowedIpAddress(clean.slice('::ffff:'.length), allowIrPublicDns);
     }
     return false;
   }
   return true;
+}
+
+const DNS_QTYPE_MAP: Record<string, number> = {
+  A: 1,
+  NS: 2,
+  CNAME: 5,
+  NULL: 10,
+  MX: 15,
+  TXT: 16,
+  AAAA: 28,
+  SRV: 33,
+  CAA: 257,
+};
+
+function buildDnsWireQuery(domain: string, recordType: string): { id: number; packet: Buffer } {
+  const id = crypto.randomInt(1, 65535);
+  const cleanDomain = (domain || 'example.com')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .toLowerCase() || 'example.com';
+  const labels = cleanDomain.split('.').filter(Boolean);
+  const qnameParts: Buffer[] = [];
+  for (const label of labels) {
+    const buf = Buffer.from(label.slice(0, 63), 'ascii');
+    qnameParts.push(Buffer.from([buf.length]), buf);
+  }
+  qnameParts.push(Buffer.from([0]));
+  const qname = Buffer.concat(qnameParts);
+
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(id, 0);
+  header.writeUInt16BE(0x0100, 2); // Standard query, Recursion Desired
+  header.writeUInt16BE(1, 4); // QDCOUNT = 1
+
+  const qtype = DNS_QTYPE_MAP[(recordType || 'TXT').toUpperCase()] || 16;
+  const questionTail = Buffer.alloc(4);
+  questionTail.writeUInt16BE(qtype, 0);
+  questionTail.writeUInt16BE(1, 2); // IN class
+
+  return { id, packet: Buffer.concat([header, qname, questionTail]) };
+}
+
+function parseResolverHostPort(rawResolver: string, defaultPort: number): { host: string; port: number } | null {
+  const clean = rawResolver.trim().replace(/\/.*$/, '');
+  if (!clean) return null;
+  if (clean.startsWith('[')) {
+    const m = clean.match(/^\[([^\]]+)\](?::(\d{1,5}))?$/);
+    if (!m) return null;
+    const port = m[2] ? Number(m[2]) : defaultPort;
+    return port >= 1 && port <= 65535 ? { host: m[1], port } : null;
+  }
+  const colonIdx = clean.lastIndexOf(':');
+  if (colonIdx > 0 && clean.indexOf(':') === colonIdx) {
+    const host = clean.slice(0, colonIdx).trim();
+    const port = Number(clean.slice(colonIdx + 1).trim());
+    return host && port >= 1 && port <= 65535 ? { host, port } : null;
+  }
+  return { host: clean, port: defaultPort };
 }
 
 async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
@@ -422,6 +492,170 @@ async function startServer() {
       socket.once('connect', () => done(true));
       socket.once('timeout', () => done(false, 'تایم‌اوت'));
       socket.once('error', () => done(false, 'خطا'));
+    });
+  });
+
+  app.post('/api/dns/ping', async (req, res) => {
+    const rawResolver = typeof req.body?.resolver === 'string' ? req.body.resolver.trim() : '';
+    const domain =
+      typeof req.body?.domain === 'string' && req.body.domain.trim()
+        ? req.body.domain.trim()
+        : 'google.com';
+    const recordType =
+      typeof req.body?.recordType === 'string' && req.body.recordType.trim()
+        ? req.body.recordType.trim().toUpperCase()
+        : 'TXT';
+    const transportRaw =
+      typeof req.body?.transport === 'string' ? req.body.transport.trim().toLowerCase() : 'udp';
+    const transport = transportRaw === 'doh' || transportRaw === 'dot' || transportRaw === 'tcp' ? transportRaw : 'udp';
+    const dohUrl = typeof req.body?.dohUrl === 'string' ? req.body.dohUrl.trim() : '';
+
+    const probeLabel = `p${crypto.randomInt(1000, 9999)}.${domain.replace(/^\.+|\.+$/g, '')}`;
+    const { id, packet } = buildDnsWireQuery(probeLabel, recordType);
+
+    if (transport === 'doh') {
+      const targetUrl = dohUrl || 'https://1.1.1.1/dns-query';
+      let validated: URL;
+      try {
+        validated = await validatePublicHttpUrl(targetUrl);
+        if (validated.protocol !== 'https:') {
+          throw new Error('سرور DoH باید https:// باشد.');
+        }
+      } catch (err) {
+        res.json({ ok: false, delayMs: -1, transport: 'doh', error: err instanceof Error ? err.message : 'آدرس DoH نامعتبر' });
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const startedAt = Date.now();
+      try {
+        const dohRes = await fetch(validated.toString(), {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/dns-message',
+            Accept: 'application/dns-message',
+          },
+          body: new Uint8Array(packet),
+        });
+        if (!dohRes.ok) {
+          res.json({ ok: false, delayMs: -1, transport: 'doh', error: `HTTP ${dohRes.status}` });
+          return;
+        }
+        const buf = Buffer.from(await dohRes.arrayBuffer());
+        if (buf.length < 12) {
+          res.json({ ok: false, delayMs: -1, transport: 'doh', error: 'پاسخ ناقص' });
+          return;
+        }
+        const rcode = buf.readUInt16BE(2) & 0x0f;
+        res.json({ ok: true, delayMs: Math.max(1, Date.now() - startedAt), transport: 'doh', rcode });
+      } catch {
+        res.json({ ok: false, delayMs: -1, transport: 'doh', error: 'تایم‌اوت DoH' });
+      } finally {
+        clearTimeout(timer);
+      }
+      return;
+    }
+
+    const defaultPort = transport === 'dot' ? 853 : 53;
+    const target = parseResolverHostPort(rawResolver || '1.1.1.1', defaultPort);
+    if (!target) {
+      res.json({ ok: false, delayMs: -1, transport, error: 'آدرس ریزالور نامعتبر' });
+      return;
+    }
+    const lowerHost = target.host.toLowerCase();
+    if (lowerHost === 'localhost' || lowerHost.endsWith('.localhost') || lowerHost.endsWith('.local') || lowerHost.endsWith('.internal')) {
+      res.json({ ok: false, delayMs: -1, transport, error: 'آدرس داخلی' });
+      return;
+    }
+    let resolverIp = target.host;
+    if (net.isIP(resolverIp)) {
+      if (isDisallowedIpAddress(resolverIp, true)) {
+        res.json({ ok: false, delayMs: -1, transport, error: 'آی‌پی خصوصی' });
+        return;
+      }
+    } else {
+      try {
+        const resolved = await dns.lookup(resolverIp, { all: true });
+        const allowed = resolved.find((r) => !isDisallowedIpAddress(r.address, true));
+        if (!allowed) {
+          res.json({ ok: false, delayMs: -1, transport, error: 'مسدود' });
+          return;
+        }
+        resolverIp = allowed.address;
+      } catch {
+        res.json({ ok: false, delayMs: -1, transport, error: 'خطای DNS' });
+        return;
+      }
+    }
+
+    if (transport === 'dot' || transport === 'tcp') {
+      await new Promise<void>((resolve) => {
+        const startedAt = Date.now();
+        const framed = Buffer.alloc(2 + packet.length);
+        framed.writeUInt16BE(packet.length, 0);
+        packet.copy(framed, 2);
+        const sock =
+          transport === 'dot'
+            ? tls.connect({ host: resolverIp, port: target.port, servername: net.isIP(target.host) ? undefined : target.host, rejectUnauthorized: false })
+            : net.createConnection({ host: resolverIp, port: target.port });
+        let finished = false;
+        let chunks: Buffer[] = [];
+        const finish = (ok: boolean, rcode = -1, error?: string) => {
+          if (finished) return;
+          finished = true;
+          sock.destroy();
+          res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, transport, rcode, error });
+          resolve();
+        };
+        sock.setTimeout(3200);
+        sock.once(transport === 'dot' ? 'secureConnect' : 'connect', () => {
+          sock.write(framed);
+        });
+        sock.on('data', (chunk) => {
+          chunks.push(chunk);
+          const merged = Buffer.concat(chunks);
+          if (merged.length >= 14) {
+            const respId = merged.readUInt16BE(2);
+            const rcode = merged.readUInt16BE(4) & 0x0f;
+            if (respId === id || merged.length >= 14) {
+              finish(true, rcode);
+            }
+          }
+        });
+        sock.once('timeout', () => finish(false, -1, 'تایم‌اوت'));
+        sock.once('error', () => finish(false, -1, 'خطای اتصال'));
+      });
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      const sock = dgram.createSocket(net.isIPv6(resolverIp) ? 'udp6' : 'udp4');
+      let finished = false;
+      const startedAt = Date.now();
+      const finish = (ok: boolean, rcode = -1, error?: string) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+        res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, transport: 'udp', rcode, error });
+        resolve();
+      };
+      const timer = setTimeout(() => finish(false, -1, 'تایم‌اوت'), 3000);
+      sock.once('error', () => finish(false, -1, 'خطای UDP'));
+      sock.on('message', (msg) => {
+        if (msg.length >= 12 && msg.readUInt16BE(0) === id) {
+          const rcode = msg.readUInt16BE(2) & 0x0f;
+          finish(true, rcode);
+        }
+      });
+      sock.send(packet, target.port, resolverIp, (err) => {
+        if (err) finish(false, -1, 'خطای ارسال');
+      });
     });
   });
 

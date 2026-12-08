@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
   allowedRegimesForProtocol,
@@ -12,13 +13,17 @@ import {
   computeSubscriptionMetrics,
   decodeSubscriptionHeaderTitle,
   defaultSniForPsiphonCdnProvider,
+  detectDnsEncryptedScheme,
+  DNS_RECORD_TYPES,
   evaluateSafetyGuardrails,
   formatBytesCompact,
   FREE_V2RAY_REPOS,
+  FREE_V2RAY_WARNING_TEXT,
   isValidVlessEncryption,
   normalizeRegimeForProtocol,
   normalizeVlessEncryption,
   parseDnsConfigUri,
+  parseDnsConfigUriAsync,
   parseProxyUri,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
@@ -411,7 +416,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -614,7 +619,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 170);
+  assert.equal(files.length, 171);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -623,7 +628,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
   assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
   assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
-  assert.match(appBuildGradle.content, /versionName '1\.1\.0'/);
+  assert.match(appBuildGradle.content, /versionName '1\.1\.1'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
@@ -1168,7 +1173,7 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1539,7 +1544,7 @@ test('PQ VLESS encryption, full Xray v26 fields round-trip, AdBlocker & Kill Swi
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1573,7 +1578,7 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1621,7 +1626,7 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1729,7 +1734,7 @@ test('templates & disk implement reverted docked header, live-blurred Liquid Gla
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1790,7 +1795,7 @@ test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, 
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1845,7 +1850,7 @@ test('templates & disk enforce fast 20-worker multi-CDN Homayoun selection, dire
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1962,7 +1967,7 @@ test('parseDnsConfigUri, blackout DNS VPN, 2nd-connect stability, and paused lau
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.0',
+    version: '1.1.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2005,6 +2010,101 @@ test('parseDnsConfigUri, blackout DNS VPN, 2nd-connect stability, and paused lau
   assert.match(layoutXml, /id\/dnsUriInput/);
   assert.match(layoutXml, /id\/btnScanDnsResolvers/);
 });
+
+test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, and Free V2Ray 10s warning match specs & disk parity', async () => {
+  // 1. All 9 DNS record types supported
+  assert.deepEqual(DNS_RECORD_TYPES, ['TXT', 'AAAA', 'CNAME', 'A', 'MX', 'NS', 'SRV', 'NULL', 'CAA']);
+
+  // 2. Parse unbar:// with recordType=AAAA, transport=dot, wire params
+  const unbarFull = parseDnsConfigUri(
+    'unbar://?zone=t2.ramer-dns.org&key=9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d&resolver=178.22.122.100:53:0&engine=vaydns&rr=AAAA&transport=dot&country=IR&list=soar#Unbar-AAAA'
+  );
+  assert.equal(unbarFull.ok, true);
+  if (unbarFull.ok) {
+    assert.equal(unbarFull.profile.recordType, 'AAAA');
+    assert.equal(unbarFull.profile.transport, 'dot');
+    assert.equal(unbarFull.profile.discoveryCountry, 'IR');
+    assert.equal(unbarFull.profile.discoveryList, 'soar');
+    assert.deepEqual(unbarFull.profile.resolvers, ['178.22.122.100']);
+  }
+
+  // 3. Round-trip slipnet-enc:// (AES-256-GCM with 64-hex key)
+  const plainProfile = Buffer.from(
+    '30|vaydns|Enc-Node|enc.ramer.org|1.1.1.1|9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d|||||||||||||||CNAME',
+    'utf8'
+  ).toString('base64');
+  const slipUri = `slipnet://${plainProfile}`;
+  assert.equal(detectDnsEncryptedScheme(`slipnet-enc://abc`), 'hex');
+  assert.equal(detectDnsEncryptedScheme(`slipnet-bundle-enc://abc`), 'password');
+
+  const rawKey = crypto.randomBytes(32);
+  const keyHex = rawKey.toString('hex');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', rawKey, iv);
+  const ct = Buffer.concat([cipher.update(slipUri, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const encPayload = Buffer.concat([Buffer.from([0x01]), iv, ct, tag]).toString('base64');
+  const encRes = await parseDnsConfigUriAsync(`slipnet-enc://${encPayload}`, keyHex);
+  assert.equal(encRes.ok, true);
+  if (encRes.ok) {
+    assert.equal(encRes.profile.name, 'Enc-Node');
+    assert.equal(encRes.profile.domain, 'enc.ramer.org');
+  }
+
+  // 4. Round-trip slipnet-bundle-enc:// (PBKDF2 600k + AES-256-GCM)
+  const salt = crypto.randomBytes(16);
+  const iv2 = crypto.randomBytes(12);
+  const derivedKey = crypto.pbkdf2Sync('RamerPass#2026', salt, 600000, 32, 'sha256');
+  const cipher2 = crypto.createCipheriv('aes-256-gcm', derivedKey, iv2);
+  const ct2 = Buffer.concat([cipher2.update(slipUri, 'utf8'), cipher2.final()]);
+  const tag2 = cipher2.getAuthTag();
+  const bundlePayload = Buffer.concat([Buffer.from([0x01]), salt, iv2, ct2, tag2]).toString('base64');
+  const bundleRes = await parseDnsConfigUriAsync(`slipnet-bundle-enc://${bundlePayload}`, 'RamerPass#2026');
+  assert.equal(bundleRes.ok, true);
+  if (bundleRes.ok) {
+    assert.equal(bundleRes.profile.name, 'Enc-Node');
+    assert.equal(bundleRes.profile.domain, 'enc.ramer.org');
+  }
+
+  // 5. Verify disk & template parity for embedded 60k resolver pool, PingDnsConfig, record types, and Free V2Ray 10s warning dialog
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.1',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const gzEntry = files.find((f) => f.path === 'core/transport/slipnet_resolvers.txt.gz');
+  assert.ok(gzEntry && gzEntry.isBase64);
+  assert.equal(gzEntry.content, fs.readFileSync('core/transport/slipnet_resolvers.txt.gz').toString('base64'));
+
+  const dnsGo = files.find((f) => f.path === 'core/transport/dns_tunnel_engine.go')!.content;
+  const jniGo = files.find((f) => f.path === 'core/ramer_jni.go')!.content;
+  const nativeKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')!.content;
+  const cfgKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+  const mainKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!.content;
+
+  assert.equal(dnsGo, fs.readFileSync('core/transport/dns_tunnel_engine.go', 'utf8'));
+  assert.equal(mainKt, fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8'));
+  assert.equal(cfgKt, fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8'));
+  assert.equal(layoutXml, fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8'));
+
+  assert.match(dnsGo, /\/\/go:embed slipnet_resolvers\.txt\.gz/);
+  assert.match(dnsGo, /func PingDnsConfigJSON/);
+  assert.match(jniGo, /Java_org_ramer_client_RamerNative_pingDnsConfig/);
+  assert.match(nativeKt, /external fun pingDnsConfig/);
+  assert.match(cfgKt, /FREE_V2RAY_WARNING_TEXT/);
+  assert.match(cfgKt, /slipnet-enc:\/\//);
+  assert.match(cfgKt, /slipnet-bundle-enc:\/\//);
+  assert.match(mainKt, /fun showFreeV2rayWarningDialog/);
+  assert.match(layoutXml, /id\/btnPingDnsConfig/);
+  assert.match(layoutXml, /id\/btnDnsRecordTypePicker/);
+  assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
+});
+
 
 
 

@@ -137,12 +137,32 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DNS_DOH_URL = "dns_doh_url"
         private const val KEY_DNS_PROFILE_NAME = "dns_profile_name"
         private const val KEY_DNS_TCP_MODE = "dns_tcp_mode"
+        private const val KEY_DNS_TCP_MODE_STR = "dns_tcp_mode_str"
+        private const val KEY_DNS_TRANSPORT = "dns_transport"
+        private const val KEY_DNS_RECORD_TYPE = "dns_record_type"
+        private const val KEY_DNS_COUNTRY = "dns_country"
+        private const val KEY_DNS_RESOLVER_MODE = "dns_resolver_mode"
+        private const val KEY_DNS_DISCOVERY_LIST = "dns_discovery_list"
+        private const val KEY_DNS_MAX_QNAME = "dns_max_qname"
+        private const val KEY_DNS_MAX_LABELS = "dns_max_labels"
+        private const val KEY_DNS_CLIENT_ID_SIZE = "dns_client_id_size"
+        private const val KEY_DNS_RPS = "dns_rps"
+        private const val KEY_DNS_IDLE_TIMEOUT = "dns_idle_timeout"
+        private const val KEY_DNS_KEEPALIVE = "dns_keepalive"
+        private const val KEY_DNS_UDP_TIMEOUT = "dns_udp_timeout"
+        private const val KEY_DNS_PAYLOAD_SIZE = "dns_payload_size"
+        private const val KEY_DNS_MAX_ANSWER = "dns_max_answer"
+        private const val KEY_DNS_SAFE_QNAME = "dns_safe_qname"
+        private const val KEY_DNS_SOCKS_USER = "dns_socks_user"
+        private const val KEY_DNS_SOCKS_PASS = "dns_socks_pass"
         private const val KEY_DNS_BUNDLED_IR = "dns_bundled_ir"
         private const val KEY_DNS_SSH_ENABLED = "dns_ssh_enabled"
         private const val KEY_DNS_SSH_HOST = "dns_ssh_host"
         private const val KEY_DNS_SSH_PORT = "dns_ssh_port"
         private const val KEY_DNS_SSH_USER = "dns_ssh_user"
         private const val KEY_DNS_SSH_PASS = "dns_ssh_pass"
+        private const val KEY_DNS_SSH_PRIV_KEY = "dns_ssh_priv_key"
+        private const val KEY_DNS_SSH_PASSPHRASE = "dns_ssh_passphrase"
         private const val KEY_DNS_RESOLVERS_LIST = "dns_resolvers_list"
         private const val KEY_DNS_QPS = "dns_qps_per_resolver"
         private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
@@ -209,9 +229,19 @@ class MainActivity : AppCompatActivity() {
     private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
     private var qpsPerResolver = 8
     private var dnsEngine = "soar"
+    private var dnsTransport = "udp"
+    private var dnsRecordType = ""
+    private var dnsTcpMode = "auto"
+    private var dnsCountry = "IR"
+    private var dnsResolverMode = "roundrobin"
+    private var dnsDiscoveryList = "soar"
+    private var dnsAdvancedSectionOpen = false
     private var dnsSshSectionOpen = false
     @Volatile
     private var dnsScanInFlight = false
+    @Volatile
+    private var dnsConfigPingInFlight = false
+    private val resolverPingCache = mutableMapOf<String, String>()
     private var savedDnsProfiles = mutableListOf<DnsTunnelProfile>()
     private var selectedDnsProfileId = ""
     private var isSyncingDnsFields = false
@@ -513,12 +543,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dnsEngineDnsttBtn: Button
     private lateinit var dnsEngineSayeBtn: Button
     private lateinit var dnsEngineDohBtn: Button
+    private lateinit var btnDnsTransportPicker: Button
+    private lateinit var btnDnsRecordTypePicker: Button
+    private lateinit var btnDnsTcpModePicker: Button
     private lateinit var dnsProfileNameInput: EditText
     private lateinit var tunnelDomainInput: EditText
     private lateinit var dnsPubKeyInput: EditText
     private lateinit var dnsDohUrlInput: EditText
     private lateinit var switchDnsTcpMode: SwitchCompat
     private lateinit var switchDnsBundledIr: SwitchCompat
+    private lateinit var btnToggleDnsAdvanced: Button
+    private lateinit var dnsAdvancedBox: LinearLayout
+    private lateinit var btnDnsCountryPicker: Button
+    private lateinit var btnDnsResolverModePicker: Button
+    private lateinit var btnDnsDiscoveryListPicker: Button
+    private lateinit var dnsMaxQnameInput: EditText
+    private lateinit var dnsMaxLabelsInput: EditText
+    private lateinit var dnsClientIdSizeInput: EditText
+    private lateinit var dnsRpsInput: EditText
+    private lateinit var dnsIdleTimeoutInput: EditText
+    private lateinit var dnsKeepaliveInput: EditText
+    private lateinit var dnsUdpTimeoutInput: EditText
+    private lateinit var dnsPayloadSizeInput: EditText
+    private lateinit var dnsMaxAnswerInput: EditText
+    private lateinit var dnsSafeQnameInput: EditText
+    private lateinit var dnsSocksUserInput: EditText
+    private lateinit var dnsSocksPassInput: EditText
     private lateinit var btnToggleDnsSsh: Button
     private lateinit var dnsSshBox: LinearLayout
     private lateinit var switchDnsSshEnabled: SwitchCompat
@@ -526,6 +576,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dnsSshPortInput: EditText
     private lateinit var dnsSshUserInput: EditText
     private lateinit var dnsSshPassInput: EditText
+    private lateinit var dnsSshPrivKeyInput: EditText
+    private lateinit var dnsSshPassphraseInput: EditText
     private lateinit var qpsLabelText: TextView
     private lateinit var qpsSeekBar: SeekBar
     private lateinit var btnScanDnsResolvers: Button
@@ -534,6 +586,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAddResolver: Button
     private lateinit var resolverErrorText: TextView
     private lateinit var resolversContainer: LinearLayout
+    private lateinit var btnPingDnsConfig: Button
+    private lateinit var dnsConfigPingStatusText: TextView
     private lateinit var btnApplyDns: Button
 
     // Tab 2: Settings & About
@@ -1444,12 +1498,32 @@ class MainActivity : AppCompatActivity() {
         dnsEngineDnsttBtn = findViewById(R.id.dnsEngineDnsttBtn)
         dnsEngineSayeBtn = findViewById(R.id.dnsEngineSayeBtn)
         dnsEngineDohBtn = findViewById(R.id.dnsEngineDohBtn)
+        btnDnsTransportPicker = findViewById(R.id.btnDnsTransportPicker)
+        btnDnsRecordTypePicker = findViewById(R.id.btnDnsRecordTypePicker)
+        btnDnsTcpModePicker = findViewById(R.id.btnDnsTcpModePicker)
         dnsProfileNameInput = findViewById(R.id.dnsProfileNameInput)
         tunnelDomainInput = findViewById(R.id.tunnelDomainInput)
         dnsPubKeyInput = findViewById(R.id.dnsPubKeyInput)
         dnsDohUrlInput = findViewById(R.id.dnsDohUrlInput)
         switchDnsTcpMode = findViewById(R.id.switchDnsTcpMode)
         switchDnsBundledIr = findViewById(R.id.switchDnsBundledIr)
+        btnToggleDnsAdvanced = findViewById(R.id.btnToggleDnsAdvanced)
+        dnsAdvancedBox = findViewById(R.id.dnsAdvancedBox)
+        btnDnsCountryPicker = findViewById(R.id.btnDnsCountryPicker)
+        btnDnsResolverModePicker = findViewById(R.id.btnDnsResolverModePicker)
+        btnDnsDiscoveryListPicker = findViewById(R.id.btnDnsDiscoveryListPicker)
+        dnsMaxQnameInput = findViewById(R.id.dnsMaxQnameInput)
+        dnsMaxLabelsInput = findViewById(R.id.dnsMaxLabelsInput)
+        dnsClientIdSizeInput = findViewById(R.id.dnsClientIdSizeInput)
+        dnsRpsInput = findViewById(R.id.dnsRpsInput)
+        dnsIdleTimeoutInput = findViewById(R.id.dnsIdleTimeoutInput)
+        dnsKeepaliveInput = findViewById(R.id.dnsKeepaliveInput)
+        dnsUdpTimeoutInput = findViewById(R.id.dnsUdpTimeoutInput)
+        dnsPayloadSizeInput = findViewById(R.id.dnsPayloadSizeInput)
+        dnsMaxAnswerInput = findViewById(R.id.dnsMaxAnswerInput)
+        dnsSafeQnameInput = findViewById(R.id.dnsSafeQnameInput)
+        dnsSocksUserInput = findViewById(R.id.dnsSocksUserInput)
+        dnsSocksPassInput = findViewById(R.id.dnsSocksPassInput)
         btnToggleDnsSsh = findViewById(R.id.btnToggleDnsSsh)
         dnsSshBox = findViewById(R.id.dnsSshBox)
         switchDnsSshEnabled = findViewById(R.id.switchDnsSshEnabled)
@@ -1457,6 +1531,8 @@ class MainActivity : AppCompatActivity() {
         dnsSshPortInput = findViewById(R.id.dnsSshPortInput)
         dnsSshUserInput = findViewById(R.id.dnsSshUserInput)
         dnsSshPassInput = findViewById(R.id.dnsSshPassInput)
+        dnsSshPrivKeyInput = findViewById(R.id.dnsSshPrivKeyInput)
+        dnsSshPassphraseInput = findViewById(R.id.dnsSshPassphraseInput)
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
         btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
@@ -1465,6 +1541,8 @@ class MainActivity : AppCompatActivity() {
         btnAddResolver = findViewById(R.id.btnAddResolver)
         resolverErrorText = findViewById(R.id.resolverErrorText)
         resolversContainer = findViewById(R.id.resolversContainer)
+        btnPingDnsConfig = findViewById(R.id.btnPingDnsConfig)
+        dnsConfigPingStatusText = findViewById(R.id.dnsConfigPingStatusText)
         btnApplyDns = findViewById(R.id.btnApplyDns)
 
         themeNightBtn = findViewById(R.id.themeNightBtn)
@@ -1689,18 +1767,43 @@ class MainActivity : AppCompatActivity() {
         isSyncingDnsFields = true
         try {
             dnsEngine = prefs.getString(KEY_DNS_ENGINE, "soar") ?: "soar"
+            dnsTransport = prefs.getString(KEY_DNS_TRANSPORT, "udp") ?: "udp"
+            dnsRecordType = prefs.getString(KEY_DNS_RECORD_TYPE, "") ?: ""
+            dnsTcpMode = prefs.getString(KEY_DNS_TCP_MODE_STR, null)
+                ?: if (prefs.getBoolean(KEY_DNS_TCP_MODE, true)) "auto" else "off"
+            dnsCountry = prefs.getString(KEY_DNS_COUNTRY, "IR") ?: "IR"
+            dnsResolverMode = prefs.getString(KEY_DNS_RESOLVER_MODE, "roundrobin") ?: "roundrobin"
+            dnsDiscoveryList = prefs.getString(KEY_DNS_DISCOVERY_LIST, "soar") ?: "soar"
             dnsProfileNameInput.setText(prefs.getString(KEY_DNS_PROFILE_NAME, "") ?: "")
             val restoredDom = prefs.getString(KEY_DNS_DOMAIN, "") ?: ""
             if (restoredDom.isNotEmpty()) tunnelDomainInput.setText(restoredDom)
             dnsPubKeyInput.setText(prefs.getString(KEY_DNS_PUBKEY, "") ?: "")
             dnsDohUrlInput.setText(prefs.getString(KEY_DNS_DOH_URL, "https://1.1.1.1/dns-query") ?: "https://1.1.1.1/dns-query")
-            switchDnsTcpMode.isChecked = prefs.getBoolean(KEY_DNS_TCP_MODE, false)
+            switchDnsTcpMode.isChecked = dnsTcpMode != "off"
             switchDnsBundledIr.isChecked = prefs.getBoolean(KEY_DNS_BUNDLED_IR, true)
+            fun restoreOptInt(k: String): String {
+                val v = prefs.getInt(k, 0)
+                return if (v > 0) v.toString() else ""
+            }
+            dnsMaxQnameInput.setText(restoreOptInt(KEY_DNS_MAX_QNAME))
+            dnsMaxLabelsInput.setText(restoreOptInt(KEY_DNS_MAX_LABELS))
+            dnsClientIdSizeInput.setText(restoreOptInt(KEY_DNS_CLIENT_ID_SIZE))
+            dnsRpsInput.setText(restoreOptInt(KEY_DNS_RPS))
+            dnsIdleTimeoutInput.setText(restoreOptInt(KEY_DNS_IDLE_TIMEOUT))
+            dnsKeepaliveInput.setText(restoreOptInt(KEY_DNS_KEEPALIVE))
+            dnsUdpTimeoutInput.setText(restoreOptInt(KEY_DNS_UDP_TIMEOUT))
+            dnsPayloadSizeInput.setText(restoreOptInt(KEY_DNS_PAYLOAD_SIZE))
+            dnsMaxAnswerInput.setText(restoreOptInt(KEY_DNS_MAX_ANSWER))
+            dnsSafeQnameInput.setText(restoreOptInt(KEY_DNS_SAFE_QNAME))
+            dnsSocksUserInput.setText(prefs.getString(KEY_DNS_SOCKS_USER, "") ?: "")
+            dnsSocksPassInput.setText(prefs.getString(KEY_DNS_SOCKS_PASS, "") ?: "")
             switchDnsSshEnabled.isChecked = prefs.getBoolean(KEY_DNS_SSH_ENABLED, false)
             dnsSshHostInput.setText(prefs.getString(KEY_DNS_SSH_HOST, "127.0.0.1") ?: "127.0.0.1")
             dnsSshPortInput.setText(prefs.getInt(KEY_DNS_SSH_PORT, 22).toString())
             dnsSshUserInput.setText(prefs.getString(KEY_DNS_SSH_USER, "") ?: "")
             dnsSshPassInput.setText(prefs.getString(KEY_DNS_SSH_PASS, "") ?: "")
+            dnsSshPrivKeyInput.setText(prefs.getString(KEY_DNS_SSH_PRIV_KEY, "") ?: "")
+            dnsSshPassphraseInput.setText(prefs.getString(KEY_DNS_SSH_PASSPHRASE, "") ?: "")
             qpsPerResolver = prefs.getInt(KEY_DNS_QPS, 8).coerceIn(2, 15)
             qpsSeekBar.progress = (qpsPerResolver - 2).coerceIn(0, 13)
             qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
@@ -2944,6 +3047,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Full-Device Blackout-Proof DNS VPN Section (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
+        fun optFieldInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+
         fun saveDnsState() {
             if (isSyncingDnsFields) return
             val arr = JSONArray().apply { resolversList.forEach { put(it) } }
@@ -2953,17 +3058,37 @@ class MainActivity : AppCompatActivity() {
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_DNS_ENGINE, dnsEngine)
+                .putString(KEY_DNS_TRANSPORT, dnsTransport)
+                .putString(KEY_DNS_RECORD_TYPE, dnsRecordType)
+                .putString(KEY_DNS_TCP_MODE_STR, dnsTcpMode)
+                .putString(KEY_DNS_COUNTRY, dnsCountry)
+                .putString(KEY_DNS_RESOLVER_MODE, dnsResolverMode)
+                .putString(KEY_DNS_DISCOVERY_LIST, dnsDiscoveryList)
                 .putString(KEY_DNS_PROFILE_NAME, dnsProfileNameInput.text.toString().trim())
                 .putString(KEY_DNS_DOMAIN, tunnelDomainInput.text.toString().trim())
                 .putString(KEY_DNS_PUBKEY, dnsPubKeyInput.text.toString().trim())
                 .putString(KEY_DNS_DOH_URL, dnsDohUrlInput.text.toString().trim())
-                .putBoolean(KEY_DNS_TCP_MODE, switchDnsTcpMode.isChecked)
+                .putBoolean(KEY_DNS_TCP_MODE, dnsTcpMode != "off")
                 .putBoolean(KEY_DNS_BUNDLED_IR, switchDnsBundledIr.isChecked)
+                .putInt(KEY_DNS_MAX_QNAME, optFieldInt(dnsMaxQnameInput))
+                .putInt(KEY_DNS_MAX_LABELS, optFieldInt(dnsMaxLabelsInput))
+                .putInt(KEY_DNS_CLIENT_ID_SIZE, optFieldInt(dnsClientIdSizeInput))
+                .putInt(KEY_DNS_RPS, optFieldInt(dnsRpsInput))
+                .putInt(KEY_DNS_IDLE_TIMEOUT, optFieldInt(dnsIdleTimeoutInput))
+                .putInt(KEY_DNS_KEEPALIVE, optFieldInt(dnsKeepaliveInput))
+                .putInt(KEY_DNS_UDP_TIMEOUT, optFieldInt(dnsUdpTimeoutInput))
+                .putInt(KEY_DNS_PAYLOAD_SIZE, optFieldInt(dnsPayloadSizeInput))
+                .putInt(KEY_DNS_MAX_ANSWER, optFieldInt(dnsMaxAnswerInput))
+                .putInt(KEY_DNS_SAFE_QNAME, optFieldInt(dnsSafeQnameInput))
+                .putString(KEY_DNS_SOCKS_USER, dnsSocksUserInput.text.toString().trim())
+                .putString(KEY_DNS_SOCKS_PASS, dnsSocksPassInput.text.toString())
                 .putBoolean(KEY_DNS_SSH_ENABLED, switchDnsSshEnabled.isChecked)
                 .putString(KEY_DNS_SSH_HOST, dnsSshHostInput.text.toString().trim())
                 .putInt(KEY_DNS_SSH_PORT, dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22)
                 .putString(KEY_DNS_SSH_USER, dnsSshUserInput.text.toString().trim())
                 .putString(KEY_DNS_SSH_PASS, dnsSshPassInput.text.toString())
+                .putString(KEY_DNS_SSH_PRIV_KEY, dnsSshPrivKeyInput.text.toString().trim())
+                .putString(KEY_DNS_SSH_PASSPHRASE, dnsSshPassphraseInput.text.toString())
                 .putString(KEY_DNS_RESOLVERS_LIST, arr.toString())
                 .putInt(KEY_DNS_QPS, qpsPerResolver)
                 .putString(KEY_SAVED_DNS_PROFILES, profilesArr.toString())
@@ -2977,17 +3102,18 @@ class MainActivity : AppCompatActivity() {
                 updateProtocolUI()
             }
         }
-        dnsProfileNameInput.addTextChangedListener(dnsFieldWatcher)
-        tunnelDomainInput.addTextChangedListener(dnsFieldWatcher)
-        dnsPubKeyInput.addTextChangedListener(dnsFieldWatcher)
-        dnsDohUrlInput.addTextChangedListener(dnsFieldWatcher)
-        dnsSshHostInput.addTextChangedListener(dnsFieldWatcher)
-        dnsSshPortInput.addTextChangedListener(dnsFieldWatcher)
-        dnsSshUserInput.addTextChangedListener(dnsFieldWatcher)
-        dnsSshPassInput.addTextChangedListener(dnsFieldWatcher)
+        listOf(
+            dnsProfileNameInput, tunnelDomainInput, dnsPubKeyInput, dnsDohUrlInput,
+            dnsMaxQnameInput, dnsMaxLabelsInput, dnsClientIdSizeInput, dnsRpsInput,
+            dnsIdleTimeoutInput, dnsKeepaliveInput, dnsUdpTimeoutInput, dnsPayloadSizeInput,
+            dnsMaxAnswerInput, dnsSafeQnameInput, dnsSocksUserInput, dnsSocksPassInput,
+            dnsSshHostInput, dnsSshPortInput, dnsSshUserInput, dnsSshPassInput,
+            dnsSshPrivKeyInput, dnsSshPassphraseInput
+        ).forEach { it.addTextChangedListener(dnsFieldWatcher) }
 
         fun pickDnsEngine(baseEngine: String) {
             dnsEngine = if (switchDnsSshEnabled.isChecked && baseEngine != "doh") "${baseEngine}_ssh" else baseEngine
+            if (baseEngine == "doh") dnsTransport = "doh"
             saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
@@ -2998,13 +3124,139 @@ class MainActivity : AppCompatActivity() {
         dnsEngineSayeBtn.setOnClickListener { pickDnsEngine("sayedns") }
         dnsEngineDohBtn.setOnClickListener { pickDnsEngine("doh") }
 
+        btnDnsTransportPicker.setOnClickListener {
+            val opts = listOf(
+                "udp" to "UDP (پورت ۵۳ استاندارد)",
+                "dot" to "DoT (DNS-over-TLS پورت ۸۵۳)",
+                "doh" to "DoH (DNS-over-HTTPS)"
+            )
+            showOptionPickerDialog(
+                title = "انتخاب بستر انتقال DNS",
+                options = opts,
+                selectedKey = dnsTransport
+            ) { chosen ->
+                dnsTransport = chosen
+                saveDnsState()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+            }
+        }
+
+        btnDnsRecordTypePicker.setOnClickListener {
+            val opts = listOf("" to "خودکار (Auto)") +
+                RamerConfigEngine.DNS_RECORD_TYPES.map { rr -> rr to "$rr Record" }
+            showOptionPickerDialog(
+                title = "نوع رکورد کوئری DNS",
+                options = opts,
+                selectedKey = dnsRecordType
+            ) { chosen ->
+                dnsRecordType = chosen
+                saveDnsState()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+            }
+        }
+
+        btnDnsTcpModePicker.setOnClickListener {
+            val opts = listOf(
+                "auto" to "Auto (پیشنهادی · UDP + Fallback TCP)",
+                "on" to "ON (UDP + TCP همزمان)",
+                "only" to "TCP Only (فقط TCP روی پورت ۵۳)",
+                "off" to "OFF (فقط UDP)"
+            )
+            showOptionPickerDialog(
+                title = "حالت TCP-DNS پورت ۵۳",
+                options = opts,
+                selectedKey = dnsTcpMode
+            ) { chosen ->
+                dnsTcpMode = chosen
+                isSyncingDnsFields = true
+                switchDnsTcpMode.isChecked = chosen != "off"
+                isSyncingDnsFields = false
+                saveDnsState()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+            }
+        }
+
+        btnDnsCountryPicker.setOnClickListener {
+            val opts = listOf(
+                "IR" to "ایران (IR - استخر داخلی ضدقطعی)",
+                "RU" to "روسیه (RU)",
+                "CN" to "چین (CN)",
+                "GLOBAL" to "جهانی (All Global Resolvers)"
+            )
+            showOptionPickerDialog(
+                title = "کشور استخر کشف خودکار Soar / SlipNet",
+                options = opts,
+                selectedKey = dnsCountry
+            ) { chosen ->
+                dnsCountry = chosen
+                saveDnsState()
+                refreshDnsConfigSection()
+            }
+        }
+
+        btnDnsResolverModePicker.setOnClickListener {
+            val opts = listOf(
+                "roundrobin" to "RoundRobin (چرخش متوازن)",
+                "fanout" to "Fanout (ارسال موازی روی چند ریزالور)"
+            )
+            showOptionPickerDialog(
+                title = "نحوه توزیع روی ریزالورها",
+                options = opts,
+                selectedKey = dnsResolverMode
+            ) { chosen ->
+                dnsResolverMode = chosen
+                saveDnsState()
+                refreshDnsConfigSection()
+            }
+        }
+
+        btnDnsDiscoveryListPicker.setOnClickListener {
+            val opts = listOf(
+                "soar" to "Soar (استخر کامل ۶۰,۰۰۰+ داخلی)",
+                "app" to "App (فقط لیست کشف اپلیکیشن)",
+                "custom" to "Custom (فقط ریزالورهای انتخابی)"
+            )
+            showOptionPickerDialog(
+                title = "منبع لیست کشف ریزالور",
+                options = opts,
+                selectedKey = dnsDiscoveryList
+            ) { chosen ->
+                dnsDiscoveryList = chosen
+                saveDnsState()
+                refreshDnsConfigSection()
+            }
+        }
+
+        btnToggleDnsAdvanced.setOnClickListener {
+            dnsAdvancedSectionOpen = !dnsAdvancedSectionOpen
+            dnsAdvancedBox.visibility = if (dnsAdvancedSectionOpen) View.VISIBLE else View.GONE
+            btnToggleDnsAdvanced.text = if (dnsAdvancedSectionOpen) {
+                "بستن تنظیمات پیشرفته SlipNet / Unbar ▴"
+            } else {
+                "تنظیمات پیشرفته SlipNet / Unbar (کد کشور، Fanout، QName، MTU) ▾"
+            }
+        }
+
         btnToggleDnsSsh.setOnClickListener {
             dnsSshSectionOpen = !dnsSshSectionOpen
             dnsSshBox.visibility = if (dnsSshSectionOpen) View.VISIBLE else View.GONE
             btnToggleDnsSsh.text = if (dnsSshSectionOpen) "بستن تنظیمات SSH روی DNS ▴" else "تونل SSH روی DNS (اختیاری) ▾"
         }
 
-        switchDnsTcpMode.setOnCheckedChangeListener { _, _ -> saveDnsState() }
+        switchDnsTcpMode.setOnCheckedChangeListener { _, isChecked ->
+            if (!isSyncingDnsFields) {
+                dnsTcpMode = if (isChecked) {
+                    if (dnsTcpMode == "off") "auto" else dnsTcpMode
+                } else {
+                    "off"
+                }
+                saveDnsState()
+                refreshDnsConfigSection()
+            }
+        }
         switchDnsBundledIr.setOnCheckedChangeListener { _, _ -> saveDnsState() }
         switchDnsSshEnabled.setOnCheckedChangeListener { _, isChecked ->
             val base = dnsEngine.removeSuffix("_ssh")
@@ -3034,25 +3286,38 @@ class MainActivity : AppCompatActivity() {
             dnsProfileNameInput.setText("")
             tunnelDomainInput.setText("")
             dnsPubKeyInput.setText("")
+            dnsRecordType = ""
+            dnsTransport = "udp"
+            dnsTcpMode = "auto"
+            dnsCountry = "IR"
+            dnsResolverMode = "roundrobin"
+            dnsDiscoveryList = "soar"
+            dnsMaxQnameInput.setText("")
+            dnsMaxLabelsInput.setText("")
+            dnsClientIdSizeInput.setText("")
+            dnsRpsInput.setText("")
+            dnsIdleTimeoutInput.setText("")
+            dnsKeepaliveInput.setText("")
+            dnsUdpTimeoutInput.setText("")
+            dnsPayloadSizeInput.setText("")
+            dnsMaxAnswerInput.setText("")
+            dnsSafeQnameInput.setText("")
+            dnsSocksUserInput.setText("")
+            dnsSocksPassInput.setText("")
             dnsSshUserInput.setText("")
             dnsSshPassInput.setText("")
+            dnsSshPrivKeyInput.setText("")
+            dnsSshPassphraseInput.setText("")
             selectedDnsProfileId = ""
             dnsUriStatusText.visibility = View.GONE
+            dnsConfigPingStatusText.visibility = View.GONE
             isSyncingDnsFields = false
             saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
         }
 
-        btnImportDnsUri.setOnClickListener {
-            val rawUri = dnsUriInput.text.toString().trim()
-            val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(rawUri)
-            if (parsed == null || err != null) {
-                dnsUriStatusText.text = err ?: "لینک DNS معتبر نیست."
-                dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
-                dnsUriStatusText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
+        fun finishImportDnsProfile(parsed: DnsTunnelProfile) {
             applyDnsProfileToForm(parsed)
             savedDnsProfiles.removeAll { it.domain == parsed.domain && it.engine == parsed.engine && it.pubKey == parsed.pubKey }
             savedDnsProfiles.add(0, parsed)
@@ -3061,18 +3326,62 @@ class MainActivity : AppCompatActivity() {
             saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
-            dnsUriStatusText.text = "✓ پروفایل «${parsed.name}» با موتور ${parsed.engine.uppercase(Locale.US)} ذخیره و انتخاب شد."
+            val rrNote = if (parsed.recordType.isNotEmpty()) " · ${parsed.recordType}" else ""
+            dnsUriStatusText.text = "✓ پروفایل «${parsed.name}» با موتور ${parsed.engine.uppercase(Locale.US)}$rrNote ذخیره و انتخاب شد."
             dnsUriStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
             dnsUriStatusText.visibility = View.VISIBLE
             dnsUriInput.setText("")
+        }
+
+        btnImportDnsUri.setOnClickListener {
+            val rawUri = dnsUriInput.text.toString().trim()
+            val encType = RamerConfigEngine.detectDnsEncryptedScheme(rawUri)
+            if (encType != null) {
+                val input = EditText(this).apply {
+                    hint = if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر SlipNet" else "رمز عبور بسته slipnet-bundle-enc://"
+                    inputType = if (encType == "hex") {
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    } else {
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    }
+                    setPadding(24, 18, 24, 18)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(if (encType == "hex") "رمزگشایی لینک slipnet-enc://" else "باز کردن بسته slipnet-bundle-enc://")
+                    .setMessage(if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر را وارد کنید:" else "رمز عبور بسته (PBKDF2-600K + AES-GCM) را وارد کنید:")
+                    .setView(input)
+                    .setPositiveButton("رمزگشایی و ورود") { _, _ ->
+                        val secret = input.text.toString().trim()
+                        val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(rawUri, secret)
+                        if (parsed == null || err != null) {
+                            dnsUriStatusText.text = err ?: "رمزگشایی ناموفق بود."
+                            dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
+                            dnsUriStatusText.visibility = View.VISIBLE
+                        } else {
+                            finishImportDnsProfile(parsed)
+                        }
+                    }
+                    .setNegativeButton("لغو", null)
+                    .show()
+                return@setOnClickListener
+            }
+
+            val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(rawUri)
+            if (parsed == null || err != null) {
+                dnsUriStatusText.text = err ?: "لینک DNS معتبر نیست."
+                dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
+                dnsUriStatusText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            finishImportDnsProfile(parsed)
         }
 
         btnScanDnsResolvers.setOnClickListener {
             if (dnsScanInFlight) return@setOnClickListener
             dnsScanInFlight = true
             btnScanDnsResolvers.isEnabled = false
-            btnScanDnsResolvers.text = "در حال اسکن ریزالورهای ایرانی..."
-            dnsScanStatusText.text = "در حال تست سلامت و پینگ ۲۸۰+ ریزالور ایرانی روی شبکه فعلی..."
+            btnScanDnsResolvers.text = "در حال اسکن استخر ۶۰,۰۰۰+ ریزالور آفلاین..."
+            dnsScanStatusText.text = "در حال پینگ و تست سلامت روی استخر ۶۰,۰۰۰+ ریزالور SlipNet / Unbar / Soar..."
             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             dnsScanStatusText.visibility = View.VISIBLE
 
@@ -3091,7 +3400,11 @@ class MainActivity : AppCompatActivity() {
                 dnsEngine = dnsEngine,
                 dnsDomain = tunnelDomainInput.text.toString().trim(),
                 dnsPubKey = dnsPubKeyInput.text.toString().trim(),
-                dnsTcpMode = if (switchDnsTcpMode.isChecked) "auto" else "off",
+                dnsTransport = dnsTransport,
+                dnsTcpMode = dnsTcpMode,
+                dnsRecordType = dnsRecordType,
+                dnsCountry = dnsCountry,
+                dnsDiscoveryList = dnsDiscoveryList,
                 dnsDiscovery = switchDnsBundledIr.isChecked
             )
             Thread({
@@ -3104,16 +3417,27 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     dnsScanInFlight = false
                     btnScanDnsResolvers.isEnabled = true
-                    btnScanDnsResolvers.text = "🔍 اسکن هوشمند ریزالورهای سالم ایرانی"
+                    btnScanDnsResolvers.text = "🔍 اسکن ۶۰,۰۰۰+ ریزالور آفلاین (SlipNet + Unbar + Soar)"
                     try {
                         val obj = JSONObject(rawResp)
                         val arr = obj.optJSONArray("resolvers")
                         if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
                             val topAddrs = mutableListOf<String>()
-                            for (i in 0 until minOf(12, arr.length())) {
+                            for (i in 0 until minOf(16, arr.length())) {
                                 val item = arr.optJSONObject(i) ?: continue
                                 val addr = item.optString("addr", "").trim().substringBefore(":")
-                                if (addr.isNotEmpty() && !topAddrs.contains(addr)) topAddrs.add(addr)
+                                if (addr.isNotEmpty() && !topAddrs.contains(addr)) {
+                                    topAddrs.add(addr)
+                                    val rttMs = item.optLong("rtt_ms", 0L)
+                                    val verified = item.optBoolean("verified", false)
+                                    val tcpSupport = item.optBoolean("tcp_supported", false)
+                                    val badge = buildString {
+                                        if (verified) append("✓ ")
+                                        append("${rttMs} ms")
+                                        if (tcpSupport) append(" (TCP)")
+                                    }
+                                    resolverPingCache[addr] = badge
+                                }
                             }
                             if (topAddrs.isNotEmpty()) {
                                 resolversList.clear()
@@ -3128,7 +3452,7 @@ class MainActivity : AppCompatActivity() {
                             dnsScanStatusText.text = if (verCnt > 0) {
                                 "✓ از $tested ریزالور، $okCnt پاسخگو و $verCnt ریزالور تأییدشده برای دامنه شما پیدا شد."
                             } else {
-                                "✓ از $tested ریزالور ایرانی، $okCnt ریزالور پاسخگو با کمترین پینگ انتخاب شد."
+                                "✓ از $tested ریزالور، $okCnt ریزالور پاسخگو با کمترین پینگ انتخاب شد."
                             }
                             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                         } else {
@@ -3142,6 +3466,104 @@ class MainActivity : AppCompatActivity() {
                     dnsScanStatusText.visibility = View.VISIBLE
                 }
             }, "ramvpn-dns-resolver-scan").start()
+        }
+
+        btnPingDnsConfig.setOnClickListener {
+            if (dnsConfigPingInFlight) return@setOnClickListener
+            val domain = tunnelDomainInput.text.toString().trim()
+            val effBase = dnsEngine.removeSuffix("_ssh")
+            if (effBase != "doh" && domain.isEmpty()) {
+                dnsConfigPingStatusText.text = "ابتدا دامنه NS تونل را وارد کنید."
+                dnsConfigPingStatusText.setTextColor(Color.parseColor("#F87171"))
+                dnsConfigPingStatusText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            dnsConfigPingInFlight = true
+            btnPingDnsConfig.isEnabled = false
+            btnPingDnsConfig.text = "در حال تست پینگ و دست‌دهی کانفیگ DNS..."
+            dnsConfigPingStatusText.text = "در حال ارسال کوئری ${dnsRecordType.ifEmpty { "TXT" }} روی موتور ${dnsEngine.uppercase(Locale.US)}..."
+            dnsConfigPingStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+            dnsConfigPingStatusText.visibility = View.VISIBLE
+
+            val pingProfile = RamerConfigEngine.buildNativeTunnelProfile(
+                mode = "dns",
+                regime = "direct",
+                endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+                sni = "cloudflare-dns.com",
+                sharedSecret = domain.ifEmpty { "ramer-dns-key" },
+                fragmentSize = 5,
+                maxQps = qpsPerResolver,
+                resolvers = resolversList,
+                domesticSplit = chkDomesticSplit.isChecked,
+                enforceE2E = true,
+                antiAmp = true,
+                dnsEngine = dnsEngine,
+                dnsDomain = domain,
+                dnsPubKey = dnsPubKeyInput.text.toString().trim(),
+                dnsDoHUrl = dnsDohUrlInput.text.toString().trim(),
+                dnsTransport = if (effBase == "doh") "doh" else dnsTransport,
+                dnsTcpMode = dnsTcpMode,
+                dnsRecordType = dnsRecordType,
+                dnsPayloadSize = optFieldInt(dnsPayloadSizeInput),
+                dnsMaxQname = optFieldInt(dnsMaxQnameInput),
+                dnsMaxLabels = optFieldInt(dnsMaxLabelsInput),
+                dnsClientIdSize = optFieldInt(dnsClientIdSizeInput),
+                dnsRps = optFieldInt(dnsRpsInput),
+                dnsIdleTimeoutSec = optFieldInt(dnsIdleTimeoutInput),
+                dnsKeepaliveSec = optFieldInt(dnsKeepaliveInput),
+                dnsUdpTimeoutMs = optFieldInt(dnsUdpTimeoutInput),
+                dnsMaxAnswer = optFieldInt(dnsMaxAnswerInput),
+                dnsSafeQname = optFieldInt(dnsSafeQnameInput),
+                dnsCountry = dnsCountry,
+                dnsDiscoveryList = dnsDiscoveryList,
+                dnsResolverMode = dnsResolverMode,
+                dnsDnsttCompat = effBase == "dnstt" || effBase == "sayedns",
+                dnsDiscovery = switchDnsBundledIr.isChecked,
+                dnsSocksUser = dnsSocksUserInput.text.toString().trim(),
+                dnsSocksPass = dnsSocksPassInput.text.toString(),
+                dnsSshEnabled = switchDnsSshEnabled.isChecked && effBase != "doh",
+                dnsSshHost = dnsSshHostInput.text.toString().trim(),
+                dnsSshPort = dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                dnsSshUser = dnsSshUserInput.text.toString().trim(),
+                dnsSshPass = dnsSshPassInput.text.toString(),
+                dnsSshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
+                dnsSshPassphrase = dnsSshPassphraseInput.text.toString()
+            )
+            Thread({
+                val rawResp = try {
+                    RamerNative.pingDnsConfig(pingProfile)
+                } catch (t: Throwable) {
+                    JSONObject().put("ok", false).put("error", t.message ?: "خطای بومی").toString()
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    dnsConfigPingInFlight = false
+                    btnPingDnsConfig.isEnabled = true
+                    btnPingDnsConfig.text = "📡 تست پینگ و اتصال کانفیگ DNS"
+                    try {
+                        val obj = JSONObject(rawResp)
+                        if (obj.optBoolean("ok", false)) {
+                            val rtt = obj.optLong("delay_ms", 0L)
+                            val eng = obj.optString("engine", dnsEngine).uppercase(Locale.US)
+                            val resIp = obj.optString("resolver", resolversList.firstOrNull() ?: "")
+                            val verCnt = obj.optInt("verified_count", 1)
+                            dnsConfigPingStatusText.text = "✓ پینگ کانفیگ DNS موفق: ${rtt} ms · هسته $eng · ریزالور $resIp ($verCnt تأیید)"
+                            dnsConfigPingStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                            if (resIp.isNotEmpty() && rtt > 0L) {
+                                resolverPingCache[resIp.substringBefore(":")] = "✓ ${rtt} ms"
+                                refreshDnsConfigSection()
+                            }
+                        } else {
+                            dnsConfigPingStatusText.text = "✕ تست پینگ کانفیگ ناموفق: ${obj.optString("error", "پاسخی دریافت نشد")}"
+                            dnsConfigPingStatusText.setTextColor(Color.parseColor("#F87171"))
+                        }
+                    } catch (_: Throwable) {
+                        dnsConfigPingStatusText.text = "پاسخ تست پینگ کانفیگ قابل خواندن نبود."
+                        dnsConfigPingStatusText.setTextColor(Color.parseColor("#F87171"))
+                    }
+                    dnsConfigPingStatusText.visibility = View.VISIBLE
+                }
+            }, "ramvpn-dns-config-ping").start()
         }
 
         qpsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -3200,17 +3622,37 @@ class MainActivity : AppCompatActivity() {
         isSyncingDnsFields = true
         try {
             dnsEngine = p.engine
+            dnsTransport = p.transport.ifEmpty { "udp" }
+            dnsRecordType = p.recordType
+            dnsTcpMode = p.tcpMode.ifEmpty { "auto" }
+            dnsCountry = p.discoveryCountry.ifEmpty { "IR" }
+            dnsResolverMode = p.resolverMode.ifEmpty { "roundrobin" }
+            dnsDiscoveryList = p.discoveryList.ifEmpty { "soar" }
             dnsProfileNameInput.setText(p.name)
             tunnelDomainInput.setText(p.domain)
             dnsPubKeyInput.setText(p.pubKey)
             dnsDohUrlInput.setText(p.dohUrl.ifEmpty { "https://1.1.1.1/dns-query" })
-            switchDnsTcpMode.isChecked = p.tcpMode != "off"
+            switchDnsTcpMode.isChecked = dnsTcpMode != "off"
             switchDnsBundledIr.isChecked = p.discoveryEnabled
+            dnsMaxQnameInput.setText(if (p.maxQnameLen > 0) p.maxQnameLen.toString() else "")
+            dnsMaxLabelsInput.setText(if (p.maxNumLabels > 0) p.maxNumLabels.toString() else "")
+            dnsClientIdSizeInput.setText(if (p.clientIdSize > 0) p.clientIdSize.toString() else "")
+            dnsRpsInput.setText(if (p.rps > 0) p.rps.toString() else "")
+            dnsIdleTimeoutInput.setText(if (p.idleTimeoutSec > 0) p.idleTimeoutSec.toString() else "")
+            dnsKeepaliveInput.setText(if (p.keepaliveSec > 0) p.keepaliveSec.toString() else "")
+            dnsUdpTimeoutInput.setText(if (p.udpTimeoutMs > 0) p.udpTimeoutMs.toString() else "")
+            dnsPayloadSizeInput.setText(if (p.dnsPayloadSize > 0) p.dnsPayloadSize.toString() else "")
+            dnsMaxAnswerInput.setText(if (p.maxAnswer > 0) p.maxAnswer.toString() else "")
+            dnsSafeQnameInput.setText(if (p.safeQname > 0) p.safeQname.toString() else "")
+            dnsSocksUserInput.setText(p.socksUser)
+            dnsSocksPassInput.setText(p.socksPass)
             switchDnsSshEnabled.isChecked = p.sshEnabled || p.engine.endsWith("_ssh")
             dnsSshHostInput.setText(p.sshHost.ifEmpty { "127.0.0.1" })
             dnsSshPortInput.setText((if (p.sshPort > 0) p.sshPort else 22).toString())
             dnsSshUserInput.setText(p.sshUser)
             dnsSshPassInput.setText(p.sshPass)
+            dnsSshPrivKeyInput.setText(p.sshPrivKey)
+            dnsSshPassphraseInput.setText(p.sshPassphrase)
             if (p.sshEnabled || p.engine.endsWith("_ssh")) {
                 dnsSshSectionOpen = true
                 dnsSshBox.visibility = View.VISIBLE
@@ -4736,6 +5178,22 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        btnDnsTransportPicker.text = "بستر: ${dnsTransport.uppercase(Locale.US)}"
+        btnDnsRecordTypePicker.text = "رکورد: ${dnsRecordType.ifEmpty { "خودکار" }}"
+        btnDnsTcpModePicker.text = when (dnsTcpMode) {
+            "only" -> "TCP: Only"
+            "on" -> "TCP: ON"
+            "off" -> "TCP: OFF"
+            else -> "TCP: Auto"
+        }
+        btnDnsCountryPicker.text = "کشور: $dnsCountry"
+        btnDnsResolverModePicker.text = if (dnsResolverMode == "fanout") "توزیع: Fanout" else "توزیع: RoundRobin"
+        btnDnsDiscoveryListPicker.text = when (dnsDiscoveryList) {
+            "app" -> "لیست: App"
+            "custom" -> "لیست: Custom"
+            else -> "لیست: Soar"
+        }
+
         savedDnsProfilesContainer.removeAllViews()
         savedDnsProfiles.forEach { prof ->
             val selected = prof.id == selectedDnsProfileId
@@ -4756,7 +5214,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val label = TextView(this).apply {
-                text = "${if (selected) "✓ " else ""}${prof.name} · ${prof.engine.uppercase(Locale.US)} (${prof.domain.ifEmpty { "DoH" }})"
+                val rrTag = if (prof.recordType.isNotEmpty()) "·${prof.recordType}" else ""
+                text = "${if (selected) "✓ " else ""}${prof.name} · ${prof.engine.uppercase(Locale.US)}$rrTag (${prof.domain.ifEmpty { "DoH" }})"
                 textSize = 11.5f
                 setTextColor(Color.parseColor(if (selected) "#6EE7B7" else idleTileTextHex()))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -4786,7 +5245,10 @@ class MainActivity : AppCompatActivity() {
 
         resolversContainer.removeAllViews()
         val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val accentPingColor = if (isDayTheme) "#0369A1" else "#38BDF8"
         resolversList.forEach { ip ->
+            val cleanIpKey = ip.substringBefore(":")
+            val pingBadge = resolverPingCache[cleanIpKey] ?: resolverPingCache[ip]
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -4797,6 +5259,73 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
                 setTextColor(Color.parseColor(ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val pingBtn = Button(this).apply {
+                text = pingBadge ?: "تست پینگ"
+                textSize = 10.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(
+                    if (pingBadge != null && pingBadge.startsWith("✓")) "#10B981"
+                    else if (pingBadge == "ناموفق") "#EF4444"
+                    else accentPingColor
+                ))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = 6 }
+                setOnClickListener {
+                    resolverPingCache[cleanIpKey] = "..."
+                    refreshDnsConfigSection()
+                    val singleProf = RamerConfigEngine.buildNativeTunnelProfile(
+                        mode = "dns",
+                        regime = "direct",
+                        endpoint = ip,
+                        sni = "cloudflare-dns.com",
+                        sharedSecret = tunnelDomainInput.text.toString().trim(),
+                        fragmentSize = 5,
+                        maxQps = qpsPerResolver,
+                        resolvers = listOf(ip),
+                        domesticSplit = chkDomesticSplit.isChecked,
+                        enforceE2E = true,
+                        antiAmp = true,
+                        dnsEngine = dnsEngine,
+                        dnsDomain = tunnelDomainInput.text.toString().trim(),
+                        dnsPubKey = dnsPubKeyInput.text.toString().trim(),
+                        dnsTransport = dnsTransport,
+                        dnsTcpMode = dnsTcpMode,
+                        dnsRecordType = dnsRecordType,
+                        dnsDiscoveryList = "single",
+                        dnsDiscovery = false
+                    )
+                    Thread({
+                        val rawResp = try {
+                            RamerNative.scanDnsResolvers(singleProf)
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        var nextLabel = "ناموفق"
+                        try {
+                            val obj = JSONObject(rawResp)
+                            val arr = obj.optJSONArray("resolvers")
+                            if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
+                                val first = arr.optJSONObject(0)
+                                val rttMs = first?.optLong("rtt_ms", 0L) ?: 0L
+                                val verified = first?.optBoolean("verified", false) ?: false
+                                nextLabel = if (verified) "✓ ${rttMs} ms" else "${rttMs} ms"
+                            }
+                        } catch (_: Throwable) {
+                        }
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                resolverPingCache[cleanIpKey] = nextLabel
+                                refreshDnsConfigSection()
+                            }
+                        }
+                    }, "ramvpn-dns-single-ping").start()
+                }
             }
             val del = Button(this).apply {
                 text = "حذف"
@@ -4818,6 +5347,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(tv)
+            row.addView(pingBtn)
             row.addView(del)
             resolversContainer.addView(row)
         }
@@ -5005,6 +5535,104 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
+    private fun showFreeV2rayWarningDialog(repoTitle: String, onAgree: () -> Unit) {
+        val paddingPx = (18 * resources.displayMetrics.density).roundToInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(paddingPx, paddingPx, paddingPx, paddingPx)
+            setBackgroundColor(Color.parseColor(if (isDayTheme) "#FFFFFF" else "#0F172A"))
+        }
+        val titleTv = TextView(this).apply {
+            text = "هشدار امنیتی مخازن رایگان ($repoTitle)"
+            textSize = 14.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#B91C1C" else "#F87171"))
+            setPadding(0, 0, 0, (10 * resources.displayMetrics.density).roundToInt())
+        }
+        val msgTv = TextView(this).apply {
+            text = RamerConfigEngine.FREE_V2RAY_WARNING_TEXT
+            textSize = 12.5f
+            setLineSpacing(0f, 1.35f)
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
+            setPadding(0, 0, 0, (14 * resources.displayMetrics.density).roundToInt())
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val agreeBtn = Button(this).apply {
+            text = "موافقت (۱۰)"
+            isAllCaps = false
+            isEnabled = false
+            alpha = 0.42f
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#FFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * resources.displayMetrics.density).roundToInt()
+            }
+        }
+        val declineBtn = Button(this).apply {
+            text = "نه"
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (6 * resources.displayMetrics.density).roundToInt()
+            }
+        }
+        btnRow.addView(agreeBtn)
+        btnRow.addView(declineBtn)
+        container.addView(titleTv)
+        container.addView(msgTv)
+        container.addView(btnRow)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(false)
+            .create()
+
+        var countdownRemaining = 10
+        val tickRunnable = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return
+                if (countdownRemaining <= 0) {
+                    agreeBtn.isEnabled = true
+                    agreeBtn.alpha = 1.0f
+                    agreeBtn.setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+                    agreeBtn.setTextColor(Color.WHITE)
+                    agreeBtn.text = "موافقت"
+                } else {
+                    agreeBtn.isEnabled = false
+                    agreeBtn.alpha = 0.42f
+                    agreeBtn.text = "موافقت (${toPersianDigits(countdownRemaining)})"
+                    countdownRemaining--
+                    uiHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+
+        agreeBtn.setOnClickListener {
+            if (!agreeBtn.isEnabled) return@setOnClickListener
+            uiHandler.removeCallbacks(tickRunnable)
+            dialog.dismiss()
+            onAgree()
+        }
+        declineBtn.setOnClickListener {
+            uiHandler.removeCallbacks(tickRunnable)
+            dialog.dismiss()
+            Toast.makeText(this, "استفاده از مخزن رایگان لغو شد.", Toast.LENGTH_SHORT).show()
+        }
+        dialog.setOnDismissListener {
+            uiHandler.removeCallbacks(tickRunnable)
+        }
+        dialog.show()
+        uiHandler.post(tickRunnable)
+    }
+
     private fun startIsolatedV2rayConnection(attemptId: Long) {
         val freeRepo = if (activeFreeRepoId.isNotEmpty()) {
             RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId }
@@ -5012,7 +5640,9 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            showFreeV2rayWarningDialog(freeRepo.title) {
+                startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            }
             return
         }
 
@@ -5447,6 +6077,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        fun formInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "dns",
             regime = "direct",
@@ -5468,20 +6100,35 @@ class MainActivity : AppCompatActivity() {
             dnsDomain = domain,
             dnsPubKey = pubKey,
             dnsDoHUrl = dohUrl,
-            dnsTransport = if (effBase == "doh") "doh" else (activeSaved?.transport ?: "udp"),
-            dnsTcpMode = if (switchDnsTcpMode.isChecked) "auto" else "off",
-            dnsRecordType = activeSaved?.recordType ?: "",
-            dnsMaxQname = activeSaved?.maxQnameLen ?: 0,
-            dnsMaxLabels = activeSaved?.maxNumLabels ?: 0,
-            dnsClientIdSize = activeSaved?.clientIdSize ?: 0,
-            dnsRps = activeSaved?.rps ?: 0,
+            dnsTransport = if (effBase == "doh") "doh" else dnsTransport,
+            dnsTcpMode = dnsTcpMode,
+            dnsRecordType = dnsRecordType,
+            dnsPayloadSize = formInt(dnsPayloadSizeInput),
+            dnsMaxQname = formInt(dnsMaxQnameInput),
+            dnsMaxLabels = formInt(dnsMaxLabelsInput),
+            dnsClientIdSize = formInt(dnsClientIdSizeInput),
+            dnsRps = formInt(dnsRpsInput),
+            dnsIdleTimeoutSec = formInt(dnsIdleTimeoutInput),
+            dnsKeepaliveSec = formInt(dnsKeepaliveInput),
+            dnsUdpTimeoutMs = formInt(dnsUdpTimeoutInput),
+            dnsMaxAnswer = formInt(dnsMaxAnswerInput),
+            dnsSafeQname = formInt(dnsSafeQnameInput),
+            dnsCountry = dnsCountry,
+            dnsDiscoveryList = dnsDiscoveryList,
+            dnsDiscoveryCustom = activeSaved?.discoveryCustom ?: "",
+            dnsResolverMode = dnsResolverMode,
+            dnsRrSpread = activeSaved?.rrSpreadCount ?: 0,
             dnsDnsttCompat = (activeSaved?.dnsttCompat == true) || effBase == "dnstt" || effBase == "sayedns",
             dnsDiscovery = switchDnsBundledIr.isChecked,
+            dnsSocksUser = dnsSocksUserInput.text.toString().trim(),
+            dnsSocksPass = dnsSocksPassInput.text.toString(),
             dnsSshEnabled = sshEnabled,
             dnsSshHost = dnsSshHostInput.text.toString().trim().ifEmpty { "127.0.0.1" },
             dnsSshPort = dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
             dnsSshUser = dnsSshUserInput.text.toString().trim(),
-            dnsSshPass = dnsSshPassInput.text.toString()
+            dnsSshPass = dnsSshPassInput.text.toString(),
+            dnsSshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
+            dnsSshPassphrase = dnsSshPassphraseInput.text.toString()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -7756,6 +8403,8 @@ class MainActivity : AppCompatActivity() {
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnToggleDnsSsh, btnScanDnsResolvers,
+                    btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnToggleDnsAdvanced,
+                    btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnPingDnsConfig,
                     btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
@@ -7765,13 +8414,13 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {

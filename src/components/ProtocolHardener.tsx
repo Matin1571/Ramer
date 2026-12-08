@@ -14,6 +14,7 @@ import {
   buildLegacyIkev2EapProfile,
   buildProxyUriFromParsed,
   FREE_V2RAY_REPOS,
+  FREE_V2RAY_WARNING_TEXT,
   normalizeRegimeForProtocol,
   parseProxyUri,
   parseV2raySubscriptionPayload,
@@ -128,6 +129,17 @@ export function ProtocolHardener({
     }
   });
   const [freeRepoNotice, setFreeRepoNotice] = useState<string | null>(null);
+  const [pendingFreeRepo, setPendingFreeRepo] = useState<{ id: string; title: string } | null>(null);
+  const [freeWarningCountdown, setFreeWarningCountdown] = useState<number>(10);
+
+  useEffect(() => {
+    if (!pendingFreeRepo) return;
+    setFreeWarningCountdown(10);
+    const interval = setInterval(() => {
+      setFreeWarningCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [pendingFreeRepo]);
   const [manualConfigs, setManualConfigs] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -544,13 +556,19 @@ export function ProtocolHardener({
   };
 
   const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
-    setSelectedFreeRepoId(repoId);
+    setPendingFreeRepo({ id: repoId, title: repoTitle });
+  };
+
+  const confirmPendingFreeRepo = () => {
+    if (!pendingFreeRepo || freeWarningCountdown > 0) return;
+    setSelectedFreeRepoId(pendingFreeRepo.id);
     setSelectedNodeUri(null);
     setHardenedJson('');
     setV2rayError(null);
     setFreeRepoNotice(
-      `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
+      `مخزن «${pendingFreeRepo.title}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
     );
+    setPendingFreeRepo(null);
   };
 
   const regenerateOutputIfVisible = (nextInput: LegacyServerInput) => {
@@ -2118,6 +2136,44 @@ export function ProtocolHardener({
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      {pendingFreeRepo && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="free-v2ray-warning-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+        >
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
+            <h3 id="free-v2ray-warning-title" className="text-sm font-bold text-slate-900">
+              هشدار امنیتی مخزن رایگان ({pendingFreeRepo.title})
+            </h3>
+            <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700">
+              {FREE_V2RAY_WARNING_TEXT}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingFreeRepo(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                نه
+              </button>
+              <button
+                type="button"
+                disabled={freeWarningCountdown > 0}
+                onClick={confirmPendingFreeRepo}
+                className={`rounded-lg px-4 py-2 text-xs font-semibold text-white transition-all ${
+                  freeWarningCountdown > 0
+                    ? 'bg-teal-700 opacity-40 cursor-not-allowed'
+                    : 'bg-teal-700 opacity-100 hover:bg-teal-800 cursor-pointer'
+                }`}
+              >
+                {freeWarningCountdown > 0 ? `موافقت (${freeWarningCountdown})` : 'موافقت'}
+              </button>
             </div>
           </div>
         </div>
