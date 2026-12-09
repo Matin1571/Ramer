@@ -3966,7 +3966,7 @@ func (e *Engine) startAetherUpstreamForIkev2WithRegime(deadline time.Time, overr
 	}
 
 	e.activeTransport.Store("مرحله ۱/۲ (Aether ← IKEv2): در حال اتصال اولیه به هسته Aether...")
-	go child.serveSocksLoop()
+	go child.serveSocksLoopOn(ln, false)
 	go child.startWarpSession()
 
 	for e.running.Load() && time.Now().Before(deadline) {

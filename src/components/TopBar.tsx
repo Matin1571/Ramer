@@ -1,4 +1,4 @@
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, Heart, Send } from 'lucide-react';
 import type { WorkspaceTab } from '../types/ramer';
 
 interface TopBarProps {
@@ -6,6 +6,8 @@ interface TopBarProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   githubOwner: string;
   githubRepo: string;
+  onOpenTelegram: () => void;
+  onOpenDonate: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
@@ -16,7 +18,14 @@ const NAV_ITEMS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'github', label: 'دریافت از GitHub Actions' },
 ];
 
-export function TopBar({ activeTab, onSelectTab, githubOwner, githubRepo }: TopBarProps) {
+export function TopBar({
+  activeTab,
+  onSelectTab,
+  githubOwner,
+  githubRepo,
+  onOpenTelegram,
+  onOpenDonate,
+}: TopBarProps) {
   const hasRealRepo =
     githubOwner.trim().length > 0 &&
     githubRepo.trim().length > 0 &&
@@ -25,7 +34,7 @@ export function TopBar({ activeTab, onSelectTab, githubOwner, githubRepo }: TopB
 
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 sm:gap-6 px-4 py-3 sm:px-6 sm:py-3.5">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 sm:gap-4 px-4 py-3 sm:px-6 sm:py-3.5">
         <a
           href="#top"
           onClick={(e) => {
@@ -42,7 +51,7 @@ export function TopBar({ activeTab, onSelectTab, githubOwner, githubRepo }: TopB
           <span>RAM VPN · Ramer</span>
         </a>
 
-        <nav aria-label="بخش‌های اصلی" className="hidden lg:flex items-center gap-5">
+        <nav aria-label="بخش‌های اصلی" className="hidden lg:flex items-center gap-4">
           {NAV_ITEMS.map((item) => {
             const isActive = activeTab === item.id;
             return (
@@ -62,13 +71,31 @@ export function TopBar({ activeTab, onSelectTab, githubOwner, githubRepo }: TopB
           })}
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenTelegram}
+            aria-label="کانال تلگرام RAM VPN"
+            title="کانال تلگرام RAM VPN"
+            className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-sky-600 transition-colors hover:border-sky-300 hover:bg-sky-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 shrink-0"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDonate}
+            aria-label="حمایت مالی (Tron TRC20)"
+            title="حمایت مالی (Tron TRC20)"
+            className="inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-rose-600 transition-colors hover:border-rose-300 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 shrink-0"
+          >
+            <Heart className="h-4 w-4" aria-hidden="true" />
+          </button>
           {hasRealRepo ? (
             <a
               href={actionsHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
             >
               <span className="sm:hidden">GitHub Actions</span>
               <span className="hidden sm:inline">دانلود از GitHub Actions</span>
@@ -78,7 +105,7 @@ export function TopBar({ activeTab, onSelectTab, githubOwner, githubRepo }: TopB
             <button
               type="button"
               onClick={() => onSelectTab('github')}
-              className="rounded-lg bg-teal-700 px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+              className="rounded-lg bg-teal-700 px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
             >
               بخش GitHub Actions
             </button>

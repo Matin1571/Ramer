@@ -3,6 +3,7 @@ import { Check, Copy, Download, KeyRound, ShieldCheck } from 'lucide-react';
 import type {
   AetherProto,
   AetherTransport,
+  ProxyModeSettings,
   ThreatRegime,
   WarpAccountCredentials,
   WarpProfileRequest,
@@ -11,6 +12,8 @@ import {
   allowedRegimesForProtocol,
   buildWarpMasqueConfig,
   CLEAN_WARP_ENDPOINTS,
+  DEFAULT_PROXY_SETTINGS,
+  MASQUE_WHITELIST_SNIS,
   normalizeRegimeForProtocol,
   REGIME_PROFILES,
 } from '../utils/protocolEngine';
@@ -22,6 +25,7 @@ interface WarpStudioProps {
   onGenerateCredentials: () => Promise<void>;
   isGenerating: boolean;
   generationError: string | null;
+  proxySettings?: ProxyModeSettings;
 }
 
 const AETHER_PROTO_OPTIONS: Array<{ id: AetherProto; label: string }> = [
@@ -46,11 +50,13 @@ export function WarpStudio({
   onGenerateCredentials,
   isGenerating,
   generationError,
+  proxySettings = DEFAULT_PROXY_SETTINGS,
 }: WarpStudioProps) {
   const [endpointIp, setEndpointIp] = useState<string>('');
   const [endpointPort, setEndpointPort] = useState<number>(443);
   const [aetherProto, setAetherProto] = useState<AetherProto>('auto');
   const [aetherTransport, setAetherTransport] = useState<AetherTransport>('auto');
+  const [masqueSni, setMasqueSni] = useState<string>('');
   const [preferIpv6, setPreferIpv6] = useState<boolean>(false);
   const [enableCryptoSplit, setEnableCryptoSplit] = useState<boolean>(true);
   const [enableH2Fallback, setEnableH2Fallback] = useState<boolean>(true);
@@ -77,8 +83,9 @@ export function WarpStudio({
       enableH2Fallback,
       domesticSplitTunnel,
       deepScan,
+      masqueSni: masqueSni.trim() || undefined,
     };
-    return JSON.stringify(buildWarpMasqueConfig(credentials, req), null, 2);
+    return JSON.stringify(buildWarpMasqueConfig(credentials, req, proxySettings), null, 2);
   }, [
     credentials,
     effectiveRegime,
@@ -93,6 +100,8 @@ export function WarpStudio({
     enableH2Fallback,
     domesticSplitTunnel,
     deepScan,
+    masqueSni,
+    proxySettings,
   ]);
 
   const handleCopy = async () => {
@@ -288,6 +297,50 @@ export function WarpStudio({
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
                 />
               </div>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="warp-masque-sni-preset" className="block text-xs font-medium text-slate-700 mb-1">
+                    SNIهای سالم MASQUE-H2 (ضد بلاک IPv4)
+                  </label>
+                  <select
+                    id="warp-masque-sni-preset"
+                    dir="ltr"
+                    value={MASQUE_WHITELIST_SNIS.includes(masqueSni as (typeof MASQUE_WHITELIST_SNIS)[number]) ? masqueSni : ''}
+                    onChange={(e) => setMasqueSni(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  >
+                    <option value="">Auto Whitelist Rotation (IPv4 + IPv6 fallback)</option>
+                    {MASQUE_WHITELIST_SNIS.map((domain) => (
+                      <option key={domain} value={domain}>
+                        {domain}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="warp-masque-sni" className="block text-xs font-medium text-slate-700 mb-1">
+                    SNI سفارشی MASQUE
+                  </label>
+                  <input
+                    id="warp-masque-sni"
+                    type="text"
+                    dir="ltr"
+                    value={masqueSni}
+                    onChange={(e) => setMasqueSni(e.target.value)}
+                    placeholder="chatgpt.com"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                به دلیل مسدودسازی برخی دامنه‌ها مانند{' '}
+                <span dir="ltr" className="font-mono text-slate-700">www.cloudflare.com</span> روی IPv4، از SNIهای وایت‌لیست (مانند{' '}
+                <span dir="ltr" className="font-mono text-slate-700">chatgpt.com</span> یا{' '}
+                <span dir="ltr" className="font-mono text-slate-700">github.com</span>) همراه با فال‌بک خودکار IPv6 استفاده می‌شود.
+              </p>
             </div>
           </div>
 

@@ -5,28 +5,36 @@ import fs from 'node:fs';
 import {
   allowedRegimesForProtocol,
   buildBlackoutDnsBundle,
+  buildDnsShareUri,
   buildHardenedProxyConfig,
+  buildIkev2ShareUri,
   buildLegacyIkev2EapProfile,
   buildProxyUriFromParsed,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
   computeSubscriptionMetrics,
   decodeSubscriptionHeaderTitle,
+  DEFAULT_PROXY_SETTINGS,
   defaultSniForPsiphonCdnProvider,
   detectDnsEncryptedScheme,
   DNS_RECORD_TYPES,
   evaluateSafetyGuardrails,
+  extractMultipleProxyUris,
   formatBytesCompact,
   FREE_V2RAY_REPOS,
   FREE_V2RAY_WARNING_TEXT,
   isValidVlessEncryption,
+  MASQUE_WHITELIST_SNIS,
   normalizeRegimeForProtocol,
   normalizeVlessEncryption,
   parseDnsConfigUri,
   parseDnsConfigUriAsync,
+  parseIkev2ShareUri,
   parseProxyUri,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
+  TELEGRAM_CHANNEL_URL,
+  TRON_DONATE_ADDRESS,
   validateLegacyServerInput,
 } from './protocolEngine';
 import { generateGithubRepoFiles } from './githubTemplates';
@@ -619,7 +627,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 171);
+  assert.equal(files.length, 176);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -2115,6 +2123,246 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
     );
   }
 });
+
+test('Go CI fixes, WireGuard/AmneziaWG/SOCKS, multi-config split, QR/Share URIs, Proxy mode, MASQUE SNI whitelist, and Header links pass full verification', () => {
+  // 1. Constants & Whitelist SNIs
+  assert.equal(TELEGRAM_CHANNEL_URL, 'https://t.me/ram_vpn_channel');
+  assert.equal(TRON_DONATE_ADDRESS, 'TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz');
+  assert.ok(MASQUE_WHITELIST_SNIS.includes('chatgpt.com'));
+  assert.ok(MASQUE_WHITELIST_SNIS.includes('github.com'));
+  assert.ok(!MASQUE_WHITELIST_SNIS.includes('www.cloudflare.com' as never));
+
+  // 2. Multi-config extraction from mixed Telegram message (VLESS + WG + AWG + SOCKS5)
+  const mixedTelegramMsg = `
+    کانفیگ اول:
+    vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=cdn.example.com&type=ws#Node-VLESS
+    کانفیگ وایرگارد:
+    wireguard://cPrivateKey12345678901234567890123456789012=@162.159.192.1:2408?publickey=bmXOC%2BF1FxEMF9dyiK2H5%2F1SUtzH0JuVo51h2wPfgyo%3D&address=172.16.0.2%2F32#WG-Node
+    کانفیگ آمنزیا:
+    amneziawg://cPrivateKey12345678901234567890123456789012=@188.114.98.5:51820?publickey=bmXOC%2BF1FxEMF9dyiK2H5%2F1SUtzH0JuVo51h2wPfgyo%3D&jc=4&jmin=20&jmax=80&s1=15&s2=25#AWG-Node
+    کانفیگ ساکس:
+    socks5://user1:pass1@198.51.100.10:1080#SOCKS-Node
+  `;
+  const splitUris = extractMultipleProxyUris(mixedTelegramMsg, 100);
+  assert.equal(splitUris.length, 4);
+  assert.ok(splitUris.some((u) => u.startsWith('vless://')));
+  assert.ok(splitUris.some((u) => u.startsWith('wireguard://')));
+  assert.ok(splitUris.some((u) => u.startsWith('amneziawg://') || u.startsWith('wireguard://')));
+  assert.ok(splitUris.some((u) => u.startsWith('socks://') || u.startsWith('socks5://')));
+
+  // 3. IKEv2 & DNS Share URI round-trip
+  const ikev2Uri = buildIkev2ShareUri({
+    name: 'DE-StrongSwan',
+    host: '198.51.100.42',
+    port: 4500,
+    serverIdentity: 'vpn.ramer-bridge.org',
+    username: 'ramer_user',
+    psk: 'Secret#2026',
+    autoCa: true,
+  });
+  const parsedIkev2 = parseIkev2ShareUri(ikev2Uri);
+  assert.equal(parsedIkev2.ok, true);
+  if (parsedIkev2.ok) {
+    assert.equal(parsedIkev2.server.host, '198.51.100.42');
+    assert.equal(parsedIkev2.server.port, 4500);
+    assert.equal(parsedIkev2.server.serverIdentity, 'vpn.ramer-bridge.org');
+    assert.equal(parsedIkev2.server.username, 'ramer_user');
+    assert.equal(parsedIkev2.server.psk, 'Secret#2026');
+  }
+
+  const dnsShare = buildDnsShareUri({
+    name: 'DNS-Share',
+    engine: 'soar',
+    domain: 't.ramer-dns.org',
+    pubKey: '9f4a8b21c6e0d1438a7b9c02e45f6123a89b7c6d5e4f3a2b1c0d9e8f7a6b5c4d',
+    dohUrl: 'https://1.1.1.1/dns-query',
+    transport: 'udp',
+    recordType: 'AAAA',
+    resolvers: ['178.22.122.100'],
+    tcpMode: 'auto',
+    discoveryEnabled: true,
+    dnsttCompat: false,
+    sshEnabled: false,
+    sshHost: '127.0.0.1',
+    sshPort: 22,
+    sshUser: '',
+  });
+  assert.match(dnsShare, /^unbar:\/\/\?/);
+  assert.match(dnsShare, /type=AAAA/);
+
+  // 4. ConnectionMode = 'proxy' + custom MASQUE SNI across all 5 builders
+  const customProxy = {
+    ...DEFAULT_PROXY_SETTINGS,
+    connectionMode: 'proxy' as const,
+    listenIp: '0.0.0.0',
+    socksPort: 11808,
+    httpPort: 11809,
+    authUser: 'ram',
+    authPass: 'pass',
+  };
+  const warpProxyOut = buildWarpMasqueConfig(
+    {
+      deviceId: 'dev1',
+      privateKey: 'priv',
+      publicKey: 'pub',
+      ipv4: '172.16.0.2',
+      ipv6: '2606:4700:110::2',
+      peerPublicKey: 'peerpub',
+      registrationMode: 'local-x25519',
+      statusNote: 'ok',
+    },
+    {
+      regime: 'auto',
+      aetherProto: 'masque',
+      aetherTransport: 'h2',
+      endpointIp: '162.159.199.186',
+      endpointPort: 443,
+      preferIpv6: false,
+      enableCryptoSplit: true,
+      paddingRange: [64, 256],
+      enableH2Fallback: true,
+      domesticSplitTunnel: true,
+      masqueSni: 'chatgpt.com',
+    },
+    customProxy
+  );
+  assert.equal(warpProxyOut.connection_mode, 'proxy');
+  const warpMasqueOutbound = (warpProxyOut.outbounds as Array<{ masque_sni?: string; tls?: { server_name?: string; sni_strategy?: string } }>)[0];
+  assert.equal(warpMasqueOutbound.masque_sni, 'chatgpt.com');
+  assert.equal(warpMasqueOutbound.tls?.server_name, 'chatgpt.com');
+  assert.equal(warpMasqueOutbound.tls?.sni_strategy, 'custom-only');
+  assert.equal(warpProxyOut.local_socks_addr, '0.0.0.0:11808');
+  assert.equal(warpProxyOut.local_http_addr, '0.0.0.0:11809');
+  assert.equal(warpProxyOut.proxy_auth_enabled, true);
+
+  const parsedSocks = parseProxyUri('socks5://u:p@198.51.100.10:1080#Socks-1');
+  assert.equal(parsedSocks.ok, true);
+  if (parsedSocks.ok) {
+    const v2ProxyOut = buildHardenedProxyConfig(
+      parsedSocks.parsed,
+      {
+        regime: 'auto',
+        mode: 'asymmetric-split',
+        fragmentPackets: false,
+        randomizeSessionPath: false,
+        domesticSplitTunnel: true,
+        customSni: '',
+      },
+      customProxy
+    );
+    assert.equal(v2ProxyOut.connection_mode, 'proxy');
+    assert.ok(Array.isArray(v2ProxyOut.inbounds));
+    assert.equal((v2ProxyOut.inbounds as Array<{ protocol: string; port: number }>)[0].protocol, 'socks');
+    assert.equal((v2ProxyOut.inbounds as Array<{ protocol: string; port: number }>)[0].port, 11808);
+    assert.equal((v2ProxyOut.inbounds as Array<{ protocol: string; port: number }>)[1].protocol, 'http');
+    assert.equal((v2ProxyOut.inbounds as Array<{ protocol: string; port: number }>)[1].port, 11809);
+  }
+
+  const psiphonProxyOut = buildPsiphonProfile(
+    {
+      tunnelMode: 'auto',
+      directProto: 'auto',
+      region: 'auto',
+      cdnHost: 'pypi.org',
+      sshEndpoint: '',
+      sshUser: '',
+      sshPass: '',
+      domesticSplitTunnel: true,
+    },
+    'auto',
+    customProxy
+  );
+  assert.equal(psiphonProxyOut.connection_mode, 'proxy');
+  assert.equal(psiphonProxyOut.local_socks_port, 11808);
+
+  const ikev2ProxyOut = buildLegacyIkev2EapProfile(
+    {
+      protocol: 'ikev2',
+      host: '198.51.100.42',
+      port: 4500,
+      serverIdentity: 'vpn.ramer-bridge.org',
+      username: 'user',
+      psk: 'pass',
+    },
+    customProxy
+  );
+  assert.equal(ikev2ProxyOut.clientConfig.connection_mode, 'proxy');
+  assert.equal(ikev2ProxyOut.clientConfig.local_listen_ip, '0.0.0.0');
+
+  const dnsProxyOut = buildBlackoutDnsBundle(
+    {
+      tunnelDomain: 't.ramer-dns.org',
+      resolvers: ['178.22.122.100'],
+      qpsPerResolver: 8,
+      maxConcurrentPaths: 4,
+      fallbackTurnRelay: '',
+      guardrails: {
+        domesticSplitTunnel: true,
+        batterySafeQpsCap: 8,
+        enforceE2eEncryption: true,
+        nonRootVpnService: true,
+        killSwitch: false,
+        antiAmplification: true,
+        dnsLeakProtection: false,
+      },
+    },
+    customProxy
+  );
+  assert.equal(dnsProxyOut.connection_mode, 'proxy');
+  assert.equal(dnsProxyOut.local_http_addr, '0.0.0.0:11809');
+
+  // 5. Verify Go CI fixes & Android disk-to-template parity across all modified files
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.1',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const parityFiles = [
+    'core/transport/amnezia_engine.go',
+    'core/transport/engine.go',
+    'core/transport/ikev2_engine.go',
+    'core/transport/aether_engine.go',
+    'core/transport/engine_test.go',
+    'android/app/build.gradle',
+    'android/app/src/main/AndroidManifest.xml',
+    'android/app/src/main/res/layout/activity_main.xml',
+    'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
+    'android/app/src/main/java/org/ramer/client/RamerVpnService.kt',
+    'android/app/src/main/java/org/ramer/client/MainActivity.kt',
+    'android/app/src/main/res/drawable/ic_telegram.xml',
+    'android/app/src/main/res/drawable/ic_heart_donate.xml',
+    'android/app/src/main/res/drawable/ic_qr_code.xml',
+    'android/app/src/main/res/drawable/ic_file_import.xml',
+  ];
+  for (const relPath of parityFiles) {
+    const entry = files.find((f) => f.path === relPath);
+    assert.ok(entry, `Missing template entry: ${relPath}`);
+    assert.equal(entry.content, fs.readFileSync(relPath, 'utf8'), `Disk/template mismatch: ${relPath}`);
+  }
+
+  const amneziaGo = files.find((f) => f.path === 'core/transport/amnezia_engine.go')!.content;
+  const engineGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const ikev2Go = files.find((f) => f.path === 'core/transport/ikev2_engine.go')!.content;
+  const aetherGo = files.find((f) => f.path === 'core/transport/aether_engine.go')!.content;
+  const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml')!.content;
+  const appGradle = files.find((f) => f.path === 'android/app/build.gradle')!.content;
+
+  // Go CI compile fixes verified
+  assert.match(amneziaGo, /append\(out, cb\[:\]\.\.\.\)/);
+  assert.match(amneziaGo, /append\(out, tb\[:\]\.\.\.\)/);
+  assert.match(engineGo, /child\.serveSocksLoopOn\(ln, false\)/);
+  assert.match(ikev2Go, /child\.serveSocksLoopOn\(ln, false\)/);
+  assert.doesNotMatch(engineGo, /child\.serveSocksLoop\(/);
+  assert.doesNotMatch(ikev2Go, /child\.serveSocksLoop\(/);
+  assert.match(aetherGo, /chatgpt\.com/);
+  assert.doesNotMatch(manifestXml, /android\.permission\.CAMERA/);
+  assert.match(appGradle, /com\.google\.zxing:core:3\.5\.3/);
+});
+
 
 
 

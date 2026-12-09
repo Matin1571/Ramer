@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, Globe } from 'lucide-react';
 import type {
+  ProxyModeSettings,
   PsiphonCdnProto,
   PsiphonCdnProvider,
   PsiphonConfig,
@@ -12,6 +13,7 @@ import type {
 import {
   allowedRegimesForProtocol,
   buildPsiphonProfile,
+  DEFAULT_PROXY_SETTINGS,
   defaultSniForPsiphonCdnProvider,
   normalizeRegimeForProtocol,
   PSIPHON_CDN_PROTOS,
@@ -21,6 +23,7 @@ import {
 interface PsiphonStudioProps {
   regime: ThreatRegime;
   onChangeRegime: (regime: ThreatRegime) => void;
+  proxySettings?: ProxyModeSettings;
 }
 
 const TUNNEL_MODES: Array<{ id: PsiphonTunnelMode; title: string; desc: string }> = [
@@ -117,7 +120,11 @@ const PSIPHON_REGIME_NOTES: Partial<Record<ThreatRegime, string>> = {
   blackout: 'حداکثر تقطیع رکورد TLS + رقابت همزمان Fastly pypi.org، پورت ۸۰ بدون SNI و Akamai در اختلال ۱۸-۱۹ دی.',
 };
 
-export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
+export function PsiphonStudio({
+  regime,
+  onChangeRegime,
+  proxySettings = DEFAULT_PROXY_SETTINGS,
+}: PsiphonStudioProps) {
   const [config, setConfig] = useState<PsiphonConfig>({
     tunnelMode: 'auto',
     turboStrategy: 'auto',
@@ -141,8 +148,8 @@ export function PsiphonStudio({ regime, onChangeRegime }: PsiphonStudioProps) {
   const effectiveRegime = normalizeRegimeForProtocol('psiphon', regime);
 
   const profileJson = useMemo(
-    () => JSON.stringify(buildPsiphonProfile(config, effectiveRegime), null, 2),
-    [config, effectiveRegime]
+    () => JSON.stringify(buildPsiphonProfile(config, effectiveRegime, proxySettings), null, 2),
+    [config, effectiveRegime, proxySettings]
   );
 
   const handleCopy = async () => {

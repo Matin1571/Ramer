@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -7,9 +7,11 @@ import {
   ChevronDown,
   ClipboardPaste,
   Copy,
+  FileUp,
   KeyRound,
   Link2,
   Plus,
+  QrCode,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -17,21 +19,27 @@ import type {
   DnsEngineType,
   DnsRecordType,
   DnsTransportType,
+  ProxyModeSettings,
   SafetyGuardrails,
 } from '../types/ramer';
 import {
   buildBlackoutDnsBundle,
+  buildDnsShareUri,
   DEFAULT_DOMESTIC_RESOLVERS,
+  DEFAULT_PROXY_SETTINGS,
   detectDnsEncryptedScheme,
   DNS_RECORD_TYPES,
   evaluateSafetyGuardrails,
   EXTENDED_OFFLINE_RESOLVERS,
   parseDnsConfigUriAsync,
 } from '../utils/protocolEngine';
+import { QrShareModal } from './QrShareModal';
+import { QrScannerModal } from './QrScannerModal';
 
 interface BlackoutSafetyProps {
   guardrails: SafetyGuardrails;
   onChangeGuardrails: (next: SafetyGuardrails) => void;
+  proxySettings?: ProxyModeSettings;
 }
 
 const DNS_ENGINE_OPTIONS: Array<{
@@ -74,10 +82,17 @@ function combineEngineWithSsh(
   return base;
 }
 
-export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafetyProps) {
+export function BlackoutSafety({
+  guardrails,
+  onChangeGuardrails,
+  proxySettings = DEFAULT_PROXY_SETTINGS,
+}: BlackoutSafetyProps) {
+  const dnsFileInputRef = useRef<HTMLInputElement | null>(null);
   const [uriInput, setUriInput] = useState<string>('');
   const [uriError, setUriError] = useState<string | null>(null);
   const [uriStatus, setUriStatus] = useState<string | null>(null);
+  const [showQrScanner, setShowQrScanner] = useState<boolean>(false);
+  const [shareDnsModal, setShareDnsModal] = useState<{ title: string; value: string } | null>(null);
 
   // Encrypted SlipNet link prompt state
   const [pendingEncryptedRaw, setPendingEncryptedRaw] = useState<string | null>(null);
@@ -140,42 +155,45 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
   const dnsBundleJson = useMemo(
     () =>
       JSON.stringify(
-        buildBlackoutDnsBundle({
-          engine: activeEngine,
-          tunnelDomain,
-          pubKey,
-          dohUrl,
-          transport,
-          recordType,
-          tcpMode,
-          useBundledIr,
-          discoveryCountry,
-          discoveryList,
-          resolverMode,
-          dnsPayloadSize,
-          maxQnameLen,
-          maxNumLabels,
-          clientIdSize,
-          rps,
-          idleTimeout,
-          keepalive,
-          udpTimeout,
-          maxAnswer,
-          safeQname,
-          sshEnabled,
-          sshHost,
-          sshPort,
-          sshUser,
-          sshPass,
-          sshAuthType,
-          sshPrivKey,
-          sshPassphrase,
-          resolvers,
-          qpsPerResolver,
-          maxConcurrentPaths,
-          fallbackTurnRelay,
-          guardrails,
-        }),
+        buildBlackoutDnsBundle(
+          {
+            engine: activeEngine,
+            tunnelDomain,
+            pubKey,
+            dohUrl,
+            transport,
+            recordType,
+            tcpMode,
+            useBundledIr,
+            discoveryCountry,
+            discoveryList,
+            resolverMode,
+            dnsPayloadSize,
+            maxQnameLen,
+            maxNumLabels,
+            clientIdSize,
+            rps,
+            idleTimeout,
+            keepalive,
+            udpTimeout,
+            maxAnswer,
+            safeQname,
+            sshEnabled,
+            sshHost,
+            sshPort,
+            sshUser,
+            sshPass,
+            sshAuthType,
+            sshPrivKey,
+            sshPassphrase,
+            resolvers,
+            qpsPerResolver,
+            maxConcurrentPaths,
+            fallbackTurnRelay,
+            guardrails,
+          },
+          proxySettings
+        ),
         null,
         2
       ),
@@ -214,6 +232,7 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
       maxConcurrentPaths,
       fallbackTurnRelay,
       guardrails,
+      proxySettings,
     ]
   );
 
@@ -300,6 +319,47 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
     } catch {
       setUriError('دسترسی خودکار کلیپ‌بورد محدود است؛ لینک را داخل کادر بچسبانید.');
     }
+  };
+
+  const handleImportDnsFile = async (file?: File | null) => {
+    if (!file) return;
+    setUriError(null);
+    try {
+      const text = (await file.text()).trim();
+      if (!text) {
+        setUriError('فایل انتخاب‌شده خالی است.');
+        return;
+      }
+      setUriInput(text);
+      void applyImportedUri(text);
+    } catch {
+      setUriError('خواندن فایل پروفایل DNS ناموفق بود.');
+    }
+  };
+
+  const handleOpenShareDnsModal = () => {
+    const shareUri = buildDnsShareUri({
+      name: tunnelDomain.trim() || 'RAM-DNS',
+      engine: activeEngine,
+      domain: tunnelDomain.trim() || 't.ramer-dns.org',
+      pubKey: pubKey.trim(),
+      dohUrl: dohUrl.trim(),
+      transport,
+      recordType,
+      resolvers,
+      tcpMode,
+      discoveryEnabled: useBundledIr,
+      dnsttCompat: baseEngine === 'dnstt' || baseEngine === 'saye',
+      sshEnabled,
+      sshHost,
+      sshPort,
+      sshUser,
+      sshPass,
+    });
+    setShareDnsModal({
+      title: `اشتراک‌گذاری پروفایل DNS (${tunnelDomain.trim() || 'RAM-DNS'})`,
+      value: shareUri,
+    });
   };
 
   const handleAddResolver = () => {
@@ -553,6 +613,18 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
               </div>
             )}
 
+            <input
+              ref={dnsFileInputRef}
+              type="file"
+              accept=".txt,.json,.conf,.sub,*/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                void handleImportDnsFile(f);
+              }}
+            />
+
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -561,6 +633,22 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
               >
                 <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>چسباندن</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => dnsFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>وارد کردن فایل</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQrScanner(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>اسکن QR</span>
               </button>
               <button
                 type="button"
@@ -589,16 +677,27 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
               <h2 className="text-base font-semibold text-slate-900">
                 ۲. انتخاب هسته ضدقطعی، رکورد DNS و تنظیمات دامنه
               </h2>
-              <button
-                type="button"
-                data-testid="ping-dns-config-btn"
-                onClick={() => void handlePingDnsConfig()}
-                disabled={configPingState?.loading}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
-              >
-                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>تست پینگ کانفیگ DNS</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenShareDnsModal}
+                  aria-label="اشتراک‌گذاری QR و لینک پروفایل DNS"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>اشتراک QR / لینک</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="ping-dns-config-btn"
+                  onClick={() => void handlePingDnsConfig()}
+                  disabled={configPingState?.loading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
+                >
+                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>تست پینگ کانفیگ DNS</span>
+                </button>
+              </div>
             </div>
 
             {configPingState && (
@@ -1231,16 +1330,26 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
           </div>
 
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <h2 className="text-base font-semibold text-slate-900">پروفایل آماده حالت قطعی (Blackout JSON)</h2>
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                {copied ? <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                <span>{copied ? 'کپی شد' : 'کپی پروفایل'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenShareDnsModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>لینک و QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                  <span>{copied ? 'کپی شد' : 'کپی پروفایل'}</span>
+                </button>
+              </div>
             </div>
             <pre
               dir="ltr"
@@ -1251,6 +1360,24 @@ export function BlackoutSafety({ guardrails, onChangeGuardrails }: BlackoutSafet
           </div>
         </div>
       </div>
+
+      <QrScannerModal
+        open={showQrScanner}
+        title="اسکن QR پروفایل DNS"
+        onDecoded={(decoded) => {
+          setUriInput(decoded);
+          void applyImportedUri(decoded);
+        }}
+        onClose={() => setShowQrScanner(false)}
+      />
+
+      <QrShareModal
+        open={Boolean(shareDnsModal)}
+        title={shareDnsModal?.title || ''}
+        subtitle="می‌توانید این لینک را کپی کنید یا با اسکن QR به دستگاه دیگر منتقل نمایید."
+        value={shareDnsModal?.value || ''}
+        onClose={() => setShareDnsModal(null)}
+      />
     </section>
   );
 }

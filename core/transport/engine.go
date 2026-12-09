@@ -3181,7 +3181,7 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 	}
 
 	e.activeTransport.Store("مرحله ۱/۲ (Aether ← Psiphon): در حال اتصال اولیه به هسته Aether...")
-	go child.serveSocksLoop()
+	go child.serveSocksLoopOn(ln, false)
 	go child.startWarpSession()
 
 	for e.running.Load() && time.Now().Before(deadline) {

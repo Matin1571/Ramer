@@ -266,6 +266,10 @@ class RamerVpnService : VpnService() {
 
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
+        var connectionMode = "vpn"
+        var isProxyMode = false
+        var localSocksAddr = "127.0.0.1:10808"
+        var localHttpAddr = "127.0.0.1:10809"
         var psiphonViaAether = true
         var ikev2ViaAether = false
         var killSwitch = false
@@ -279,6 +283,10 @@ class RamerVpnService : VpnService() {
             timeoutSec = obj.optInt("connect_timeout_sec", 300).coerceIn(15, 360)
             tunnelMode = obj.optString("mode", "aether")
             tunnelRegime = obj.optString("regime", "auto")
+            connectionMode = obj.optString("connection_mode", "vpn")
+            isProxyMode = connectionMode.equals("proxy", ignoreCase = true)
+            localSocksAddr = obj.optString("local_socks_addr", "127.0.0.1:10808")
+            localHttpAddr = obj.optString("local_http_addr", "127.0.0.1:10809")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
             killSwitch = obj.optBoolean("kill_switch", false)
@@ -298,11 +306,14 @@ class RamerVpnService : VpnService() {
                 }
             }
             modeLabel = when (tunnelMode) {
-                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> "V2Ray / Xray"
+                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
+            }
+            if (isProxyMode) {
+                modeLabel = "$modeLabel · Proxy ($localSocksAddr / $localHttpAddr)"
             }
         } catch (_: Throwable) {
         }
@@ -333,60 +344,71 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        val tunMtu = when {
-            tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http") -> 1400
-            (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
-            (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
-            tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
-            (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
-            tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
-            tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
-            else -> 1280
-        }
-
-        val builder = Builder()
-            .setSession("RAM VPN")
-            .setMtu(tunMtu)
-            .addAddress("172.19.0.1", 30)
-            .addDnsServer("1.1.1.1")
-            .addDnsServer("8.8.8.8")
-            .addRoute("0.0.0.0", 0)
-        if (killSwitch) {
-            try {
-                builder.addRoute("::", 0)
-            } catch (_: Throwable) {
+        closePendingPfdSafely()
+        if (!isProxyMode) {
+            val tunMtu = when {
+                tunnelMode in listOf("xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http") -> 1400
+                (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
+                (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
+                tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
+                (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
+                tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
+                tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
+                else -> 1280
             }
-            try {
-                builder.setBlocking(true)
-            } catch (_: Throwable) {
-            }
-        }
 
-        // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
-        val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
-        val effectiveIncluded = if (splitTunnelMode == "include") {
-            splitTunnelPackages.filter { pkg ->
-                pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
-            }
-        } else {
-            emptyList()
-        }
-
-        if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
-            effectiveIncluded.forEach { pkg ->
+            val builder = Builder()
+                .setSession("RAM VPN")
+                .setMtu(tunMtu)
+                .addAddress("172.19.0.1", 30)
+                .addDnsServer("1.1.1.1")
+                .addDnsServer("8.8.8.8")
+                .addRoute("0.0.0.0", 0)
+            if (killSwitch) {
                 try {
-                    builder.addAllowedApplication(pkg)
+                    builder.addRoute("::", 0)
+                } catch (_: Throwable) {
+                }
+                try {
+                    builder.setBlocking(true)
                 } catch (_: Throwable) {
                 }
             }
-        } else {
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Throwable) {
+
+            // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
+            val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
+            val effectiveIncluded = if (splitTunnelMode == "include") {
+                splitTunnelPackages.filter { pkg ->
+                    pkg != packageName && (!bypassIran || pkg !in iranianSet) && isPackageInstalled(pkg)
+                }
+            } else {
+                emptyList()
             }
-            if (splitTunnelMode == "exclude") {
-                splitTunnelPackages.forEach { pkg ->
-                    if (pkg != packageName && isPackageInstalled(pkg)) {
+
+            if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
+                effectiveIncluded.forEach { pkg ->
+                    try {
+                        builder.addAllowedApplication(pkg)
+                    } catch (_: Throwable) {
+                    }
+                }
+            } else {
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: Throwable) {
+                }
+                if (splitTunnelMode == "exclude") {
+                    splitTunnelPackages.forEach { pkg ->
+                        if (pkg != packageName && isPackageInstalled(pkg)) {
+                            try {
+                                builder.addDisallowedApplication(pkg)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+                if (bypassIran) {
+                    iranianSet.forEach { pkg ->
                         try {
                             builder.addDisallowedApplication(pkg)
                         } catch (_: Throwable) {
@@ -394,28 +416,19 @@ class RamerVpnService : VpnService() {
                     }
                 }
             }
-            if (bypassIran) {
-                iranianSet.forEach { pkg ->
-                    try {
-                        builder.addDisallowedApplication(pkg)
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-        }
 
-        closePendingPfdSafely()
-        val established = try {
-            builder.establish()
-        } catch (_: Throwable) {
-            null
-        }
-        if (established == null) {
-            shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
-            return START_NOT_STICKY
-        }
-        synchronized(pendingPfdLock) {
-            pendingEstablishedPfd = established
+            val established = try {
+                builder.establish()
+            } catch (_: Throwable) {
+                null
+            }
+            if (established == null) {
+                shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
+                return START_NOT_STICKY
+            }
+            synchronized(pendingPfdLock) {
+                pendingEstablishedPfd = established
+            }
         }
 
         isServiceRunning = true
@@ -437,10 +450,16 @@ class RamerVpnService : VpnService() {
                             closePendingPfdSafely()
                             return@synchronized
                         }
-                        val tunFd = detachPendingPfdSafely()
-                        if (tunFd <= 0) {
-                            err = "ایجاد رابط VPN در سیستم ناموفق بود."
-                            return@synchronized
+                        val tunFd = if (isProxyMode) {
+                            closePendingPfdSafely()
+                            -1
+                        } else {
+                            val fd = detachPendingPfdSafely()
+                            if (fd <= 0) {
+                                err = "ایجاد رابط VPN در سیستم ناموفق بود."
+                                return@synchronized
+                            }
+                            fd
                         }
                         nativeCoreStarted = true
                         err = RamerNative.startTunnel(tunFd, profileJson)

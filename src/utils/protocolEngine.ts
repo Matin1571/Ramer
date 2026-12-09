@@ -335,11 +335,16 @@ export function generateDeterministicPath(seedText: string): string {
 
 export function buildWarpMasqueConfig(
   creds: WarpAccountCredentials,
-  req: WarpProfileRequest
+  req: WarpProfileRequest,
+  proxySettings: ProxyModeSettings = DEFAULT_PROXY_SETTINGS
 ): Record<string, unknown> {
   const safeRegime = normalizeRegimeForProtocol('aether', req.regime);
   const aetherProto = req.aetherProto || 'auto';
   const aetherTransport = req.aetherTransport || 'auto';
+  const cleanListenIp = proxySettings.listenIp.trim() || '127.0.0.1';
+  const socksPort = Math.min(65535, Math.max(1024, Number(proxySettings.socksPort) || 10808));
+  const httpPort = Math.min(65535, Math.max(1024, Number(proxySettings.httpPort) || 10809));
+  const hasAuth = Boolean(proxySettings.authUser.trim());
   const useTcpH2 =
     aetherTransport === 'h2' ||
     (aetherTransport !== 'h3' &&
@@ -365,8 +370,42 @@ export function buildWarpMasqueConfig(
 
   const isMultiLayer = safeRegime === 'auto' || safeRegime === 'severe' || safeRegime === 'blackout';
 
+  const tunOrProxyInbounds =
+    proxySettings.connectionMode === 'proxy'
+      ? [
+          {
+            type: 'socks',
+            tag: 'socks-in',
+            listen: cleanListenIp,
+            listen_port: socksPort,
+            ...(hasAuth ? { users: [{ username: proxySettings.authUser.trim(), password: proxySettings.authPass }] } : {}),
+          },
+          {
+            type: 'http',
+            tag: 'http-in',
+            listen: cleanListenIp,
+            listen_port: httpPort,
+            ...(hasAuth ? { users: [{ username: proxySettings.authUser.trim(), password: proxySettings.authPass }] } : {}),
+          },
+        ]
+      : [
+          {
+            type: 'tun',
+            tag: 'tun-in',
+            interface_name: 'ramer0',
+            address: [creds.ipv4, creds.ipv6],
+            mtu,
+            auto_route: true,
+            strict_route: true,
+          },
+        ];
+
   return {
     log: { level: 'error' },
+    connection_mode: proxySettings.connectionMode,
+    local_socks_addr: `${cleanListenIp}:${socksPort}`,
+    local_http_addr: `${cleanListenIp}:${httpPort}`,
+    proxy_auth_enabled: hasAuth,
     dns: {
       servers: [
         {
@@ -385,17 +424,7 @@ export function buildWarpMasqueConfig(
         : [],
       strategy: req.preferIpv6 ? 'prefer_ipv6' : 'ipv4_only',
     },
-    inbounds: [
-      {
-        type: 'tun',
-        tag: 'tun-in',
-        interface_name: 'ramer0',
-        address: [creds.ipv4, creds.ipv6],
-        mtu,
-        auto_route: true,
-        strict_route: true,
-      },
-    ],
+    inbounds: tunOrProxyInbounds,
     outbounds: [
       {
         type: 'masque',
@@ -478,16 +507,27 @@ export const PSIPHON_CDN_PROTOS = [
 
 export function buildPsiphonProfile(
   cfg: PsiphonConfig,
-  regime: ThreatRegime
+  regime: ThreatRegime,
+  proxySettings: ProxyModeSettings = DEFAULT_PROXY_SETTINGS
 ): Record<string, unknown> {
   const cdnProvider = cfg.cdnProvider || 'auto';
   const cdnProto = cfg.cdnProto || 'auto';
   const edgeIps = (cfg.cdnEdgeIps || '').trim();
+  const cleanListenIp = proxySettings.listenIp.trim() || '127.0.0.1';
+  const socksPort = Math.min(65535, Math.max(1024, Number(proxySettings.socksPort) || 10808));
+  const httpPort = Math.min(65535, Math.max(1024, Number(proxySettings.httpPort) || 10809));
+  const hasAuth = Boolean(proxySettings.authUser.trim());
   const effectiveSubProto =
     cfg.tunnelMode === 'turbo-steady' ? cfg.turboStrategy || cfg.directProto || 'auto' : cfg.directProto || 'auto';
   return {
     mode: 'psiphon',
     regime,
+    connection_mode: proxySettings.connectionMode,
+    local_listen_ip: cleanListenIp,
+    local_socks_port: socksPort,
+    local_http_port: httpPort,
+    proxy_auth_enabled: hasAuth,
+    ...(hasAuth ? { proxy_auth_user: proxySettings.authUser.trim() } : {}),
     psiphon_mode: cfg.tunnelMode,
     psiphon_direct_proto: effectiveSubProto,
     psiphon_region: cfg.region,
@@ -2300,18 +2340,25 @@ export function buildHardenedProxyConfig(
 
   return {
     log: { level: 'error' },
+    connection_mode: proxySettings.connectionMode,
+    local_socks_addr: `${cleanListenIp}:${socksPort}`,
+    local_http_addr: `${cleanListenIp}:${httpPort}`,
+    proxy_auth_enabled: hasAuth,
     dns: {
       queryStrategy: 'UseIPv4',
       servers: ['tcp://1.1.1.1', 'tcp://8.8.8.8'],
     },
-    inbounds: [
-      {
-        type: 'tun',
-        tag: 'tun-in',
-        address: ['172.19.0.1/30'],
-        auto_route: true,
-      },
-    ],
+    inbounds:
+      proxySettings.connectionMode === 'proxy'
+        ? [socksInbound, httpInbound]
+        : [
+            {
+              type: 'tun',
+              tag: 'tun-in',
+              address: ['172.19.0.1/30'],
+              auto_route: true,
+            },
+          ],
     outbounds: [baseOutbound, { type: 'direct', tag: 'direct' }, { type: 'blackhole', tag: 'block' }],
     route: {
       domainStrategy: parsed.targetStrategy || 'AsIs',
@@ -2334,7 +2381,67 @@ export function validateLegacyServerInput(input: LegacyServerInput): string | nu
   return null;
 }
 
-export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
+export function buildIkev2ShareUri(input: {
+  name?: string;
+  host: string;
+  port: number;
+  serverIdentity?: string;
+  username: string;
+  psk: string;
+  autoCa?: boolean;
+}): string {
+  const cleanHost = input.host.trim();
+  const hostFmt = cleanHost.includes(':') && !cleanHost.startsWith('[') ? `[${cleanHost}]` : cleanHost;
+  const cleanPort = input.port || 4500;
+  const cleanName = (input.name || '').trim() || `${cleanHost}:${cleanPort}`;
+  const cleanId = (input.serverIdentity || '').trim();
+  const autoCa = input.autoCa ?? true;
+  const q = new URLSearchParams();
+  if (cleanId) q.set('identity', cleanId);
+  q.set('autoca', String(autoCa));
+  return `ikev2://${encodeURIComponent(input.username.trim())}:${encodeURIComponent(input.psk)}@${hostFmt}:${cleanPort}/?${q.toString()}#${encodeURIComponent(cleanName)}`;
+}
+
+export function parseIkev2ShareUri(
+  rawUri: string
+): { ok: true; server: LegacyServerInput } | { ok: false; error: string } {
+  const trimmed = (rawUri || '').trim().replace(/^\uFEFF/, '');
+  if (!/^ikev2:\/\//i.test(trimmed)) {
+    return { ok: false, error: 'لینک IKEv2 باید با ikev2:// شروع شود.' };
+  }
+  try {
+    const u = new URL(`https://${trimmed.slice('ikev2://'.length)}`);
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    const port = u.port ? Number(u.port) : 4500;
+    const username = decodeURIComponent(u.username || '').trim();
+    const psk = decodeURIComponent(u.password || '');
+    const serverIdentity = (u.searchParams.get('identity') || '').trim();
+    const autoCaRaw = (u.searchParams.get('autoca') || 'true').toLowerCase();
+    const autoCa = autoCaRaw !== 'false' && autoCaRaw !== '0';
+    const name = decodeURIComponent(u.hash.replace(/^#/, '') || '').trim() || `${host}:${port}`;
+    const candidate: LegacyServerInput = {
+      protocol: 'ikev2',
+      name,
+      host,
+      port,
+      serverIdentity,
+      username,
+      psk,
+      viaAether: true,
+      autoCa,
+    };
+    const err = validateLegacyServerInput(candidate);
+    if (err) return { ok: false, error: err };
+    return { ok: true, server: candidate };
+  } catch {
+    return { ok: false, error: 'ساختار لینک ikev2:// معتبر نیست.' };
+  }
+}
+
+export function buildLegacyIkev2EapProfile(
+  input: LegacyServerInput,
+  proxySettings: ProxyModeSettings = DEFAULT_PROXY_SETTINGS
+): {
   androidApiTarget: string;
   clientConfig: Record<string, unknown>;
 } {
@@ -2342,6 +2449,10 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
   const effIdentity = (input.serverIdentity || '').trim();
   const viaAether = input.viaAether ?? false;
   const autoCa = input.autoCa ?? true;
+  const cleanListenIp = proxySettings.listenIp.trim() || '127.0.0.1';
+  const socksPort = Math.min(65535, Math.max(1024, Number(proxySettings.socksPort) || 10808));
+  const httpPort = Math.min(65535, Math.max(1024, Number(proxySettings.httpPort) || 10809));
+  const hasAuth = Boolean(proxySettings.authUser.trim());
 
   return {
     androidApiTarget: 'هسته اختصاصی strongSwan Go (IKEv2 + ESP + Netstack)',
@@ -2350,6 +2461,11 @@ export function buildLegacyIkev2EapProfile(input: LegacyServerInput): {
       ramer_mode: 'ikev2',
       legacy_protocol: 'ikev2',
       auth_method: 'EAP-MSCHAPv2',
+      connection_mode: proxySettings.connectionMode,
+      local_listen_ip: cleanListenIp,
+      local_socks_port: socksPort,
+      local_http_port: httpPort,
+      proxy_auth_enabled: hasAuth,
       ikev2_host: input.host.trim(),
       ikev2_port: primaryPort,
       ikev2_server_identity: effIdentity,
@@ -2441,12 +2557,23 @@ export function evaluateSafetyGuardrails(
   };
 }
 
-export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, unknown> {
+export function buildBlackoutDnsBundle(
+  cfg: BlackoutDnsConfig,
+  proxySettings: ProxyModeSettings = DEFAULT_PROXY_SETTINGS
+): Record<string, unknown> {
   const cleanResolvers = cfg.resolvers.map((r) => r.trim()).filter(Boolean);
   const engine: DnsEngineType = cfg.engine || 'soar';
   const rrType = (cfg.recordType || '').trim().toUpperCase();
+  const cleanListenIp = proxySettings.listenIp.trim() || '127.0.0.1';
+  const socksPort = Math.min(65535, Math.max(1024, Number(proxySettings.socksPort) || 10808));
+  const httpPort = Math.min(65535, Math.max(1024, Number(proxySettings.httpPort) || 10809));
+  const hasAuth = Boolean(proxySettings.authUser.trim());
   return {
     ramer_profile: 'blackout-full-device-dns-vpn',
+    connection_mode: proxySettings.connectionMode,
+    local_socks_addr: `${cleanListenIp}:${socksPort}`,
+    local_http_addr: `${cleanListenIp}:${httpPort}`,
+    proxy_auth_enabled: hasAuth,
     dns_engine: engine,
     dns_domain: cfg.tunnelDomain.trim() || 't.example-relay.org',
     dns_pubkey: (cfg.pubKey || '').trim(),
@@ -2497,7 +2624,7 @@ export function buildBlackoutDnsBundle(cfg: BlackoutDnsConfig): Record<string, u
     },
     device_safety: {
       android_vpn_service_non_root: cfg.guardrails.nonRootVpnService,
-      full_device_vpn: true,
+      full_device_vpn: proxySettings.connectionMode !== 'proxy',
       domestic_split_tunnel_ir: cfg.guardrails.domesticSplitTunnel,
       kill_switch: cfg.guardrails.killSwitch,
       ad_blocker: Boolean(cfg.guardrails.adBlocker),
@@ -3275,6 +3402,22 @@ export function buildDnsShareUri(p: DnsTunnelProfile): string {
 }
 
 const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json):\/\//i;
+const INLINE_PROXY_URI_RE = /(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https):\/\/[^\s<>"'`]+/gi;
+
+export function extractMultipleProxyUris(rawText: string, maxItems = 100): string[] {
+  const raw = (rawText || '').trim().replace(/^\uFEFF/, '');
+  if (!raw) return [];
+  const sub = parseV2raySubscriptionPayload({ url: '', body: raw });
+  if (sub.ok && sub.subscription.uris.length > 0) {
+    return sub.subscription.uris.slice(0, maxItems);
+  }
+  const single = parseProxyUri(raw);
+  if (single.ok) {
+    const canonical = single.parsed.rawXrayJson || buildProxyUriFromParsed(single.parsed) || raw;
+    return [canonical];
+  }
+  return [];
+}
 
 export function parseV2raySubscriptionPayload(params: {
   url: string;
@@ -3291,22 +3434,27 @@ export function parseV2raySubscriptionPayload(params: {
   }
 
   let decodedText = rawBody;
+  const looksRawJson = rawBody.startsWith('{') || rawBody.startsWith('[');
   const hasWireguardIni = /\[interface\]/i.test(rawBody) && /\[peer\]/i.test(rawBody);
   const hasDirectProxyLines =
-    hasWireguardIni ||
-    rawBody
-      .split(/\r?\n/)
-      .some((line) => {
-        const t = line.trim();
-        return SUB_URI_LINE_RE.test(t) || t.startsWith('{') || t.startsWith('[');
-      });
+    !looksRawJson &&
+    (hasWireguardIni ||
+      INLINE_PROXY_URI_RE.test(rawBody) ||
+      rawBody
+        .split(/\r?\n/)
+        .some((line) => {
+          const t = line.trim();
+          return SUB_URI_LINE_RE.test(t) || t.startsWith('{') || t.startsWith('[');
+        }));
+  INLINE_PROXY_URI_RE.lastIndex = 0;
 
-  if (!hasDirectProxyLines && !rawBody.includes('#profile-title') && !rawBody.includes('#subscription-userinfo')) {
+  if (!looksRawJson && !hasDirectProxyLines && !rawBody.includes('#profile-title') && !rawBody.includes('#subscription-userinfo')) {
     try {
       const candidate = decodeBase64Utf8(rawBody.replace(/\s+/g, '')).trim().replace(/^\uFEFF/, '');
       if (
         candidate &&
         (SUB_URI_LINE_RE.test(candidate) ||
+          INLINE_PROXY_URI_RE.test(candidate) ||
           (/\[interface\]/i.test(candidate) && /\[peer\]/i.test(candidate)) ||
           candidate.includes('://') ||
           candidate.includes('#profile-title') ||
@@ -3315,6 +3463,7 @@ export function parseV2raySubscriptionPayload(params: {
       ) {
         decodedText = candidate;
       }
+      INLINE_PROXY_URI_RE.lastIndex = 0;
     } catch {
       // Keep raw text as fallback
     }
@@ -3327,6 +3476,19 @@ export function parseV2raySubscriptionPayload(params: {
   const seen = new Set<string>();
   let skippedCount = 0;
 
+  const addCandidate = (candidateText: string) => {
+    const parsed = parseProxyUri(candidateText);
+    if (!parsed.ok) {
+      skippedCount++;
+      return;
+    }
+    const stored = parsed.parsed.rawXrayJson || buildProxyUriFromParsed(parsed.parsed) || candidateText.trim();
+    if (!seen.has(stored)) {
+      seen.add(stored);
+      validUris.push(stored);
+    }
+  };
+
   // Support WireGuard / AmneziaWG INI .conf subscription or imported file (including multi-section INI files)
   if (/\[interface\]/i.test(decodedText) && /\[peer\]/i.test(decodedText)) {
     const iniChunks = decodedText
@@ -3334,16 +3496,7 @@ export function parseV2raySubscriptionPayload(params: {
       .map((chunk) => chunk.trim())
       .filter((chunk) => /\[interface\]/i.test(chunk) && /\[peer\]/i.test(chunk));
     for (const chunk of iniChunks) {
-      const p = parseWireguardOrAmneziaIni(chunk);
-      if (p.ok) {
-        const canonicalUri = buildProxyUriFromParsed(p.parsed);
-        if (!seen.has(canonicalUri)) {
-          seen.add(canonicalUri);
-          validUris.push(canonicalUri);
-        }
-      } else {
-        skippedCount++;
-      }
+      addCandidate(chunk);
     }
   }
 
@@ -3357,27 +3510,10 @@ export function parseV2raySubscriptionPayload(params: {
             skippedCount++;
             continue;
           }
-          const itemStr = JSON.stringify(item);
-          const p = parseProxyUri(itemStr);
-          if (p.ok) {
-            const canon = p.parsed.rawXrayJson || itemStr;
-            if (!seen.has(canon)) {
-              seen.add(canon);
-              validUris.push(canon);
-            }
-          } else {
-            skippedCount++;
-          }
+          addCandidate(JSON.stringify(item));
         }
       } else {
-        const p = parseProxyUri(cleanedWholeJson);
-        if (p.ok) {
-          const canon = p.parsed.rawXrayJson || cleanedWholeJson;
-          if (!seen.has(canon)) {
-            seen.add(canon);
-            validUris.push(canon);
-          }
-        }
+        addCandidate(cleanedWholeJson);
       }
     } catch {
       // Fall back to line-by-line parsing
@@ -3400,25 +3536,26 @@ export function parseV2raySubscriptionPayload(params: {
         }
         continue;
       }
-      if (!SUB_URI_LINE_RE.test(line) && !line.startsWith('{') && !line.startsWith('[')) {
-        skippedCount++;
-        continue;
-      }
-      const parsed = parseProxyUri(line);
-      if (!parsed.ok) {
-        skippedCount++;
-        continue;
-      }
-      const stored = parsed.parsed.rawXrayJson || line;
-      if (!seen.has(stored)) {
-        seen.add(stored);
-        validUris.push(stored);
+      if (SUB_URI_LINE_RE.test(line) || line.startsWith('{') || line.startsWith('[')) {
+        const inlineMatches = line.match(INLINE_PROXY_URI_RE);
+        if (inlineMatches && inlineMatches.length > 1) {
+          inlineMatches.forEach((m) => addCandidate(m));
+        } else {
+          addCandidate(line);
+        }
+      } else {
+        const inlineMatches = line.match(INLINE_PROXY_URI_RE);
+        if (inlineMatches && inlineMatches.length > 0) {
+          inlineMatches.forEach((m) => addCandidate(m));
+        } else {
+          skippedCount++;
+        }
       }
     }
   }
 
   if (validUris.length === 0) {
-    return { ok: false, error: 'هیچ کانفیگ معتبر V2Ray در لینک اشتراک پیدا نشد.' };
+    return { ok: false, error: 'هیچ کانفیگ معتبر V2Ray، WireGuard، Amnezia یا JSON در لینک اشتراک پیدا نشد.' };
   }
 
   const userinfo = parseSubscriptionUserinfo(params.userinfoHeader || bodyUserInfo);

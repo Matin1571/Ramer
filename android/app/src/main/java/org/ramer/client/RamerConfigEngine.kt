@@ -3576,6 +3576,21 @@ object RamerConfigEngine {
     }
 
     private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json)://", RegexOption.IGNORE_CASE)
+    private val inlineProxyUriRegex = Regex("(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https)://[^\\s<>\"'`]+", RegexOption.IGNORE_CASE)
+
+    fun extractMultipleProxyUris(rawText: String): List<String> {
+        val raw = rawText.trim().trimStart('\uFEFF')
+        if (raw.isEmpty()) return emptyList()
+        val (sub, _) = parseV2raySubscriptionBody(url = "", body = raw)
+        if (sub != null && sub.uris.isNotEmpty()) {
+            return sub.uris
+        }
+        val (single, singleErr) = parseProxyUri(raw)
+        if (singleErr == null && single != null) {
+            return listOf(single.rawXrayJson ?: buildProxyUriFromParsed(single).ifEmpty { raw })
+        }
+        return emptyList()
+    }
 
     fun parseV2raySubscriptionBody(
         url: String,
@@ -3594,7 +3609,7 @@ object RamerConfigEngine {
         var decodedText = rawBody
         val looksRawJson = rawBody.startsWith("{") || rawBody.startsWith("[")
         val hasWgIni = rawBody.contains("[Interface]", ignoreCase = true) && rawBody.contains("[Peer]", ignoreCase = true)
-        val hasDirectProxyLines = !looksRawJson && (hasWgIni || rawBody.lineSequence().any {
+        val hasDirectProxyLines = !looksRawJson && (hasWgIni || inlineProxyUriRegex.containsMatchIn(rawBody) || rawBody.lineSequence().any {
             val t = it.trim()
             subSchemeRegex.containsMatchIn(t) || t.startsWith("{")
         })
@@ -3606,6 +3621,7 @@ object RamerConfigEngine {
                 val candTrim = candidate.trim().trimStart('\uFEFF')
                 if (
                     subSchemeRegex.containsMatchIn(candTrim) ||
+                    inlineProxyUriRegex.containsMatchIn(candTrim) ||
                     (candTrim.contains("[Interface]", ignoreCase = true) && candTrim.contains("[Peer]", ignoreCase = true)) ||
                     candTrim.contains("://") ||
                     candTrim.contains("#profile-title") ||
@@ -3672,8 +3688,18 @@ object RamerConfigEngine {
                     }
                     continue
                 }
-                if (!subSchemeRegex.containsMatchIn(line) && !line.startsWith("{")) continue
-                addCandidate(line)
+                if (subSchemeRegex.containsMatchIn(line) || line.startsWith("{")) {
+                    val inlineMatches = inlineProxyUriRegex.findAll(line).toList()
+                    if (inlineMatches.size > 1) {
+                        inlineMatches.forEach { m -> addCandidate(m.value) }
+                    } else {
+                        addCandidate(line)
+                    }
+                } else {
+                    inlineProxyUriRegex.findAll(line).forEach { m ->
+                        addCandidate(m.value)
+                    }
+                }
             }
         }
 

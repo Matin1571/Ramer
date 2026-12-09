@@ -6,8 +6,15 @@ import { ProtocolHardener } from './components/ProtocolHardener';
 import { BlackoutSafety } from './components/BlackoutSafety';
 import { GithubBuilder } from './components/GithubBuilder';
 import { SubscriptionQuotaCard } from './components/SubscriptionQuotaCard';
+import { QrShareModal } from './components/QrShareModal';
+import {
+  DEFAULT_PROXY_SETTINGS,
+  TELEGRAM_CHANNEL_URL,
+  TRON_DONATE_ADDRESS,
+} from './utils/protocolEngine';
 import type {
   GithubBuildConfig,
+  ProxyModeSettings,
   SafetyGuardrails,
   ThreatRegime,
   V2raySubscriptionItem,
@@ -22,6 +29,7 @@ interface PersistedState {
   credentials: WarpAccountCredentials | null;
   guardrails: SafetyGuardrails;
   buildConfig: GithubBuildConfig;
+  proxySettings?: ProxyModeSettings;
   v2raySubscriptions?: V2raySubscriptionItem[];
   activeV2raySubId?: string | null;
 }
@@ -57,6 +65,8 @@ export default function App() {
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
   const [buildConfig, setBuildConfig] = useState<GithubBuildConfig>(DEFAULT_BUILD_CONFIG);
+  const [proxySettings, setProxySettings] = useState<ProxyModeSettings>(DEFAULT_PROXY_SETTINGS);
+  const [activeShareModal, setActiveShareModal] = useState<null | 'telegram' | 'donate'>(null);
   const [v2raySubscriptions, setV2raySubscriptions] = useState<V2raySubscriptionItem[]>([]);
   const [activeV2raySubId, setActiveV2raySubId] = useState<string | null>(null);
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
@@ -102,6 +112,12 @@ export default function App() {
           : parsed.v2raySubscriptions[0];
         setActiveV2raySubId(foundActive ? foundActive.id : null);
       }
+      if (parsed.proxySettings) {
+        setProxySettings({
+          ...DEFAULT_PROXY_SETTINGS,
+          ...parsed.proxySettings,
+        });
+      }
       if (parsed.buildConfig) {
         const nextVersion =
           !parsed.buildConfig.version ||
@@ -142,6 +158,7 @@ export default function App() {
         credentials,
         guardrails,
         buildConfig,
+        proxySettings,
         v2raySubscriptions,
         activeV2raySubId,
       };
@@ -149,7 +166,7 @@ export default function App() {
     } catch {
       // Ignore storage quota issues
     }
-  }, [regime, credentials, guardrails, buildConfig, v2raySubscriptions, activeV2raySubId]);
+  }, [regime, credentials, guardrails, buildConfig, proxySettings, v2raySubscriptions, activeV2raySubId]);
 
   const handleSaveSubscription = (item: V2raySubscriptionItem) => {
     setV2raySubscriptions((prev) => {
@@ -272,9 +289,11 @@ export default function App() {
         onSelectTab={setActiveTab}
         githubOwner={buildConfig.githubOwner}
         githubRepo={buildConfig.githubRepo}
+        onOpenTelegram={() => setActiveShareModal('telegram')}
+        onOpenDonate={() => setActiveShareModal('donate')}
       />
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 space-y-6">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 space-y-6">
         {sourceNotice && (
           <div
             role="status"
@@ -290,6 +309,139 @@ export default function App() {
             </button>
           </div>
         )}
+
+        {/* Global VPN vs Local Proxy (SOCKS5 / HTTP) Mode Strip */}
+        <section
+          aria-label="تنظیمات حالت اتصال VPN یا Proxy"
+          className="rounded-lg border border-slate-200 bg-white px-4 py-3 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <span className="text-xs font-semibold text-slate-900">
+                حالت اجرا روی همه پروتکل‌ها (VPN تمام‌سیستم یا Proxy لوکال)
+              </span>
+              <p className="text-[11px] text-slate-500">
+                در حالت Proxy، هسته بدون ساخت TUN فقط پورت‌های محلی SOCKS5 و HTTP را روی IP انتخابی باز می‌کند.
+              </p>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="انتخاب حالت VPN یا Proxy"
+              className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 shrink-0"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={proxySettings.connectionMode === 'vpn'}
+                onClick={() => setProxySettings((prev) => ({ ...prev, connectionMode: 'vpn' }))}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  proxySettings.connectionMode === 'vpn'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                حالت VPN (تمام‌سیستم)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={proxySettings.connectionMode === 'proxy'}
+                onClick={() => setProxySettings((prev) => ({ ...prev, connectionMode: 'proxy' }))}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  proxySettings.connectionMode === 'proxy'
+                    ? 'bg-white text-teal-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                حالت Proxy (SOCKS5 / HTTP)
+              </button>
+            </div>
+          </div>
+
+          {proxySettings.connectionMode === 'proxy' && (
+            <div
+              data-testid="proxy-mode-settings-panel"
+              className="grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-5"
+            >
+              <div>
+                <label htmlFor="proxy-listen-ip" className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Listen IP
+                </label>
+                <input
+                  id="proxy-listen-ip"
+                  type="text"
+                  dir="ltr"
+                  value={proxySettings.listenIp}
+                  onChange={(e) => setProxySettings((prev) => ({ ...prev, listenIp: e.target.value }))}
+                  placeholder="127.0.0.1 یا 0.0.0.0"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="proxy-socks-port" className="block text-[11px] font-medium text-slate-700 mb-1">
+                  پورت SOCKS5
+                </label>
+                <input
+                  id="proxy-socks-port"
+                  type="number"
+                  dir="ltr"
+                  min={1024}
+                  max={65535}
+                  value={proxySettings.socksPort}
+                  onChange={(e) =>
+                    setProxySettings((prev) => ({ ...prev, socksPort: Number(e.target.value) || 10808 }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="proxy-http-port" className="block text-[11px] font-medium text-slate-700 mb-1">
+                  پورت HTTP
+                </label>
+                <input
+                  id="proxy-http-port"
+                  type="number"
+                  dir="ltr"
+                  min={1024}
+                  max={65535}
+                  value={proxySettings.httpPort}
+                  onChange={(e) =>
+                    setProxySettings((prev) => ({ ...prev, httpPort: Number(e.target.value) || 10809 }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="proxy-auth-user" className="block text-[11px] font-medium text-slate-700 mb-1">
+                  نام کاربری (اختیاری)
+                </label>
+                <input
+                  id="proxy-auth-user"
+                  type="text"
+                  dir="ltr"
+                  value={proxySettings.authUser}
+                  onChange={(e) => setProxySettings((prev) => ({ ...prev, authUser: e.target.value }))}
+                  placeholder="بدون احراز هویت"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="proxy-auth-pass" className="block text-[11px] font-medium text-slate-700 mb-1">
+                  رمز عبور (اختیاری)
+                </label>
+                <input
+                  id="proxy-auth-pass"
+                  type="password"
+                  dir="ltr"
+                  value={proxySettings.authPass}
+                  onChange={(e) => setProxySettings((prev) => ({ ...prev, authPass: e.target.value }))}
+                  placeholder="اختیاری"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+        </section>
 
         {activeTab === 'warp' && activeSubscription && (
           <div className="space-y-2">
@@ -332,17 +484,19 @@ export default function App() {
             onGenerateCredentials={handleGenerateWarp}
             isGenerating={isGeneratingWarp}
             generationError={warpError}
+            proxySettings={proxySettings}
           />
         )}
 
         {activeTab === 'psiphon' && (
-          <PsiphonStudio regime={regime} onChangeRegime={setRegime} />
+          <PsiphonStudio regime={regime} onChangeRegime={setRegime} proxySettings={proxySettings} />
         )}
 
         {activeTab === 'hardener' && (
           <ProtocolHardener
             regime={regime}
             onChangeRegime={setRegime}
+            proxySettings={proxySettings}
             subscriptions={v2raySubscriptions}
             activeSubscriptionId={activeSubscription?.id ?? null}
             refreshingSubId={refreshingSubId}
@@ -354,7 +508,11 @@ export default function App() {
         )}
 
         {activeTab === 'blackout' && (
-          <BlackoutSafety guardrails={guardrails} onChangeGuardrails={setGuardrails} />
+          <BlackoutSafety
+            guardrails={guardrails}
+            onChangeGuardrails={setGuardrails}
+            proxySettings={proxySettings}
+          />
         )}
 
         {activeTab === 'github' && (
@@ -373,6 +531,24 @@ export default function App() {
           <span>بیلد رسمی اپلیکیشن از طریق GitHub Actions منتشر می‌شود</span>
         </div>
       </footer>
+
+      <QrShareModal
+        open={activeShareModal === 'telegram'}
+        title="کانال تلگرام رسمی RAM VPN"
+        subtitle="برای دریافت آخرین اخبار، آپدیت‌ها و کانفیگ‌های پشتیبانی عضو کانال شوید."
+        value={TELEGRAM_CHANNEL_URL}
+        actionLabel="باز کردن کانال تلگرام"
+        actionHref={TELEGRAM_CHANNEL_URL}
+        onClose={() => setActiveShareModal(null)}
+      />
+
+      <QrShareModal
+        open={activeShareModal === 'donate'}
+        title="حمایت مالی از پروژه (TRON · TRC20)"
+        subtitle="آدرس ولت ترون (TRX / USDT TRC20) برای حمایت اختیاری از توسعه پروژه:"
+        value={TRON_DONATE_ADDRESS}
+        onClose={() => setActiveShareModal(null)}
+      />
     </div>
   );
 }

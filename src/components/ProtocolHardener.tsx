@@ -1,9 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, Check, ChevronDown, ClipboardPaste, Code2, Copy, Link2, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  ClipboardPaste,
+  Code2,
+  Copy,
+  FileUp,
+  Link2,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Shield,
+  Trash2,
+} from 'lucide-react';
 import type {
   HardenerOptions,
   LegacyServerInput,
   ParsedProxyUri,
+  ProxyModeSettings,
   SavedIkev2ServerItem,
   ThreatRegime,
   V2raySubscriptionItem,
@@ -11,11 +26,15 @@ import type {
 import {
   allowedRegimesForProtocol,
   buildHardenedProxyConfig,
+  buildIkev2ShareUri,
   buildLegacyIkev2EapProfile,
   buildProxyUriFromParsed,
+  DEFAULT_PROXY_SETTINGS,
+  extractMultipleProxyUris,
   FREE_V2RAY_REPOS,
   FREE_V2RAY_WARNING_TEXT,
   normalizeRegimeForProtocol,
+  parseIkev2ShareUri,
   parseProxyUri,
   parseV2raySubscriptionPayload,
   regimeTitleForProtocol,
@@ -23,10 +42,13 @@ import {
   validateLegacyServerInput,
 } from '../utils/protocolEngine';
 import { SubscriptionQuotaCard } from './SubscriptionQuotaCard';
+import { QrShareModal } from './QrShareModal';
+import { QrScannerModal } from './QrScannerModal';
 
 interface ProtocolHardenerProps {
   regime: ThreatRegime;
   onChangeRegime: (regime: ThreatRegime) => void;
+  proxySettings?: ProxyModeSettings;
   subscriptions: V2raySubscriptionItem[];
   activeSubscriptionId: string | null;
   refreshingSubId: string | null;
@@ -38,6 +60,7 @@ interface ProtocolHardenerProps {
 
 const MANUAL_V2RAY_STORAGE_KEY = 'ramer_manual_v2ray_configs_v1';
 const FREE_V2RAY_REPO_STORAGE_KEY = 'ramer_active_free_repo_v1';
+const FREE_V2RAY_CONSENT_KEY = 'ramer_free_v2ray_consent_accepted_v1';
 
 const SAMPLE_VLESS_URI =
   'vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge';
@@ -95,6 +118,7 @@ function summarizeUriLine(uri: string, index: number): { tag: string; scheme: st
 export function ProtocolHardener({
   regime,
   onChangeRegime,
+  proxySettings = DEFAULT_PROXY_SETTINGS,
   subscriptions,
   activeSubscriptionId,
   refreshingSubId,
@@ -104,6 +128,11 @@ export function ProtocolHardener({
   onDeleteSubscription,
 }: ProtocolHardenerProps) {
   const [subMode, setSubMode] = useState<'v2ray' | 'ikev2'>('v2ray');
+  const subFileInputRef = useRef<HTMLInputElement | null>(null);
+  const manualFileInputRef = useRef<HTMLInputElement | null>(null);
+  const ikev2FileInputRef = useRef<HTMLInputElement | null>(null);
+  const [qrScannerTarget, setQrScannerTarget] = useState<null | 'subscription' | 'manual' | 'ikev2'>(null);
+  const [shareModal, setShareModal] = useState<{ title: string; subtitle?: string; value: string } | null>(null);
 
   // V2Ray / Xray state
   const [rawUri, setRawUri] = useState<string>('');
@@ -318,33 +347,76 @@ export function ProtocolHardener({
     }
     setV2rayError(null);
     const canonical = res.parsed.rawXrayJson ?? uriText.trim();
-    const out = buildHardenedProxyConfig(res.parsed, {
-      regime: targetRegime,
-      mode: hardenerMode,
-      fragmentPackets,
-      randomizeSessionPath,
-      domesticSplitTunnel,
-      customSni,
-      adBlocker,
-    });
+    const out = buildHardenedProxyConfig(
+      res.parsed,
+      {
+        regime: targetRegime,
+        mode: hardenerMode,
+        fragmentPackets,
+        randomizeSessionPath,
+        domesticSplitTunnel,
+        customSni,
+        adBlocker,
+      },
+      proxySettings
+    );
     setHardenedJson(JSON.stringify(out, null, 2));
     return { parsed: res.parsed, canonical };
   };
 
+  useEffect(() => {
+    if (subMode === 'v2ray' && rawUri.trim() && hardenedJson) {
+      buildV2rayOutputForUri(rawUri, effectiveRegime);
+    } else if (subMode === 'ikev2' && legacyOutput && validateLegacyServerInput(legacyInput) === null) {
+      const bundle = buildLegacyIkev2EapProfile(legacyInput, proxySettings);
+      setLegacyOutput({
+        androidApiTarget: bundle.androidApiTarget,
+        clientConfig: JSON.stringify({ ...bundle.clientConfig, regime: effectiveRegime }, null, 2),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proxySettings]);
+
   const handleSaveManualConfigText = (inputText: string) => {
     setManualNotice(null);
-    const res = parseProxyUri(inputText);
+    const trimmed = inputText.trim();
+    if (!trimmed) {
+      setV2rayError('لینک کانفیگ یا کد JSON را وارد کنید.');
+      setShowManualEditor(true);
+      return false;
+    }
+    const extracted = extractMultipleProxyUris(trimmed, 100);
+    if (extracted.length > 1) {
+      const firstParsed = parseProxyUri(extracted[0]);
+      setSelectedFreeRepoId(null);
+      setFreeRepoNotice(null);
+      setRawUri(extracted[0]);
+      setSelectedNodeUri(extracted[0]);
+      setManualConfigs((prev) => {
+        const extractedSet = new Set(extracted);
+        return [...extracted, ...prev.filter((item) => !extractedSet.has(item))].slice(0, 100);
+      });
+      setActiveV2rayGroup('manual');
+      buildV2rayOutputForUri(extracted[0], effectiveRegime);
+      setManualNotice(
+        `${extracted.length} کانفیگ به‌صورت جداگانه در بخش دستی ذخیره شد${firstParsed.ok ? ` (فعال: ${firstParsed.parsed.tag})` : ''}.`
+      );
+      return true;
+    }
+
+    const singleCandidate = extracted[0] ?? trimmed;
+    const res = parseProxyUri(singleCandidate);
     if (!res.ok) {
       setV2rayError(res.error);
       setShowManualEditor(true);
       return false;
     }
-    const canonical = res.parsed.rawXrayJson ?? inputText.trim();
+    const canonical = res.parsed.rawXrayJson ?? singleCandidate;
     setSelectedFreeRepoId(null);
     setFreeRepoNotice(null);
     setRawUri(canonical);
     setSelectedNodeUri(canonical);
-    setManualConfigs((prev) => (prev.includes(canonical) ? prev : [canonical, ...prev].slice(0, 25)));
+    setManualConfigs((prev) => (prev.includes(canonical) ? prev : [canonical, ...prev].slice(0, 100)));
     setActiveV2rayGroup('manual');
     buildV2rayOutputForUri(canonical, effectiveRegime);
     setManualNotice(`کانفیگ «${res.parsed.tag}» در بخش دستی انتخاب و ذخیره شد.`);
@@ -352,11 +424,16 @@ export function ProtocolHardener({
   };
 
   const handleTransformV2ray = () => {
+    const extracted = extractMultipleProxyUris(rawUri, 100);
+    if (extracted.length > 1) {
+      handleSaveManualConfigText(rawUri);
+      return;
+    }
     const res = buildV2rayOutputForUri(rawUri, effectiveRegime);
     if (res) {
       const inAnySub = subscriptions.some((sub) => sub.uris.includes(res.canonical));
       if (!inAnySub) {
-        setManualConfigs((prev) => (prev.includes(res.canonical) ? prev : [res.canonical, ...prev].slice(0, 25)));
+        setManualConfigs((prev) => (prev.includes(res.canonical) ? prev : [res.canonical, ...prev].slice(0, 100)));
         setManualNotice(`کانفیگ «${res.parsed.tag}» تبدیل و در بخش دستی ذخیره شد.`);
       }
     }
@@ -367,7 +444,7 @@ export function ProtocolHardener({
     if (subMode === 'v2ray' && rawUri.trim()) {
       buildV2rayOutputForUri(rawUri, nextRegime);
     } else if (subMode === 'ikev2' && legacyOutput && validateLegacyServerInput(legacyInput) === null) {
-      const bundle = buildLegacyIkev2EapProfile(legacyInput);
+      const bundle = buildLegacyIkev2EapProfile(legacyInput, proxySettings);
       setLegacyOutput({
         androidApiTarget: bundle.androidApiTarget,
         clientConfig: JSON.stringify({ ...bundle.clientConfig, regime: nextRegime }, null, 2),
@@ -469,9 +546,9 @@ export function ProtocolHardener({
     }
   };
 
-  const handleAddSubscriptionUrl = async () => {
-    const cleanUrl = subUrlInput.trim();
-    const cleanTitle = subTitleInput.trim();
+  const fetchSubscriptionUrl = async (targetUrl: string, targetTitle?: string) => {
+    const cleanUrl = targetUrl.trim();
+    const cleanTitle = (targetTitle || '').trim();
     if (!cleanUrl) {
       setSubError('آدرس لینک اشتراک (http:// یا https://) را وارد کنید.');
       return;
@@ -515,13 +592,17 @@ export function ProtocolHardener({
     }
   };
 
-  const handleImportManualSubscription = () => {
+  const handleAddSubscriptionUrl = async () => {
+    await fetchSubscriptionUrl(subUrlInput, subTitleInput);
+  };
+
+  const importSubscriptionPayloadText = (bodyText: string, explicitTitle?: string) => {
     setSubError(null);
     setSubNotice(null);
-    const chosenTitle = manualSubTitle.trim() || subTitleInput.trim();
+    const chosenTitle = (explicitTitle ?? manualSubTitle).trim() || subTitleInput.trim();
     const parsed = parseV2raySubscriptionPayload({
       url: '',
-      body: manualSubBody,
+      body: bodyText,
       customTitle: chosenTitle || undefined,
       userinfoHeader: manualUserinfo.trim() || undefined,
       profileTitleHeader: chosenTitle || undefined,
@@ -547,6 +628,49 @@ export function ProtocolHardener({
     }
   };
 
+  const handleImportManualSubscription = () => {
+    importSubscriptionPayloadText(manualSubBody);
+  };
+
+  const handleImportSubscriptionFile = async (file?: File | null) => {
+    if (!file) return;
+    setSubError(null);
+    setSubNotice(null);
+    try {
+      const content = (await file.text()).trim();
+      if (!content) {
+        setSubError('فایل انتخاب‌شده خالی است.');
+        return;
+      }
+      if (/^https?:\/\//i.test(content) && !content.includes('\n')) {
+        setSubUrlInput(content);
+        await fetchSubscriptionUrl(content, subTitleInput || file.name.replace(/\.[^.]+$/, ''));
+        return;
+      }
+      const fallbackTitle = subTitleInput.trim() || file.name.replace(/\.[^.]+$/, '');
+      importSubscriptionPayloadText(content, fallbackTitle);
+    } catch {
+      setSubError('خواندن فایل اشتراک ناموفق بود.');
+    }
+  };
+
+  const handleImportManualFile = async (file?: File | null) => {
+    if (!file) return;
+    setManualNotice(null);
+    setV2rayError(null);
+    try {
+      const content = (await file.text()).trim();
+      if (!content) {
+        setV2rayError('فایل انتخاب‌شده خالی است.');
+        return;
+      }
+      setRawUri(content);
+      handleSaveManualConfigText(content);
+    } catch {
+      setV2rayError('خواندن فایل کانفیگ ناموفق بود.');
+    }
+  };
+
   const handleSelectSubscriptionNode = (uri: string) => {
     setSelectedFreeRepoId(null);
     setFreeRepoNotice(null);
@@ -555,26 +679,45 @@ export function ProtocolHardener({
     buildV2rayOutputForUri(uri, effectiveRegime);
   };
 
+  const applyFreeRepoSelection = (repoId: string, repoTitle: string) => {
+    setSelectedFreeRepoId(repoId);
+    setSelectedNodeUri(null);
+    setHardenedJson('');
+    setV2rayError(null);
+    setFreeRepoNotice(
+      `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
+    );
+  };
+
   const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage.getItem(FREE_V2RAY_CONSENT_KEY) === '1') {
+        applyFreeRepoSelection(repoId, repoTitle);
+        return;
+      }
+    } catch {
+      // fallback to showing warning
+    }
     setPendingFreeRepo({ id: repoId, title: repoTitle });
   };
 
   const confirmPendingFreeRepo = () => {
     if (!pendingFreeRepo || freeWarningCountdown > 0) return;
-    setSelectedFreeRepoId(pendingFreeRepo.id);
-    setSelectedNodeUri(null);
-    setHardenedJson('');
-    setV2rayError(null);
-    setFreeRepoNotice(
-      `مخزن «${pendingFreeRepo.title}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
-    );
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(FREE_V2RAY_CONSENT_KEY, '1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+    applyFreeRepoSelection(pendingFreeRepo.id, pendingFreeRepo.title);
     setPendingFreeRepo(null);
   };
 
   const regenerateOutputIfVisible = (nextInput: LegacyServerInput) => {
     if (!legacyOutput) return;
     if (validateLegacyServerInput(nextInput) === null) {
-      const bundle = buildLegacyIkev2EapProfile(nextInput);
+      const bundle = buildLegacyIkev2EapProfile(nextInput, proxySettings);
       setLegacyOutput({
         androidApiTarget: bundle.androidApiTarget,
         clientConfig: JSON.stringify({ ...bundle.clientConfig, regime: effectiveRegime }, null, 2),
@@ -590,7 +733,7 @@ export function ProtocolHardener({
       return;
     }
     setLegacyError(null);
-    const bundle = buildLegacyIkev2EapProfile(legacyInput);
+    const bundle = buildLegacyIkev2EapProfile(legacyInput, proxySettings);
     setLegacyOutput({
       androidApiTarget: bundle.androidApiTarget,
       clientConfig: JSON.stringify({ ...bundle.clientConfig, regime: effectiveRegime }, null, 2),
@@ -679,6 +822,22 @@ export function ProtocolHardener({
     setLegacyInput(sample);
     setLegacyError(null);
     regenerateOutputIfVisible(sample);
+  };
+
+  const handleImportIkev2Text = (rawText: string) => {
+    const parsed = parseIkev2ShareUri(rawText);
+    if (!parsed.ok) {
+      setLegacyError(parsed.error);
+      return;
+    }
+    setLegacyError(null);
+    const next = { ...parsed.server, viaAether: legacyInput.viaAether ?? true };
+    setLegacyInput(next);
+    const bundle = buildLegacyIkev2EapProfile(next, proxySettings);
+    setLegacyOutput({
+      androidApiTarget: bundle.androidApiTarget,
+      clientConfig: JSON.stringify({ ...bundle.clientConfig, regime: effectiveRegime }, null, 2),
+    });
   };
 
   const copyText = async (key: string, text: string) => {
@@ -840,6 +999,36 @@ export function ProtocolHardener({
                     <span>{isAddingSub ? 'دریافت...' : 'افزودن'}</span>
                   </button>
                 </div>
+
+                <input
+                  ref={subFileInputRef}
+                  type="file"
+                  accept=".txt,.conf,.json,.sub,.yaml,.yml,*/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleImportSubscriptionFile(f);
+                  }}
+                />
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => subFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>وارد کردن فایل اشتراک</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrScannerTarget('subscription')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>اسکن QR اشتراک</span>
+                  </button>
+                </div>
               </div>
 
               {showManualSubDrawer && (
@@ -919,7 +1108,7 @@ export function ProtocolHardener({
                     ۲. افزودن سریع کانفیگ یا JSON کدنویسی‌شده
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    پشتیبانی از لینک‌های تکی، json://، کد JSON کامل Xray و آبجکت outbound
+                    پشتیبانی از لینک تکی یا چندتایی، WireGuard / AmneziaWG (.conf)، SOCKS، json:// و کد JSON
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -941,20 +1130,48 @@ export function ProtocolHardener({
                 </div>
               </div>
 
+              <input
+                ref={manualFileInputRef}
+                type="file"
+                accept=".txt,.conf,.json,.sub,.yaml,.yml,*/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleImportManualFile(f);
+                }}
+              />
+
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handlePasteQuickManual}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors whitespace-nowrap"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors whitespace-nowrap"
                 >
                   <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>چسباندن لینک یا JSON</span>
                 </button>
                 <button
                   type="button"
+                  onClick={() => manualFileInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>فایل / conf</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrScannerTarget('manual')}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>اسکن QR</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowManualEditor((prev) => !prev)}
                   aria-expanded={showManualEditor}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                 >
                   <span>ویرایش دستی و ضد DPI</span>
                   <ChevronDown
@@ -1107,6 +1324,21 @@ export function ProtocolHardener({
                           </button>
                           <button
                             type="button"
+                            aria-label={`اشتراک‌گذاری QR و لینک ${info.tag}`}
+                            title="نمایش لینک و QR کد"
+                            onClick={() =>
+                              setShareModal({
+                                title: `اشتراک‌گذاری کانفیگ (${info.tag})`,
+                                subtitle: `${info.scheme} · ${info.endpoint}`,
+                                value: uri,
+                              })
+                            }
+                            className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-50 shrink-0"
+                          >
+                            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => testV2rayNodePing(uri)}
                             className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 shrink-0"
                           >
@@ -1242,6 +1474,21 @@ export function ProtocolHardener({
                           </button>
                           <button
                             type="button"
+                            aria-label={`اشتراک‌گذاری QR و لینک ${info.tag}`}
+                            title="نمایش لینک و QR کد"
+                            onClick={() =>
+                              setShareModal({
+                                title: `اشتراک‌گذاری سرور (${info.tag})`,
+                                subtitle: `${info.scheme} · ${info.endpoint}`,
+                                value: uri,
+                              })
+                            }
+                            className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-50 shrink-0"
+                          >
+                            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => testV2rayNodePing(uri)}
                             className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 shrink-0"
                           >
@@ -1273,7 +1520,7 @@ export function ProtocolHardener({
 
                 <div>
                   <label htmlFor="proxy-uri-input" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    لینک یا کد JSON ورودی (<span dir="ltr" className="font-mono">vless / vmess / trojan / ss / wireguard / json</span>)
+                    لینک یا کد JSON / Conf (<span dir="ltr" className="font-mono">vless / vmess / trojan / ss / wireguard / amneziawg / socks / json</span>)
                   </label>
                   <textarea
                     id="proxy-uri-input"
@@ -1281,7 +1528,7 @@ export function ProtocolHardener({
                     rows={5}
                     value={rawUri}
                     onChange={(e) => setRawUri(e.target.value)}
-                    placeholder='vless://uuid@host:443#tag  یا  { "protocol": "vless", ... }'
+                    placeholder='چند لینک پشت سر هم یا تک‌لینک: vless://... | wireguard://... | amneziawg://... | socks5://...'
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
                   />
                 </div>
@@ -1799,20 +2046,38 @@ export function ProtocolHardener({
             )}
 
             <div className={`${showManualEditor ? 'lg:col-span-7' : 'lg:col-span-12'} rounded-lg border border-slate-200 bg-white p-5 space-y-4`}>
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
                   <h2 className="text-base font-semibold text-slate-900">خروجی JSON مقاوم‌شده</h2>
-                  <p className="text-xs text-slate-500">سازگار با هسته Ramer، Xray-core و کانفیگ‌های کدنویسی‌شده JSON</p>
+                  <p className="text-xs text-slate-500">سازگار با هسته Ramer، Xray-core، WireGuard، AmneziaWG و SOCKS</p>
                 </div>
                 {hardenedJson && (
-                  <button
-                    type="button"
-                    onClick={() => copyText('v2ray', hardenedJson)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    {copiedKey === 'v2ray' ? <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                    <span>{copiedKey === 'v2ray' ? 'کپی شد' : 'کپی JSON'}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {(selectedNodeUri || rawUri.trim()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = (selectedNodeUri || rawUri).trim();
+                          setShareModal({
+                            title: `اشتراک‌گذاری کانفیگ (${parsedPreview?.ok ? parsedPreview.parsed.tag : 'RAM VPN'})`,
+                            value: target,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>لینک و QR</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => copyText('v2ray', hardenedJson)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {copiedKey === 'v2ray' ? <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                      <span>{copiedKey === 'v2ray' ? 'کپی شد' : 'کپی JSON'}</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1838,15 +2103,46 @@ export function ProtocolHardener({
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
           <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <h2 className="text-base font-semibold text-slate-900">مشخصات سرور IKEv2</h2>
-              <button
-                type="button"
-                onClick={handleLoadSampleLegacy}
-                className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
-              >
-                پر کردن نمونه تستی
-              </button>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={ikev2FileInputRef}
+                  type="file"
+                  accept=".txt,.conf,.json,*/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    const txt = await f.text();
+                    handleImportIkev2Text(txt);
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => ikev2FileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <FileUp className="h-3 w-3" aria-hidden="true" />
+                  <span>فایل</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrScannerTarget('ikev2')}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <QrCode className="h-3 w-3" aria-hidden="true" />
+                  <span>اسکن QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLoadSampleLegacy}
+                  className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                >
+                  پر کردن نمونه تستی
+                </button>
+              </div>
             </div>
 
             <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
@@ -2084,6 +2380,21 @@ export function ProtocolHardener({
                           </button>
                           <button
                             type="button"
+                            aria-label={`اشتراک‌گذاری QR و لینک ${item.name}`}
+                            title="نمایش لینک و QR کد IKEv2"
+                            onClick={() =>
+                              setShareModal({
+                                title: `اشتراک‌گذاری سرور IKEv2 (${item.name})`,
+                                subtitle: `${item.host}:${item.port}`,
+                                value: buildIkev2ShareUri(item),
+                              })
+                            }
+                            className="rounded border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-50"
+                          >
+                            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
                             aria-label={`حذف سرور ${item.name}`}
                             onClick={() => handleDeleteIkev2Server(item.id)}
                             className="rounded border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50"
@@ -2120,15 +2431,31 @@ export function ProtocolHardener({
                   </div>
 
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-800">تنظیمات کلاینت IKEv2 EAP (ikev2-eap-profile.json)</span>
-                      <button
-                        type="button"
-                        onClick={() => copyText('legacy-cli', legacyOutput.clientConfig)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
-                      >
-                        {copiedKey === 'legacy-cli' ? 'کپی شد' : 'کپی JSON'}
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareModal({
+                              title: `اشتراک‌گذاری سرور IKEv2 (${legacyInput.name || legacyInput.host})`,
+                              subtitle: `${legacyInput.host}:${legacyInput.port}`,
+                              value: buildIkev2ShareUri(legacyInput),
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-teal-700"
+                        >
+                          <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>لینک و QR</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyText('legacy-cli', legacyOutput.clientConfig)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline"
+                        >
+                          {copiedKey === 'legacy-cli' ? 'کپی شد' : 'کپی JSON'}
+                        </button>
+                      </div>
                     </div>
                     <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3 text-xs text-slate-100 font-mono">
                       <code>{legacyOutput.clientConfig}</code>
@@ -2178,6 +2505,42 @@ export function ProtocolHardener({
           </div>
         </div>
       )}
+      <QrScannerModal
+        open={Boolean(qrScannerTarget)}
+        title={
+          qrScannerTarget === 'subscription'
+            ? 'اسکن QR لینک یا بسته اشتراک'
+            : qrScannerTarget === 'ikev2'
+              ? 'اسکن QR سرور IKEv2'
+              : 'اسکن QR کانفیگ V2Ray / WireGuard / SOCKS'
+        }
+        onDecoded={(decoded) => {
+          const target = qrScannerTarget;
+          setQrScannerTarget(null);
+          if (target === 'subscription') {
+            if (/^https?:\/\//i.test(decoded.trim()) && !decoded.includes('\n')) {
+              setSubUrlInput(decoded.trim());
+              void fetchSubscriptionUrl(decoded.trim(), subTitleInput);
+            } else {
+              importSubscriptionPayloadText(decoded);
+            }
+          } else if (target === 'ikev2') {
+            handleImportIkev2Text(decoded);
+          } else if (target === 'manual') {
+            setRawUri(decoded);
+            handleSaveManualConfigText(decoded);
+          }
+        }}
+        onClose={() => setQrScannerTarget(null)}
+      />
+
+      <QrShareModal
+        open={Boolean(shareModal)}
+        title={shareModal?.title || ''}
+        subtitle={shareModal?.subtitle}
+        value={shareModal?.value || ''}
+        onClose={() => setShareModal(null)}
+      />
     </section>
   );
 }

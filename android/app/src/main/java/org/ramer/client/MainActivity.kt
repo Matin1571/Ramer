@@ -36,6 +36,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
@@ -66,11 +67,20 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.CompoundButtonCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.EncodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.WeakHashMap
 import java.util.concurrent.Callable
@@ -170,6 +180,15 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
         private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
         private const val KEY_APP_THEME = "app_theme"
+        private const val KEY_AETHER_MASQUE_SNI = "aether_masque_sni"
+        private const val KEY_CONNECTION_MODE = "connection_mode"
+        private const val KEY_PROXY_LISTEN_IP = "proxy_listen_ip"
+        private const val KEY_PROXY_SOCKS_PORT = "proxy_socks_port"
+        private const val KEY_PROXY_HTTP_PORT = "proxy_http_port"
+        private const val KEY_PROXY_AUTH_USER = "proxy_auth_user"
+        private const val KEY_PROXY_AUTH_PASS = "proxy_auth_pass"
+        private const val KEY_FREE_V2RAY_CONSENT_ACCEPTED = "free_v2ray_consent_accepted"
+        private const val TELEGRAM_CHANNEL_URL = "https://t.me/ram_vpn_channel"
     }
 
     @Volatile
@@ -184,6 +203,10 @@ class MainActivity : AppCompatActivity() {
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
+    private var connectionMode = "vpn" // "vpn" | "proxy"
+    private var isSyncingProxyFields = false
+    private var pendingFileImportTarget = "v2ray" // "v2ray_sub" | "v2ray" | "dns"
+    private var pendingQrImportTarget = "v2ray" // "v2ray_sub" | "v2ray" | "dns"
 
     private var savedWarpEndpoint = ""
     private var warpCreds: WarpCredentials? = null
@@ -313,6 +336,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var headerGlassBar: LinearLayout
     private lateinit var headerTitleText: TextView
     private lateinit var headerSubtitleText: TextView
+    private lateinit var btnHeaderTelegram: ImageView
+    private lateinit var btnHeaderDonate: ImageView
     private lateinit var transportChipText: TextView
 
     // Tabs & Bottom Navigation
@@ -401,6 +426,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var v2raySubUrlInput: EditText
     private lateinit var btnPasteV2raySub: Button
     private lateinit var btnAddV2raySub: Button
+    private lateinit var btnImportV2raySubFile: Button
+    private lateinit var btnImportV2raySubQr: Button
     private lateinit var v2raySubFeedbackText: TextView
     private lateinit var v2raySubChipsContainer: LinearLayout
     private lateinit var v2raySubSummaryCard: LinearLayout
@@ -419,6 +446,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var v2raySubNodesContainer: LinearLayout
     private lateinit var btnPasteV2rayUri: Button
     private lateinit var btnToggleV2rayManualEditor: Button
+    private lateinit var btnImportV2rayFile: Button
+    private lateinit var btnImportV2rayQr: Button
+    private lateinit var btnShareActiveV2ray: Button
     private lateinit var v2rayManualEditorBox: LinearLayout
     private lateinit var v2rayManualListCard: LinearLayout
     private lateinit var v2rayFreeCard: LinearLayout
@@ -482,6 +512,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
     private lateinit var warpPortInput: EditText
+    private lateinit var aetherMasqueSniInput: EditText
     private lateinit var warpCredsInfoText: TextView
     private lateinit var btnApplyWarp: Button
 
@@ -538,6 +569,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPasteDnsUri: Button
     private lateinit var btnImportDnsUri: Button
     private lateinit var btnClearDnsForm: Button
+    private lateinit var btnImportDnsFile: Button
+    private lateinit var btnImportDnsQr: Button
+    private lateinit var btnShareCurrentDns: Button
     private lateinit var dnsUriStatusText: TextView
     private lateinit var savedDnsProfilesContainer: LinearLayout
     private lateinit var dnsEngineSoarBtn: Button
@@ -595,6 +629,16 @@ class MainActivity : AppCompatActivity() {
     // Tab 2: Settings & About
     private lateinit var themeNightBtn: Button
     private lateinit var themeDayBtn: Button
+    private lateinit var btnConnModeVpn: Button
+    private lateinit var btnConnModeProxy: Button
+    private lateinit var proxyConfigBox: LinearLayout
+    private lateinit var proxyListenIpInput: EditText
+    private lateinit var proxySocksPortInput: EditText
+    private lateinit var proxyHttpPortInput: EditText
+    private lateinit var proxyAuthUserInput: EditText
+    private lateinit var proxyAuthPassInput: EditText
+    private lateinit var proxyEndpointSummaryText: TextView
+    private lateinit var btnCopyProxyEndpoints: Button
     private lateinit var timeout30Btn: Button
     private lateinit var timeout60Btn: Button
     private lateinit var timeout90Btn: Button
@@ -796,6 +840,48 @@ class MainActivity : AppCompatActivity() {
                 renderHeroState()
                 Toast.makeText(this, "اجازه ساخت VPN در اندروید داده نشد.", Toast.LENGTH_SHORT).show()
             }
+        }
+
+    private val openConfigFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val target = pendingFileImportTarget
+            try {
+                val text = contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader(Charsets.UTF_8).readText()
+                }?.trim().orEmpty()
+                if (text.isEmpty()) {
+                    Toast.makeText(this, "فایل انتخابی خالی است.", Toast.LENGTH_SHORT).show()
+                    return@registerForActivityResult
+                }
+                handleImportedConfigText(target, text, "فایل")
+            } catch (t: Throwable) {
+                Toast.makeText(this, "خطا در خواندن فایل: ${t.message ?: "نامشخص"}", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+    private val openQrImageLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@registerForActivityResult
+            val target = pendingQrImportTarget
+            try {
+                val bmp = contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+                if (bmp == null) {
+                    Toast.makeText(this, "خواندن تصویر انتخابی ناموفق بود.", Toast.LENGTH_SHORT).show()
+                    return@registerForActivityResult
+                }
+                handleDecodedQrBitmap(target, bmp)
+            } catch (t: Throwable) {
+                Toast.makeText(this, "خطا در باز کردن تصویر: ${t.message ?: "نامشخص"}", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+    private val captureQrPreviewLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+            if (bmp == null) return@registerForActivityResult
+            handleDecodedQrBitmap(pendingQrImportTarget, bmp)
         }
 
     private fun sanitizeConnectedTransportLabel(raw: String): String {
@@ -1145,6 +1231,7 @@ class MainActivity : AppCompatActivity() {
 
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
             updatePickerValueLabels()
+            updateProxyModeUI()
             updateProtocolUI()
             updateRegimeUI()
             updateTimeoutUI()
@@ -1276,6 +1363,8 @@ class MainActivity : AppCompatActivity() {
         headerGlassBar = findViewById(R.id.headerGlassBar)
         headerTitleText = findViewById(R.id.headerTitleText)
         headerSubtitleText = findViewById(R.id.headerSubtitleText)
+        btnHeaderTelegram = findViewById(R.id.btnHeaderTelegram)
+        btnHeaderDonate = findViewById(R.id.btnHeaderDonate)
         transportChipText = findViewById(R.id.transportChipText)
 
         tabConnect = findViewById(R.id.tabConnect)
@@ -1359,6 +1448,8 @@ class MainActivity : AppCompatActivity() {
         v2raySubUrlInput = findViewById(R.id.v2raySubUrlInput)
         btnPasteV2raySub = findViewById(R.id.btnPasteV2raySub)
         btnAddV2raySub = findViewById(R.id.btnAddV2raySub)
+        btnImportV2raySubFile = findViewById(R.id.btnImportV2raySubFile)
+        btnImportV2raySubQr = findViewById(R.id.btnImportV2raySubQr)
         v2raySubFeedbackText = findViewById(R.id.v2raySubFeedbackText)
         v2raySubChipsContainer = findViewById(R.id.v2raySubChipsContainer)
         v2raySubSummaryCard = findViewById(R.id.v2raySubSummaryCard)
@@ -1378,6 +1469,9 @@ class MainActivity : AppCompatActivity() {
 
         btnPasteV2rayUri = findViewById(R.id.btnPasteV2rayUri)
         btnToggleV2rayManualEditor = findViewById(R.id.btnToggleV2rayManualEditor)
+        btnImportV2rayFile = findViewById(R.id.btnImportV2rayFile)
+        btnImportV2rayQr = findViewById(R.id.btnImportV2rayQr)
+        btnShareActiveV2ray = findViewById(R.id.btnShareActiveV2ray)
         v2rayManualEditorBox = findViewById(R.id.v2rayManualEditorBox)
         v2rayManualListCard = findViewById(R.id.v2rayManualListCard)
         v2rayFreeCard = findViewById(R.id.v2rayFreeCard)
@@ -1440,6 +1534,7 @@ class MainActivity : AppCompatActivity() {
         warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
         warpPortInput = findViewById(R.id.warpPortInput)
+        aetherMasqueSniInput = findViewById(R.id.aetherMasqueSniInput)
         warpCredsInfoText = findViewById(R.id.warpCredsInfoText)
         btnApplyWarp = findViewById(R.id.btnApplyWarp)
 
@@ -1493,6 +1588,9 @@ class MainActivity : AppCompatActivity() {
         btnPasteDnsUri = findViewById(R.id.btnPasteDnsUri)
         btnImportDnsUri = findViewById(R.id.btnImportDnsUri)
         btnClearDnsForm = findViewById(R.id.btnClearDnsForm)
+        btnImportDnsFile = findViewById(R.id.btnImportDnsFile)
+        btnImportDnsQr = findViewById(R.id.btnImportDnsQr)
+        btnShareCurrentDns = findViewById(R.id.btnShareCurrentDns)
         dnsUriStatusText = findViewById(R.id.dnsUriStatusText)
         savedDnsProfilesContainer = findViewById(R.id.savedDnsProfilesContainer)
         dnsEngineSoarBtn = findViewById(R.id.dnsEngineSoarBtn)
@@ -1549,6 +1647,16 @@ class MainActivity : AppCompatActivity() {
 
         themeNightBtn = findViewById(R.id.themeNightBtn)
         themeDayBtn = findViewById(R.id.themeDayBtn)
+        btnConnModeVpn = findViewById(R.id.btnConnModeVpn)
+        btnConnModeProxy = findViewById(R.id.btnConnModeProxy)
+        proxyConfigBox = findViewById(R.id.proxyConfigBox)
+        proxyListenIpInput = findViewById(R.id.proxyListenIpInput)
+        proxySocksPortInput = findViewById(R.id.proxySocksPortInput)
+        proxyHttpPortInput = findViewById(R.id.proxyHttpPortInput)
+        proxyAuthUserInput = findViewById(R.id.proxyAuthUserInput)
+        proxyAuthPassInput = findViewById(R.id.proxyAuthPassInput)
+        proxyEndpointSummaryText = findViewById(R.id.proxyEndpointSummaryText)
+        btnCopyProxyEndpoints = findViewById(R.id.btnCopyProxyEndpoints)
         timeout30Btn = findViewById(R.id.timeout30Btn)
         timeout60Btn = findViewById(R.id.timeout60Btn)
         timeout90Btn = findViewById(R.id.timeout90Btn)
@@ -1834,11 +1942,58 @@ class MainActivity : AppCompatActivity() {
             isSyncingDnsFields = false
         }
 
+        aetherMasqueSniInput.setText(prefs.getString(KEY_AETHER_MASQUE_SNI, "") ?: "")
+
+        isSyncingProxyFields = true
+        try {
+            val rawConnMode = prefs.getString(KEY_CONNECTION_MODE, "vpn") ?: "vpn"
+            connectionMode = if (rawConnMode.equals("proxy", ignoreCase = true)) "proxy" else "vpn"
+            proxyListenIpInput.setText(prefs.getString(KEY_PROXY_LISTEN_IP, RamerConfigEngine.DEFAULT_PROXY_LISTEN_IP) ?: RamerConfigEngine.DEFAULT_PROXY_LISTEN_IP)
+            proxySocksPortInput.setText(prefs.getInt(KEY_PROXY_SOCKS_PORT, RamerConfigEngine.DEFAULT_PROXY_SOCKS_PORT).toString())
+            proxyHttpPortInput.setText(prefs.getInt(KEY_PROXY_HTTP_PORT, RamerConfigEngine.DEFAULT_PROXY_HTTP_PORT).toString())
+            proxyAuthUserInput.setText(prefs.getString(KEY_PROXY_AUTH_USER, "") ?: "")
+            proxyAuthPassInput.setText(prefs.getString(KEY_PROXY_AUTH_PASS, "") ?: "")
+        } finally {
+            isSyncingProxyFields = false
+        }
+
         currentNativeProfileJson = prefs.getString(KEY_ACTIVE_PROFILE, "") ?: ""
-        if (currentNativeProfileJson.isNotEmpty()) {
+        if (rawProfileVisible && currentNativeProfileJson.isNotEmpty()) {
             profileInput.setText(currentNativeProfileJson)
         }
     }
+
+    private fun proxyListenIpValue(): String =
+        if (::proxyListenIpInput.isInitialized) {
+            proxyListenIpInput.text.toString().trim().ifEmpty { RamerConfigEngine.DEFAULT_PROXY_LISTEN_IP }
+        } else {
+            RamerConfigEngine.DEFAULT_PROXY_LISTEN_IP
+        }
+
+    private fun proxySocksPortValue(): Int =
+        if (::proxySocksPortInput.isInitialized) {
+            proxySocksPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
+                ?: RamerConfigEngine.DEFAULT_PROXY_SOCKS_PORT
+        } else {
+            RamerConfigEngine.DEFAULT_PROXY_SOCKS_PORT
+        }
+
+    private fun proxyHttpPortValue(): Int =
+        if (::proxyHttpPortInput.isInitialized) {
+            proxyHttpPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
+                ?: RamerConfigEngine.DEFAULT_PROXY_HTTP_PORT
+        } else {
+            RamerConfigEngine.DEFAULT_PROXY_HTTP_PORT
+        }
+
+    private fun proxyAuthUserValue(): String =
+        if (::proxyAuthUserInput.isInitialized) proxyAuthUserInput.text.toString().trim() else ""
+
+    private fun proxyAuthPassValue(): String =
+        if (::proxyAuthPassInput.isInitialized) proxyAuthPassInput.text.toString() else ""
+
+    private fun aetherMasqueSniValue(): String =
+        if (::aetherMasqueSniInput.isInitialized) aetherMasqueSniInput.text.toString().trim() else ""
 
     private fun saveSelectionPrefs() {
         val splitPkgJson = JSONArray().apply {
@@ -1852,6 +2007,13 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
+            .putString(KEY_AETHER_MASQUE_SNI, aetherMasqueSniValue())
+            .putString(KEY_CONNECTION_MODE, connectionMode)
+            .putString(KEY_PROXY_LISTEN_IP, proxyListenIpValue())
+            .putInt(KEY_PROXY_SOCKS_PORT, proxySocksPortValue())
+            .putInt(KEY_PROXY_HTTP_PORT, proxyHttpPortValue())
+            .putString(KEY_PROXY_AUTH_USER, proxyAuthUserValue())
+            .putString(KEY_PROXY_AUTH_PASS, proxyAuthPassValue())
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
@@ -2270,6 +2432,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupConfigsTab() {
+        btnHeaderTelegram.setOnClickListener { showTelegramChannelDialog() }
+        btnHeaderDonate.setOnClickListener { showTronDonateDialog() }
+
         subTabV2ray.setOnClickListener { switchConfigSubTab("v2ray") }
         subTabWarp.setOnClickListener { switchConfigSubTab("aether") }
         subTabPsiphon.setOnClickListener { switchConfigSubTab("psiphon") }
@@ -2286,6 +2451,20 @@ class MainActivity : AppCompatActivity() {
         })
 
         btnPasteV2rayUri.setOnClickListener { pasteV2rayFromClipboard(autoSelect = true) }
+        btnImportV2rayFile.setOnClickListener { launchFileImportPicker("v2ray") }
+        btnImportV2rayQr.setOnClickListener { launchQrImportOptions("v2ray") }
+        btnShareActiveV2ray.setOnClickListener {
+            val raw = proxyUriInput.text.toString().trim()
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "ابتدا یک کانفیگ وارد یا انتخاب کنید.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val first = RamerConfigEngine.extractMultipleProxyUris(raw).firstOrNull() ?: raw
+            val tag = RamerConfigEngine.parseProxyUri(first).first?.tag ?: "کانفیگ V2Ray / WireGuard"
+            showConfigShareDialog(tag, first)
+        }
+        btnImportV2raySubFile.setOnClickListener { launchFileImportPicker("v2ray_sub") }
+        btnImportV2raySubQr.setOnClickListener { launchQrImportOptions("v2ray_sub") }
 
         btnToggleV2rayManualEditor.setOnClickListener {
             v2rayManualEditorOpen = !v2rayManualEditorOpen
@@ -2391,25 +2570,12 @@ class MainActivity : AppCompatActivity() {
 
         btnSaveV2rayConfig.setOnClickListener {
             val raw = proxyUriInput.text.toString().trim()
-            val (parsed, err) = RamerConfigEngine.parseProxyUri(raw)
-            if (err != null || parsed == null) {
+            val addedCount = importMultipleV2rayConfigs(raw, autoSelect = false)
+            if (addedCount <= 0) {
+                val (_, err) = RamerConfigEngine.parseProxyUri(raw)
                 parsedSummaryText.text = err ?: "لینک یا JSON معتبر نیست"
                 parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
-                return@setOnClickListener
             }
-            val canonical = parsed.rawXrayJson ?: raw
-            if (!savedV2rayUris.contains(canonical)) {
-                savedV2rayUris.add(0, canonical)
-                if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
-            }
-            activeFreeRepoId = ""
-            activeV2rayGroup = "manual"
-            saveV2rayUrisToPrefs()
-            saveSelectionPrefs()
-            renderV2raySubscriptionsUI()
-            renderSavedV2rayList()
-            updateProtocolUI()
-            Toast.makeText(this, "کانفیگ «${parsed.tag}» به دستی اضافه و انتخاب شد.", Toast.LENGTH_SHORT).show()
         }
 
         btnApplyV2ray.setOnClickListener {
@@ -2666,6 +2832,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }, "ramvpn-warp-scan").start()
         }
+
+        aetherMasqueSniInput.addTextChangedListener(simpleWatcher {
+            if (!isSyncingProxyFields) {
+                saveSelectionPrefs()
+            }
+        })
 
         btnApplyWarp.setOnClickListener {
             confirmApplyWhileConnected(
@@ -3336,46 +3508,51 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnImportDnsUri.setOnClickListener {
-            val rawUri = dnsUriInput.text.toString().trim()
-            val encType = RamerConfigEngine.detectDnsEncryptedScheme(rawUri)
-            if (encType != null) {
-                val input = EditText(this).apply {
-                    hint = if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر SlipNet" else "رمز عبور بسته slipnet-bundle-enc://"
-                    inputType = if (encType == "hex") {
-                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                    } else {
-                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    }
-                    setPadding(24, 18, 24, 18)
-                }
-                AlertDialog.Builder(this)
-                    .setTitle(if (encType == "hex") "رمزگشایی لینک slipnet-enc://" else "باز کردن بسته slipnet-bundle-enc://")
-                    .setMessage(if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر را وارد کنید:" else "رمز عبور بسته (PBKDF2-600K + AES-GCM) را وارد کنید:")
-                    .setView(input)
-                    .setPositiveButton("رمزگشایی و ورود") { _, _ ->
-                        val secret = input.text.toString().trim()
-                        val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(rawUri, secret)
-                        if (parsed == null || err != null) {
-                            dnsUriStatusText.text = err ?: "رمزگشایی ناموفق بود."
-                            dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
-                            dnsUriStatusText.visibility = View.VISIBLE
-                        } else {
-                            finishImportDnsProfile(parsed)
-                        }
-                    }
-                    .setNegativeButton("لغو", null)
-                    .show()
-                return@setOnClickListener
-            }
+            importDnsUriTextWithDecrypt(dnsUriInput.text.toString().trim())
+        }
 
-            val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(rawUri)
-            if (parsed == null || err != null) {
-                dnsUriStatusText.text = err ?: "لینک DNS معتبر نیست."
-                dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
-                dnsUriStatusText.visibility = View.VISIBLE
-                return@setOnClickListener
-            }
-            finishImportDnsProfile(parsed)
+        btnImportDnsFile.setOnClickListener { launchFileImportPicker("dns") }
+        btnImportDnsQr.setOnClickListener { launchQrImportOptions("dns") }
+        btnShareCurrentDns.setOnClickListener {
+            fun optInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val curProf = DnsTunnelProfile(
+                id = selectedDnsProfileId.ifEmpty { "dns_cur" },
+                name = dnsProfileNameInput.text.toString().trim().ifEmpty { tunnelDomainInput.text.toString().trim().ifEmpty { "RAM DNS" } },
+                engine = dnsEngine,
+                domain = tunnelDomainInput.text.toString().trim(),
+                pubKey = dnsPubKeyInput.text.toString().trim(),
+                dohUrl = dnsDohUrlInput.text.toString().trim(),
+                transport = dnsTransport,
+                resolvers = resolversList.toList(),
+                tcpMode = dnsTcpMode,
+                discoveryEnabled = switchDnsBundledIr.isChecked,
+                discoveryCountry = dnsCountry,
+                discoveryList = dnsDiscoveryList,
+                resolverMode = dnsResolverMode,
+                recordType = dnsRecordType,
+                dnsPayloadSize = optInt(dnsPayloadSizeInput),
+                maxQnameLen = optInt(dnsMaxQnameInput),
+                maxNumLabels = optInt(dnsMaxLabelsInput),
+                clientIdSize = optInt(dnsClientIdSizeInput),
+                rps = optInt(dnsRpsInput),
+                idleTimeoutSec = optInt(dnsIdleTimeoutInput),
+                keepaliveSec = optInt(dnsKeepaliveInput),
+                udpTimeoutMs = optInt(dnsUdpTimeoutInput),
+                maxAnswer = optInt(dnsMaxAnswerInput),
+                safeQname = optInt(dnsSafeQnameInput),
+                socksUser = dnsSocksUserInput.text.toString().trim(),
+                socksPass = dnsSocksPassInput.text.toString(),
+                sshEnabled = switchDnsSshEnabled.isChecked,
+                sshHost = dnsSshHostInput.text.toString().trim(),
+                sshPort = dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                sshUser = dnsSshUserInput.text.toString().trim(),
+                sshPass = dnsSshPassInput.text.toString(),
+                sshAuthType = "password",
+                sshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
+                sshPassphrase = dnsSshPassphraseInput.text.toString()
+            )
+            val shareUri = RamerConfigEngine.buildDnsShareUri(curProf)
+            showConfigShareDialog("پروفایل تونل DNS (${curProf.name})", shareUri)
         }
 
         btnScanDnsResolvers.setOnClickListener {
@@ -3407,7 +3584,13 @@ class MainActivity : AppCompatActivity() {
                 dnsRecordType = dnsRecordType,
                 dnsCountry = dnsCountry,
                 dnsDiscoveryList = dnsDiscoveryList,
-                dnsDiscovery = switchDnsBundledIr.isChecked
+                dnsDiscovery = switchDnsBundledIr.isChecked,
+                connectionMode = connectionMode,
+                localListenIp = proxyListenIpValue(),
+                localSocksPort = proxySocksPortValue(),
+                localHttpPort = proxyHttpPortValue(),
+                proxyAuthUser = proxyAuthUserValue(),
+                proxyAuthPass = proxyAuthPassValue()
             )
             Thread({
                 val rawResp = try {
@@ -3529,7 +3712,13 @@ class MainActivity : AppCompatActivity() {
                 dnsSshUser = dnsSshUserInput.text.toString().trim(),
                 dnsSshPass = dnsSshPassInput.text.toString(),
                 dnsSshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
-                dnsSshPassphrase = dnsSshPassphraseInput.text.toString()
+                dnsSshPassphrase = dnsSshPassphraseInput.text.toString(),
+                connectionMode = connectionMode,
+                localListenIp = proxyListenIpValue(),
+                localSocksPort = proxySocksPortValue(),
+                localHttpPort = proxyHttpPortValue(),
+                proxyAuthUser = proxyAuthUserValue(),
+                proxyAuthPass = proxyAuthPassValue()
             )
             Thread({
                 val rawResp = try {
@@ -3683,6 +3872,53 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val setConnectionMode = { nextMode: String ->
+            if (connectionMode != nextMode) {
+                confirmApplyWhileConnected(
+                    detail = if (nextMode == "proxy") {
+                        "برای جابجایی به حالت Proxy محلی (SOCKS5 / HTTP) باید اتصال فعلی مجدداً راه‌اندازی شود."
+                    } else {
+                        "برای جابجایی به حالت VPN سیستمی باید اتصال فعلی مجدداً راه‌اندازی شود."
+                    },
+                    onConfirmApply = {
+                        connectionMode = nextMode
+                        saveSelectionPrefs()
+                        updateProxyModeUI()
+                        updateProtocolUI()
+                    }
+                )
+            }
+        }
+        btnConnModeVpn.setOnClickListener { setConnectionMode("vpn") }
+        btnConnModeProxy.setOnClickListener { setConnectionMode("proxy") }
+
+        val proxyFieldWatcher = simpleWatcher {
+            if (!isSyncingProxyFields) {
+                saveSelectionPrefs()
+                updateProxyModeUI()
+            }
+        }
+        listOf(
+            proxyListenIpInput,
+            proxySocksPortInput,
+            proxyHttpPortInput,
+            proxyAuthUserInput,
+            proxyAuthPassInput
+        ).forEach { it.addTextChangedListener(proxyFieldWatcher) }
+
+        btnCopyProxyEndpoints.setOnClickListener {
+            val ip = proxyListenIpValue()
+            val sp = proxySocksPortValue()
+            val hp = proxyHttpPortValue()
+            val u = proxyAuthUserValue()
+            val p = proxyAuthPassValue()
+            val auth = if (u.isNotEmpty()) "${URLEncoder.encode(u, "UTF-8")}:${URLEncoder.encode(p, "UTF-8")}@" else ""
+            copyToClipboard(
+                "RAM Proxy Endpoints",
+                "socks5://$auth$ip:$sp\nhttp://$auth$ip:$hp"
+            )
+        }
+
         val setTimeout = { sec: Int ->
             if (connectTimeoutSec != sec) {
                 confirmApplyWhileConnected(
@@ -3770,6 +4006,9 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleRawProfile.setOnClickListener {
             rawProfileVisible = !rawProfileVisible
+            if (rawProfileVisible && currentNativeProfileJson.isNotEmpty() && profileInput.text.toString() != currentNativeProfileJson) {
+                profileInput.setText(currentNativeProfileJson)
+            }
             rawProfileBox.visibility = if (rawProfileVisible) View.VISIBLE else View.GONE
             btnToggleRawProfile.text = if (rawProfileVisible) {
                 "بستن پروفایل JSON فعال ▴"
@@ -3779,7 +4018,612 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnCopyRawProfile.setOnClickListener {
-            copyToClipboard("RAM VPN JSON Profile", profileInput.text.toString())
+            val txt = currentNativeProfileJson.ifEmpty { profileInput.text.toString() }
+            copyToClipboard("RAM VPN JSON Profile", txt)
+        }
+    }
+
+    private fun importMultipleV2rayConfigs(rawText: String, autoSelect: Boolean): Int {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return 0
+        val extracted = RamerConfigEngine.extractMultipleProxyUris(trimmed)
+        if (extracted.isEmpty()) {
+            return 0
+        }
+        val firstCanonical = extracted.first()
+        isSyncingV2rayFields = true
+        try {
+            proxyUriInput.setText(firstCanonical)
+        } finally {
+            isSyncingV2rayFields = false
+        }
+        updateV2rayParsedBanner(firstCanonical)
+        extracted.asReversed().forEach { canonical ->
+            savedV2rayUris.remove(canonical)
+            savedV2rayUris.add(0, canonical)
+        }
+        while (savedV2rayUris.size > 100) {
+            savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+        }
+        activeFreeRepoId = ""
+        activeV2rayGroup = "manual"
+        saveV2rayUrisToPrefs()
+        if (autoSelect) {
+            selectedProtocol = "v2ray"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+            saveSelectionPrefs()
+            updateRegimeUI()
+        } else {
+            saveSelectionPrefs()
+        }
+        renderV2raySubscriptionsUI()
+        renderSavedV2rayList()
+        renderFreeV2rayRepos()
+        updateProtocolUI()
+        val firstTag = RamerConfigEngine.parseProxyUri(firstCanonical).first?.tag ?: "V2Ray"
+        val toastMsg = if (extracted.size > 1) {
+            "${toPersianDigits(extracted.size)} کانفیگ به‌صورت مجزا به بخش دستی اضافه شد (اولین: «$firstTag»)."
+        } else {
+            "کانفیگ «$firstTag» به بخش دستی اضافه و انتخاب شد."
+        }
+        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+        return extracted.size
+    }
+
+    private fun importDnsUriTextWithDecrypt(rawUri: String) {
+        val clean = rawUri.trim()
+        if (clean.isEmpty()) {
+            dnsUriStatusText.text = "لطفاً ابتدا لینک یا فایل تنظیمات DNS را وارد کنید."
+            dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
+            dnsUriStatusText.visibility = View.VISIBLE
+            return
+        }
+        fun finishImportProfile(parsed: DnsTunnelProfile) {
+            applyDnsProfileToForm(parsed)
+            savedDnsProfiles.removeAll { it.domain == parsed.domain && it.engine == parsed.engine && it.pubKey == parsed.pubKey }
+            savedDnsProfiles.add(0, parsed)
+            if (savedDnsProfiles.size > 20) savedDnsProfiles.removeAt(savedDnsProfiles.lastIndex)
+            selectedDnsProfileId = parsed.id
+            val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
+            val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_DNS_ENGINE, dnsEngine)
+                .putString(KEY_DNS_DOMAIN, tunnelDomainInput.text.toString().trim())
+                .putString(KEY_DNS_PUBKEY, dnsPubKeyInput.text.toString().trim())
+                .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
+                .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
+                .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
+                .apply()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+            val rrNote = if (parsed.recordType.isNotEmpty()) " · ${parsed.recordType}" else ""
+            dnsUriStatusText.text = "✓ پروفایل «${parsed.name}» با موتور ${parsed.engine.uppercase(Locale.US)}$rrNote ذخیره و انتخاب شد."
+            dnsUriStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+            dnsUriStatusText.visibility = View.VISIBLE
+            dnsUriInput.setText("")
+        }
+        val encType = RamerConfigEngine.detectDnsEncryptedScheme(clean)
+        if (encType != null) {
+            val input = EditText(this).apply {
+                hint = if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر SlipNet" else "رمز عبور بسته slipnet-bundle-enc://"
+                inputType = if (encType == "hex") {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                setPadding(24, 18, 24, 18)
+            }
+            AlertDialog.Builder(this)
+                .setTitle(if (encType == "hex") "رمزگشایی لینک slipnet-enc://" else "باز کردن بسته slipnet-bundle-enc://")
+                .setMessage(if (encType == "hex") "کلید ۶۴ کاراکتری Hex ناشر را وارد کنید:" else "رمز عبور بسته (PBKDF2-600K + AES-GCM) را وارد کنید:")
+                .setView(input)
+                .setPositiveButton("رمزگشایی و ورود") { _, _ ->
+                    val secret = input.text.toString().trim()
+                    val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(clean, secret)
+                    if (parsed == null || err != null) {
+                        dnsUriStatusText.text = err ?: "رمزگشایی ناموفق بود."
+                        dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
+                        dnsUriStatusText.visibility = View.VISIBLE
+                    } else {
+                        finishImportProfile(parsed)
+                    }
+                }
+                .setNegativeButton("لغو", null)
+                .show()
+            return
+        }
+        val (parsed, err) = RamerConfigEngine.parseDnsConfigUri(clean)
+        if (parsed == null || err != null) {
+            dnsUriStatusText.text = err ?: "لینک DNS معتبر نیست."
+            dnsUriStatusText.setTextColor(Color.parseColor("#F87171"))
+            dnsUriStatusText.visibility = View.VISIBLE
+            return
+        }
+        finishImportProfile(parsed)
+    }
+
+    private fun launchFileImportPicker(target: String) {
+        pendingFileImportTarget = target
+        try {
+            openConfigFileLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream", "*/*"))
+        } catch (_: Throwable) {
+            Toast.makeText(this, "باز کردن انتخابگر فایل با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun launchQrImportOptions(target: String) {
+        pendingQrImportTarget = target
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "وارد کردن کد QR"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+        }
+        val subTv = TextView(this).apply {
+            text = "می‌توانید تصویر QR را از گالری انتخاب کنید یا با دوربین گوشی اسکن کنید:"
+            textSize = 12f
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(12)
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val btnCamera = Button(this).apply {
+            text = "📷 عکس گرفتن از QR با دوربین"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { bottomMargin = dp(8) }
+            setOnClickListener {
+                dialog.dismiss()
+                try {
+                    captureQrPreviewLauncher.launch(null)
+                } catch (_: Throwable) {
+                    Toast.makeText(this@MainActivity, "باز کردن دوربین با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val btnGallery = Button(this).apply {
+            text = "🖼️ انتخاب تصویر QR از گالری"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42))
+            setOnClickListener {
+                dialog.dismiss()
+                try {
+                    openQrImageLauncher.launch(arrayOf("image/*"))
+                } catch (_: Throwable) {
+                    Toast.makeText(this@MainActivity, "باز کردن گالری با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        card.addView(titleTv)
+        card.addView(subTv)
+        card.addView(btnCamera)
+        card.addView(btnGallery)
+        dialog.show()
+        dialog.window?.let { w ->
+            w.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun handleDecodedQrBitmap(target: String, bitmap: Bitmap) {
+        val text = decodeQrFromBitmap(bitmap)?.trim().orEmpty()
+        if (text.isEmpty()) {
+            Toast.makeText(this, "کد QR معتبری در تصویر شناسایی نشد.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        handleImportedConfigText(target, text, "QR")
+    }
+
+    private fun handleImportedConfigText(target: String, rawText: String, sourceLabel: String) {
+        val clean = rawText.trim().trimStart('\uFEFF')
+        when (target) {
+            "dns" -> {
+                dnsUriInput.setText(clean)
+                importDnsUriTextWithDecrypt(clean)
+            }
+            "v2ray_sub" -> {
+                if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+                    v2raySubUrlInput.setText(clean)
+                    addOrRefreshV2raySubscription(
+                        rawUrl = clean,
+                        customName = v2raySubNameInput.text.toString().trim(),
+                        clearInputs = true
+                    )
+                    return
+                }
+                val customTitle = v2raySubNameInput.text.toString().trim().ifEmpty { "اشتراک ($sourceLabel)" }
+                val (parsedSub, err) = RamerConfigEngine.parseV2raySubscriptionBody(
+                    url = "",
+                    body = clean,
+                    customTitle = customTitle
+                )
+                if (parsedSub != null && parsedSub.uris.isNotEmpty()) {
+                    savedV2raySubscriptions.add(0, parsedSub)
+                    if (savedV2raySubscriptions.size > 12) savedV2raySubscriptions.removeAt(savedV2raySubscriptions.lastIndex)
+                    activeV2raySubId = parsedSub.id
+                    activeV2rayGroup = parsedSub.id
+                    saveV2raySubscriptionsToPrefs()
+                    if (proxyUriInput.text.toString().trim().isEmpty()) {
+                        proxyUriInput.setText(parsedSub.uris.first())
+                        updateV2rayParsedBanner(parsedSub.uris.first())
+                        saveV2rayUrisToPrefs()
+                    }
+                    v2raySubFeedbackText.text = "✓ اشتراک «${parsedSub.title}» با ${parsedSub.uris.size} نود از $sourceLabel اضافه شد."
+                    v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                    v2raySubFeedbackText.visibility = View.VISIBLE
+                    renderV2raySubscriptionsUI()
+                    updateProtocolUI()
+                    Toast.makeText(this, "اشتراک با ${parsedSub.uris.size} نود از $sourceLabel اضافه شد.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val count = importMultipleV2rayConfigs(clean, autoSelect = true)
+                    if (count <= 0) {
+                        Toast.makeText(this, err ?: "محتوای $sourceLabel معتبر نیست.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            else -> {
+                val count = importMultipleV2rayConfigs(clean, autoSelect = true)
+                if (count <= 0) {
+                    isSyncingV2rayFields = true
+                    proxyUriInput.setText(clean)
+                    isSyncingV2rayFields = false
+                    updateV2rayParsedBanner(clean)
+                    Toast.makeText(this, "کانفیگ معتبر در $sourceLabel پیدا نشد.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun generateQrBitmap(content: String, sizePx: Int = 640): Bitmap? {
+        return try {
+            val hints = mapOf(
+                EncodeHintType.CHARACTER_SET to "UTF-8",
+                EncodeHintType.MARGIN to 2
+            )
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+            val w = matrix.width
+            val h = matrix.height
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) {
+                val offset = y * w
+                for (x in 0 until w) {
+                    pixels[offset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
+                }
+            }
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, w, 0, 0, w, h)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun decodeQrFromBitmap(srcBitmap: Bitmap): String? {
+        return try {
+            val maxDim = 1280
+            val bmp = if (srcBitmap.width > maxDim || srcBitmap.height > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / srcBitmap.width, maxDim.toFloat() / srcBitmap.height)
+                Bitmap.createScaledBitmap(
+                    srcBitmap,
+                    (srcBitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (srcBitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                srcBitmap
+            }
+            val w = bmp.width
+            val h = bmp.height
+            val pixels = IntArray(w * h)
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            val source = RGBLuminanceSource(w, h, pixels)
+            val binaryBitmap = BinaryBitmap(HybridBinarizer(source))
+            val hints = mapOf(
+                DecodeHintType.TRY_HARDER to true,
+                DecodeHintType.CHARACTER_SET to "UTF-8",
+                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)
+            )
+            MultiFormatReader().decode(binaryBitmap, hints)?.text
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun showConfigShareDialog(title: String, linkText: String) {
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = title
+            textSize = 15f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+        }
+        val qrBmp = generateQrBitmap(linkText.take(2900), dp(220))
+        val qrFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(220)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12)
+                bottomMargin = dp(12)
+            }
+        }
+        if (qrBmp != null) {
+            val qrImg = ImageView(this).apply {
+                setImageBitmap(qrBmp)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            }
+            qrFrame.addView(qrImg)
+        } else {
+            val errTv = TextView(this).apply {
+                text = "حجم متن برای تولید QR زیاد است؛ از لینک استفاده کنید."
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                setTextColor(Color.DKGRAY)
+            }
+            qrFrame.addView(errTv)
+        }
+        val linkBox = TextView(this).apply {
+            text = linkText
+            textSize = 11f
+            maxLines = 5
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#CBD5E1"))
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setTextIsSelectable(true)
+        }
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        val btnCopy = Button(this).apply {
+            text = "کپی لینک کانفیگ"
+            textSize = 12f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.3f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                copyToClipboard(title, linkText)
+            }
+        }
+        val btnClose = Button(this).apply {
+            text = "بستن"
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.7f)
+            setOnClickListener { dialog.dismiss() }
+        }
+        btnRow.addView(btnCopy)
+        btnRow.addView(btnClose)
+        card.addView(titleTv)
+        card.addView(qrFrame)
+        card.addView(linkBox)
+        card.addView(btnRow)
+        dialog.show()
+        dialog.window?.let { w ->
+            w.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun showTelegramChannelDialog() {
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "کانال رسمی تلگرام RAM VPN"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+        }
+        val descTv = TextView(this).apply {
+            text = "برای دریافت آخرین نسخه‌ها، اخبار اختلال‌ها و کانفیگ‌ها عضو کانال تلگرام ما شوید:"
+            textSize = 12.5f
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(10)
+            }
+        }
+        val urlBox = TextView(this).apply {
+            text = TELEGRAM_CHANNEL_URL
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextIsSelectable(true)
+        }
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(14)
+            }
+        }
+        val btnOpen = Button(this).apply {
+            text = "باز کردن در تلگرام"
+            textSize = 12f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.2f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_CHANNEL_URL)))
+                } catch (_: Throwable) {
+                    copyToClipboard("Telegram Channel", TELEGRAM_CHANNEL_URL)
+                }
+            }
+        }
+        val btnCopy = Button(this).apply {
+            text = "کپی لینک"
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.9f)
+            setOnClickListener { copyToClipboard("Telegram Channel", TELEGRAM_CHANNEL_URL) }
+        }
+        btnRow.addView(btnOpen)
+        btnRow.addView(btnCopy)
+        card.addView(titleTv)
+        card.addView(descTv)
+        card.addView(urlBox)
+        card.addView(btnRow)
+        dialog.show()
+        dialog.window?.let { w ->
+            w.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
+    private fun showTronDonateDialog() {
+        if (isFinishing || isDestroyed) return
+        val addr = RamerConfigEngine.TRON_DONATE_ADDRESS
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "حمایت مالی از پروژه (شبکه ترون TRX / TRC20)"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+        }
+        val descTv = TextView(this).apply {
+            text = "با حمایت مالی به توسعه و پایداری رایگان RAM VPN کمک می‌کنید:"
+            textSize = 12f
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        val qrBmp = generateQrBitmap(addr, dp(200))
+        val qrFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(200), dp(200)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(10)
+                bottomMargin = dp(10)
+            }
+        }
+        if (qrBmp != null) {
+            qrFrame.addView(ImageView(this).apply {
+                setImageBitmap(qrBmp)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            })
+        }
+        val addrBox = TextView(this).apply {
+            text = addr
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#047857" else "#34D399"))
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setTextIsSelectable(true)
+        }
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        val btnCopy = Button(this).apply {
+            text = "کپی آدرس ولت ترون"
+            textSize = 12f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.3f).apply { marginEnd = dp(6) }
+            setOnClickListener { copyToClipboard("TRON Wallet", addr) }
+        }
+        val btnClose = Button(this).apply {
+            text = "بستن"
+            textSize = 12f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
+            setOnClickListener { dialog.dismiss() }
+        }
+        btnRow.addView(btnCopy)
+        btnRow.addView(btnClose)
+        card.addView(titleTv)
+        card.addView(descTv)
+        card.addView(qrFrame)
+        card.addView(addrBox)
+        card.addView(btnRow)
+        dialog.show()
+        dialog.window?.let { w ->
+            w.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -3799,36 +4643,25 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
             return
         }
-        val (parsed, err) = RamerConfigEngine.parseProxyUri(clipText)
-        val canonical = parsed?.rawXrayJson ?: clipText
-        proxyUriInput.setText(canonical)
-        updateV2rayParsedBanner(canonical)
-        if (parsed != null && err == null) {
-            if (!savedV2rayUris.contains(canonical)) {
-                savedV2rayUris.add(0, canonical)
-                if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
-            }
-            activeFreeRepoId = ""
-            activeV2rayGroup = "manual"
-            saveV2rayUrisToPrefs()
-            renderV2raySubscriptionsUI()
-            renderSavedV2rayList()
-            Toast.makeText(this, "کانفیگ «${parsed.tag}» به بخش دستی اضافه و انتخاب شد.", Toast.LENGTH_SHORT).show()
-        } else {
+        val addedCount = importMultipleV2rayConfigs(clipText, autoSelect = autoSelect)
+        if (addedCount <= 0) {
+            proxyUriInput.setText(clipText)
+            updateV2rayParsedBanner(clipText)
+            val (_, err) = RamerConfigEngine.parseProxyUri(clipText)
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
             btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
             saveV2rayUrisToPrefs()
             Toast.makeText(this, err ?: "ساختار لینک یا JSON معتبر نیست.", Toast.LENGTH_SHORT).show()
+            if (autoSelect) {
+                activeFreeRepoId = ""
+                selectedProtocol = "v2ray"
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                saveSelectionPrefs()
+                updateRegimeUI()
+            }
+            updateProtocolUI()
         }
-        if (autoSelect) {
-            activeFreeRepoId = ""
-            selectedProtocol = "v2ray"
-            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
-            saveSelectionPrefs()
-            updateRegimeUI()
-        }
-        updateProtocolUI()
     }
 
     private fun populateV2rayAdvancedFields(p: ParsedProxy?) {
@@ -3901,16 +4734,33 @@ class MainActivity : AppCompatActivity() {
     ): String {
         val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
         if (parsed == null) return "نامعتبر"
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
-            parsed = parsed,
-            regime = currentRegime,
-            customSni = customSni,
-            enableFragment = enableFragment,
-            domesticSplit = domesticSplit,
-            resolvers = resolvers,
-            adBlocker = adBlocker
-        )
-        val payload = JSONObject().put("xray_config_json", xrayJson).toString()
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+            RamerConfigEngine.buildNativeTunnelProfile(
+                mode = parsed.scheme,
+                regime = currentRegime,
+                endpoint = "${parsed.host}:${parsed.port}",
+                sni = parsed.sni,
+                sharedSecret = parsed.idOrPassword,
+                fragmentSize = 0,
+                maxQps = qpsPerResolver,
+                resolvers = resolvers,
+                domesticSplit = domesticSplit,
+                enforceE2E = true,
+                antiAmp = true,
+                parsedWireguard = parsed
+            )
+        } else {
+            val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+                parsed = parsed,
+                regime = currentRegime,
+                customSni = customSni,
+                enableFragment = enableFragment,
+                domesticSplit = domesticSplit,
+                resolvers = resolvers,
+                adBlocker = adBlocker
+            )
+            JSONObject().put("xray_config_json", xrayJson).toString()
+        }
         return try {
             val resRaw = RamerNative.testProxyDelay(payload)
             val obj = JSONObject(resRaw)
@@ -4764,6 +5614,8 @@ class MainActivity : AppCompatActivity() {
             val tv = TextView(this).apply {
                 text = label
                 textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
@@ -4792,6 +5644,26 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+            val qrBtn = Button(this).apply {
+                text = "QR"
+                textSize = 10f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
+                val d = resources.displayMetrics.density
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
+                }
+            }
             val pingBtn = Button(this).apply {
                 text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
@@ -4808,6 +5680,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             row.addView(tv)
+            row.addView(qrBtn)
             row.addView(pingBtn)
             v2raySubNodesContainer.addView(row)
         }
@@ -4851,6 +5724,8 @@ class MainActivity : AppCompatActivity() {
             val tv = TextView(this).apply {
                 text = label
                 textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
@@ -4877,6 +5752,26 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     )
+                }
+            }
+            val qrBtn = Button(this).apply {
+                text = "QR"
+                textSize = 10f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
+                val d = resources.displayMetrics.density
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showConfigShareDialog(parsed?.tag ?: "کانفیگ دستی", uriStr)
                 }
             }
             val pingBtn = Button(this).apply {
@@ -4910,6 +5805,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(tv)
+            row.addView(qrBtn)
             row.addView(pingBtn)
             row.addView(del)
             savedConfigsContainer.addView(row)
@@ -4955,7 +5851,13 @@ class MainActivity : AppCompatActivity() {
             ikev2User = user,
             ikev2Pass = pass,
             ikev2ViaAether = viaAether,
-            ikev2AutoCa = autoCa
+            ikev2AutoCa = autoCa,
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue()
         )
         return id to payload
     }
@@ -5089,6 +5991,8 @@ class MainActivity : AppCompatActivity() {
                 val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
                 text = "${if (isSelected) "✓ " else ""}$name\n$host:$port ($user)$idTag"
                 textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.parseColor(labelColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 setOnClickListener {
@@ -5125,6 +6029,31 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+            val qrBtn = Button(this).apply {
+                text = "QR"
+                textSize = 10f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
+                val d = resources.displayMetrics.density
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    val encUser = URLEncoder.encode(user, "UTF-8")
+                    val encPass = URLEncoder.encode(pass, "UTF-8")
+                    val encName = URLEncoder.encode(name, "UTF-8")
+                    val idQ = if (srvId.isNotEmpty()) "?identity=${URLEncoder.encode(srvId, "UTF-8")}&autoca=$autoCa" else "?autoca=$autoCa"
+                    val ikeUri = "ikev2://$encUser:$encPass@$host:$port/$idQ#$encName"
+                    showConfigShareDialog(name, ikeUri)
+                }
+            }
             val pingBtn = Button(this).apply {
                 text = delayStr ?: "تست"
                 textSize = 10.5f
@@ -5156,6 +6085,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(tv)
+            row.addView(qrBtn)
             row.addView(pingBtn)
             row.addView(del)
             savedIkev2ServersContainer.addView(row)
@@ -5219,8 +6149,30 @@ class MainActivity : AppCompatActivity() {
                 val rrTag = if (prof.recordType.isNotEmpty()) "·${prof.recordType}" else ""
                 text = "${if (selected) "✓ " else ""}${prof.name} · ${prof.engine.uppercase(Locale.US)}$rrTag (${prof.domain.ifEmpty { "DoH" }})"
                 textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.parseColor(if (selected) "#6EE7B7" else idleTileTextHex()))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val qrBtn = Button(this).apply {
+                text = "QR"
+                textSize = 10f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
+                val d = resources.displayMetrics.density
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showConfigShareDialog(prof.name, RamerConfigEngine.buildDnsShareUri(prof))
+                }
             }
             val delBtn = Button(this).apply {
                 text = "حذف"
@@ -5241,6 +6193,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(label)
+            row.addView(qrBtn)
             row.addView(delBtn)
             savedDnsProfilesContainer.addView(row)
         }
@@ -5473,7 +6426,14 @@ class MainActivity : AppCompatActivity() {
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
-            splitTunnelPackages = splitTunnelPackages.toList()
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue(),
+            masqueSni = aetherMasqueSniValue()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -5532,7 +6492,14 @@ class MainActivity : AppCompatActivity() {
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
-            splitTunnelPackages = splitTunnelPackages.toList()
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue(),
+            masqueSni = aetherMasqueSniValue()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -5642,8 +6609,14 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            showFreeV2rayWarningDialog(freeRepo.title) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_FREE_V2RAY_CONSENT_ACCEPTED, false)) {
                 startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            } else {
+                showFreeV2rayWarningDialog(freeRepo.title) {
+                    prefs.edit().putBoolean(KEY_FREE_V2RAY_CONSENT_ACCEPTED, true).apply()
+                    startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+                }
             }
             return
         }
@@ -5660,7 +6633,7 @@ class MainActivity : AppCompatActivity() {
         val inAnySub = savedV2raySubscriptions.any { it.uris.contains(canonical) || it.uris.contains(rawUri) }
         if (!inAnySub && !savedV2rayUris.contains(canonical)) {
             savedV2rayUris.add(0, canonical)
-            if (savedV2rayUris.size > 25) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
+            if (savedV2rayUris.size > 100) savedV2rayUris.removeAt(savedV2rayUris.lastIndex)
             saveV2rayUrisToPrefs()
             renderV2raySubscriptionsUI()
             renderSavedV2rayList()
@@ -5702,7 +6675,14 @@ class MainActivity : AppCompatActivity() {
             killSwitch = chkKillSwitch.isChecked,
             adBlocker = chkAdBlocker.isChecked,
             splitTunnelMode = splitTunnelMode,
-            splitTunnelPackages = splitTunnelPackages.toList()
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue(),
+            parsedWireguard = parsed
         )
         startVpnWithProfile(nativeJson)
     }
@@ -5731,21 +6711,38 @@ class MainActivity : AppCompatActivity() {
             fun probeFreeUri(uriStr: String, speedTest: Boolean, probeTimeoutMs: Long = 2200L): FreeRepoProbeResult? {
                 val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
                 if (err != null || parsed == null) return null
-                val xrayJson = RamerConfigEngine.buildXrayConfigJson(
-                    parsed = parsed,
-                    regime = currentRegime,
-                    customSni = "",
-                    enableFragment = chkV2rayFragment.isChecked,
-                    domesticSplit = chkDomesticSplit.isChecked,
-                    resolvers = resolversList,
-                    adBlocker = chkAdBlocker.isChecked
-                )
-                val payload = JSONObject()
-                    .put("xray_config_json", xrayJson)
-                    .put("speed_test", speedTest)
-                    .put("stability_check", true)
-                    .put("probe_timeout_ms", probeTimeoutMs)
-                    .toString()
+                val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+                    RamerConfigEngine.buildNativeTunnelProfile(
+                        mode = parsed.scheme,
+                        regime = currentRegime,
+                        endpoint = "${parsed.host}:${parsed.port}",
+                        sni = parsed.sni,
+                        sharedSecret = parsed.idOrPassword,
+                        fragmentSize = 0,
+                        maxQps = qpsPerResolver,
+                        resolvers = resolversList,
+                        domesticSplit = chkDomesticSplit.isChecked,
+                        enforceE2E = true,
+                        antiAmp = true,
+                        parsedWireguard = parsed
+                    )
+                } else {
+                    val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+                        parsed = parsed,
+                        regime = currentRegime,
+                        customSni = "",
+                        enableFragment = chkV2rayFragment.isChecked,
+                        domesticSplit = chkDomesticSplit.isChecked,
+                        resolvers = resolversList,
+                        adBlocker = chkAdBlocker.isChecked
+                    )
+                    JSONObject()
+                        .put("xray_config_json", xrayJson)
+                        .put("speed_test", speedTest)
+                        .put("stability_check", true)
+                        .put("probe_timeout_ms", probeTimeoutMs)
+                        .toString()
+                }
                 return try {
                     val resRaw = RamerNative.testProxyDelay(payload)
                     val obj = JSONObject(resRaw)
@@ -6027,40 +7024,76 @@ class MainActivity : AppCompatActivity() {
         val port = portStr.toIntOrNull()?.coerceIn(1, 65535) ?: 4500
         upsertCurrentIkev2Server()
 
-        val viaAether = false
+        val attempt = connectAttemptId
+        connectionState = "connecting"
+        connectedSinceMs = 0L
+        renderHeroState()
+        statusText.text = "در حال آماده‌سازی هسته IKEv2..."
 
-        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
-            mode = "ikev2",
-            regime = currentRegime,
-            endpoint = "$host:$port",
-            sni = serverIdentity.ifEmpty { host },
-            sharedSecret = pass,
-            fragmentSize = 0,
-            maxQps = qpsPerResolver,
-            resolvers = resolversList,
-            domesticSplit = chkDomesticSplit.isChecked,
-            enforceE2E = true,
-            antiAmp = true,
-            connectTimeoutSec = connectTimeoutSec,
-            warpCreds = null,
-            savedWarpEndpoint = "",
-            warpJunkCount = 0,
-            warpDeepScan = switchWarpDeepScan.isChecked,
-            aetherProto = aetherProto,
-            aetherTransport = aetherTransport,
-            ikev2ServerIdentity = serverIdentity,
-            ikev2Host = host,
-            ikev2Port = port,
-            ikev2User = user,
-            ikev2Pass = pass,
-            ikev2ViaAether = viaAether,
-            ikev2AutoCa = switchIkev2AutoCa.isChecked,
-            killSwitch = chkKillSwitch.isChecked,
-            adBlocker = chkAdBlocker.isChecked,
-            splitTunnelMode = splitTunnelMode,
-            splitTunnelPackages = splitTunnelPackages.toList()
-        )
-        startVpnWithProfile(nativeJson)
+        val snapRegime = currentRegime
+        val snapQps = qpsPerResolver
+        val snapResolvers = resolversList.toList()
+        val snapDomestic = chkDomesticSplit.isChecked
+        val snapTimeout = connectTimeoutSec
+        val snapDeep = switchWarpDeepScan.isChecked
+        val snapProto = aetherProto
+        val snapTransport = aetherTransport
+        val snapAutoCa = switchIkev2AutoCa.isChecked
+        val snapKill = chkKillSwitch.isChecked
+        val snapAdBlock = chkAdBlocker.isChecked
+        val snapSplitMode = splitTunnelMode
+        val snapSplitPkgs = splitTunnelPackages.toList()
+        val snapConnMode = connectionMode
+        val snapListenIp = proxyListenIpValue()
+        val snapSocksPort = proxySocksPortValue()
+        val snapHttpPort = proxyHttpPortValue()
+        val snapAuthUser = proxyAuthUserValue()
+        val snapAuthPass = proxyAuthPassValue()
+
+        Thread({
+            val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+                mode = "ikev2",
+                regime = snapRegime,
+                endpoint = "$host:$port",
+                sni = serverIdentity.ifEmpty { host },
+                sharedSecret = pass,
+                fragmentSize = 0,
+                maxQps = snapQps,
+                resolvers = snapResolvers,
+                domesticSplit = snapDomestic,
+                enforceE2E = true,
+                antiAmp = true,
+                connectTimeoutSec = snapTimeout,
+                warpCreds = null,
+                savedWarpEndpoint = "",
+                warpJunkCount = 0,
+                warpDeepScan = snapDeep,
+                aetherProto = snapProto,
+                aetherTransport = snapTransport,
+                ikev2ServerIdentity = serverIdentity,
+                ikev2Host = host,
+                ikev2Port = port,
+                ikev2User = user,
+                ikev2Pass = pass,
+                ikev2ViaAether = false,
+                ikev2AutoCa = snapAutoCa,
+                killSwitch = snapKill,
+                adBlocker = snapAdBlock,
+                splitTunnelMode = snapSplitMode,
+                splitTunnelPackages = snapSplitPkgs,
+                connectionMode = snapConnMode,
+                localListenIp = snapListenIp,
+                localSocksPort = snapSocksPort,
+                localHttpPort = snapHttpPort,
+                proxyAuthUser = snapAuthUser,
+                proxyAuthPass = snapAuthPass
+            )
+            runOnUiThread {
+                if (attempt == connectAttemptId && !isFinishing && !isDestroyed && connectionState != "disconnected") {
+                    startVpnWithProfile(nativeJson)
+                }
+            }
+        }, "ramvpn-ikev2-prep").start()
     }
 
     private fun startIsolatedDnsConnection() {
@@ -6130,18 +7163,32 @@ class MainActivity : AppCompatActivity() {
             dnsSshUser = dnsSshUserInput.text.toString().trim(),
             dnsSshPass = dnsSshPassInput.text.toString(),
             dnsSshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
-            dnsSshPassphrase = dnsSshPassphraseInput.text.toString()
+            dnsSshPassphrase = dnsSshPassphraseInput.text.toString(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue()
         )
         startVpnWithProfile(nativeJson)
     }
 
     private fun startVpnWithProfile(nativeJson: String) {
         currentNativeProfileJson = nativeJson
-        profileInput.setText(nativeJson)
+        if (rawProfileVisible && ::profileInput.isInitialized) {
+            profileInput.setText(nativeJson)
+        }
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_PROFILE, nativeJson)
             .apply()
+
+        if (connectionMode == "proxy") {
+            vpnConsentPending = false
+            launchVpnService()
+            return
+        }
 
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
@@ -6630,6 +7677,7 @@ class MainActivity : AppCompatActivity() {
         val cardIndigo = if (isDayTheme) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo
         val idlePowerBg = if (isDayTheme) R.drawable.bg_power_idle_day else R.drawable.bg_power_idle
 
+        val proxySuffix = if (connectionMode == "proxy") " · Proxy" else ""
         when (connectionState) {
             "connected" -> {
                 connectButton.setBackgroundResource(R.drawable.bg_power_connected)
@@ -6638,7 +7686,7 @@ class MainActivity : AppCompatActivity() {
                 connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
                 connectButtonLabel.text = "قطع اتصال"
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#065F46" else "#F8FAFC"))
-                statusText.text = "متصل و ایمن ($protoTitle)"
+                statusText.text = "متصل و ایمن ($protoTitle$proxySuffix)"
                 connectionTimerText.visibility = View.VISIBLE
                 homeLivePingBadge.visibility = View.VISIBLE
                 if (stateChanged || lastConnectedPingAttemptId != connectAttemptId) {
@@ -6649,7 +7697,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     refreshHomeLivePingDisplay()
                 }
-                transportChipText.text = "متصل"
+                transportChipText.text = if (connectionMode == "proxy") "متصل (Proxy)" else "متصل"
                 transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 if (stateChanged && canAnimate) {
                     startConnectedOrbAnimation(withCelebrationPop = prevState == "connecting")
@@ -6662,7 +7710,7 @@ class MainActivity : AppCompatActivity() {
                 connectButtonLabel.setTextColor(Color.parseColor("#FFFFFF"))
                 connectButtonLabel.text = "لغو"
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                statusText.text = "در حال اتصال به $protoTitle..."
+                statusText.text = "در حال اتصال به $protoTitle$proxySuffix..."
                     updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
@@ -6684,7 +7732,7 @@ class MainActivity : AppCompatActivity() {
                 connectButtonLabel.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
                 connectButtonLabel.text = "اتصال"
                 statusText.setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
-                statusText.text = "آماده اتصال ($protoTitle)"
+                statusText.text = "آماده اتصال ($protoTitle$proxySuffix)"
                 updateHeroCountryBadge("")
                 connectionTimerText.visibility = View.GONE
                 homeLivePingInFlight = false
@@ -8037,6 +9085,28 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun updateProxyModeUI() {
+        if (!::btnConnModeVpn.isInitialized) return
+        val isProxy = connectionMode == "proxy"
+        applyLayeredTileStyle(
+            btn = btnConnModeVpn,
+            bgRes = if (!isProxy) R.drawable.bg_btn_tile_active_teal else idleTileBgRes(),
+            textColorHex = if (!isProxy) "#FFFFFF" else idleTileTextHex()
+        )
+        applyLayeredTileStyle(
+            btn = btnConnModeProxy,
+            bgRes = if (isProxy) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+            textColorHex = if (isProxy) "#FFFFFF" else idleTileTextHex()
+        )
+        proxyConfigBox.visibility = if (isProxy) View.VISIBLE else View.GONE
+        val ip = proxyListenIpValue()
+        val sp = proxySocksPortValue()
+        val hp = proxyHttpPortValue()
+        val u = proxyAuthUserValue()
+        val authBadge = if (u.isNotEmpty()) " (با احراز هویت $u)" else " (بدون پسورد)"
+        proxyEndpointSummaryText.text = "آدرس‌های فعال محلی$authBadge:\nSOCKS5: $ip:$sp  |  HTTP/HTTPS: $ip:$hp"
+    }
+
     private fun showOptionPickerDialog(
         title: String,
         options: List<Pair<String, String>>,
@@ -8300,6 +9370,14 @@ class MainActivity : AppCompatActivity() {
         bottomNavDock.setBackgroundResource(if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
         headerTitleText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))
         headerSubtitleText.setTextColor(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+        if (::btnHeaderTelegram.isInitialized) {
+            btnHeaderTelegram.setBackgroundResource(idleTileBgRes())
+            btnHeaderTelegram.setColorFilter(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+        }
+        if (::btnHeaderDonate.isInitialized) {
+            btnHeaderDonate.setBackgroundResource(idleTileBgRes())
+            btnHeaderDonate.setColorFilter(Color.parseColor(if (isDay) "#E11D48" else "#FB7185"))
+        }
 
         val bgResLookup = mapOf(
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
@@ -8399,15 +9477,16 @@ class MainActivity : AppCompatActivity() {
             }
             if (v is Button) {
                 val actionTileButtons = setOf<View>(
-                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
-                    btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub,
+                    btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnImportV2rayFile, btnImportV2rayQr, btnShareActiveV2ray,
+                    btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
+                    btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub, btnImportV2raySubFile, btnImportV2raySubQr,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
-                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnToggleDnsSsh, btnScanDnsResolvers,
+                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers,
                     btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnToggleDnsAdvanced,
                     btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnPingDnsConfig,
-                    btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
+                    btnCopyProxyEndpoints, btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
                 )
                 if (v in actionTileButtons) {
                     v.backgroundTintList = null
@@ -8416,8 +9495,11 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
+                        }
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
@@ -8452,6 +9534,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateThemeButtonsUI()
+        updateProxyModeUI()
         switchConfigSubTab(selectedProtocol)
         updateProtocolUI()
         updateRegimeUI()

@@ -164,11 +164,11 @@ func buildAwgCpsPacket(spec string, counter uint32) []byte {
 		case tag == "c":
 			var cb [4]byte
 			binary.BigEndian.PutUint32(cb[:], counter)
-			out = append(out, cb...)
+			out = append(out, cb[:]...)
 		case tag == "t":
 			var tb [4]byte
 			binary.BigEndian.PutUint32(tb[:], uint32(time.Now().Unix()))
-			out = append(out, tb...)
+			out = append(out, tb[:]...)
 		}
 	}
 	return out
