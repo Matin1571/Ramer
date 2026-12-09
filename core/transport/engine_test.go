@@ -1125,6 +1125,36 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 		t.Fatalf("expected empty peer certs to fail SPKI pin check")
 	}
 
+	// 5b. Whitelisted MASQUE SNI rotation vs custom masque_sni override & IPv6 dial list
+	candsEmpty, isCustomEmpty := resolveAetherMasqueSniCandidates("", "")
+	if isCustomEmpty || len(candsEmpty) < 24 || candsEmpty[0] != "www.cloudflare.com" {
+		t.Fatalf("expected default + 23 whitelisted SNIs, got custom=%v len=%d cands=%v", isCustomEmpty, len(candsEmpty), candsEmpty)
+	}
+	for _, mustDomain := range []string{"chatgpt.com", "speedtest.net", "npmjs.com", "github.com", "samsung.com", "qaraati.ir"} {
+		if !containsStringFold(candsEmpty, mustDomain) {
+			t.Fatalf("expected whitelisted MASQUE SNI %q in candidates", mustDomain)
+		}
+	}
+	candsCustom, isCustomSet := resolveAetherMasqueSniCandidates("chatgpt.com, github.com", "")
+	if !isCustomSet || len(candsCustom) != 2 || candsCustom[0] != "chatgpt.com" || candsCustom[1] != "github.com" {
+		t.Fatalf("expected custom masque_sni override respected, got custom=%v cands=%v", isCustomSet, candsCustom)
+	}
+	testEng := &Engine{stopCh: make(chan struct{})}
+	mixedDial := testEng.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}, ipv6Endpoints: []string{"[2606:4700:d0::a29f:c6b7]:443"}}, "")
+	if len(mixedDial) < 5 {
+		t.Fatalf("expected mixed IPv4/IPv6 MASQUE dial list, got %v", mixedDial)
+	}
+	hasV6 := false
+	for _, ep := range mixedDial[:6] {
+		if isIPv6MaskEndpoint(ep) {
+			hasV6 = true
+			break
+		}
+	}
+	if !hasV6 {
+		t.Fatalf("expected IPv6 endpoint interleaved early in MASQUE dial list, got %v", mixedDial[:6])
+	}
+
 	// 6. hasTcpOnlyActiveMasqueLeg only drops UDP:443 when active legs are H2-only
 	engTcp := &Engine{stopCh: make(chan struct{})}
 	engTcp.mciLegs = []*mciSwarmLeg{{id: "h2-1", kind: "masque", subProto: "h2"}}
@@ -2004,5 +2034,139 @@ func TestDnsTunnelHelpersAndSecondConnectStability(t *testing.T) {
 		t.Fatalf("Engine.Stop took too long: %v", time.Since(stopStart))
 	}
 }
+
+func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
+	// 1. AmneziaWG header rewriting, range matching, and S1/S2 handshake padding round-trip
+	awgCfg := &amneziaWgConfig{
+		S1: 12,
+		S2: 18,
+		H1: parseAwgHeaderRange("100100-100200"),
+		H2: parseAwgHeaderRange("200200"),
+		H3: parseAwgHeaderRange("300300"),
+		H4: parseAwgHeaderRange("400400"),
+	}
+	bind := &amneziaWgBind{cfg: awgCfg}
+
+	// Type 1 Handshake Init (148 bytes)
+	pkt1 := make([]byte, 148)
+	binary.LittleEndian.PutUint32(pkt1[:4], 1)
+	pkt1[10] = 0xAB
+	enc1 := bind.transformSendPacket(pkt1)
+	if len(enc1) != 148+12 {
+		t.Fatalf("expected S1=12 padded length 160, got %d", len(enc1))
+	}
+	h1Val := binary.LittleEndian.Uint32(enc1[12:16])
+	if h1Val < 100100 || h1Val > 100200 {
+		t.Fatalf("expected obfuscated H1 inside [100100,100200], got %d", h1Val)
+	}
+	dec1, changed1 := bind.transformRecvPacket(append([]byte(nil), enc1...))
+	if !changed1 || len(dec1) != 148 || binary.LittleEndian.Uint32(dec1[:4]) != 1 || dec1[10] != 0xAB {
+		t.Fatalf("AmneziaWG Type 1 decode round-trip failed: len=%d changed=%v", len(dec1), changed1)
+	}
+
+	// Type 4 Transport Data (64 bytes)
+	pkt4 := make([]byte, 64)
+	binary.LittleEndian.PutUint32(pkt4[:4], 4)
+	pkt4[32] = 0xCD
+	enc4 := bind.transformSendPacket(pkt4)
+	if len(enc4) != 64 || binary.LittleEndian.Uint32(enc4[:4]) != 400400 {
+		t.Fatalf("expected H4=400400 on transport packet, got len=%d hdr=%d", len(enc4), binary.LittleEndian.Uint32(enc4[:4]))
+	}
+	dec4, changed4 := bind.transformRecvPacket(append([]byte(nil), enc4...))
+	if !changed4 || binary.LittleEndian.Uint32(dec4[:4]) != 4 || dec4[32] != 0xCD {
+		t.Fatalf("AmneziaWG Type 4 decode round-trip failed")
+	}
+
+	// 2. AmneziaWG v1.5 CPS packet compiler
+	cps := buildAwgCpsPacket("<b 0xdeadbeef><c><r 6>", 7)
+	if len(cps) != 4+4+6 || cps[0] != 0xde || cps[3] != 0xef || binary.BigEndian.Uint32(cps[4:8]) != 7 {
+		t.Fatalf("unexpected AWG CPS packet: %x", cps)
+	}
+
+	// 3. SOCKS outbound normalization strips empty users, enforces domainStrategy AsIs, omits UDP 1.1.1.1 DNS, injects custom HTTP+SOCKS auth
+	rawSocksCfg, _ := json.Marshal(map[string]any{
+		"outbounds": []any{
+			map[string]any{
+				"tag":      "proxy",
+				"protocol": "socks",
+				"settings": map[string]any{
+					"servers": []any{
+						map[string]any{
+							"address": "203.0.113.10",
+							"port":    1080,
+							"users":   []any{map[string]any{"user": "", "pass": ""}},
+						},
+					},
+				},
+			},
+		},
+	})
+	prepared := prepareXrayConfigForEngineWithProxyOptions(string(rawSocksCfg), "0.0.0.0", 20808, "0.0.0.0:20809", "ram", "secret", 20810, false, true)
+	var pMap map[string]any
+	if err := json.Unmarshal([]byte(prepared), &pMap); err != nil {
+		t.Fatalf("failed to parse prepared SOCKS config: %v", err)
+	}
+	if routing, _ := pMap["routing"].(map[string]any); routing == nil || routing["domainStrategy"] != "AsIs" {
+		t.Fatalf("expected domainStrategy AsIs for SOCKS outbound, got %v", routing)
+	}
+	if outbounds, _ := pMap["outbounds"].([]any); len(outbounds) > 0 {
+		firstOb, _ := outbounds[0].(map[string]any)
+		srvList, _ := firstOb["settings"].(map[string]any)["servers"].([]any)
+		srv0, _ := srvList[0].(map[string]any)
+		if _, hasUsers := srv0["users"]; hasUsers {
+			t.Fatalf("expected empty SOCKS users to be stripped, got %v", srv0["users"])
+		}
+	}
+	if inbounds, _ := pMap["inbounds"].([]any); len(inbounds) != 3 {
+		t.Fatalf("expected 3 inbounds (socks-in, socks-tun-internal, http-in), got %d", len(inbounds))
+	}
+
+	// 4. Proxy-Only SOCKS5 RFC 1929 auth & HTTP 407 auth challenge verification
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen socks test failed: %v", err)
+	}
+	hLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = ln.Close()
+		t.Fatalf("listen http test failed: %v", err)
+	}
+	pEng := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			ConnectionMode: "proxy",
+			LocalSocksAddr: ln.Addr().String(),
+			LocalHttpAddr:  hLn.Addr().String(),
+			ProxyAuthUser:  "alice",
+			ProxyAuthPass:  "pass123",
+		},
+		listener:     ln,
+		httpListener: hLn,
+	}
+	pEng.running.Store(true)
+	go pEng.serveSocksLoopOn(ln, true)
+	go pEng.serveHttpProxyLoop(hLn)
+	defer pEng.Stop()
+
+	// Unauthenticated HTTP proxy request must return 407 Proxy Authentication Required
+	hConn, err := net.DialTimeout("tcp", hLn.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial http proxy failed: %v", err)
+	}
+	_, _ = hConn.Write([]byte("CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\n\r\n"))
+	hRespBuf := make([]byte, 256)
+	_ = hConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	hn, _ := hConn.Read(hRespBuf)
+	_ = hConn.Close()
+	if !strings.Contains(string(hRespBuf[:hn]), "407") {
+		t.Fatalf("expected HTTP 407 challenge without Proxy-Authorization, got %q", string(hRespBuf[:hn]))
+	}
+
+	// Wrong SOCKS5 credentials must be rejected
+	if _, dErr := dialViaSocks5WithAuth(ln.Addr().String(), "1.1.1.1:80", "alice", "wrongpass", 2*time.Second); dErr == nil {
+		t.Fatalf("expected wrong SOCKS5 password to be rejected")
+	}
+}
+
 
 

@@ -6,6 +6,7 @@ import type {
   HardenerOptions,
   LegacyServerInput,
   ParsedProxyUri,
+  ProxyModeSettings,
   PsiphonConfig,
   SafetyAuditResult,
   SafetyGuardrails,
@@ -17,6 +18,18 @@ import type {
   WarpAccountCredentials,
   WarpProfileRequest,
 } from '../types/ramer';
+
+export const TELEGRAM_CHANNEL_URL = 'https://t.me/ram_vpn_channel';
+export const TRON_DONATE_ADDRESS = 'TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz';
+
+export const DEFAULT_PROXY_SETTINGS: ProxyModeSettings = {
+  connectionMode: 'vpn',
+  listenIp: '127.0.0.1',
+  socksPort: 10808,
+  httpPort: 10809,
+  authUser: '',
+  authPass: '',
+};
 
 export const IRAN_CUSTOM_FLAG_SVG_URL =
   'https://flagofiran.com/files/flag-of-iran-emoji-toss-face.svg';
@@ -102,7 +115,33 @@ export const DEFAULT_DOMESTIC_RESOLVERS = [
 ];
 
 export const FREE_V2RAY_WARNING_TEXT =
-  '🚨 هشدار: کانفیگ‌های این مخزن های رایگان و موارد مشابه، از منابع آنلاین عمومی دستچین شده، بدون مالک/مدیر مشخص بوده، و همچنین شرایط حریم خصوصی مشخصی ندارند.\nبرخی کانفیگ‌ها حتی رمزنگاری هم ندارند.\nهنگام استفاده از سایت‌های حساس، از جمله صرافی، به این موارد توجه کنید و سازنده این اپلیکیشن هیچ مسئولیتی در قبال امنیت این مخزن ها ندارد.';
+  '🚨 هشدار: کانفیگ‌های این مخزن های رایگان و موارد مشابه، از منابع آنلاین عمومی دستچین شده، بدون مالک/مدیر مشخص بوده، و همچنین شرایط حریم خصوصی مشخصی ندارند.\nبرخی کانفیگ‌ها حتی رمزنگاری هم ندارند.\nهنگام استفاده از سایت‌های حساس، از جمله صرافی، به این موارد توجه کنید و سازنده این اپلیکیشن هیچ مسئولیتی در قبال این مخزن ها ندارد.';
+
+export const MASQUE_WHITELIST_SNIS = [
+  'chatgpt.com',
+  'speedtest.net',
+  'npmjs.com',
+  'researchgate.net',
+  'hcaptcha.com',
+  'github.com',
+  'chess.com',
+  'cloudflareinsights.com',
+  'grok.com',
+  'elsevier.com',
+  'qaraati.ir',
+  'iranva.ir',
+  'app.hubspot.com',
+  'masterwow.ir',
+  'ilovepdf.com',
+  'tgju.org',
+  'sciencedirect.com',
+  'hyundai.com',
+  'verizon.com',
+  'scopus.com',
+  'tandfonline.com',
+  'yahoo.com',
+  'samsung.com',
+] as const;
 
 export const DNS_RECORD_TYPES = [
   'TXT',
@@ -369,10 +408,14 @@ export function buildWarpMasqueConfig(
         private_key: creds.privateKey,
         peer_public_key: creds.peerPublicKey,
         transport_mode: useTcpH2 ? 'h2-fallback' : 'quic-masque',
+        masque_sni: (req.masqueSni || '').trim(),
         tls: {
           enabled: true,
-          server_name: 'www.cloudflare.com',
+          server_name: (req.masqueSni || '').trim() || 'www.cloudflare.com',
           alpn: useTcpH2 ? ['h2'] : ['h3'],
+          ...(req.masqueSni?.trim()
+            ? { sni_strategy: 'custom-only', sni_candidates: req.masqueSni.trim().split(/[\s,;]+/).filter(Boolean) }
+            : { sni_strategy: 'auto-whitelist-rotation', whitelist_snis: MASQUE_WHITELIST_SNIS, ipv6_fallback: true }),
         },
         ramer_obfuscation: {
           quic_crypto_split: req.enableCryptoSplit && !useTcpH2,
@@ -1126,30 +1169,435 @@ function parseCustomXrayJson(
   }
 }
 
+const FIXED_LEN_BITS = new Uint8Array(288);
+for (let i = 0; i <= 143; i++) FIXED_LEN_BITS[i] = 8;
+for (let i = 144; i <= 255; i++) FIXED_LEN_BITS[i] = 9;
+for (let i = 256; i <= 279; i++) FIXED_LEN_BITS[i] = 7;
+for (let i = 280; i <= 287; i++) FIXED_LEN_BITS[i] = 8;
+const FIXED_DIST_BITS = new Uint8Array(32).fill(5);
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+const LEN_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+  35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+];
+const LEN_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+  3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+  257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+  7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+];
+
+interface HuffTable {
+  maxBits: number;
+  counts: number[];
+  symbols: number[];
+}
+
+function buildHuffTable(lengths: ArrayLike<number>): HuffTable {
+  let maxBits = 0;
+  for (let i = 0; i < lengths.length; i++) {
+    if (lengths[i] > maxBits) maxBits = lengths[i];
+  }
+  const counts = new Array(maxBits + 1).fill(0);
+  for (let i = 0; i < lengths.length; i++) {
+    if (lengths[i] > 0) counts[lengths[i]]++;
+  }
+  const offsets = new Array(maxBits + 1).fill(0);
+  let left = 1;
+  for (let b = 1; b <= maxBits; b++) {
+    left <<= 1;
+    left -= counts[b];
+    if (left < 0) throw new Error('Invalid Huffman tree');
+    offsets[b] = offsets[b - 1] + counts[b - 1];
+  }
+  const symbols = new Array(lengths.length).fill(0);
+  for (let sym = 0; sym < lengths.length; sym++) {
+    const len = lengths[sym];
+    if (len > 0) {
+      symbols[offsets[len]++] = sym;
+    }
+  }
+  return { maxBits, counts, symbols };
+}
+
+function inflateZlibSync(src: Uint8Array): Uint8Array {
+  if (src.length < 6) throw new Error('Too short for zlib stream');
+  let offset = 0;
+  const cmf = src[0];
+  const flg = src[1];
+  if ((cmf & 0x0f) === 8 && (((cmf << 8) | flg) % 31) === 0) {
+    offset = (flg & 0x20) !== 0 ? 6 : 2;
+  }
+  let bitPos = offset * 8;
+  const readBits = (n: number): number => {
+    let val = 0;
+    for (let i = 0; i < n; i++) {
+      const byteIdx = bitPos >> 3;
+      if (byteIdx >= src.length) throw new Error('Unexpected EOF in deflate stream');
+      const bit = (src[byteIdx] >> (bitPos & 7)) & 1;
+      val |= bit << i;
+      bitPos++;
+    }
+    return val;
+  };
+  const decodeSym = (t: HuffTable): number => {
+    let code = 0;
+    let first = 0;
+    let index = 0;
+    for (let len = 1; len <= t.maxBits; len++) {
+      code |= readBits(1);
+      const count = t.counts[len];
+      if (code - count < first) {
+        return t.symbols[index + (code - first)];
+      }
+      index += count;
+      first += count;
+      first <<= 1;
+      code <<= 1;
+    }
+    throw new Error('Invalid Huffman symbol');
+  };
+
+  const out: number[] = [];
+  let bfinal = 0;
+  do {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (btype === 0) {
+      bitPos = (bitPos + 7) & ~7;
+      const byteOff = bitPos >> 3;
+      if (byteOff + 4 > src.length) throw new Error('Truncated stored block');
+      const len = src[byteOff] | (src[byteOff + 1] << 8);
+      bitPos += 32;
+      const start = bitPos >> 3;
+      if (start + len > src.length) throw new Error('Truncated stored payload');
+      for (let i = 0; i < len; i++) out.push(src[start + i]);
+      bitPos += len * 8;
+    } else if (btype === 1 || btype === 2) {
+      let litTable: HuffTable;
+      let distTable: HuffTable;
+      if (btype === 1) {
+        litTable = buildHuffTable(FIXED_LEN_BITS);
+        distTable = buildHuffTable(FIXED_DIST_BITS);
+      } else {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLens = new Uint8Array(19);
+        for (let i = 0; i < hclen; i++) clLens[CL_ORDER[i]] = readBits(3);
+        const clTable = buildHuffTable(clLens);
+        const allLens = new Uint8Array(hlit + hdist);
+        let idx = 0;
+        while (idx < allLens.length) {
+          const sym = decodeSym(clTable);
+          if (sym < 16) {
+            allLens[idx++] = sym;
+          } else {
+            let rep = 0;
+            let fill = 0;
+            if (sym === 16) {
+              if (idx === 0) throw new Error('Invalid RLE');
+              fill = allLens[idx - 1];
+              rep = 3 + readBits(2);
+            } else if (sym === 17) {
+              rep = 3 + readBits(3);
+            } else {
+              rep = 11 + readBits(7);
+            }
+            for (let r = 0; r < rep && idx < allLens.length; r++) {
+              allLens[idx++] = fill;
+            }
+          }
+        }
+        litTable = buildHuffTable(allLens.subarray(0, hlit));
+        distTable = buildHuffTable(allLens.subarray(hlit));
+      }
+
+      while (true) {
+        const sym = decodeSym(litTable);
+        if (sym < 256) {
+          out.push(sym);
+        } else if (sym === 256) {
+          break;
+        } else {
+          const lIdx = sym - 257;
+          if (lIdx >= LEN_BASE.length) throw new Error('Invalid length symbol');
+          const length = LEN_BASE[lIdx] + readBits(LEN_EXTRA[lIdx]);
+          const dSym = decodeSym(distTable);
+          if (dSym >= DIST_BASE.length) throw new Error('Invalid distance symbol');
+          const dist = DIST_BASE[dSym] + readBits(DIST_EXTRA[dSym]);
+          for (let i = 0; i < length; i++) {
+            out.push(out[out.length - dist] ?? 0);
+          }
+        }
+      }
+    } else {
+      throw new Error('Reserved deflate block type');
+    }
+  } while (bfinal === 0);
+
+  return new Uint8Array(out);
+}
+
+function splitEndpointHostPort(rawEp: string, defaultPort = 51820): { host: string; port: number } {
+  const clean = rawEp.trim();
+  if (!clean) return { host: '', port: defaultPort };
+  if (clean.startsWith('[')) {
+    const endBracket = clean.indexOf(']');
+    if (endBracket > 0) {
+      const host = clean.slice(1, endBracket).trim();
+      const rest = clean.slice(endBracket + 1);
+      const port = rest.startsWith(':') ? Number(rest.slice(1)) || defaultPort : defaultPort;
+      return { host, port };
+    }
+  }
+  const firstColon = clean.indexOf(':');
+  const lastColon = clean.lastIndexOf(':');
+  if (lastColon > 0 && firstColon === lastColon) {
+    const host = clean.slice(0, lastColon).trim();
+    const port = Number(clean.slice(lastColon + 1).trim());
+    if (Number.isFinite(port) && port >= 1 && port <= 65535) {
+      return { host, port };
+    }
+  }
+  return { host: clean.replace(/^\[|\]$/g, ''), port: defaultPort };
+}
+
+function parseWireguardOrAmneziaIni(
+  rawIni: string,
+  tagHint = ''
+): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
+  const clean = rawIni.trim().replace(/^\uFEFF/, '');
+  let section = '';
+  const iface: Record<string, string> = {};
+  const peer: Record<string, string> = {};
+  let inlineTag = tagHint;
+
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#') || trimmed.startsWith(';')) {
+      const commentBody = trimmed.slice(1).trim();
+      if (!inlineTag && commentBody && !commentBody.includes('=')) {
+        inlineTag = commentBody;
+      }
+      continue;
+    }
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      section = trimmed.slice(1, -1).trim().toLowerCase();
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().toLowerCase();
+    const val = trimmed.slice(eq + 1).trim();
+    if (section === 'interface') {
+      iface[key] = val;
+    } else if (section === 'peer') {
+      peer[key] = val;
+    }
+  }
+
+  const privKey = (iface.privatekey || '').trim();
+  const peerPub = (peer.publickey || '').trim();
+  const ep = splitEndpointHostPort(peer.endpoint || '', 51820);
+  if (!privKey || !peerPub || !ep.host) {
+    return {
+      ok: false,
+      error: 'فایل WireGuard/AmneziaWG فاقد PrivateKey، PublicKey یا Endpoint معتبر است.',
+    };
+  }
+
+  const numOrUndef = (v?: string): number | undefined => {
+    if (!v) return undefined;
+    const n = Number(v.trim());
+    return Number.isFinite(n) ? Math.round(n) : undefined;
+  };
+  const jc = numOrUndef(iface.jc);
+  const jmin = numOrUndef(iface.jmin);
+  const jmax = numOrUndef(iface.jmax);
+  const s1 = numOrUndef(iface.s1);
+  const s2 = numOrUndef(iface.s2);
+  const h1 = numOrUndef(iface.h1);
+  const h2 = numOrUndef(iface.h2);
+  const h3 = numOrUndef(iface.h3);
+  const h4 = numOrUndef(iface.h4);
+  const i1 = (iface.i1 || '').trim() || undefined;
+  const i2 = (iface.i2 || '').trim() || undefined;
+  const i3 = (iface.i3 || '').trim() || undefined;
+  const i4 = (iface.i4 || '').trim() || undefined;
+  const i5 = (iface.i5 || '').trim() || undefined;
+  const isAmnezia =
+    jc !== undefined ||
+    s1 !== undefined ||
+    s2 !== undefined ||
+    h1 !== undefined ||
+    Boolean(i1 || i2 || i3 || i4 || i5);
+
+  const mtuRaw = Number(iface.mtu || (isAmnezia ? 1376 : 1280));
+  const mtu = Number.isFinite(mtuRaw) && mtuRaw >= 576 && mtuRaw <= 1500 ? Math.round(mtuRaw) : 1280;
+  const localIp = (iface.address || '10.8.0.2/32').trim();
+  const dns = (iface.dns || '1.1.1.1,8.8.8.8').trim();
+  const psk = (peer.presharedkey || iface.presharedkey || '').trim() || undefined;
+
+  return {
+    ok: true,
+    parsed: {
+      scheme: isAmnezia ? 'amneziawg' : 'wireguard',
+      tag: inlineTag || `${isAmnezia ? 'AmneziaWG' : 'WireGuard'}-${ep.host}`,
+      host: ep.host,
+      port: ep.port,
+      idOrPassword: privKey,
+      sni: '',
+      network: 'udp',
+      security: isAmnezia ? 'amneziawg' : 'wireguard',
+      path: '/',
+      pbk: peerPub,
+      presharedKey: psk,
+      localIp,
+      dns,
+      mtu,
+      jc,
+      jmin,
+      jmax,
+      s1,
+      s2,
+      h1,
+      h2,
+      h3,
+      h4,
+      i1,
+      i2,
+      i3,
+      i4,
+      i5,
+      rawConfigText: clean,
+    },
+  };
+}
+
+function parseAmneziaVpnUri(rawUri: string): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
+  const afterScheme = rawUri.slice('vpn://'.length);
+  const fragRaw = afterScheme.includes('#') ? afterScheme.slice(afterScheme.indexOf('#') + 1) : '';
+  let tagHint = '';
+  if (fragRaw) {
+    try {
+      tagHint = decodeURIComponent(fragRaw).trim();
+    } catch {
+      tagHint = fragRaw.trim();
+    }
+  }
+  const payload = afterScheme.split('#')[0].trim();
+  if (!payload) {
+    return { ok: false, error: 'لینک vpn:// (AmneziaVPN) خالی است.' };
+  }
+  try {
+    const rawBytes = decodeBase64Bytes(payload);
+    let jsonStr = '';
+    if (rawBytes.length > 4) {
+      const candidates = [rawBytes.subarray(4), rawBytes];
+      for (const cand of candidates) {
+        try {
+          const inf = inflateZlibSync(cand);
+          const txt = new TextDecoder().decode(inf).trim();
+          if (txt.startsWith('{')) {
+            jsonStr = txt;
+            break;
+          }
+        } catch {
+          // try next offset
+        }
+      }
+    }
+    if (!jsonStr) {
+      const plain = new TextDecoder().decode(rawBytes).trim();
+      if (plain.startsWith('{')) jsonStr = plain;
+    }
+    if (!jsonStr) {
+      return { ok: false, error: 'فشرده‌سازی باینری لینک vpn:// Amnezia قابل رمزگشایی نیست.' };
+    }
+    const obj = JSON.parse(jsonStr) as Record<string, unknown>;
+    const desc = String(obj.description || '').trim();
+    const defaultTag = tagHint || desc || 'AmneziaVPN';
+    const containers = Array.isArray(obj.containers) ? (obj.containers as Array<Record<string, unknown>>) : [];
+    const preferredName = String(obj.defaultContainer || '').trim();
+    const picked =
+      containers.find((c) => c.container === preferredName) ||
+      containers.find((c) => Boolean(c.awg) || Boolean(c.wireguard)) ||
+      containers[0];
+    if (picked) {
+      const awgObj = (picked.awg || picked.wireguard) as Record<string, unknown> | undefined;
+      const lastConfig = String(awgObj?.last_config || '').trim();
+      if (lastConfig.startsWith('{')) {
+        const inner = JSON.parse(lastConfig) as Record<string, unknown>;
+        if (typeof inner.config === 'string' && inner.config.includes('[Interface]')) {
+          const parsedIni = parseWireguardOrAmneziaIni(inner.config, defaultTag);
+          if (parsedIni.ok) {
+            parsedIni.parsed.rawConfigText = rawUri;
+            return parsedIni;
+          }
+        }
+      } else if (lastConfig.includes('[Interface]')) {
+        const parsedIni = parseWireguardOrAmneziaIni(lastConfig, defaultTag);
+        if (parsedIni.ok) {
+          parsedIni.parsed.rawConfigText = rawUri;
+          return parsedIni;
+        }
+      }
+      const xrayObj = picked.xray as Record<string, unknown> | undefined;
+      const xrayCfg = xrayObj?.last_config ? String(xrayObj.last_config).trim() : '';
+      if (xrayCfg.startsWith('{')) {
+        return parseCustomXrayJson(xrayCfg);
+      }
+    }
+    return { ok: false, error: 'پروتکل پشتیبانی‌شده در بسته Amnezia vpn:// پیدا نشد.' };
+  } catch {
+    return { ok: false, error: 'ساختار لینک vpn:// (AmneziaVPN) نامعتبر است.' };
+  }
+}
+
 export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
   const trimmed = rawUri.trim().replace(/^\uFEFF/, '');
   if (!trimmed) {
     return {
       ok: false,
-      error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، SOCKS/HTTP یا JSON وارد کنید.',
+      error: 'لطفاً ابتدا یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، AmneziaVPN، SOCKS/HTTP یا JSON وارد کنید.',
     };
+  }
+
+  const lowerTrim = trimmed.toLowerCase();
+  if (lowerTrim.startsWith('vpn://')) {
+    return parseAmneziaVpnUri(trimmed);
+  }
+
+  if (
+    (/\[interface\]/i.test(trimmed) && /\[peer\]/i.test(trimmed)) ||
+    (/^\s*privatekey\s*=/im.test(trimmed) && /^\s*endpoint\s*=/im.test(trimmed))
+  ) {
+    return parseWireguardOrAmneziaIni(trimmed);
   }
 
   if (
     trimmed.startsWith('{') ||
     trimmed.startsWith('[') ||
     trimmed.startsWith('```') ||
-    trimmed.toLowerCase().startsWith('json://') ||
+    lowerTrim.startsWith('json://') ||
     !trimmed.includes('://')
   ) {
     const jsonTry = parseCustomXrayJson(trimmed);
     if (jsonTry.ok) return jsonTry;
-    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('```') || trimmed.toLowerCase().startsWith('json://')) {
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('```') || lowerTrim.startsWith('json://')) {
       return jsonTry;
     }
   }
 
-  if (trimmed.startsWith('vmess://')) {
+  if (lowerTrim.startsWith('vmess://')) {
     const b64 = trimmed.slice('vmess://'.length).split('#')[0].trim();
     if (!b64) {
       return { ok: false, error: 'ساختار لینک VMess ناقص است.' };
@@ -1186,46 +1634,141 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
     }
   }
 
-  const normalizedUri = trimmed.startsWith('wg://')
-    ? `wireguard://${trimmed.slice('wg://'.length)}`
-    : trimmed.startsWith('socks5://')
-      ? `socks://${trimmed.slice('socks5://'.length)}`
-      : trimmed;
+  // Handle socks:// / socks4:// / socks4a:// / socks5:// / socks5h:// with full-base64 or base64 userinfo
+  const socksSchemeMatch = trimmed.match(/^(socks5h?|socks4a?|socks):\/\//i);
+  if (socksSchemeMatch) {
+    const sockVer = socksSchemeMatch[1].toLowerCase();
+    const afterScheme = trimmed.slice(socksSchemeMatch[0].length);
+    const hashIdx = afterScheme.indexOf('#');
+    const fragRaw = hashIdx >= 0 ? afterScheme.slice(hashIdx + 1) : '';
+    let tag = 'SOCKS';
+    if (fragRaw) {
+      try {
+        tag = decodeURIComponent(fragRaw).trim() || 'SOCKS';
+      } catch {
+        tag = fragRaw.trim() || 'SOCKS';
+      }
+    }
+    let body = (hashIdx >= 0 ? afterScheme.slice(0, hashIdx) : afterScheme).trim();
+    const qIdx = body.indexOf('?');
+    const rawQuery = qIdx >= 0 ? body.slice(qIdx + 1) : '';
+    body = qIdx >= 0 ? body.slice(0, qIdx).trim() : body;
+    const params = parseRawQueryPreservePlus(rawQuery);
+    if (tag === 'SOCKS' && (params.remarks || params.remark || params.name)) {
+      tag = params.remarks || params.remark || params.name;
+    }
 
-  const supportedPrefixes = [
-    'vless://',
-    'trojan://',
-    'ss://',
-    'wireguard://',
-    'socks://',
-    'http://',
-    'https://',
-  ] as const;
-  const matchedPrefix = supportedPrefixes.find((p) => normalizedUri.startsWith(p));
-  if (!matchedPrefix) {
+    if (!body.includes(':') && !body.includes('@')) {
+      try {
+        const b64 = decodeBase64Utf8(body).trim();
+        if (b64.includes(':') || b64.includes('@')) body = b64;
+      } catch {
+        // leave body as-is
+      }
+    }
+
+    let userPart = '';
+    let passPart = '';
+    let hostPortPart = body;
+    const atIdx = body.lastIndexOf('@');
+    if (atIdx >= 0) {
+      let authRaw = body.slice(0, atIdx);
+      hostPortPart = body.slice(atIdx + 1);
+      try {
+        authRaw = decodeURIComponent(authRaw);
+      } catch {
+        // keep literal auth
+      }
+      if (!authRaw.includes(':') && authRaw.length >= 4 && !/^(null|none)$/i.test(authRaw)) {
+        try {
+          const decodedAuth = decodeBase64Utf8(authRaw).trim();
+          if (decodedAuth.includes(':')) authRaw = decodedAuth;
+        } catch {
+          // leave literal username
+        }
+      }
+      const cIdx = authRaw.indexOf(':');
+      if (cIdx >= 0) {
+        userPart = authRaw.slice(0, cIdx);
+        passPart = authRaw.slice(cIdx + 1);
+      } else {
+        userPart = authRaw;
+      }
+    }
+    if (!userPart && (params.user || params.username)) {
+      userPart = params.user || params.username;
+      passPart = params.pass || params.password || passPart;
+    }
+    const { host, port } = splitEndpointHostPort(hostPortPart, 1080);
+    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+      return { ok: false, error: 'آدرس سرور یا شماره پورت در لینک SOCKS نامعتبر است.' };
+    }
     return {
-      ok: false,
-      error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،socks:// ،http:// یا {JSON} شروع شود.',
+      ok: true,
+      parsed: {
+        scheme: 'socks',
+        tag: tag === 'SOCKS' ? `SOCKS-${host}` : tag,
+        host,
+        port,
+        idOrPassword: passPart,
+        method: userPart || undefined,
+        sni: params.sni || host,
+        network: 'tcp',
+        security: params.security === 'tls' ? 'tls' : 'none',
+        path: '/',
+        socksVersion: sockVer,
+        targetStrategy: 'AsIs',
+      },
     };
   }
 
+  let schemePrefix = '';
+  let normalizedUri = trimmed;
+  if (/^wg:\/\//i.test(trimmed)) {
+    schemePrefix = 'wireguard://';
+    normalizedUri = `wireguard://${trimmed.slice(5)}`;
+  } else if (/^awg:\/\//i.test(trimmed)) {
+    schemePrefix = 'amneziawg://';
+    normalizedUri = `amneziawg://${trimmed.slice(6)}`;
+  } else {
+    const matched = [
+      'vless://',
+      'trojan://',
+      'ss://',
+      'wireguard://',
+      'amneziawg://',
+      'http://',
+      'https://',
+    ].find((p) => lowerTrim.startsWith(p));
+    if (!matched) {
+      return {
+        ok: false,
+        error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود.',
+      };
+    }
+    schemePrefix = matched;
+    normalizedUri = `${matched}${trimmed.slice(matched.length)}`;
+  }
+
   try {
-    const scheme =
-      matchedPrefix === 'https://'
+    const scheme: ParsedProxyUri['scheme'] =
+      schemePrefix === 'https://'
         ? 'http'
-        : (matchedPrefix.slice(0, -3) as ParsedProxyUri['scheme']);
-    const url = new URL(normalizedUri);
+        : (schemePrefix.slice(0, -3) as ParsedProxyUri['scheme']);
+    const urlParseInput =
+      scheme === 'wireguard' || scheme === 'amneziawg'
+        ? `https://${normalizedUri.slice(schemePrefix.length)}`
+        : normalizedUri;
+    const url = new URL(urlParseInput);
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const defaultPort =
-      scheme === 'wireguard'
+      scheme === 'wireguard' || scheme === 'amneziawg'
         ? 51820
-        : scheme === 'socks'
-          ? 1080
-          : matchedPrefix === 'https://'
-            ? 443
-            : scheme === 'http'
-              ? 8080
-              : 443;
+        : schemePrefix === 'https://'
+          ? 443
+          : scheme === 'http'
+            ? 8080
+            : 443;
     const port = url.port ? Number(url.port) : defaultPort;
     const rawUser = url.password
       ? `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`
@@ -1238,30 +1781,76 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
     const params = parseRawQueryPreservePlus(rawQuery);
     const tag = decodeURIComponent(url.hash.replace(/^#/, '')) || `ramer-${scheme}`;
 
-    if (scheme === 'wireguard') {
-      const privKey = rawUser || params.privatekey || params.privateKey || '';
+    if (scheme === 'wireguard' || scheme === 'amneziawg') {
+      const privKey = rawUser || params.privatekey || params.privateKey || params.secretKey || '';
       const peerPub = params.publickey || params.publicKey || params.peerPublicKey || '';
       if (!privKey || !peerPub) {
-        return { ok: false, error: 'کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard پیدا نشد.' };
+        return { ok: false, error: 'کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard/AmneziaWG پیدا نشد.' };
       }
+      const qInt = (k: string): number | undefined => {
+        const rawV = params[k];
+        if (!rawV) return undefined;
+        const n = Number(rawV);
+        return Number.isFinite(n) ? Math.round(n) : undefined;
+      };
+      const jc = qInt('jc');
+      const jmin = qInt('jmin');
+      const jmax = qInt('jmax');
+      const s1 = qInt('s1');
+      const s2 = qInt('s2');
+      const h1 = qInt('h1');
+      const h2 = qInt('h2');
+      const h3 = qInt('h3');
+      const h4 = qInt('h4');
+      const isAmz =
+        scheme === 'amneziawg' ||
+        jc !== undefined ||
+        s1 !== undefined ||
+        s2 !== undefined ||
+        h1 !== undefined ||
+        Boolean(params.i1 || params.i2 || params.i3 || params.i4 || params.i5);
+      const mtuRaw = Number(params.mtu || (isAmz ? 1376 : 1280));
       return {
         ok: true,
         parsed: {
-          scheme: 'wireguard',
+          scheme: isAmz ? 'amneziawg' : 'wireguard',
           tag,
           host,
           port,
           idOrPassword: privKey,
           sni: '',
           network: 'udp',
-          security: 'wireguard',
+          security: isAmz ? 'amneziawg' : 'wireguard',
           path: '/',
           pbk: peerPub,
+          presharedKey: params.presharedkey || params.psk || undefined,
+          localIp: params.address || params.ip || '172.16.0.2/32',
+          dns: params.dns || '1.1.1.1,8.8.8.8',
+          mtu: Number.isFinite(mtuRaw) && mtuRaw >= 576 && mtuRaw <= 1500 ? Math.round(mtuRaw) : 1280,
+          reserved: params.reserved || undefined,
+          jc,
+          jmin,
+          jmax,
+          s1,
+          s2,
+          h1,
+          h2,
+          h3,
+          h4,
+          i1: params.i1 || undefined,
+          i2: params.i2 || undefined,
+          i3: params.i3 || undefined,
+          i4: params.i4 || undefined,
+          i5: params.i5 || undefined,
+          rawConfigText: trimmed,
         },
       };
     }
 
-    if (scheme === 'socks' || scheme === 'http') {
+    if (scheme === 'http') {
+      const colonIdx = rawUser.indexOf(':');
+      const userPart = colonIdx >= 0 ? rawUser.slice(0, colonIdx) : rawUser;
+      const passPart = colonIdx >= 0 ? rawUser.slice(colonIdx + 1) : '';
       return {
         ok: true,
         parsed: {
@@ -1269,10 +1858,11 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
           tag,
           host,
           port,
-          idOrPassword: rawUser,
+          idOrPassword: passPart,
+          method: userPart || undefined,
           sni: params.sni || host,
           network: 'tcp',
-          security: matchedPrefix === 'https://' || params.security === 'tls' ? 'tls' : 'none',
+          security: schemePrefix === 'https://' || params.security === 'tls' ? 'tls' : 'none',
           path: '/',
         },
       };
@@ -1347,6 +1937,50 @@ export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
       return p.rawXrayJson;
     }
   }
+  const hostFmt = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host;
+  const frag = p.tag ? `#${encodeURIComponent(p.tag)}` : '';
+
+  if (p.scheme === 'socks' || p.scheme === 'http') {
+    const schemeStr = p.scheme === 'http' && p.security === 'tls' ? 'https' : p.scheme;
+    const u = (p.method || '').trim();
+    const pass = p.idOrPassword || '';
+    const authPart = u
+      ? pass
+        ? `${encodeURIComponent(u)}:${encodeURIComponent(pass)}@`
+        : `${encodeURIComponent(u)}@`
+      : '';
+    const qParts = new URLSearchParams();
+    if (p.scheme === 'socks' && p.security === 'tls') qParts.set('security', 'tls');
+    if (p.sni && p.sni !== p.host) qParts.set('sni', p.sni);
+    const qs = qParts.toString() ? `?${qParts.toString()}` : '';
+    return `${schemeStr}://${authPart}${hostFmt}:${p.port || (p.scheme === 'socks' ? 1080 : 8080)}${qs}${frag}`;
+  }
+
+  if (p.scheme === 'wireguard' || p.scheme === 'amneziawg') {
+    const q = new URLSearchParams();
+    if (p.pbk) q.set('publickey', p.pbk);
+    if (p.presharedKey) q.set('presharedkey', p.presharedKey);
+    if (p.localIp) q.set('address', p.localIp);
+    if (p.dns) q.set('dns', p.dns);
+    if (p.mtu) q.set('mtu', String(p.mtu));
+    if (p.reserved) q.set('reserved', p.reserved);
+    if (p.jc !== undefined) q.set('jc', String(p.jc));
+    if (p.jmin !== undefined) q.set('jmin', String(p.jmin));
+    if (p.jmax !== undefined) q.set('jmax', String(p.jmax));
+    if (p.s1 !== undefined) q.set('s1', String(p.s1));
+    if (p.s2 !== undefined) q.set('s2', String(p.s2));
+    if (p.h1 !== undefined) q.set('h1', String(p.h1));
+    if (p.h2 !== undefined) q.set('h2', String(p.h2));
+    if (p.h3 !== undefined) q.set('h3', String(p.h3));
+    if (p.h4 !== undefined) q.set('h4', String(p.h4));
+    if (p.i1) q.set('i1', p.i1);
+    if (p.i2) q.set('i2', p.i2);
+    if (p.i3) q.set('i3', p.i3);
+    if (p.i4) q.set('i4', p.i4);
+    if (p.i5) q.set('i5', p.i5);
+    return `${p.scheme}://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 51820}?${q.toString()}${frag}`;
+  }
+
   const params = new URLSearchParams();
   if (p.scheme === 'vless') params.set('encryption', normalizeVlessEncryption(p.encryption));
   params.set('type', (p.network || 'tcp').trim() || 'tcp');
@@ -1377,30 +2011,94 @@ export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
   if (p.sid) params.set('sid', p.sid);
   if (p.spx) params.set('spx', p.spx);
   if (p.pqv) params.set('pqv', p.pqv);
-  const hostFmt = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host;
-  const frag = p.tag ? `#${encodeURIComponent(p.tag)}` : '';
   return `${p.scheme}://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 443}?${params.toString()}${frag}`;
 }
 
 export function buildHardenedProxyConfig(
   parsed: ParsedProxyUri,
-  options: HardenerOptions
+  options: HardenerOptions,
+  proxySettings: ProxyModeSettings = DEFAULT_PROXY_SETTINGS
 ): Record<string, unknown> {
+  const cleanListenIp = proxySettings.listenIp.trim() || '127.0.0.1';
+  const socksPort = Math.min(65535, Math.max(1024, Number(proxySettings.socksPort) || 10808));
+  const httpPort = Math.min(65535, Math.max(1024, Number(proxySettings.httpPort) || 10809));
+  const hasAuth = Boolean(proxySettings.authUser.trim());
+  const socksInbound: Record<string, unknown> = {
+    tag: 'socks-in',
+    listen: cleanListenIp,
+    port: socksPort,
+    protocol: 'socks',
+    settings: hasAuth
+      ? {
+          auth: 'password',
+          accounts: [{ user: proxySettings.authUser.trim(), pass: proxySettings.authPass }],
+          udp: true,
+          ip: cleanListenIp,
+        }
+      : { auth: 'noauth', udp: true, ip: cleanListenIp },
+    sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true },
+  };
+  const httpInbound: Record<string, unknown> = {
+    tag: 'http-in',
+    listen: cleanListenIp,
+    port: httpPort,
+    protocol: 'http',
+    settings: hasAuth
+      ? {
+          accounts: [{ user: proxySettings.authUser.trim(), pass: proxySettings.authPass }],
+          allowTransparent: false,
+        }
+      : { allowTransparent: false },
+  };
+
+  if (parsed.scheme === 'wireguard' || parsed.scheme === 'amneziawg') {
+    return {
+      log: { level: 'error' },
+      connection_mode: proxySettings.connectionMode,
+      local_socks_addr: `${cleanListenIp}:${socksPort}`,
+      local_http_addr: `${cleanListenIp}:${httpPort}`,
+      proxy_auth_enabled: hasAuth,
+      mode: parsed.scheme,
+      outbound: {
+        type: parsed.scheme,
+        tag: parsed.tag,
+        endpoint: `${parsed.host}:${parsed.port}`,
+        local_address: parsed.localIp || '172.16.0.2/32',
+        dns: parsed.dns || '1.1.1.1,8.8.8.8',
+        mtu: parsed.mtu || (parsed.scheme === 'amneziawg' ? 1376 : 1280),
+        private_key: '***configured***',
+        peer_public_key: parsed.pbk || '',
+        has_preshared_key: Boolean(parsed.presharedKey),
+        amnezia_obfuscation:
+          parsed.scheme === 'amneziawg'
+            ? {
+                jc: parsed.jc ?? 4,
+                jmin: parsed.jmin ?? 40,
+                jmax: parsed.jmax ?? 70,
+                s1: parsed.s1 ?? 0,
+                s2: parsed.s2 ?? 0,
+                h1: parsed.h1 ?? 1,
+                h2: parsed.h2 ?? 2,
+                h3: parsed.h3 ?? 3,
+                h4: parsed.h4 ?? 4,
+                i1: parsed.i1,
+                i2: parsed.i2,
+                i3: parsed.i3,
+                i4: parsed.i4,
+                i5: parsed.i5,
+              }
+            : undefined,
+      },
+      inbounds: [socksInbound, httpInbound],
+    };
+  }
+
   if (parsed.rawXrayJson) {
     try {
       const root = JSON.parse(parsed.rawXrayJson) as Record<string, unknown>;
       normalizeXrayRootTs(root);
       root.log = { level: 'error', loglevel: 'error' };
-      root.inbounds = [
-        {
-          tag: 'socks-in',
-          listen: '127.0.0.1',
-          port: 10808,
-          protocol: 'socks',
-          settings: { auth: 'noauth', udp: true, ip: '127.0.0.1' },
-          sniffing: { enabled: true, destOverride: ['http', 'tls', 'quic'], routeOnly: true },
-        },
-      ];
+      root.inbounds = [socksInbound, httpInbound];
       const cleanSni = (options.customSni || '').trim();
       const outs = Array.isArray(root.outbounds)
         ? (root.outbounds as Array<Record<string, unknown>>)
@@ -1450,6 +2148,45 @@ export function buildHardenedProxyConfig(
     } catch {
       // Fallback to standard synthesis
     }
+  }
+
+  if (parsed.scheme === 'socks' || parsed.scheme === 'http') {
+    const srv: Record<string, unknown> = { address: parsed.host, port: parsed.port };
+    const u = (parsed.method || '').trim();
+    if (u || parsed.idOrPassword) {
+      srv.users = [{ user: u, pass: parsed.idOrPassword }];
+    }
+    return {
+      log: { level: 'error' },
+      connection_mode: proxySettings.connectionMode,
+      inbounds: [socksInbound, httpInbound],
+      dns: {
+        queryStrategy: 'UseIPv4',
+        servers: ['tcp://1.1.1.1', 'tcp://8.8.8.8'],
+      },
+      outbounds: [
+        {
+          protocol: parsed.scheme,
+          tag: 'proxy',
+          settings: { servers: [srv] },
+          streamSettings: {
+            network: 'tcp',
+            security: parsed.security || 'none',
+            ...(parsed.security === 'tls' ? { tlsSettings: { serverName: parsed.sni || parsed.host } } : {}),
+            sockopt: { tcpNoDelay: true, tcpKeepAliveInterval: 15 },
+          },
+        },
+        { protocol: 'freedom', tag: 'direct' },
+        { protocol: 'blackhole', tag: 'block' },
+      ],
+      routing: {
+        domainStrategy: 'AsIs',
+        rules: [
+          ...(options.adBlocker ? [{ type: 'field', domain: ADBLOCKER_DOMAINS_TS, outboundTag: 'block' }] : []),
+          { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' },
+        ],
+      },
+    };
   }
 
   const effectiveSni = (options.customSni || '').trim() || parsed.sni || parsed.host;
@@ -2513,7 +3250,31 @@ export function computeSubscriptionMetrics(
   };
 }
 
-const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https|json):\/\//i;
+export function buildDnsShareUri(p: DnsTunnelProfile): string {
+  if (p.rawUri && p.rawUri.trim()) {
+    return p.rawUri.trim();
+  }
+  const q = new URLSearchParams();
+  if (p.domain) q.set('zone', p.domain);
+  if (p.pubKey) q.set('key', p.pubKey);
+  if (p.engine) q.set('engine', p.engine);
+  if (p.resolvers.length > 0) q.set('resolvers', p.resolvers.join(','));
+  if (p.transport) q.set('transport', p.transport);
+  if (p.recordType) q.set('type', p.recordType);
+  if (p.dohUrl && p.transport === 'doh') q.set('doh', p.dohUrl);
+  if (p.tcpMode && p.tcpMode !== 'auto') q.set('tcp', p.tcpMode);
+  if (p.sshEnabled && p.sshUser) {
+    q.set('ssh', '1');
+    q.set('ssh_host', p.sshHost || '127.0.0.1');
+    q.set('ssh_port', String(p.sshPort || 22));
+    q.set('ssh_user', p.sshUser);
+    if (p.sshPass) q.set('ssh_pass', p.sshPass);
+  }
+  const frag = p.name ? `#${encodeURIComponent(p.name)}` : '';
+  return `unbar://?${q.toString()}${frag}`;
+}
+
+const SUB_URI_LINE_RE = /^(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json):\/\//i;
 
 export function parseV2raySubscriptionPayload(params: {
   url: string;
@@ -2530,12 +3291,15 @@ export function parseV2raySubscriptionPayload(params: {
   }
 
   let decodedText = rawBody;
-  const hasDirectProxyLines = rawBody
-    .split(/\r?\n/)
-    .some((line) => {
-      const t = line.trim();
-      return SUB_URI_LINE_RE.test(t) || t.startsWith('{') || t.startsWith('[');
-    });
+  const hasWireguardIni = /\[interface\]/i.test(rawBody) && /\[peer\]/i.test(rawBody);
+  const hasDirectProxyLines =
+    hasWireguardIni ||
+    rawBody
+      .split(/\r?\n/)
+      .some((line) => {
+        const t = line.trim();
+        return SUB_URI_LINE_RE.test(t) || t.startsWith('{') || t.startsWith('[');
+      });
 
   if (!hasDirectProxyLines && !rawBody.includes('#profile-title') && !rawBody.includes('#subscription-userinfo')) {
     try {
@@ -2543,6 +3307,7 @@ export function parseV2raySubscriptionPayload(params: {
       if (
         candidate &&
         (SUB_URI_LINE_RE.test(candidate) ||
+          (/\[interface\]/i.test(candidate) && /\[peer\]/i.test(candidate)) ||
           candidate.includes('://') ||
           candidate.includes('#profile-title') ||
           candidate.startsWith('{') ||
@@ -2562,8 +3327,28 @@ export function parseV2raySubscriptionPayload(params: {
   const seen = new Set<string>();
   let skippedCount = 0;
 
+  // Support WireGuard / AmneziaWG INI .conf subscription or imported file (including multi-section INI files)
+  if (/\[interface\]/i.test(decodedText) && /\[peer\]/i.test(decodedText)) {
+    const iniChunks = decodedText
+      .split(/(?=^\[Interface\])/im)
+      .map((chunk) => chunk.trim())
+      .filter((chunk) => /\[interface\]/i.test(chunk) && /\[peer\]/i.test(chunk));
+    for (const chunk of iniChunks) {
+      const p = parseWireguardOrAmneziaIni(chunk);
+      if (p.ok) {
+        const canonicalUri = buildProxyUriFromParsed(p.parsed);
+        if (!seen.has(canonicalUri)) {
+          seen.add(canonicalUri);
+          validUris.push(canonicalUri);
+        }
+      } else {
+        skippedCount++;
+      }
+    }
+  }
+
   const cleanedWholeJson = stripJsonCommentsAndTrailingCommas(decodedText);
-  if (cleanedWholeJson.startsWith('[') || cleanedWholeJson.startsWith('{')) {
+  if (validUris.length === 0 && (cleanedWholeJson.startsWith('[') || cleanedWholeJson.startsWith('{'))) {
     try {
       const wholeParsed = JSON.parse(cleanedWholeJson) as unknown;
       if (Array.isArray(wholeParsed)) {

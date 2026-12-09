@@ -127,6 +127,42 @@ const (
 	masqueSendBatchSz = 32 * 1024
 )
 
+// Whitelisted SNIs verified to bypass IPv4 MASQUE-H2 SNI filtering when www.cloudflare.com is blocked.
+var defaultMasqueWhitelistSnis = []string{
+	"chatgpt.com",
+	"speedtest.net",
+	"npmjs.com",
+	"researchgate.net",
+	"hcaptcha.com",
+	"github.com",
+	"chess.com",
+	"cloudflareinsights.com",
+	"grok.com",
+	"elsevier.com",
+	"qaraati.ir",
+	"iranva.ir",
+	"app.hubspot.com",
+	"masterwow.ir",
+	"ilovepdf.com",
+	"tgju.org",
+	"sciencedirect.com",
+	"hyundai.com",
+	"verizon.com",
+	"scopus.com",
+	"tandfonline.com",
+	"yahoo.com",
+	"samsung.com",
+}
+
+// Verified Cloudflare MASQUE IPv6 anycast seeds (IPv6 MASQUE-H2 is unaffected by IPv4 SNI blocks).
+var mciMasqueIPv6Subnets = []string{
+	"2606:4700:d0::a29f:c6b7",
+	"2606:4700:d0::a29f:c001",
+	"2606:4700:d1::a29f:c001",
+	"2606:4700:d0::a29f:c101",
+	"2606:4700:103::1",
+}
+
 var aetherMasquePins = []string{
 	"eb591b36ab26ba617e98371918c10bcdeae3742db6e76543f94be524dce1d555",
 	"2a38b69b256696c09a11fbf1474fe3902363633ab00dd9c297b2de649b72d72e",
@@ -285,6 +321,69 @@ func resolveAetherMasqueSni(profileSni string) string {
 		return defaultMasqueSni
 	}
 	return s
+}
+
+func isIPv6MaskEndpoint(epAddr string) bool {
+	h, _, err := net.SplitHostPort(strings.TrimSpace(epAddr))
+	cleanH := strings.Trim(strings.TrimSpace(epAddr), "[]")
+	if err == nil {
+		cleanH = strings.Trim(strings.TrimSpace(h), "[]")
+	}
+	ip := net.ParseIP(cleanH)
+	return ip != nil && ip.To4() == nil
+}
+
+// resolveAetherMasqueSniCandidates returns the SNI test list for Aether MASQUE.
+// When custom masque_sni is provided, only the user's SNI(s) are used (custom override).
+// When empty, it tests default + fallback + the whitelisted SNIs.
+func resolveAetherMasqueSniCandidates(masqueSni, profileSni string) (candidates []string, isCustom bool) {
+	trimmed := strings.TrimSpace(masqueSni)
+	if trimmed != "" {
+		fields := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ',' || r == ';' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+		})
+		seen := make(map[string]bool, len(fields))
+		out := make([]string, 0, len(fields))
+		for _, f := range fields {
+			s := strings.TrimSpace(f)
+			if s == "" {
+				continue
+			}
+			key := strings.ToLower(s)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, s)
+			}
+		}
+		if len(out) > 0 {
+			return out, true
+		}
+	}
+
+	seen := make(map[string]bool, len(defaultMasqueWhitelistSnis)+4)
+	out := make([]string, 0, len(defaultMasqueWhitelistSnis)+4)
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		key := strings.ToLower(s)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, s)
+		}
+	}
+
+	primary := resolveAetherMasqueSni(profileSni)
+	if primary != "" && !strings.EqualFold(primary, defaultMasqueSni) {
+		add(primary)
+	}
+	add(defaultMasqueSni)
+	for _, ws := range defaultMasqueWhitelistSnis {
+		add(ws)
+	}
+	add(fallbackMasqueSni)
+	return out, false
 }
 
 func verifyMasquePeerSpki(rawCerts [][]byte, expectedPub *ecdsa.PublicKey) error {
@@ -2448,10 +2547,11 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 }
 
 type mciMasqueIdentity struct {
-	clientCert tls.Certificate
-	serverPub  *ecdsa.PublicKey
-	localIPv4  netip.Addr
-	endpoints  []string
+	clientCert    tls.Certificate
+	serverPub     *ecdsa.PublicKey
+	localIPv4     netip.Addr
+	endpoints     []string
+	ipv6Endpoints []string
 }
 
 func appendMciVarint(b []byte, v uint64) []byte {
@@ -2839,6 +2939,7 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 						PublicKey string `json:"public_key"`
 						Endpoint  struct {
 							V4 string `json:"v4"`
+							V6 string `json:"v6"`
 						} `json:"endpoint"`
 					} `json:"peers"`
 				} `json:"config"`
@@ -2856,6 +2957,7 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 
 			var serverPub *ecdsa.PublicKey
 			enrolledHost := ""
+			var enrolledV6 []string
 			if len(patchParsed.Config.Peers) > 0 {
 				serverPub = decodeMciServerECDSAPubKey(patchParsed.Config.Peers[0].PublicKey)
 				epRaw := strings.TrimSpace(patchParsed.Config.Peers[0].Endpoint.V4)
@@ -2864,14 +2966,28 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 				} else if ip := net.ParseIP(epRaw); ip != nil {
 					enrolledHost = ip.String()
 				}
+				epV6Raw := strings.TrimSpace(patchParsed.Config.Peers[0].Endpoint.V6)
+				if epV6Raw != "" {
+					if normV6 := normalizeAetherMaskEndpoint(epV6Raw); normV6 != "" && isIPv6MaskEndpoint(normV6) {
+						enrolledV6 = append(enrolledV6, normV6)
+					}
+					h6 := strings.Trim(epV6Raw, "[]")
+					if h, _, splitErr := net.SplitHostPort(epV6Raw); splitErr == nil {
+						h6 = strings.Trim(h, "[]")
+					}
+					if ip6 := net.ParseIP(h6); ip6 != nil && ip6.To4() == nil {
+						enrolledV6 = append(enrolledV6, net.JoinHostPort(ip6.String(), "443"))
+					}
+				}
 			}
 
 			resCh <- enrollRes{
 				id: &mciMasqueIdentity{
-					clientCert: clientCert,
-					serverPub:  serverPub,
-					localIPv4:  localV4,
-					endpoints:  buildMciMasqueCandidateList(enrolledHost),
+					clientCert:    clientCert,
+					serverPub:     serverPub,
+					localIPv4:     localV4,
+					endpoints:     buildMciMasqueCandidateList(enrolledHost),
+					ipv6Endpoints: enrolledV6,
 				},
 			}
 		}(att.baseURL, att.hostHdr, att.fragSize)
@@ -3008,7 +3124,11 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	if rErr != nil {
 		return nil, rErr
 	}
-	udpConn, uErr := net.ListenUDP("udp", nil)
+	udpNet := "udp4"
+	if rAddr.IP != nil && rAddr.IP.To4() == nil {
+		udpNet = "udp6"
+	}
+	udpConn, uErr := net.ListenUDP(udpNet, nil)
 	if uErr != nil {
 		return nil, uErr
 	}
@@ -3021,10 +3141,14 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		_, _ = udpConn.WriteToUDP(mPkt, rAddr)
 	}
 
-	sniHost := resolveAetherMasqueSni(e.profile.Sni)
-	tlsCfg := &tls.Config{
+	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+	startIdx := 0
+	if len(sniCands) > 1 && (!isCustomSni || len(sniCands) > 1) && !isIPv6MaskEndpoint(epAddr) {
+		startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+	}
+	baseH3Tls := &tls.Config{
 		Certificates:       []tls.Certificate{id.clientCert},
-		ServerName:         sniHost,
+		ServerName:         sniCands[startIdx],
 		NextProtos:         []string{"h3"},
 		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true,
@@ -3042,11 +3166,23 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		MaxIdleTimeout:  30 * time.Second,
 		KeepAlivePeriod: 15 * time.Second,
 	}
-	qConn, qErr := qtr.Dial(ctx, rAddr, tlsCfg, quicConf)
-	if qErr != nil && sniHost != fallbackMasqueSni && ctx.Err() == nil {
-		fbTls := tlsCfg.Clone()
-		fbTls.ServerName = fallbackMasqueSni
-		qConn, qErr = qtr.Dial(ctx, rAddr, fbTls, quicConf)
+	maxH3Tries := len(sniCands)
+	if !isCustomSni && maxH3Tries > 5 {
+		maxH3Tries = 5
+	}
+	var qConn *quic.Conn
+	var qErr error
+	for tryIdx := 0; tryIdx < maxH3Tries; tryIdx++ {
+		if ctx.Err() != nil {
+			break
+		}
+		candSni := sniCands[(startIdx+tryIdx)%len(sniCands)]
+		tlsCfg := baseH3Tls.Clone()
+		tlsCfg.ServerName = candSni
+		qConn, qErr = qtr.Dial(ctx, rAddr, tlsCfg, quicConf)
+		if qErr == nil {
+			break
+		}
 	}
 	if qErr != nil {
 		_ = qtr.Close()
@@ -3260,7 +3396,13 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		return nil, err
 	}
 
-	primarySni := resolveAetherMasqueSni(e.profile.Sni)
+	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+	startIdx := 0
+	isV6 := isIPv6MaskEndpoint(epAddr)
+	if len(sniCands) > 1 && (!isV6 || isCustomSni) {
+		startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+	}
+	primarySni := sniCands[startIdx]
 	baseTlsCfg := &tls.Config{
 		Certificates:       []tls.Certificate{id.clientCert},
 		ServerName:         primarySni,
@@ -3320,14 +3462,28 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		PingTimeout:        10 * time.Second,
 		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
-			tConn, rawConn, err := dialSingleTLS(dCtx, primarySni, false)
-			if err != nil && customDialFn == nil && dCtx.Err() == nil {
-				fbSni := primarySni
-				if fbSni != fallbackMasqueSni {
-					tConn, rawConn, err = dialSingleTLS(dCtx, fallbackMasqueSni, true)
-				} else {
-					tConn, rawConn, err = dialSingleTLS(dCtx, primarySni, true)
+			maxTries := len(sniCands)
+			if !isCustomSni && maxTries > 6 {
+				maxTries = 6
+			}
+			var tConn, rawConn net.Conn
+			var err error
+			for tryIdx := 0; tryIdx < maxTries; tryIdx++ {
+				if dCtx.Err() != nil {
+					break
 				}
+				candSni := sniCands[(startIdx+tryIdx)%len(sniCands)]
+				useFrag := customDialFn == nil && tryIdx > 0
+				tConn, rawConn, err = dialSingleTLS(dCtx, candSni, useFrag)
+				if err == nil {
+					break
+				}
+				if customDialFn != nil {
+					break
+				}
+			}
+			if err != nil && customDialFn == nil && dCtx.Err() == nil {
+				tConn, rawConn, err = dialSingleTLS(dCtx, primarySni, true)
 			}
 			if err != nil {
 				return nil, err
@@ -3567,22 +3723,56 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 	orderedMasqueEps := buildMciMasqueCandidateList("", prefs...)
 	idLen := 0
 	if id != nil {
-		idLen = len(id.endpoints)
+		idLen = len(id.endpoints) + len(id.ipv6Endpoints)
 	}
-	seenM := make(map[string]bool, len(orderedMasqueEps)+idLen)
-	dialList := make([]string, 0, len(orderedMasqueEps)+idLen)
-	for _, ep := range orderedMasqueEps {
-		if ep != "" && !seenM[ep] {
-			seenM[ep] = true
-			dialList = append(dialList, ep)
+	seenM := make(map[string]bool, len(orderedMasqueEps)+idLen+len(mciMasqueIPv6Subnets)*2)
+
+	v4Pool := make([]string, 0, len(orderedMasqueEps)+idLen)
+	v6Pool := make([]string, 0, len(mciMasqueIPv6Subnets)*2+4)
+	addCandidate := func(ep string) {
+		if ep == "" || seenM[ep] {
+			return
 		}
+		seenM[ep] = true
+		if isIPv6MaskEndpoint(ep) {
+			v6Pool = append(v6Pool, ep)
+		} else {
+			v4Pool = append(v4Pool, ep)
+		}
+	}
+
+	for _, ep := range orderedMasqueEps {
+		addCandidate(ep)
 	}
 	if id != nil {
 		for _, ep := range id.endpoints {
-			if ep != "" && !seenM[ep] {
-				seenM[ep] = true
-				dialList = append(dialList, ep)
-			}
+			addCandidate(ep)
+		}
+		for _, ep6 := range id.ipv6Endpoints {
+			addCandidate(ep6)
+		}
+	}
+	for _, h6 := range mciMasqueIPv6Subnets {
+		addCandidate(net.JoinHostPort(h6, "443"))
+		addCandidate(net.JoinHostPort(h6, "8443"))
+	}
+
+	// Interleave 1 IPv6 MASQUE endpoint per batch of 4 (3 IPv4 + 1 IPv6) so IPv6-capable
+	// networks immediately connect even if all IPv4 SNIs are filtered, while IPv4-only
+	// devices see sub-millisecond EHOSTUNREACH on IPv6 slots without delaying IPv4 workers.
+	dialList := make([]string, 0, len(v4Pool)+len(v6Pool))
+	i4, i6 := 0, 0
+	for i4 < len(v4Pool) || i6 < len(v6Pool) {
+		for k := 0; k < 3 && i4 < len(v4Pool); k++ {
+			dialList = append(dialList, v4Pool[i4])
+			i4++
+		}
+		if i6 < len(v6Pool) {
+			dialList = append(dialList, v6Pool[i6])
+			i6++
+		} else if i4 < len(v4Pool) {
+			dialList = append(dialList, v4Pool[i4])
+			i4++
 		}
 	}
 	return dialList

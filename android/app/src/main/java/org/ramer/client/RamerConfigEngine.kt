@@ -16,6 +16,7 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.Inflater
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -98,7 +99,25 @@ data class ParsedProxy(
     val vcn: String = "",
     val curve: String = "",
     val echForceQuery: String = "",
-    val pqv: String = ""
+    val pqv: String = "",
+    val presharedKey: String = "",
+    val wgDns: String = "1.1.1.1,8.8.8.8",
+    val awgJc: Int = 0,
+    val awgJmin: Int = 0,
+    val awgJmax: Int = 0,
+    val awgS1: Int = 0,
+    val awgS2: Int = 0,
+    val awgH1: Long = 1L,
+    val awgH2: Long = 2L,
+    val awgH3: Long = 3L,
+    val awgH4: Long = 4L,
+    val awgI1: String = "",
+    val awgI2: String = "",
+    val awgI3: String = "",
+    val awgI4: String = "",
+    val awgI5: String = "",
+    val socksVersion: String = "socks5",
+    val rawConfigText: String = ""
 )
 
 data class SafetyGuardrailsState(
@@ -645,6 +664,21 @@ object RamerConfigEngine {
 
     const val SAMPLE_VLESS_URI =
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
+
+    const val TELEGRAM_CHANNEL_URL = "https://t.me/ram_vpn_channel"
+    const val TRON_DONATE_ADDRESS = "TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz"
+    const val DEFAULT_PROXY_LISTEN_IP = "127.0.0.1"
+    const val DEFAULT_PROXY_SOCKS_PORT = 10808
+    const val DEFAULT_PROXY_HTTP_PORT = 10809
+
+    val MASQUE_WHITELIST_SNIS = listOf(
+        "chatgpt.com", "speedtest.net", "npmjs.com", "researchgate.net",
+        "hcaptcha.com", "github.com", "chess.com", "cloudflareinsights.com",
+        "grok.com", "elsevier.com", "qaraati.ir", "iranva.ir",
+        "app.hubspot.com", "masterwow.ir", "ilovepdf.com", "tgju.org",
+        "sciencedirect.com", "hyundai.com", "verizon.com", "scopus.com",
+        "tandfonline.com", "yahoo.com", "samsung.com"
+    )
 
     fun allowedRegimesForProtocol(proto: String): List<String> = when (proto) {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
@@ -1720,10 +1754,234 @@ object RamerConfigEngine {
         }
     }
 
+    private fun inflateZlibBytes(src: ByteArray): ByteArray {
+        val tryOffsets = if (src.size > 4) listOf(4, 0) else listOf(0)
+        var lastErr: Throwable? = null
+        for (off in tryOffsets) {
+            for (nowrap in listOf(false, true)) {
+                val inflater = Inflater(nowrap)
+                try {
+                    inflater.setInput(src, off, src.size - off)
+                    val baos = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    var total = 0
+                    while (!inflater.finished() && total < 4 * 1024 * 1024) {
+                        val n = inflater.inflate(buf)
+                        if (n <= 0) {
+                            if (inflater.needsInput()) break
+                            if (inflater.needsDictionary()) break
+                        } else {
+                            baos.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                    val out = baos.toByteArray()
+                    if (out.isNotEmpty()) return out
+                } catch (t: Throwable) {
+                    lastErr = t
+                } finally {
+                    inflater.end()
+                }
+            }
+        }
+        throw lastErr ?: IllegalArgumentException("Unable to inflate vpn:// payload")
+    }
+
+    private fun splitEndpointHostPort(rawEp: String, defaultPort: Int = 51820): Pair<String, Int> {
+        val clean = rawEp.trim()
+        if (clean.isEmpty()) return Pair("", defaultPort)
+        if (clean.startsWith("[")) {
+            val endBr = clean.indexOf(']')
+            if (endBr > 0) {
+                val h = clean.substring(1, endBr).trim()
+                val rest = clean.substring(endBr + 1)
+                val p = if (rest.startsWith(":")) rest.substring(1).trim().toIntOrNull() ?: defaultPort else defaultPort
+                return Pair(h, p.coerceIn(1, 65535))
+            }
+        }
+        val firstColon = clean.indexOf(':')
+        val lastColon = clean.lastIndexOf(':')
+        if (lastColon > 0 && firstColon == lastColon) {
+            val h = clean.substring(0, lastColon).trim()
+            val p = clean.substring(lastColon + 1).trim().toIntOrNull()
+            if (p != null && p in 1..65535) {
+                return Pair(h, p)
+            }
+        }
+        return Pair(clean.trim('[', ']'), defaultPort)
+    }
+
+    fun parseWireguardOrAmneziaIni(rawIni: String, tagHint: String = ""): Pair<ParsedProxy?, String?> {
+        val clean = rawIni.trim().trimStart('\uFEFF')
+        var section = ""
+        val iface = mutableMapOf<String, String>()
+        val peer = mutableMapOf<String, String>()
+        var inlineTag = tagHint.trim()
+
+        for (rawLine in clean.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#") || line.startsWith(";")) {
+                val cBody = line.substring(1).trim()
+                if (inlineTag.isEmpty() && cBody.isNotEmpty() && !cBody.contains("=")) {
+                    inlineTag = cBody
+                }
+                continue
+            }
+            if (line.startsWith("[") && line.endsWith("]")) {
+                section = line.substring(1, line.length - 1).trim().lowercase(Locale.US)
+                continue
+            }
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val k = line.substring(0, eq).trim().lowercase(Locale.US)
+            val v = line.substring(eq + 1).trim()
+            if (section == "interface") iface[k] = v
+            else if (section == "peer") peer[k] = v
+        }
+
+        val privKey = (iface["privatekey"] ?: "").trim()
+        val peerPub = (peer["publickey"] ?: "").trim()
+        val (host, port) = splitEndpointHostPort(peer["endpoint"] ?: "", 51820)
+        if (privKey.isEmpty() || peerPub.isEmpty() || host.isEmpty()) {
+            return Pair(null, "فایل WireGuard / AmneziaWG فاقد PrivateKey، PublicKey یا Endpoint معتبر است.")
+        }
+
+        val jc = iface["jc"]?.toIntOrNull() ?: 0
+        val jmin = iface["jmin"]?.toIntOrNull() ?: 0
+        val jmax = iface["jmax"]?.toIntOrNull() ?: 0
+        val s1 = iface["s1"]?.toIntOrNull() ?: 0
+        val s2 = iface["s2"]?.toIntOrNull() ?: 0
+        val h1 = iface["h1"]?.toLongOrNull() ?: 1L
+        val h2 = iface["h2"]?.toLongOrNull() ?: 2L
+        val h3 = iface["h3"]?.toLongOrNull() ?: 3L
+        val h4 = iface["h4"]?.toLongOrNull() ?: 4L
+        val i1 = iface["i1"]?.trim().orEmpty()
+        val i2 = iface["i2"]?.trim().orEmpty()
+        val i3 = iface["i3"]?.trim().orEmpty()
+        val i4 = iface["i4"]?.trim().orEmpty()
+        val i5 = iface["i5"]?.trim().orEmpty()
+        val isAmnezia = jc > 0 || s1 > 0 || s2 > 0 ||
+            iface.containsKey("h1") || iface.containsKey("h2") ||
+            i1.isNotEmpty() || i2.isNotEmpty() || i3.isNotEmpty() || i4.isNotEmpty() || i5.isNotEmpty()
+
+        val mtu = (iface["mtu"]?.toIntOrNull() ?: if (isAmnezia) 1376 else 1280).coerceIn(576, 1500)
+        val localIp = (iface["address"] ?: "10.8.0.2/32").trim()
+        val wgDns = (iface["dns"] ?: "1.1.1.1,8.8.8.8").trim()
+        val psk = (peer["presharedkey"] ?: iface["presharedkey"] ?: "").trim()
+
+        return Pair(
+            ParsedProxy(
+                scheme = if (isAmnezia) "amneziawg" else "wireguard",
+                tag = inlineTag.ifEmpty { if (isAmnezia) "AmneziaWG-$host" else "WireGuard-$host" },
+                host = host,
+                port = port,
+                idOrPassword = privKey,
+                sni = "",
+                network = "udp",
+                security = if (isAmnezia) "amneziawg" else "wireguard",
+                path = "/",
+                mtu = mtu,
+                localIp = localIp,
+                peerPublicKey = peerPub,
+                presharedKey = psk,
+                wgDns = wgDns,
+                awgJc = jc,
+                awgJmin = jmin,
+                awgJmax = jmax,
+                awgS1 = s1,
+                awgS2 = s2,
+                awgH1 = h1,
+                awgH2 = h2,
+                awgH3 = h3,
+                awgH4 = h4,
+                awgI1 = i1,
+                awgI2 = i2,
+                awgI3 = i3,
+                awgI4 = i4,
+                awgI5 = i5,
+                rawConfigText = clean
+            ),
+            null
+        )
+    }
+
+    private fun parseAmneziaVpnUri(rawUri: String): Pair<ParsedProxy?, String?> {
+        val after = rawUri.substring("vpn://".length)
+        val tagHint = urlDecodePreservePlus(after.substringAfter("#", ""))
+        val payload = after.substringBefore("#").trim()
+        if (payload.isEmpty()) {
+            return Pair(null, "لینک vpn:// (AmneziaVPN) خالی است.")
+        }
+        return try {
+            val rawBytes = safeDecodeB64Bytes(payload)
+            val jsonStr = try {
+                String(inflateZlibBytes(rawBytes), Charsets.UTF_8).trim()
+            } catch (_: Throwable) {
+                String(rawBytes, Charsets.UTF_8).trim()
+            }
+            if (!jsonStr.startsWith("{")) {
+                return Pair(null, "محتوای باینری لینک vpn:// (AmneziaVPN) قابل رمزگشایی نیست.")
+            }
+            val rootObj = JSONObject(jsonStr)
+            val desc = rootObj.optString("description", "").trim()
+            val defaultTag = tagHint.ifEmpty { desc }.ifEmpty { "AmneziaVPN" }
+            val containers = rootObj.optJSONArray("containers")
+            val defName = rootObj.optString("defaultContainer", "").trim()
+            var pickedObj: JSONObject? = null
+            if (containers != null) {
+                for (i in 0 until containers.length()) {
+                    val c = containers.optJSONObject(i) ?: continue
+                    if (defName.isNotEmpty() && c.optString("container") == defName) {
+                        pickedObj = c
+                        break
+                    }
+                    if (pickedObj == null && (c.has("awg") || c.has("wireguard") || c.has("xray"))) {
+                        pickedObj = c
+                    }
+                }
+            }
+            val wgOrAwgObj = pickedObj?.optJSONObject("awg") ?: pickedObj?.optJSONObject("wireguard")
+            if (wgOrAwgObj != null) {
+                val lastCfg = wgOrAwgObj.optString("last_config", "").trim()
+                val iniText = if (lastCfg.startsWith("{")) {
+                    JSONObject(lastCfg).optString("config", "")
+                } else {
+                    lastCfg
+                }
+                if (iniText.contains("[Interface]", ignoreCase = true)) {
+                    val (parsedIni, errIni) = parseWireguardOrAmneziaIni(iniText, defaultTag)
+                    if (parsedIni != null) {
+                        return Pair(parsedIni.copy(rawConfigText = rawUri), null)
+                    }
+                    return Pair(null, errIni)
+                }
+            }
+            val xrayObj = pickedObj?.optJSONObject("xray")
+            val xrayCfg = xrayObj?.optString("last_config", "")?.trim().orEmpty()
+            if (xrayCfg.startsWith("{")) {
+                return parseCustomXrayJson(xrayCfg)
+            }
+            Pair(null, "پروتکل پشتیبانی‌شده در بسته Amnezia vpn:// پیدا نشد.")
+        } catch (t: Throwable) {
+            Pair(null, "ساختار لینک vpn:// (AmneziaVPN) نامعتبر است: ${t.message ?: ""}")
+        }
+    }
+
     fun parseProxyUri(rawUri: String): Pair<ParsedProxy?, String?> {
         val trimmed = rawUri.trim().trimStart('\uFEFF')
         if (trimmed.isEmpty()) {
-            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، SOCKS/HTTP یا JSON وارد کنید.")
+            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، AmneziaVPN، SOCKS/HTTP یا JSON وارد کنید.")
+        }
+
+        val lowerTrim = trimmed.lowercase(Locale.US)
+        if (lowerTrim.startsWith("vpn://")) {
+            return parseAmneziaVpnUri(trimmed)
+        }
+        if ((trimmed.contains("[Interface]", ignoreCase = true) && trimmed.contains("[Peer]", ignoreCase = true)) ||
+            (Regex("(?im)^\\s*PrivateKey\\s*=").containsMatchIn(trimmed) && Regex("(?im)^\\s*Endpoint\\s*=").containsMatchIn(trimmed))
+        ) {
+            return parseWireguardOrAmneziaIni(trimmed)
         }
 
         if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("```") || trimmed.startsWith("json://", ignoreCase = true) || !trimmed.contains("://")) {
@@ -1734,8 +1992,8 @@ object RamerConfigEngine {
             }
         }
 
-        if (trimmed.startsWith("vmess://")) {
-            val b64 = trimmed.removePrefix("vmess://").substringBefore("#").trim()
+        if (lowerTrim.startsWith("vmess://")) {
+            val b64 = trimmed.substring("vmess://".length).substringBefore("#").trim()
             if (b64.isEmpty()) return Pair(null, "ساختار لینک VMess ناقص است.")
             return try {
                 val jsonStr = decodeBase64Flexible(b64)
@@ -1781,29 +2039,100 @@ object RamerConfigEngine {
             }
         }
 
-        if (trimmed.startsWith("ss://")) {
+        if (lowerTrim.startsWith("ss://")) {
             return parseShadowsocksUri(trimmed)
         }
 
+        val socksMatch = Regex("^(socks5h?|socks4a?|socks)://", RegexOption.IGNORE_CASE).find(trimmed)
+        if (socksMatch != null) {
+            val sockVer = socksMatch.groupValues[1].lowercase(Locale.US)
+            val afterScheme = trimmed.substring(socksMatch.value.length)
+            val fragPart = urlDecodePreservePlus(afterScheme.substringAfter("#", ""))
+            var body = afterScheme.substringBefore("#").trim()
+            val queryStr = body.substringAfter("?", "")
+            body = body.substringBefore("?").trim()
+            val qp = parseRawQueryMap(queryStr)
+            var tag = fragPart.ifEmpty { qp["remarks"] ?: qp["remark"] ?: qp["name"] ?: "" }
+
+            if (!body.contains(":") && !body.contains("@")) {
+                val decodedBody = safeTryB64Utf8(body)
+                if (decodedBody.contains(":") || decodedBody.contains("@")) {
+                    body = decodedBody
+                }
+            }
+
+            var userPart = ""
+            var passPart = ""
+            val hostPortPart: String
+            val atIdx = body.lastIndexOf('@')
+            if (atIdx >= 0) {
+                var authRaw = urlDecodePreservePlus(body.substring(0, atIdx))
+                hostPortPart = body.substring(atIdx + 1)
+                if (!authRaw.contains(":") && authRaw.length >= 4 && !authRaw.equals("null", true) && !authRaw.equals("none", true)) {
+                    val decodedAuth = safeTryB64Utf8(authRaw)
+                    if (decodedAuth.contains(":")) authRaw = decodedAuth
+                }
+                if (authRaw.contains(":")) {
+                    userPart = authRaw.substringBefore(":")
+                    passPart = authRaw.substringAfter(":")
+                } else {
+                    userPart = authRaw
+                }
+            } else {
+                hostPortPart = body
+            }
+            if (userPart.isEmpty() && (!qp["user"].isNullOrEmpty() || !qp["username"].isNullOrEmpty())) {
+                userPart = qp["user"] ?: qp["username"] ?: ""
+                passPart = qp["pass"] ?: qp["password"] ?: passPart
+            }
+            val (host, port) = splitEndpointHostPort(hostPortPart, 1080)
+            if (host.isEmpty() || port !in 1..65535) {
+                return Pair(null, "آدرس سرور یا شماره پورت در لینک SOCKS نامعتبر است.")
+            }
+            if (tag.isEmpty()) tag = "SOCKS-$host"
+            val useTls = (qp["security"] ?: "").equals("tls", ignoreCase = true)
+            return Pair(
+                ParsedProxy(
+                    scheme = "socks",
+                    tag = tag,
+                    host = host,
+                    port = port,
+                    idOrPassword = passPart,
+                    sni = qp["sni"] ?: host,
+                    network = "tcp",
+                    security = if (useTls) "tls" else "none",
+                    path = "/",
+                    method = userPart.ifEmpty { null },
+                    targetStrategy = "AsIs",
+                    socksVersion = sockVer
+                ),
+                null
+            )
+        }
+
         val scheme = when {
-            trimmed.startsWith("vless://") -> "vless"
-            trimmed.startsWith("trojan://") -> "trojan"
-            trimmed.startsWith("wireguard://") || trimmed.startsWith("wg://") -> "wireguard"
-            trimmed.startsWith("socks5://") || trimmed.startsWith("socks://") -> "socks"
-            trimmed.startsWith("https://") || trimmed.startsWith("http://") -> "http"
+            lowerTrim.startsWith("vless://") -> "vless"
+            lowerTrim.startsWith("trojan://") -> "trojan"
+            lowerTrim.startsWith("amneziawg://") || lowerTrim.startsWith("awg://") -> "amneziawg"
+            lowerTrim.startsWith("wireguard://") || lowerTrim.startsWith("wg://") -> "wireguard"
+            lowerTrim.startsWith("https://") || lowerTrim.startsWith("http://") -> "http"
             else -> return Pair(
                 null,
-                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،socks:// ،http:// یا {JSON} شروع شود."
+                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود."
             )
         }
 
         return try {
-            val uri = Uri.parse(trimmed)
+            val parseTarget = if (scheme == "wireguard" || scheme == "amneziawg") {
+                "https://" + trimmed.substringAfter("://")
+            } else {
+                trimmed
+            }
+            val uri = Uri.parse(parseTarget)
             val host = (uri.host ?: "").trim('[', ']')
             val defaultPort = when (scheme) {
-                "socks" -> 1080
-                "http" -> if (trimmed.startsWith("https://")) 443 else 8080
-                "wireguard" -> 51820
+                "http" -> if (lowerTrim.startsWith("https://")) 443 else 8080
+                "wireguard", "amneziawg" -> 51820
                 else -> 443
             }
             val port = if (uri.port > 0) uri.port else defaultPort
@@ -1816,39 +2145,75 @@ object RamerConfigEngine {
             val qp = parseRawQueryMap(uri.encodedQuery)
             val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
 
-            if (scheme == "wireguard") {
-                val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: "" }
+            if (scheme == "wireguard" || scheme == "amneziawg") {
+                val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: qp["secretKey"] ?: "" }
                 val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: ""
                 if (privKey.isEmpty() || peerPub.isEmpty()) {
-                    return Pair(null, "کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard پیدا نشد.")
+                    return Pair(null, "کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard/AmneziaWG پیدا نشد.")
                 }
-                val mtu = (qp["mtu"]?.toIntOrNull() ?: 1280).coerceIn(576, 1500)
+                val jc = qp["jc"]?.toIntOrNull() ?: 0
+                val jmin = qp["jmin"]?.toIntOrNull() ?: 0
+                val jmax = qp["jmax"]?.toIntOrNull() ?: 0
+                val s1 = qp["s1"]?.toIntOrNull() ?: 0
+                val s2 = qp["s2"]?.toIntOrNull() ?: 0
+                val h1 = qp["h1"]?.toLongOrNull() ?: 1L
+                val h2 = qp["h2"]?.toLongOrNull() ?: 2L
+                val h3 = qp["h3"]?.toLongOrNull() ?: 3L
+                val h4 = qp["h4"]?.toLongOrNull() ?: 4L
+                val i1 = qp["i1"] ?: ""
+                val i2 = qp["i2"] ?: ""
+                val i3 = qp["i3"] ?: ""
+                val i4 = qp["i4"] ?: ""
+                val i5 = qp["i5"] ?: ""
+                val isAmz = scheme == "amneziawg" || jc > 0 || s1 > 0 || s2 > 0 ||
+                    qp.containsKey("h1") || i1.isNotEmpty() || i2.isNotEmpty()
+                val effScheme = if (isAmz) "amneziawg" else "wireguard"
+                val mtu = (qp["mtu"]?.toIntOrNull() ?: if (isAmz) 1376 else 1280).coerceIn(576, 1500)
                 val reserved = qp["reserved"] ?: ""
                 val localIp = qp["address"] ?: qp["ip"] ?: "172.16.0.2/32"
+                val wgDns = qp["dns"] ?: "1.1.1.1,8.8.8.8"
+                val psk = qp["presharedkey"] ?: qp["psk"] ?: ""
                 return Pair(
                     ParsedProxy(
-                        scheme = "wireguard",
+                        scheme = effScheme,
                         tag = tag,
                         host = host,
                         port = port,
                         idOrPassword = privKey,
                         sni = "",
                         network = "udp",
-                        security = "wireguard",
+                        security = effScheme,
                         path = "/",
                         mtu = mtu,
                         reserved = reserved,
                         localIp = localIp,
-                        peerPublicKey = peerPub
+                        peerPublicKey = peerPub,
+                        presharedKey = psk,
+                        wgDns = wgDns,
+                        awgJc = jc,
+                        awgJmin = jmin,
+                        awgJmax = jmax,
+                        awgS1 = s1,
+                        awgS2 = s2,
+                        awgH1 = h1,
+                        awgH2 = h2,
+                        awgH3 = h3,
+                        awgH4 = h4,
+                        awgI1 = i1,
+                        awgI2 = i2,
+                        awgI3 = i3,
+                        awgI4 = i4,
+                        awgI5 = i5,
+                        rawConfigText = trimmed
                     ),
                     null
                 )
             }
 
-            if (scheme == "socks" || scheme == "http") {
+            if (scheme == "http") {
                 val userPart = if (rawUserInfo.contains(":")) rawUserInfo.substringBefore(":") else rawUserInfo
                 val passPart = if (rawUserInfo.contains(":")) rawUserInfo.substringAfter(":") else ""
-                val useTls = trimmed.startsWith("https://") || (qp["security"] ?: "").equals("tls", ignoreCase = true)
+                val useTls = lowerTrim.startsWith("https://") || (qp["security"] ?: "").equals("tls", ignoreCase = true)
                 return Pair(
                     ParsedProxy(
                         scheme = scheme,
@@ -1860,7 +2225,7 @@ object RamerConfigEngine {
                         network = "tcp",
                         security = if (useTls) "tls" else "none",
                         path = "/",
-                        method = userPart
+                        method = userPart.ifEmpty { null }
                     ),
                     null
                 )
@@ -2067,6 +2432,58 @@ object RamerConfigEngine {
             }
         }
 
+        if (p.scheme == "socks" || p.scheme == "http") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[${p.host}]" else p.host
+            val schemeStr = if (p.scheme == "http" && p.security == "tls") "https" else p.scheme
+            val u = (p.method ?: "").trim()
+            val pass = p.idOrPassword
+            val authPart = when {
+                u.isNotEmpty() && pass.isNotEmpty() -> "${urlEncodeComponent(u)}:${urlEncodeComponent(pass)}@"
+                u.isNotEmpty() -> "${urlEncodeComponent(u)}@"
+                else -> ""
+            }
+            val qParts = mutableListOf<String>()
+            if (p.scheme == "socks" && p.security == "tls") qParts.add("security=tls")
+            if (p.sni.isNotEmpty() && p.sni != p.host) qParts.add("sni=${urlEncodeComponent(p.sni)}")
+            val qs = if (qParts.isNotEmpty()) "?${qParts.joinToString("&")}" else ""
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
+            val defPort = if (p.scheme == "socks") 1080 else 8080
+            return "$schemeStr://$authPart$formattedHost:${p.port.takeIf { it in 1..65535 } ?: defPort}$qs$fragStr"
+        }
+
+        if (p.scheme == "wireguard" || p.scheme == "amneziawg") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[${p.host}]" else p.host
+            val qParts = mutableListOf<String>()
+            fun addWg(k: String, v: String?) {
+                val clean = (v ?: "").trim()
+                if (clean.isNotEmpty()) qParts.add("${urlEncodeComponent(k)}=${urlEncodeComponent(clean)}")
+            }
+            addWg("publickey", p.peerPublicKey)
+            addWg("presharedkey", p.presharedKey)
+            addWg("address", p.localIp)
+            addWg("dns", p.wgDns)
+            qParts.add("mtu=${p.mtu.coerceIn(576, 1500)}")
+            addWg("reserved", p.reserved)
+            if (p.scheme == "amneziawg" || p.awgJc > 0 || p.awgS1 > 0 || p.awgS2 > 0) {
+                qParts.add("jc=${p.awgJc}")
+                qParts.add("jmin=${p.awgJmin}")
+                qParts.add("jmax=${p.awgJmax}")
+                qParts.add("s1=${p.awgS1}")
+                qParts.add("s2=${p.awgS2}")
+                qParts.add("h1=${p.awgH1}")
+                qParts.add("h2=${p.awgH2}")
+                qParts.add("h3=${p.awgH3}")
+                qParts.add("h4=${p.awgH4}")
+                addWg("i1", p.awgI1)
+                addWg("i2", p.awgI2)
+                addWg("i3", p.awgI3)
+                addWg("i4", p.awgI4)
+                addWg("i5", p.awgI5)
+            }
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
+            return "${p.scheme}://${urlEncodeComponent(p.idOrPassword)}@$formattedHost:${p.port.coerceIn(1, 65535)}?${qParts.joinToString("&")}$fragStr"
+        }
+
         val queryParts = mutableListOf<String>()
         fun addParam(k: String, v: String?) {
             val clean = (v ?: "").trim()
@@ -2237,7 +2654,7 @@ object RamerConfigEngine {
                         put("password", parsed.idOrPassword)
                     })))
                 }
-                "wireguard" -> {
+                "wireguard", "amneziawg" -> {
                     put("protocol", "wireguard")
                     put("settings", JSONObject().apply {
                         put("secretKey", parsed.idOrPassword)
@@ -2253,6 +2670,7 @@ object RamerConfigEngine {
                         }
                         put("peers", JSONArray().put(JSONObject().apply {
                             put("publicKey", parsed.peerPublicKey)
+                            if (parsed.presharedKey.isNotEmpty()) put("preSharedKey", parsed.presharedKey)
                             put("endpoint", "${parsed.host}:${parsed.port}")
                             put("keepAlive", 20)
                         }))
@@ -2264,17 +2682,18 @@ object RamerConfigEngine {
                         put("address", parsed.host)
                         put("port", parsed.port)
                         val u = (parsed.method ?: "").trim()
-                        if (u.isNotEmpty()) {
+                        val pass = parsed.idOrPassword
+                        if (u.isNotEmpty() || pass.isNotEmpty()) {
                             put("users", JSONArray().put(JSONObject().apply {
                                 put("user", u)
-                                put("pass", parsed.idOrPassword)
+                                put("pass", pass)
                             }))
                         }
                     })))
                 }
             }
 
-            if (parsed.scheme != "wireguard") {
+            if (parsed.scheme != "wireguard" && parsed.scheme != "amneziawg") {
                 val stream = JSONObject().apply {
                     put("network", normNet)
                     put("security", parsed.security.ifEmpty { "none" })
@@ -2410,9 +2829,10 @@ object RamerConfigEngine {
             }
         }
 
+        val isWgProto = parsed.scheme == "wireguard" || parsed.scheme == "amneziawg"
         val outbounds = JSONArray().apply {
             put(outbound)
-            if (useFragment && parsed.scheme != "wireguard") {
+            if (useFragment && !isWgProto) {
                 put(JSONObject().apply {
                     put("tag", "fragment")
                     put("protocol", "freedom")
@@ -2438,7 +2858,7 @@ object RamerConfigEngine {
         val domResolverIp = resolvers.firstOrNull {
             it != "1.1.1.1" && it != "1.0.0.1" && it != "8.8.8.8" && it != "8.8.4.4" && it != "9.9.9.9"
         } ?: "178.22.122.100"
-        val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade")
+        val isTcpOnlyTransport = normNet in listOf("ws", "xhttp", "httpupgrade") || parsed.scheme == "socks" || parsed.scheme == "http"
         val rules = JSONArray().apply {
             if (adBlocker) {
                 put(buildAdBlockerRoutingRule())
@@ -2471,7 +2891,7 @@ object RamerConfigEngine {
                 put("port", 53)
                 put("outboundTag", "dns-out")
             })
-            // For TCP-only CDN transports (ws/xhttp/httpupgrade), reject UDP/443 QUIC so browsers use TCP HTTPS cleanly with zero hang!
+            // For TCP-only CDN transports (ws/xhttp/httpupgrade) or TCP SOCKS/HTTP, reject UDP/443 QUIC so browsers use TCP HTTPS cleanly
             if (isTcpOnlyTransport) {
                 put(JSONObject().apply {
                     put("type", "field")
@@ -2507,11 +2927,13 @@ object RamerConfigEngine {
             })
         }
 
-        // Use tcp://1.1.1.1 + tcp://8.8.8.8 + 1.1.1.1 to avoid DoH TLS-inside-TLS deadlock!
+        // For SOCKS/HTTP outbounds omit bare UDP DNS "1.1.1.1" (TCP-only SOCKS servers fail UDP-Associate)
         val dnsServers = JSONArray().apply {
             put("tcp://1.1.1.1")
             put("tcp://8.8.8.8")
-            put("1.1.1.1")
+            if (parsed.scheme != "socks" && parsed.scheme != "http") {
+                put("1.1.1.1")
+            }
             if (domesticSplit) {
                 put(JSONObject().apply {
                     put("address", domResolverIp)
@@ -2535,9 +2957,13 @@ object RamerConfigEngine {
             })
         }
 
-        val domainStrat = when (parsed.targetStrategy.trim()) {
-            "AsIs", "IPIfNonMatch", "IPOnDemand" -> parsed.targetStrategy.trim()
-            else -> "IPIfNonMatch"
+        val domainStrat = if (parsed.scheme == "socks" || parsed.scheme == "http") {
+            "AsIs"
+        } else {
+            when (parsed.targetStrategy.trim()) {
+                "AsIs", "IPIfNonMatch", "IPOnDemand" -> parsed.targetStrategy.trim()
+                else -> "IPIfNonMatch"
+            }
         }
 
         return JSONObject().apply {
@@ -2790,7 +3216,15 @@ object RamerConfigEngine {
         dnsSshUser: String = "",
         dnsSshPass: String = "",
         dnsSshPrivKey: String = "",
-        dnsSshPassphrase: String = ""
+        dnsSshPassphrase: String = "",
+        connectionMode: String = "vpn",
+        localListenIp: String = DEFAULT_PROXY_LISTEN_IP,
+        localSocksPort: Int = DEFAULT_PROXY_SOCKS_PORT,
+        localHttpPort: Int = DEFAULT_PROXY_HTTP_PORT,
+        proxyAuthUser: String = "",
+        proxyAuthPass: String = "",
+        parsedWireguard: ParsedProxy? = null,
+        masqueSni: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -2805,12 +3239,19 @@ object RamerConfigEngine {
             .distinct()
             .forEach { splitPkgArr.put(it) }
 
+        val cleanListenIp = localListenIp.trim().ifEmpty { DEFAULT_PROXY_LISTEN_IP }
+        val effSocksPort = localSocksPort.coerceIn(1024, 65535)
+        val effHttpPort = localHttpPort.coerceIn(1024, 65535)
+        val effConnMode = if (connectionMode.equals("proxy", ignoreCase = true)) "proxy" else "vpn"
+
         return JSONObject().apply {
             put("mode", mode)
+            put("connection_mode", effConnMode)
             put("regime", regime)
             put("endpoint", endpoint)
             put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 360))
             put("sni", sni)
+            if (masqueSni.trim().isNotEmpty()) put("masque_sni", masqueSni.trim())
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
             put("max_qps_per_resolver", maxQps.coerceIn(1, 15))
@@ -2823,7 +3264,12 @@ object RamerConfigEngine {
             put("anti_amplification_lock", antiAmp)
             put("kill_switch", killSwitch)
             put("ad_blocker", adBlocker)
-            put("local_socks_addr", "127.0.0.1:10808")
+            put("local_socks_addr", "$cleanListenIp:$effSocksPort")
+            put("local_http_addr", "$cleanListenIp:$effHttpPort")
+            if (proxyAuthUser.trim().isNotEmpty()) {
+                put("proxy_auth_user", proxyAuthUser.trim())
+                put("proxy_auth_pass", proxyAuthPass)
+            }
 
             fun appendAetherOptions() {
                 val fallbacksArr = JSONArray()
@@ -2899,7 +3345,7 @@ object RamerConfigEngine {
                         appendAetherOptions()
                     }
                 }
-                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "socks", "http" -> {
+                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> {
                     if (xrayConfigJson.isNotEmpty()) {
                         put("xray_config_json", xrayConfigJson)
                     }
@@ -2908,6 +3354,30 @@ object RamerConfigEngine {
                     put("proxy_network", proxyNetwork)
                     put("proxy_path", proxyPath)
                     put("proxy_security", proxySecurity)
+                    if (parsedWireguard != null && (parsedWireguard.scheme == "wireguard" || parsedWireguard.scheme == "amneziawg")) {
+                        put("wg_private_key", parsedWireguard.idOrPassword)
+                        put("wg_peer_public_key", parsedWireguard.peerPublicKey)
+                        put("wg_preshared_key", parsedWireguard.presharedKey)
+                        put("wg_endpoint", "${parsedWireguard.host}:${parsedWireguard.port}")
+                        put("wg_local_ip", parsedWireguard.localIp.ifEmpty { "172.16.0.2/32" })
+                        put("wg_dns", parsedWireguard.wgDns.ifEmpty { "1.1.1.1,8.8.8.8" })
+                        put("wg_mtu", parsedWireguard.mtu)
+                        if (parsedWireguard.reserved.isNotEmpty()) put("wg_reserved", parsedWireguard.reserved)
+                        put("awg_jc", parsedWireguard.awgJc)
+                        put("awg_jmin", parsedWireguard.awgJmin)
+                        put("awg_jmax", parsedWireguard.awgJmax)
+                        put("awg_s1", parsedWireguard.awgS1)
+                        put("awg_s2", parsedWireguard.awgS2)
+                        put("awg_h1", parsedWireguard.awgH1)
+                        put("awg_h2", parsedWireguard.awgH2)
+                        put("awg_h3", parsedWireguard.awgH3)
+                        put("awg_h4", parsedWireguard.awgH4)
+                        if (parsedWireguard.awgI1.isNotEmpty()) put("awg_i1", parsedWireguard.awgI1)
+                        if (parsedWireguard.awgI2.isNotEmpty()) put("awg_i2", parsedWireguard.awgI2)
+                        if (parsedWireguard.awgI3.isNotEmpty()) put("awg_i3", parsedWireguard.awgI3)
+                        if (parsedWireguard.awgI4.isNotEmpty()) put("awg_i4", parsedWireguard.awgI4)
+                        if (parsedWireguard.awgI5.isNotEmpty()) put("awg_i5", parsedWireguard.awgI5)
+                    }
                 }
                 "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> {
                     put("dns_engine", dnsEngine.ifEmpty { "soar" })
@@ -3105,7 +3575,7 @@ object RamerConfigEngine {
         )
     }
 
-    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|socks|socks5|http|https|json)://", RegexOption.IGNORE_CASE)
+    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json)://", RegexOption.IGNORE_CASE)
 
     fun parseV2raySubscriptionBody(
         url: String,
@@ -3123,10 +3593,11 @@ object RamerConfigEngine {
 
         var decodedText = rawBody
         val looksRawJson = rawBody.startsWith("{") || rawBody.startsWith("[")
-        val hasDirectProxyLines = !looksRawJson && rawBody.lineSequence().any {
+        val hasWgIni = rawBody.contains("[Interface]", ignoreCase = true) && rawBody.contains("[Peer]", ignoreCase = true)
+        val hasDirectProxyLines = !looksRawJson && (hasWgIni || rawBody.lineSequence().any {
             val t = it.trim()
             subSchemeRegex.containsMatchIn(t) || t.startsWith("{")
-        }
+        })
         if (!looksRawJson && !hasDirectProxyLines && !rawBody.contains("#profile-title") && !rawBody.contains("#subscription-userinfo")) {
             try {
                 val compact = rawBody.replace(Regex("\\s+"), "").replace('-', '+').replace('_', '/')
@@ -3135,6 +3606,7 @@ object RamerConfigEngine {
                 val candTrim = candidate.trim().trimStart('\uFEFF')
                 if (
                     subSchemeRegex.containsMatchIn(candTrim) ||
+                    (candTrim.contains("[Interface]", ignoreCase = true) && candTrim.contains("[Peer]", ignoreCase = true)) ||
                     candTrim.contains("://") ||
                     candTrim.contains("#profile-title") ||
                     candTrim.startsWith("{") ||
@@ -3155,15 +3627,24 @@ object RamerConfigEngine {
         fun addCandidate(candidateText: String) {
             val (parsed, err) = parseProxyUri(candidateText)
             if (err == null && parsed != null) {
-                val canonical = parsed.rawXrayJson ?: candidateText.trim()
+                val canonical = parsed.rawXrayJson ?: buildProxyUriFromParsed(parsed).ifEmpty { candidateText.trim() }
                 if (seen.add(canonical)) {
                     validUris.add(canonical)
                 }
             }
         }
 
+        if (decodedText.contains("[Interface]", ignoreCase = true) && decodedText.contains("[Peer]", ignoreCase = true)) {
+            val iniChunks = decodedText.split(Regex("(?im)(?=^\\[Interface\\])"))
+                .map { it.trim() }
+                .filter { it.contains("[Interface]", ignoreCase = true) && it.contains("[Peer]", ignoreCase = true) }
+            for (chunk in iniChunks) {
+                addCandidate(chunk)
+            }
+        }
+
         val cleanedFull = sanitizeJsonText(decodedText)
-        if (cleanedFull.startsWith("[")) {
+        if (validUris.isEmpty() && cleanedFull.startsWith("[")) {
             try {
                 val arr = JSONArray(cleanedFull)
                 for (i in 0 until arr.length()) {
@@ -3172,7 +3653,7 @@ object RamerConfigEngine {
                 }
             } catch (_: Throwable) {
             }
-        } else if (cleanedFull.startsWith("{")) {
+        } else if (validUris.isEmpty() && cleanedFull.startsWith("{")) {
             addCandidate(cleanedFull)
         }
 
@@ -3197,7 +3678,7 @@ object RamerConfigEngine {
         }
 
         if (validUris.isEmpty()) {
-            return Pair(null, "هیچ کانفیگ معتبر V2Ray یا JSON در لینک اشتراک پیدا نشد.")
+            return Pair(null, "هیچ کانفیگ معتبر V2Ray، WireGuard، Amnezia یا JSON در لینک اشتراک پیدا نشد.")
         }
 
         val infoArr = parseSubscriptionUserinfo(userinfoHeader?.trim()?.ifEmpty { null } ?: bodyUserinfo)
@@ -3404,7 +3885,7 @@ object RamerConfigEngine {
     }
 
     const val FREE_V2RAY_WARNING_TEXT =
-        "🚨 هشدار: کانفیگ‌های این مخزن های رایگان و موارد مشابه، از منابع آنلاین عمومی دستچین شده، بدون مالک/مدیر مشخص بوده، و همچنین شرایط حریم خصوصی مشخصی ندارند.\nبرخی کانفیگ‌ها حتی رمزنگاری هم ندارند.\nهنگام استفاده از سایت‌های حساس، از جمله صرافی، به این موارد توجه کنید و سازنده این اپلیکیشن هیچ مسئولیتی در قبال امنیت این مخزن ها ندارد."
+        "🚨 هشدار: کانفیگ‌های این مخزن های رایگان و موارد مشابه، از منابع آنلاین عمومی دستچین شده، بدون مالک/مدیر مشخص بوده، و همچنین شرایط حریم خصوصی مشخصی ندارند.\nبرخی کانفیگ‌ها حتی رمزنگاری هم ندارند.\nهنگام استفاده از سایت‌های حساس، از جمله صرافی، به این موارد توجه کنید و سازنده این اپلیکیشن هیچ مسئولیتی در قبال این مخزن ها ندارد."
 
     val DNS_RECORD_TYPES = listOf("TXT", "AAAA", "CNAME", "A", "MX", "NS", "SRV", "NULL", "CAA")
 
@@ -4009,6 +4490,33 @@ object RamerConfigEngine {
             sshPassphrase = obj.optString("ssh_passphrase", ""),
             rawUri = obj.optString("raw_uri", "")
         )
+    }
+
+    fun buildDnsShareUri(p: DnsTunnelProfile): String {
+        val raw = p.rawUri.trim()
+        if (raw.isNotEmpty()) return raw
+        val qParts = mutableListOf<String>()
+        fun addQ(k: String, v: String?) {
+            val clean = (v ?: "").trim()
+            if (clean.isNotEmpty()) qParts.add("${urlEncodeComponent(k)}=${urlEncodeComponent(clean)}")
+        }
+        addQ("zone", p.domain)
+        addQ("key", p.pubKey)
+        addQ("engine", p.engine)
+        if (p.resolvers.isNotEmpty()) addQ("resolvers", p.resolvers.joinToString(","))
+        addQ("transport", p.transport)
+        addQ("type", p.recordType)
+        if (p.transport == "doh") addQ("doh", p.dohUrl)
+        if (p.tcpMode != "auto") addQ("tcp", p.tcpMode)
+        if (p.sshEnabled && p.sshUser.isNotEmpty()) {
+            addQ("ssh", "1")
+            addQ("ssh_host", p.sshHost)
+            addQ("ssh_port", p.sshPort.toString())
+            addQ("ssh_user", p.sshUser)
+            addQ("ssh_pass", p.sshPass)
+        }
+        val frag = if (p.name.trim().isNotEmpty()) "#${urlEncodeComponent(p.name.trim())}" else ""
+        return "unbar://?${qParts.joinToString("&")}$frag"
     }
 
     data class LaunchAdPayload(

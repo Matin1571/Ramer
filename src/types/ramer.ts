@@ -30,6 +30,7 @@ export interface WarpProfileRequest {
   enableH2Fallback: boolean;
   domesticSplitTunnel: boolean;
   deepScan?: boolean;
+  masqueSni?: string;
 }
 
 export interface WarpAccountCredentials {
@@ -82,7 +83,7 @@ export interface PsiphonConfig {
 }
 
 export interface ParsedProxyUri {
-  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'wireguard' | 'socks' | 'http' | 'xray';
+  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'wireguard' | 'amneziawg' | 'socks' | 'http' | 'xray';
   tag: string;
   host: string;
   port: number;
@@ -115,7 +116,39 @@ export interface ParsedProxyUri {
   fp?: string;
   alpn?: string;
   pqv?: string;
+  presharedKey?: string;
+  localIp?: string;
+  dns?: string;
+  mtu?: number;
+  reserved?: string;
+  jc?: number;
+  jmin?: number;
+  jmax?: number;
+  s1?: number;
+  s2?: number;
+  h1?: number;
+  h2?: number;
+  h3?: number;
+  h4?: number;
+  i1?: string;
+  i2?: string;
+  i3?: string;
+  i4?: string;
+  i5?: string;
+  socksVersion?: string;
+  rawConfigText?: string;
   rawXrayJson?: string;
+}
+
+export type ConnectionMode = 'vpn' | 'proxy';
+
+export interface ProxyModeSettings {
+  connectionMode: ConnectionMode;
+  listenIp: string;
+  socksPort: number;
+  httpPort: number;
+  authUser: string;
+  authPass: string;
 }
 
 export interface LegacyServerInput {

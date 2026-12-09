@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/cipher"
@@ -48,6 +49,7 @@ type ClientProfile struct {
 	WarpRegOk          bool     `json:"warp_registration_ok"`
 	ConnectTimeoutSec  int      `json:"connect_timeout_sec"`
 	Sni                string   `json:"sni"`
+	MasqueSni          string   `json:"masque_sni"`
 	SharedSecret       string   `json:"shared_secret"`
 	MaxQPS             int      `json:"max_qps_per_resolver"`
 	Resolvers          []string `json:"resolvers"`
@@ -128,6 +130,32 @@ type ClientProfile struct {
 	DnsSshPassphrase    string   `json:"dns_ssh_passphrase"`
 	DnsSocksUser        string   `json:"dns_socks_user"`
 	DnsSocksPass        string   `json:"dns_socks_pass"`
+	ConnectionMode      string   `json:"connection_mode"`
+	LocalHttpAddr       string   `json:"local_http_addr"`
+	ProxyAuthUser       string   `json:"proxy_auth_user"`
+	ProxyAuthPass       string   `json:"proxy_auth_pass"`
+	WgPrivateKey        string   `json:"wg_private_key"`
+	WgPeerPublicKey     string   `json:"wg_peer_public_key"`
+	WgPresharedKey      string   `json:"wg_preshared_key"`
+	WgEndpoint          string   `json:"wg_endpoint"`
+	WgLocalIP           string   `json:"wg_local_ip"`
+	WgDNS               string   `json:"wg_dns"`
+	WgMTU               int      `json:"wg_mtu"`
+	WgReserved          []int    `json:"wg_reserved"`
+	AwgJc               int      `json:"awg_jc"`
+	AwgJmin             int      `json:"awg_jmin"`
+	AwgJmax             int      `json:"awg_jmax"`
+	AwgS1               int      `json:"awg_s1"`
+	AwgS2               int      `json:"awg_s2"`
+	AwgH1               string   `json:"awg_h1"`
+	AwgH2               string   `json:"awg_h2"`
+	AwgH3               string   `json:"awg_h3"`
+	AwgH4               string   `json:"awg_h4"`
+	AwgI1               string   `json:"awg_i1"`
+	AwgI2               string   `json:"awg_i2"`
+	AwgI3               string   `json:"awg_i3"`
+	AwgI4               string   `json:"awg_i4"`
+	AwgI5               string   `json:"awg_i5"`
 }
 
 func isAetherMode(mode string) bool {
@@ -546,6 +574,9 @@ type Engine struct {
 	aead               cipher.AEAD
 	mu                 sync.Mutex
 	listener           net.Listener
+	httpListener       net.Listener
+	internalListener   net.Listener
+	internalSocksAddr  string
 	xrayServer         *xraycore.Instance
 	httpClient         *http.Client
 	warpMu             sync.Mutex
@@ -556,6 +587,7 @@ type Engine struct {
 	mciSwarmMu         sync.Mutex
 	mciLegs            []*mciSwarmLeg
 	mciRR              atomic.Uint64
+	masqueSniRR        atomic.Uint64
 	mciDialTracker     *mciDialGuard
 	mciStallSig        chan struct{}
 	sshClient          *ssh.Client
@@ -570,6 +602,7 @@ type Engine struct {
 	aetherUpstream     *Engine
 	ikev2Sess          *ikev2Session
 	dnsSession         *dnsTunnelSession
+	awgSess            *amneziaWireguardSession
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -740,6 +773,13 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	if prof.LocalSocksAddr == "" {
 		prof.LocalSocksAddr = "127.0.0.1:10808"
 	}
+	if strings.EqualFold(strings.TrimSpace(prof.ConnectionMode), "proxy") && strings.TrimSpace(prof.LocalHttpAddr) == "" {
+		sockHost, _, spErr := net.SplitHostPort(prof.LocalSocksAddr)
+		if spErr != nil || strings.TrimSpace(sockHost) == "" {
+			sockHost = "127.0.0.1"
+		}
+		prof.LocalHttpAddr = net.JoinHostPort(sockHost, "10809")
+	}
 	if prof.SharedSecret == "" {
 		prof.SharedSecret = "ramer-default-session-key"
 	}
@@ -817,7 +857,9 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		activeMu.Unlock()
 	}
 
-	isXrayMode := prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "wireguard" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode))
+	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
+	isWireguardMode := isWireguardEngineMode(prof.Mode)
+	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
 	if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			clearActiveOnErr()
@@ -825,15 +867,32 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			eng.closeSessionTunFile()
 			return errors.New("empty xray config json")
 		}
-		overridePort := 0
-		if testLn, testErr := net.Listen("tcp", prof.LocalSocksAddr); testErr == nil {
+		socksListenHost, socksPort := splitHostPortWithDefault(prof.LocalSocksAddr, "127.0.0.1", 10808)
+		if testLn, testErr := net.Listen("tcp", net.JoinHostPort(socksListenHost, strconv.Itoa(socksPort))); testErr == nil {
 			_ = testLn.Close()
 		} else if ap, apErr := allocateFreeLoopbackAddrPort(); apErr == nil {
-			overridePort = int(ap.Port())
-			prof.LocalSocksAddr = ap.String()
+			socksPort = int(ap.Port())
+			prof.LocalSocksAddr = net.JoinHostPort(socksListenHost, strconv.Itoa(socksPort))
 			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
-		preparedJSON := prepareXrayConfigForEngineWithAllOptions(prof.XrayConfigJSON, overridePort, prof.AdBlocker, prof.hasDomesticBypassEnabled())
+		internalTunPort := 0
+		if tunFd > 0 && strings.TrimSpace(prof.ProxyAuthUser) != "" {
+			if ap, apErr := allocateFreeLoopbackAddrPort(); apErr == nil {
+				internalTunPort = int(ap.Port())
+				eng.internalSocksAddr = ap.String()
+			}
+		}
+		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+			prof.XrayConfigJSON,
+			socksListenHost,
+			socksPort,
+			prof.LocalHttpAddr,
+			prof.ProxyAuthUser,
+			prof.ProxyAuthPass,
+			internalTunPort,
+			prof.AdBlocker,
+			prof.hasDomesticBypassEnabled(),
+		)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
 			clearActiveOnErr()
@@ -872,7 +931,23 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
 		}
 		eng.listener = ln
-		go eng.serveSocksLoop()
+		requireSocksAuth := strings.TrimSpace(prof.ProxyAuthUser) != ""
+		go eng.serveSocksLoopOn(ln, requireSocksAuth)
+
+		if requireSocksAuth {
+			if intLn, intErr := net.Listen("tcp", "127.0.0.1:0"); intErr == nil {
+				eng.internalListener = intLn
+				eng.internalSocksAddr = intLn.Addr().String()
+				go eng.serveSocksLoopOn(intLn, false)
+			}
+		}
+
+		if httpAddr := strings.TrimSpace(prof.LocalHttpAddr); httpAddr != "" {
+			if hLn, hErr := net.Listen("tcp", httpAddr); hErr == nil {
+				eng.httpListener = hLn
+				go eng.serveHttpProxyLoop(hLn)
+			}
+		}
 
 		switch {
 		case isAetherMode(prof.Mode):
@@ -883,6 +958,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startIkev2Session()
 		case isDnsTunnelMode(prof.Mode):
 			go eng.startDnsTunnelSession()
+		case isWireguardEngineMode(prof.Mode):
+			go eng.startAmneziaWireguardSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
@@ -926,7 +1003,11 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.tunFd.Store(-1)
 		eng.tunFile = tunFile
 		eng.tunPumpDone = make(chan struct{})
-		activeSocksTarget.Store(prof.LocalSocksAddr)
+		tunTarget := strings.TrimSpace(eng.internalSocksAddr)
+		if tunTarget == "" {
+			tunTarget = loopbackDialAddr(prof.LocalSocksAddr)
+		}
+		activeSocksTarget.Store(tunTarget)
 		activeTunFile.Store(tunFile)
 		eng.tunActive.Store(true)
 
@@ -1034,9 +1115,19 @@ func (e *Engine) triggerCountryProbeAsync() {
 							code = fetchCloudflareTraceCountry(c)
 						}
 					}
-				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "wireguard", "socks", "http", "custom", "json":
-					if c, err := dialViaSocks5(e.profile.LocalSocksAddr, "1.1.1.1:443", 4*time.Second); err == nil {
+				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
+					sAddr, sUser, sPass := e.activeInternalSocksAddr()
+					if c, err := dialViaSocks5WithAuth(sAddr, "1.1.1.1:443", sUser, sPass, 4*time.Second); err == nil {
 						code = fetchCloudflareTraceCountry(c)
+					}
+				case "wireguard", "wg", "amneziawg", "awg":
+					if awgSess := e.getAmneziaSess(); awgSess != nil {
+						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+						c, err := awgSess.Dial(ctx, "tcp", "1.1.1.1:443")
+						cancel()
+						if err == nil {
+							code = fetchCloudflareTraceCountry(c)
+						}
 					}
 				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
@@ -1119,6 +1210,8 @@ func (e *Engine) verifyXrayConnectivity() {
 		candidates = buildXrayAdaptiveCandidateConfigsWithOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit)
 	}
 
+	socksDialAddr, socksUser, socksPass := e.activeInternalSocksAddr()
+
 	attempt := 0
 	for e.running.Load() && time.Now().Before(deadline) {
 		tgt := targets[attempt%len(targets)]
@@ -1131,7 +1224,7 @@ func (e *Engine) verifyXrayConnectivity() {
 		if stepTimeout > maxStep {
 			stepTimeout = maxStep
 		}
-		if dialErr := probeSocks5Target(e.profile.LocalSocksAddr, tgt.host, tgt.port, tgt.sni, stepTimeout); dialErr == nil {
+		if dialErr := probeSocks5TargetWithAuth(socksDialAddr, tgt.host, tgt.port, tgt.sni, socksUser, socksPass, stepTimeout); dialErr == nil {
 			label := "V2Ray متصل"
 			if isAutoRegime {
 				label = "V2Ray خودکار/مستقیم متصل"
@@ -1143,9 +1236,8 @@ func (e *Engine) verifyXrayConnectivity() {
 		// When regime is auto and primary direct probes failed, probe adaptive anti-DPI variants cleanly on an ephemeral port
 		// and seamlessly hot-swap the active Xray instance on LocalSocksAddr.
 		if isAutoRegime && len(candidates) > 1 && attempt == primaryProbesLimit && e.running.Load() && time.Now().Before(deadline) {
-			sockHost, sockPortStr, spErr := net.SplitHostPort(e.profile.LocalSocksAddr)
-			sockPort, _ := strconv.Atoi(sockPortStr)
-			if spErr == nil && sockHost != "" && sockPort > 0 {
+			socksListenHost, sockPort := splitHostPortWithDefault(e.profile.LocalSocksAddr, "127.0.0.1", 10808)
+			if sockPort > 0 {
 				for _, cand := range candidates[1:] {
 					if !e.running.Load() || !time.Now().Before(deadline) {
 						break
@@ -1182,7 +1274,21 @@ func (e *Engine) verifyXrayConnectivity() {
 						if oldSrv != nil {
 							_ = oldSrv.Close()
 						}
-						finalCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, sockPort, e.profile.AdBlocker, domesticSplit)
+						internalTunPort := 0
+						if strings.TrimSpace(e.internalSocksAddr) != "" {
+							_, internalTunPort = splitHostPortWithDefault(e.internalSocksAddr, "127.0.0.1", 0)
+						}
+						finalCfgJSON := prepareXrayConfigForEngineWithProxyOptions(
+							cand.ConfigJSON,
+							socksListenHost,
+							sockPort,
+							e.profile.LocalHttpAddr,
+							e.profile.ProxyAuthUser,
+							e.profile.ProxyAuthPass,
+							internalTunPort,
+							e.profile.AdBlocker,
+							domesticSplit,
+						)
 						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
 							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
 								if fStartErr := fSrv.Start(); fStartErr == nil {
@@ -1278,8 +1384,13 @@ func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
 		Mode string `json:"mode"`
 	}
-	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil && isIkev2Mode(modeProbe.Mode) {
-		return testIkev2DelayJSON(profileJSON)
+	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil {
+		if isIkev2Mode(modeProbe.Mode) {
+			return testIkev2DelayJSON(profileJSON)
+		}
+		if isWireguardEngineMode(modeProbe.Mode) {
+			return testWireguardDelayJSON(profileJSON)
+		}
 	}
 
 	type delayResp struct {
@@ -2108,6 +2219,25 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 		for _, item := range servers {
 			if sMap, okM := item.(map[string]any); okM && sMap != nil {
 				sMap["port"] = jsonToInt(sMap["port"], 443)
+				if normProto == "socks" || normProto == "http" {
+					if usersRaw, hasU := sMap["users"].([]any); hasU {
+						filtered := make([]any, 0, len(usersRaw))
+						for _, uRaw := range usersRaw {
+							if uMap, okU := uRaw.(map[string]any); okU && uMap != nil {
+								userStr, _ := uMap["user"].(string)
+								passStr, _ := uMap["pass"].(string)
+								if strings.TrimSpace(userStr) != "" || strings.TrimSpace(passStr) != "" {
+									filtered = append(filtered, uMap)
+								}
+							}
+						}
+						if len(filtered) > 0 {
+							sMap["users"] = filtered
+						} else {
+							delete(sMap, "users")
+						}
+					}
+				}
 			}
 		}
 	}
@@ -2176,6 +2306,46 @@ func unwrapCustomXrayConfigMap(rawJSON string) (map[string]any, bool) {
 	return normalizeNode(decoded, 0)
 }
 
+func splitHostPortWithDefault(rawAddr, defHost string, defPort int) (string, int) {
+	clean := strings.TrimSpace(rawAddr)
+	if clean == "" {
+		return defHost, defPort
+	}
+	if host, portStr, err := net.SplitHostPort(clean); err == nil {
+		h := strings.TrimSpace(host)
+		if h == "" {
+			h = defHost
+		}
+		p, pErr := strconv.Atoi(strings.TrimSpace(portStr))
+		if pErr != nil || p <= 0 || p > 65535 {
+			p = defPort
+		}
+		return h, p
+	}
+	if p, pErr := strconv.Atoi(clean); pErr == nil && p > 0 && p <= 65535 {
+		return defHost, p
+	}
+	return clean, defPort
+}
+
+func loopbackDialAddr(listenAddr string) string {
+	h, p := splitHostPortWithDefault(listenAddr, "127.0.0.1", 10808)
+	if h == "" || h == "0.0.0.0" || h == "::" || h == "[::]" {
+		h = "127.0.0.1"
+	}
+	return net.JoinHostPort(h, strconv.Itoa(p))
+}
+
+func (e *Engine) activeInternalSocksAddr() (string, string, string) {
+	if e == nil {
+		return "127.0.0.1:10808", "", ""
+	}
+	if strings.TrimSpace(e.internalSocksAddr) != "" {
+		return e.internalSocksAddr, "", ""
+	}
+	return loopbackDialAddr(e.profile.LocalSocksAddr), e.profile.ProxyAuthUser, e.profile.ProxyAuthPass
+}
+
 func prepareXrayConfigForEngine(rawJSON string, overridePort int) string {
 	return prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, false, false)
 }
@@ -2185,6 +2355,20 @@ func prepareXrayConfigForEngineWithOptions(rawJSON string, overridePort int, adB
 }
 
 func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, adBlocker bool, domesticSplit bool) string {
+	return prepareXrayConfigForEngineWithProxyOptions(rawJSON, "127.0.0.1", overridePort, "", "", "", 0, adBlocker, domesticSplit)
+}
+
+func prepareXrayConfigForEngineWithProxyOptions(
+	rawJSON string,
+	socksListen string,
+	overridePort int,
+	httpAddr string,
+	authUser string,
+	authPass string,
+	internalTunPort int,
+	adBlocker bool,
+	domesticSplit bool,
+) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
 		return rawJSON
@@ -2225,21 +2409,46 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 		lvl0["bufferSize"] = 512
 	}
 
+	listenHost := strings.TrimSpace(socksListen)
+	if listenHost == "" {
+		listenHost = "127.0.0.1"
+	}
 	targetPort := 10808
 	if overridePort > 0 {
 		targetPort = overridePort
 	}
-	defaultSocksIn := func(portVal int) map[string]any {
+	socksIpVal := listenHost
+	if socksIpVal == "0.0.0.0" || socksIpVal == "::" || socksIpVal == "[::]" {
+		socksIpVal = "127.0.0.1"
+	}
+	cleanAuthUser := strings.TrimSpace(authUser)
+	applySocksAuth := func(settings map[string]any, allowAuth bool) {
+		if allowAuth && cleanAuthUser != "" {
+			settings["auth"] = "password"
+			settings["accounts"] = []any{
+				map[string]any{"user": cleanAuthUser, "pass": authPass},
+			}
+		} else {
+			settings["auth"] = "noauth"
+			delete(settings, "accounts")
+		}
+	}
+	defaultSocksIn := func(tag string, host string, portVal int, allowAuth bool) map[string]any {
+		ipField := host
+		if ipField == "0.0.0.0" || ipField == "::" || ipField == "[::]" {
+			ipField = "127.0.0.1"
+		}
+		settingsMap := map[string]any{
+			"udp": true,
+			"ip":  ipField,
+		}
+		applySocksAuth(settingsMap, allowAuth)
 		return map[string]any{
-			"tag":      "socks-in",
-			"listen":   "127.0.0.1",
+			"tag":      tag,
+			"listen":   host,
 			"port":     portVal,
 			"protocol": "socks",
-			"settings": map[string]any{
-				"auth": "noauth",
-				"udp":  true,
-				"ip":   "127.0.0.1",
-			},
+			"settings": settingsMap,
 			"sniffing": map[string]any{
 				"enabled":      true,
 				"destOverride": []any{"http", "tls", "quic"},
@@ -2248,16 +2457,17 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 		}
 	}
 
+	var updatedInbounds []any
 	inbounds, hasIn := cfg["inbounds"].([]any)
 	if !hasIn || len(inbounds) == 0 {
-		cfg["inbounds"] = []any{defaultSocksIn(targetPort)}
+		updatedInbounds = []any{defaultSocksIn("socks-in", listenHost, targetPort, true)}
 	} else {
 		firstIn, ok := inbounds[0].(map[string]any)
 		protoIn, _ := firstIn["protocol"].(string)
 		if !ok || !strings.EqualFold(protoIn, "socks") {
-			cfg["inbounds"] = []any{defaultSocksIn(targetPort)}
+			updatedInbounds = []any{defaultSocksIn("socks-in", listenHost, targetPort, true)}
 		} else {
-			firstIn["listen"] = "127.0.0.1"
+			firstIn["listen"] = listenHost
 			if overridePort > 0 {
 				firstIn["port"] = overridePort
 			} else if _, hasPort := firstIn["port"]; !hasPort {
@@ -2270,14 +2480,41 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 			if settingsIn == nil {
 				settingsIn = map[string]any{}
 			}
-			settingsIn["auth"] = "noauth"
+			applySocksAuth(settingsIn, true)
 			settingsIn["udp"] = true
-			settingsIn["ip"] = "127.0.0.1"
+			settingsIn["ip"] = socksIpVal
 			firstIn["settings"] = settingsIn
+			updatedInbounds = []any{firstIn}
 		}
 	}
+	if internalTunPort > 0 {
+		updatedInbounds = append(updatedInbounds, defaultSocksIn("socks-tun-internal", "127.0.0.1", internalTunPort, false))
+	}
+	if strings.TrimSpace(httpAddr) != "" {
+		httpHost, httpPort := splitHostPortWithDefault(httpAddr, listenHost, 10809)
+		httpSettings := map[string]any{"allowTransparent": false}
+		if cleanAuthUser != "" {
+			httpSettings["accounts"] = []any{
+				map[string]any{"user": cleanAuthUser, "pass": authPass},
+			}
+		}
+		updatedInbounds = append(updatedInbounds, map[string]any{
+			"tag":      "http-in",
+			"listen":   httpHost,
+			"port":     httpPort,
+			"protocol": "http",
+			"settings": httpSettings,
+			"sniffing": map[string]any{
+				"enabled":      true,
+				"destOverride": []any{"http", "tls"},
+				"routeOnly":    true,
+			},
+		})
+	}
+	cfg["inbounds"] = updatedInbounds
 
 	primaryTag := ""
+	primaryProto := ""
 	serverHosts := make([]string, 0, 2)
 	hasDirectTag := false
 	hasBlockTag := false
@@ -2304,6 +2541,7 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 				}
 				if primaryTag == "" || tag == "proxy" {
 					primaryTag = tag
+					primaryProto = proto
 				}
 			}
 			settings, _ := ob["settings"].(map[string]any)
@@ -2354,12 +2592,34 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 		primaryTag = "proxy"
 	}
 
+	isSocksOrHttpUpstream := primaryProto == "socks" || primaryProto == "http"
+
 	// Ensure domestic DNS servers resolve via direct when domesticSplit is enabled so Iranian domains never leak foreign CDN IPs.
 	if domesticSplit || len(serverHosts) > 0 {
 		dnsMap, _ := cfg["dns"].(map[string]any)
 		if dnsMap == nil {
-			dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"tcp://1.1.1.1", "tcp://8.8.8.8", "1.1.1.1"}}
+			if isSocksOrHttpUpstream {
+				dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"tcp://1.1.1.1", "tcp://8.8.8.8"}}
+			} else {
+				dnsMap = map[string]any{"queryStrategy": "UseIPv4", "servers": []any{"tcp://1.1.1.1", "tcp://8.8.8.8", "1.1.1.1"}}
+			}
 			cfg["dns"] = dnsMap
+		} else if isSocksOrHttpUpstream {
+			if srvList, okS := dnsMap["servers"].([]any); okS {
+				tcpOnly := make([]any, 0, len(srvList))
+				for _, sItem := range srvList {
+					if strS, isStr := sItem.(string); isStr {
+						if strS == "1.1.1.1" || strS == "8.8.8.8" || strS == "9.9.9.9" {
+							continue
+						}
+					}
+					tcpOnly = append(tcpOnly, sItem)
+				}
+				if len(tcpOnly) == 0 {
+					tcpOnly = []any{"tcp://1.1.1.1", "tcp://8.8.8.8"}
+				}
+				dnsMap["servers"] = tcpOnly
+			}
 		}
 		if _, exists := dnsMap["tag"]; !exists {
 			dnsMap["tag"] = "dns-internal"
@@ -2417,8 +2677,14 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 
 	routingMap, _ := cfg["routing"].(map[string]any)
 	if routingMap == nil {
-		routingMap = map[string]any{"domainStrategy": "IPIfNonMatch", "rules": []any{}}
+		strategy := "IPIfNonMatch"
+		if isSocksOrHttpUpstream {
+			strategy = "AsIs"
+		}
+		routingMap = map[string]any{"domainStrategy": strategy, "rules": []any{}}
 		cfg["routing"] = routingMap
+	} else if isSocksOrHttpUpstream {
+		routingMap["domainStrategy"] = "AsIs"
 	}
 	rulesList, _ := routingMap["rules"].([]any)
 	hasDnsInternalRule := false
@@ -5640,6 +5906,10 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 }
 
 func dialViaSocks5(socksAddr, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	return dialViaSocks5WithAuth(socksAddr, targetAddr, "", "", timeout)
+}
+
+func dialViaSocks5WithAuth(socksAddr, targetAddr, username, password string, timeout time.Duration) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(targetAddr)
 	if err != nil {
 		return nil, err
@@ -5653,15 +5923,46 @@ func dialViaSocks5(socksAddr, targetAddr string, timeout time.Duration) (net.Con
 		return nil, err
 	}
 	_ = c.SetDeadline(time.Now().Add(timeout))
-	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+	useAuth := strings.TrimSpace(username) != ""
+	var greet []byte
+	if useAuth {
+		greet = []byte{0x05, 0x02, 0x00, 0x02}
+	} else {
+		greet = []byte{0x05, 0x01, 0x00}
+	}
+	if _, err := c.Write(greet); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
 	var authResp [2]byte
-	if _, err := io.ReadFull(c, authResp[:]); err != nil || authResp[0] != 0x05 || authResp[1] != 0x00 {
+	if _, err := io.ReadFull(c, authResp[:]); err != nil || authResp[0] != 0x05 {
 		_ = c.Close()
 		return nil, errors.New("socks5 auth rejected")
 	}
+	if authResp[1] == 0x02 {
+		if !useAuth || len(username) > 255 || len(password) > 255 {
+			_ = c.Close()
+			return nil, errors.New("socks5 credentials required")
+		}
+		authReq := make([]byte, 0, 3+len(username)+len(password))
+		authReq = append(authReq, 0x01, byte(len(username)))
+		authReq = append(authReq, username...)
+		authReq = append(authReq, byte(len(password)))
+		authReq = append(authReq, password...)
+		if _, err := c.Write(authReq); err != nil {
+			_ = c.Close()
+			return nil, err
+		}
+		var uResp [2]byte
+		if _, err := io.ReadFull(c, uResp[:]); err != nil || uResp[1] != 0x00 {
+			_ = c.Close()
+			return nil, errors.New("socks5 username/password rejected")
+		}
+	} else if authResp[1] != 0x00 {
+		_ = c.Close()
+		return nil, errors.New("socks5 auth method unsupported")
+	}
+
 	req := make([]byte, 0, 7+len(host))
 	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
 	req = append(req, host...)
@@ -5691,47 +5992,16 @@ func dialViaSocks5(socksAddr, targetAddr string, timeout time.Duration) (net.Con
 }
 
 func probeSocks5Target(socksAddr, host string, port uint16, sni string, timeout time.Duration) error {
-	c, err := net.DialTimeout("tcp", socksAddr, 2*time.Second)
+	return probeSocks5TargetWithAuth(socksAddr, host, port, sni, "", "", timeout)
+}
+
+func probeSocks5TargetWithAuth(socksAddr, host string, port uint16, sni, username, password string, timeout time.Duration) error {
+	c, err := dialViaSocks5WithAuth(socksAddr, net.JoinHostPort(host, strconv.Itoa(int(port))), username, password, timeout)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(timeout))
-
-	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return err
-	}
-	var authResp [2]byte
-	if _, err := io.ReadFull(c, authResp[:]); err != nil || authResp[0] != 0x05 || authResp[1] != 0x00 {
-		return errors.New("socks5 auth failed")
-	}
-
-	req := make([]byte, 0, 7+len(host))
-	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
-	req = append(req, host...)
-	req = append(req, byte(port>>8), byte(port&0xff))
-	if _, err := c.Write(req); err != nil {
-		return err
-	}
-
-	var connResp [4]byte
-	if _, err := io.ReadFull(c, connResp[:]); err != nil {
-		return err
-	}
-	if connResp[1] != 0x00 {
-		return fmt.Errorf("socks5 connect error code %d", connResp[1])
-	}
-	switch connResp[3] {
-	case 0x01:
-		_, _ = io.CopyN(io.Discard, c, 6)
-	case 0x04:
-		_, _ = io.CopyN(io.Discard, c, 18)
-	case 0x03:
-		var l [1]byte
-		if _, err := io.ReadFull(c, l[:]); err == nil {
-			_, _ = io.CopyN(io.Discard, c, int64(l[0])+2)
-		}
-	}
 
 	if port == 80 {
 		httpReq := fmt.Sprintf("HEAD /generate_204 HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", host)
@@ -6131,10 +6401,11 @@ func MeasureLivePingJSON() string {
 		return encodeResp(false, -1, "dns resolver timeout")
 	}
 
-	socksAddr := strings.TrimSpace(eng.profile.LocalSocksAddr)
-	if socksAddr == "" {
+	socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
+	if strings.TrimSpace(socksAddr) == "" {
 		if activeTarget, ok := activeSocksTarget.Load().(string); ok {
 			socksAddr = strings.TrimSpace(activeTarget)
+			sUser, sPass = "", ""
 		}
 	}
 	if socksAddr == "" {
@@ -6158,7 +6429,7 @@ func MeasureLivePingJSON() string {
 			return encodeResp(false, -1, "tunnel stopped")
 		}
 		start := time.Now()
-		if err := probeSocks5Target(socksAddr, tgt.host, tgt.port, tgt.sni, 4500*time.Millisecond); err == nil {
+		if err := probeSocks5TargetWithAuth(socksAddr, tgt.host, tgt.port, tgt.sni, sUser, sPass, 4500*time.Millisecond); err == nil {
 			ms := time.Since(start).Milliseconds()
 			if ms < 1 {
 				ms = 1
@@ -6250,12 +6521,18 @@ func (e *Engine) Stop() {
 		e.ikev2Sess = nil
 		dnsSess := e.dnsSession
 		e.dnsSession = nil
+		awgSess := e.awgSess
+		e.awgSess = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
 		e.sshClient = nil
 		ln := e.listener
 		e.listener = nil
+		httpLn := e.httpListener
+		e.httpListener = nil
+		intLn := e.internalListener
+		e.internalListener = nil
 		e.mu.Unlock()
 
 		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
@@ -6275,6 +6552,12 @@ func (e *Engine) Stop() {
 		if ln != nil {
 			_ = ln.Close()
 		}
+		if httpLn != nil {
+			_ = httpLn.Close()
+		}
+		if intLn != nil {
+			_ = intLn.Close()
+		}
 		e.closeAllClientConns()
 
 		var stopWg sync.WaitGroup
@@ -6292,6 +6575,14 @@ func (e *Engine) Stop() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
 				dnsSess.close()
+			}()
+		}
+		if awgSess != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				awgSess.Close()
 			}()
 		}
 		if ikSess != nil {
@@ -6361,30 +6652,146 @@ func (e *Engine) Stop() {
 	})
 }
 
-func (e *Engine) serveSocksLoop() {
+func (e *Engine) serveSocksLoopOn(ln net.Listener, requireAuth bool) {
 	defer func() { _ = recover() }()
-	for e.running.Load() {
-		e.mu.Lock()
-		ln := e.listener
-		e.mu.Unlock()
-		if ln == nil {
-			return
-		}
+	for e.running.Load() && ln != nil {
 		conn, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-e.stopCh:
 				return
 			default:
-				time.Sleep(50 * time.Millisecond)
-				continue
+				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+					time.Sleep(25 * time.Millisecond)
+					continue
+				}
+				return
 			}
 		}
-		go e.handleClientConn(conn)
+		go e.handleClientConnWithAuth(conn, requireAuth)
 	}
 }
 
+func (e *Engine) serveHttpProxyLoop(ln net.Listener) {
+	defer func() { _ = recover() }()
+	for e.running.Load() && ln != nil {
+		conn, err := ln.Accept()
+		if err != nil {
+			select {
+			case <-e.stopCh:
+				return
+			default:
+				if ne, ok := err.(net.Error); ok && ne.Timeout() {
+					time.Sleep(25 * time.Millisecond)
+					continue
+				}
+				return
+			}
+		}
+		go e.handleHttpProxyConn(conn)
+	}
+}
+
+func (e *Engine) handleHttpProxyConn(conn net.Conn) {
+	defer func() { _ = recover() }()
+	e.trackClientConn(conn)
+	defer func() {
+		e.untrackClientConn(conn)
+		_ = conn.Close()
+	}()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	br := bufio.NewReaderSize(conn, 16*1024)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	expectedUser := strings.TrimSpace(e.profile.ProxyAuthUser)
+	if expectedUser != "" {
+		authHdr := strings.TrimSpace(req.Header.Get("Proxy-Authorization"))
+		authorized := false
+		if strings.HasPrefix(strings.ToLower(authHdr), "basic ") {
+			decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(authHdr[6:]))
+			if decErr == nil {
+				parts := strings.SplitN(string(decoded), ":", 2)
+				if len(parts) == 2 && parts[0] == expectedUser && parts[1] == e.profile.ProxyAuthPass {
+					authorized = true
+				}
+			}
+		}
+		if !authorized {
+			_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"RAM VPN Proxy\"\r\nConnection: close\r\n\r\n")
+			return
+		}
+	}
+
+	socksAddr, sUser, sPass := e.activeInternalSocksAddr()
+
+	if strings.EqualFold(req.Method, http.MethodConnect) {
+		target := strings.TrimSpace(req.Host)
+		if target == "" && req.URL != nil {
+			target = req.URL.Host
+		}
+		if !strings.Contains(target, ":") {
+			target += ":443"
+		}
+		up, uErr := dialViaSocks5WithAuth(socksAddr, target, sUser, sPass, 12*time.Second)
+		if uErr != nil {
+			_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+			return
+		}
+		defer up.Close()
+		if _, wErr := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); wErr != nil {
+			return
+		}
+		var clientWrapped net.Conn = conn
+		if br.Buffered() > 0 {
+			buffered := make([]byte, br.Buffered())
+			_, _ = io.ReadFull(br, buffered)
+			clientWrapped = &socksClientConn{Conn: conn, preBuf: buffered, preReplied: true}
+			_ = flushPeekedToRemote(clientWrapped, up)
+		}
+		e.pipeBidirectional(clientWrapped, up)
+		return
+	}
+
+	target := strings.TrimSpace(req.Host)
+	if target == "" && req.URL != nil {
+		target = req.URL.Host
+	}
+	if target == "" {
+		_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+		return
+	}
+	if !strings.Contains(target, ":") {
+		target += ":80"
+	}
+	up, uErr := dialViaSocks5WithAuth(socksAddr, target, sUser, sPass, 12*time.Second)
+	if uErr != nil {
+		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+		return
+	}
+	defer up.Close()
+
+	req.Header.Del("Proxy-Authorization")
+	req.Header.Del("Proxy-Connection")
+	req.RequestURI = ""
+	if req.URL != nil {
+		req.URL.Scheme = ""
+		req.URL.Host = ""
+	}
+	if wErr := req.Write(up); wErr != nil {
+		return
+	}
+	e.pipeBidirectional(conn, up)
+}
+
 func (e *Engine) handleClientConn(conn net.Conn) {
+	e.handleClientConnWithAuth(conn, strings.TrimSpace(e.profile.ProxyAuthUser) != "")
+}
+
+func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 	defer func() { _ = recover() }()
 	e.trackClientConn(conn)
 	defer func() {
@@ -6399,7 +6806,44 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 	if _, err := io.ReadFull(conn, buf[:nMethods]); err != nil {
 		return
 	}
-	_, _ = conn.Write([]byte{0x05, 0x00})
+	if requireAuth && strings.TrimSpace(e.profile.ProxyAuthUser) != "" {
+		hasUserPass := false
+		for i := 0; i < nMethods; i++ {
+			if buf[i] == 0x02 {
+				hasUserPass = true
+				break
+			}
+		}
+		if !hasUserPass {
+			_, _ = conn.Write([]byte{0x05, 0xFF})
+			return
+		}
+		_, _ = conn.Write([]byte{0x05, 0x02})
+		var verLen [2]byte
+		if _, err := io.ReadFull(conn, verLen[:]); err != nil || verLen[0] != 0x01 {
+			return
+		}
+		uLen := int(verLen[1])
+		uBuf := make([]byte, uLen)
+		if _, err := io.ReadFull(conn, uBuf); err != nil {
+			return
+		}
+		var pLenB [1]byte
+		if _, err := io.ReadFull(conn, pLenB[:]); err != nil {
+			return
+		}
+		pBuf := make([]byte, int(pLenB[0]))
+		if _, err := io.ReadFull(conn, pBuf); err != nil {
+			return
+		}
+		if string(uBuf) != strings.TrimSpace(e.profile.ProxyAuthUser) || string(pBuf) != e.profile.ProxyAuthPass {
+			_, _ = conn.Write([]byte{0x01, 0x01})
+			return
+		}
+		_, _ = conn.Write([]byte{0x01, 0x00})
+	} else {
+		_, _ = conn.Write([]byte{0x05, 0x00})
+	}
 
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
 		return
@@ -6492,12 +6936,12 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		return
 	}
 
-	switch e.profile.Mode {
-	case "aether", "warp":
+	switch {
+	case isAetherMode(e.profile.Mode):
 		e.handleMciWarpStream(clientConn, targetAddr)
 		return
 
-	case "psiphon":
+	case e.profile.Mode == "psiphon":
 		if !e.psiphonReady.Load() {
 			replySocks5Outcome(clientConn, 0x05)
 			return
@@ -6533,15 +6977,19 @@ func (e *Engine) handleClientConn(conn net.Conn) {
 		replySocks5Outcome(clientConn, 0x05)
 		return
 
-	case "ikev2", "relay", "ikev2-eap":
+	case isIkev2Mode(e.profile.Mode):
 		e.handleIkev2Stream(clientConn, targetAddr)
 		return
 
+	case isWireguardEngineMode(e.profile.Mode):
+		e.handleAmneziaWgStream(clientConn, targetAddr)
+		return
+
+	case isDnsTunnelMode(e.profile.Mode):
+		e.handleDnsTunnelStream(clientConn, targetAddr)
+		return
+
 	default:
-		if isDnsTunnelMode(e.profile.Mode) {
-			e.handleDnsTunnelStream(clientConn, targetAddr)
-			return
-		}
 		replySocks5Outcome(clientConn, 0x05)
 	}
 }
@@ -6757,6 +7205,11 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 
 	if isIkev2Mode(e.profile.Mode) {
 		_ = e.handleIkev2UDP(udpConn, clientAddr, hdr, payload, host, port)
+		return
+	}
+
+	if isWireguardEngineMode(e.profile.Mode) {
+		e.handleAmneziaWgUDP(udpConn, clientAddr, hdr, payload, host, port)
 		return
 	}
 
