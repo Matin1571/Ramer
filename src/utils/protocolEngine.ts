@@ -19,8 +19,11 @@ import type {
   WarpProfileRequest,
 } from '../types/ramer';
 
-export const TELEGRAM_CHANNEL_URL = 'https://t.me/ram_vpn_channel';
+export const TELEGRAM_CHANNEL_URL = 'https://t.me/RamAINews';
+export const X_CHANNEL_URL = 'https://x.com/Ram_Newss';
 export const TRON_DONATE_ADDRESS = 'TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz';
+export const DEFAULT_QPS_PER_RESOLVER = 4;
+export const MAX_QPS_PER_RESOLVER = 10;
 
 export const DEFAULT_PROXY_SETTINGS: ProxyModeSettings = {
   connectionMode: 'vpn',
@@ -166,14 +169,27 @@ export const EXTENDED_OFFLINE_RESOLVERS = [
   { ip: '78.157.42.101', label: 'Electro Team IR 2' },
   { ip: '185.55.226.26', label: 'Begzar IR Primary (بگذر)' },
   { ip: '185.55.225.25', label: 'Begzar IR Secondary' },
+  { ip: '194.36.174.161', label: 'Shecan / Anti-Sanction IR' },
+  { ip: '172.29.0.100', label: 'HostIran / Anti-Sanction IR' },
+  { ip: '172.29.2.100', label: 'HostIran / Anti-Sanction IR 2' },
   { ip: '217.218.155.155', label: 'TCI / Mokhaberat IR' },
   { ip: '217.218.127.127', label: 'TCI / Mokhaberat IR 2' },
+  { ip: '195.46.39.39', label: 'SafeDNS / Anti-Sanction' },
+  { ip: '195.46.39.40', label: 'SafeDNS / Anti-Sanction 2' },
   { ip: '85.15.1.14', label: 'Shatel IR (شاتل)' },
   { ip: '85.15.1.15', label: 'Shatel IR 2' },
   { ip: '91.99.101.1', label: 'ParsOnline IR (پارس‌آنلاین)' },
+  { ip: '91.99.102.1', label: 'ParsOnline IR 2' },
   { ip: '185.143.232.143', label: 'AbrArvan Anycast IR' },
   { ip: '94.182.226.1', label: 'Asiatech IR (آسیاتک)' },
   { ip: '5.202.100.100', label: 'Rightel / IR Core' },
+  { ip: '5.202.100.101', label: 'Rightel / IR Core 2' },
+  { ip: '5.200.200.200', label: 'HiWeb / IR Core' },
+  { ip: '5.200.200.100', label: 'HiWeb / IR Core 2' },
+  { ip: '31.24.234.100', label: 'Zitel / IR Core' },
+  { ip: '37.156.29.50', label: 'Pishgaman IR' },
+  { ip: '185.141.171.100', label: 'Asiatech Edge IR' },
+  { ip: '185.113.59.253', label: 'IR Anti-Sanction Pool' },
   { ip: '194.225.0.1', label: 'IRANET Academic Core' },
   { ip: '193.189.123.1', label: 'IPM / IR Academic' },
   { ip: '1.1.1.1', label: 'Cloudflare Anycast' },
@@ -181,10 +197,69 @@ export const EXTENDED_OFFLINE_RESOLVERS = [
   { ip: '8.8.8.8', label: 'Google Public DNS' },
   { ip: '8.8.4.4', label: 'Google Public DNS 2' },
   { ip: '9.9.9.9', label: 'Quad9 Filtered/Unfiltered' },
+  { ip: '149.112.112.112', label: 'Quad9 Secondary' },
   { ip: '94.140.14.14', label: 'AdGuard Public DNS' },
+  { ip: '94.140.15.15', label: 'AdGuard Public DNS 2' },
+  { ip: '208.67.222.222', label: 'OpenDNS Primary' },
+  { ip: '208.67.220.220', label: 'OpenDNS Secondary' },
+  { ip: '76.76.2.0', label: 'ControlD Free' },
+  { ip: '76.76.10.0', label: 'ControlD Secondary' },
+  { ip: '185.228.168.9', label: 'CleanBrowsing Security' },
+  { ip: '45.90.28.0', label: 'NextDNS Anycast' },
   { ip: '77.88.8.8', label: 'Yandex DNS' },
+  { ip: '84.200.69.80', label: 'DNS.Watch Primary' },
   { ip: '156.154.70.1', label: 'Neustar UltraDNS' },
+  { ip: '64.6.64.6', label: 'Verisign Public DNS' },
+  { ip: '80.80.80.80', label: 'Freenom World DNS' },
 ] as const;
+
+export function parseResolverImportText(raw: string, maxTotal = 512): string[] {
+  const normalizedDigits = raw
+    .trim()
+    .replace(/^\uFEFF/, '')
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  if (!normalizedDigits) return [];
+  const out = new Set<string>();
+  const tokenRegex = /(\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2}|:\d{1,5})?)/g;
+  for (const m of normalizedDigits.matchAll(tokenRegex)) {
+    if (out.size >= maxTotal) break;
+    const token = m[1].trim();
+    const octetsPart = token.split('/')[0].split(':')[0];
+    const octets = octetsPart.split('.');
+    if (octets.length !== 4) continue;
+    const nums = octets.map((o) => Number(o));
+    if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) continue;
+    if (token.includes('/')) {
+      const prefix = Number(token.split('/')[1]);
+      if (!Number.isInteger(prefix) || prefix < 16 || prefix > 32) continue;
+      if (prefix >= 27) {
+        const baseIp =
+          (((nums[0] << 24) >>> 0) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0;
+        const hostBits = 32 - prefix;
+        const count = 1 << hostBits;
+        const mask = hostBits === 0 ? 0xffffffff : ((0xffffffff << hostBits) >>> 0);
+        const net = (baseIp & mask) >>> 0;
+        for (let offset = 0; offset < count; offset++) {
+          if (prefix < 31 && (offset === 0 || offset === count - 1)) continue;
+          const ipVal = (net + offset) >>> 0;
+          const ipStr = `${(ipVal >>> 24) & 255}.${(ipVal >>> 16) & 255}.${(ipVal >>> 8) & 255}.${ipVal & 255}`;
+          out.add(ipStr);
+          if (out.size >= maxTotal) break;
+        }
+      } else {
+        out.add(token);
+      }
+    } else if (token.includes(':')) {
+      const port = Number(token.split(':')[1]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      out.add(port === 53 ? octetsPart : `${octetsPart}:${port}`);
+    } else {
+      out.add(octetsPart);
+    }
+  }
+  return Array.from(out);
+}
 
 export const REGIME_PROFILES: Record<
   ThreatRegime,
@@ -1436,7 +1511,18 @@ function parseWireguardOrAmneziaIni(
     const eq = trimmed.indexOf('=');
     if (eq <= 0) continue;
     const key = trimmed.slice(0, eq).trim().toLowerCase();
-    const val = trimmed.slice(eq + 1).trim();
+    const rawVal = trimmed.slice(eq + 1).trim();
+    const val =
+      key === 'i1' ||
+      key === 'i2' ||
+      key === 'i3' ||
+      key === 'i4' ||
+      key === 'i5' ||
+      key === 'privatekey' ||
+      key === 'publickey' ||
+      key === 'presharedkey'
+        ? rawVal
+        : rawVal.replace(/\s+[#;].*$/, '').trim();
     if (section === 'interface') {
       iface[key] = val;
     } else if (section === 'peer') {
@@ -1790,39 +1876,35 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
     normalizedUri = `${matched}${trimmed.slice(matched.length)}`;
   }
 
-  try {
-    const scheme: ParsedProxyUri['scheme'] =
-      schemePrefix === 'https://'
-        ? 'http'
-        : (schemePrefix.slice(0, -3) as ParsedProxyUri['scheme']);
-    const urlParseInput =
-      scheme === 'wireguard' || scheme === 'amneziawg'
-        ? `https://${normalizedUri.slice(schemePrefix.length)}`
-        : normalizedUri;
-    const url = new URL(urlParseInput);
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    const defaultPort =
-      scheme === 'wireguard' || scheme === 'amneziawg'
-        ? 51820
-        : schemePrefix === 'https://'
-          ? 443
-          : scheme === 'http'
-            ? 8080
-            : 443;
-    const port = url.port ? Number(url.port) : defaultPort;
-    const rawUser = url.password
-      ? `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`
-      : decodeURIComponent(url.username || '');
-    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
-      return { ok: false, error: 'آدرس سرور یا شماره پورت در لینک نامعتبر است.' };
-    }
-
-    const rawQuery = url.search.startsWith('?') ? url.search.slice(1) : '';
-    const params = parseRawQueryPreservePlus(rawQuery);
-    const tag = decodeURIComponent(url.hash.replace(/^#/, '')) || `ramer-${scheme}`;
-
-    if (scheme === 'wireguard' || scheme === 'amneziawg') {
-      const privKey = rawUser || params.privatekey || params.privateKey || params.secretKey || '';
+  if (schemePrefix === 'wireguard://' || schemePrefix === 'amneziawg://') {
+    try {
+      const scheme: ParsedProxyUri['scheme'] =
+        schemePrefix === 'amneziawg://' ? 'amneziawg' : 'wireguard';
+      const rawAfterScheme = normalizedUri.slice(schemePrefix.length);
+      const hashIdx = rawAfterScheme.indexOf('#');
+      const beforeHash = hashIdx >= 0 ? rawAfterScheme.slice(0, hashIdx) : rawAfterScheme;
+      const rawFrag = hashIdx >= 0 ? rawAfterScheme.slice(hashIdx + 1) : '';
+      const qIdx = beforeHash.indexOf('?');
+      const hostAndAuth = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
+      const rawQuery = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+      const atIdx = hostAndAuth.lastIndexOf('@');
+      const safeDecodePreservePlus = (rawPart: string): string => {
+        if (!rawPart) return '';
+        try {
+          return decodeURIComponent(rawPart.replace(/\+/g, '%2B')).trim();
+        } catch {
+          return rawPart.trim();
+        }
+      };
+      const rawUserInfo = atIdx >= 0 ? safeDecodePreservePlus(hostAndAuth.slice(0, atIdx)) : '';
+      const hostPortPart = atIdx >= 0 ? hostAndAuth.slice(atIdx + 1) : hostAndAuth;
+      const { host, port } = splitEndpointHostPort(hostPortPart, 51820);
+      if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+        return { ok: false, error: 'آدرس سرور یا شماره پورت در لینک WireGuard/AmneziaWG نامعتبر است.' };
+      }
+      const params = parseRawQueryPreservePlus(rawQuery);
+      const tag = safeDecodePreservePlus(rawFrag) || `ramer-${scheme}`;
+      const privKey = rawUserInfo || params.privatekey || params.privateKey || params.secretKey || '';
       const peerPub = params.publickey || params.publicKey || params.peerPublicKey || '';
       if (!privKey || !peerPub) {
         return { ok: false, error: 'کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard/AmneziaWG پیدا نشد.' };
@@ -1885,7 +1967,35 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
           rawConfigText: trimmed,
         },
       };
+    } catch {
+      return { ok: false, error: 'لینک WireGuard/AmneziaWG قابل تجزیه نیست؛ فرمت آن را بررسی کنید.' };
     }
+  }
+
+  try {
+    const scheme: ParsedProxyUri['scheme'] =
+      schemePrefix === 'https://'
+        ? 'http'
+        : (schemePrefix.slice(0, -3) as ParsedProxyUri['scheme']);
+    const url = new URL(normalizedUri);
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    const defaultPort =
+      schemePrefix === 'https://'
+        ? 443
+        : scheme === 'http'
+          ? 8080
+          : 443;
+    const port = url.port ? Number(url.port) : defaultPort;
+    const rawUser = url.password
+      ? `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`
+      : decodeURIComponent(url.username || '');
+    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+      return { ok: false, error: 'آدرس سرور یا شماره پورت در لینک نامعتبر است.' };
+    }
+
+    const rawQuery = url.search.startsWith('?') ? url.search.slice(1) : '';
+    const params = parseRawQueryPreservePlus(rawQuery);
+    const tag = decodeURIComponent(url.hash.replace(/^#/, '')) || `ramer-${scheme}`;
 
     if (scheme === 'http') {
       const colonIdx = rawUser.indexOf(':');

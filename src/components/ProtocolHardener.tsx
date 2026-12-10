@@ -528,17 +528,22 @@ export function ProtocolHardener({
     if (queue.length === 0) return;
     const runId = ++pingBatchRunIdRef.current;
     setPingProgress({ done: 0, total: queue.length });
-    let done = 0;
+    let nextIndex = 0;
+    let doneCount = 0;
+    const workerCount = Math.min(3, queue.length);
     try {
-      for (let i = 0; i < queue.length; i += 3) {
-        if (pingBatchRunIdRef.current !== runId) return;
-        const chunk = queue.slice(i, i + 3);
-        await Promise.all(chunk.map((u) => testV2rayNodePing(u)));
-        done += chunk.length;
-        if (pingBatchRunIdRef.current === runId) {
-          setPingProgress({ done, total: queue.length });
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (pingBatchRunIdRef.current === runId) {
+          const idx = nextIndex++;
+          if (idx >= queue.length) break;
+          await testV2rayNodePing(queue[idx]);
+          doneCount++;
+          if (pingBatchRunIdRef.current === runId) {
+            setPingProgress({ done: doneCount, total: queue.length });
+          }
         }
-      }
+      });
+      await Promise.all(workers);
     } finally {
       if (pingBatchRunIdRef.current === runId) {
         setPingProgress(null);
@@ -1375,6 +1380,7 @@ export function ProtocolHardener({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {FREE_V2RAY_REPOS.map((repo) => {
                     const isSelected = selectedFreeRepoId === repo.id;
+                    const isRecommended = repo.id === 'homayoun';
                     return (
                       <button
                         key={repo.id}
@@ -1384,18 +1390,30 @@ export function ProtocolHardener({
                         className={`rounded-lg border p-3.5 text-right transition-colors ${
                           isSelected
                             ? 'border-teal-700 bg-teal-50/70 text-teal-950'
-                            : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50/70'
+                            : isRecommended
+                              ? 'border-emerald-400 bg-emerald-50/50 text-slate-900 hover:border-emerald-500 hover:bg-emerald-50'
+                              : 'border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50/70'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-sm font-semibold text-slate-900">{repo.title}</span>
-                          <span
-                            className={`text-[11px] font-semibold shrink-0 ${
-                              isSelected ? 'text-teal-700' : repo.id === 'homayoun' ? 'text-emerald-700' : 'text-slate-400'
-                            }`}
-                          >
-                            {isSelected ? '✓ انتخاب‌شده' : repo.id === 'homayoun' ? 'پیشنهادی' : 'انتخاب'}
-                          </span>
+                          {isRecommended ? (
+                            <span
+                              className={`inline-flex items-center rounded-md px-2.5 py-1 text-xs font-bold text-white shrink-0 ${
+                                isSelected ? 'bg-teal-700' : 'bg-emerald-600'
+                              }`}
+                            >
+                              {isSelected ? '✓ انتخاب‌شده · ★ پیشنهادی' : '★ پیشنهادی ویژه'}
+                            </span>
+                          ) : (
+                            <span
+                              className={`text-[11px] font-semibold shrink-0 ${
+                                isSelected ? 'text-teal-700' : 'text-slate-400'
+                              }`}
+                            >
+                              {isSelected ? '✓ انتخاب‌شده' : 'انتخاب'}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{repo.subtitle}</p>
                       </button>

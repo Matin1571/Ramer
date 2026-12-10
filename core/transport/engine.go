@@ -767,8 +767,10 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			return fmt.Errorf("invalid profile json: %w", err)
 		}
 	}
-	if prof.MaxQPS <= 0 || prof.MaxQPS > 15 {
-		prof.MaxQPS = 8
+	if prof.MaxQPS <= 0 {
+		prof.MaxQPS = 4
+	} else if prof.MaxQPS > 10 {
+		prof.MaxQPS = 10
 	}
 	if prof.LocalSocksAddr == "" {
 		prof.LocalSocksAddr = "127.0.0.1:10808"
@@ -1382,14 +1384,31 @@ func buildDownloadRequest(hostHdr, path, rangeHdr string) string {
 // TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/multi-ping stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
-		Mode string `json:"mode"`
+		Mode           string `json:"mode"`
+		WgEndpoint     string `json:"wg_endpoint"`
+		XrayConfigJSON string `json:"xray_config_json"`
 	}
 	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil {
 		if isIkev2Mode(modeProbe.Mode) {
 			return testIkev2DelayJSON(profileJSON)
 		}
-		if isWireguardEngineMode(modeProbe.Mode) {
+		if isWireguardEngineMode(modeProbe.Mode) || strings.TrimSpace(modeProbe.WgEndpoint) != "" {
 			return testWireguardDelayJSON(profileJSON)
+		}
+		rawCandidate := strings.TrimSpace(modeProbe.XrayConfigJSON)
+		if rawCandidate == "" {
+			rawCandidate = profileJSON
+		}
+		if cfgMap, ok := unwrapCustomXrayConfigMap(rawCandidate); ok && cfgMap != nil {
+			if outbounds, okOut := cfgMap["outbounds"].([]any); okOut && len(outbounds) > 0 {
+				if firstOb, okOb := outbounds[0].(map[string]any); okOb && firstOb != nil {
+					p, _ := firstOb["protocol"].(string)
+					t, _ := firstOb["type"].(string)
+					if isWireguardEngineMode(p) || isWireguardEngineMode(t) {
+						return testWireguardDelayJSON(profileJSON)
+					}
+				}
+			}
 		}
 	}
 

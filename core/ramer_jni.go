@@ -175,6 +175,16 @@ func Java_org_ramer_client_RamerNative_scanDnsResolvers(env *C.JNIEnv, cls C.jcl
 	return returnCStringToJava(env, transport.ScanDnsResolversJSON(profileJSON))
 }
 
+//export Java_org_ramer_client_RamerNative_getDnsScanProgress
+func Java_org_ramer_client_RamerNative_getDnsScanProgress(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"active":false,"stage":"idle","total":0,"tested":0,"healthy":0,"verified":0}`)
+		}
+	}()
+	return returnCStringToJava(env, transport.GetDnsScanProgressJSON())
+}
+
 //export Java_org_ramer_client_RamerNative_pingDnsConfig
 func Java_org_ramer_client_RamerNative_pingDnsConfig(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
 	defer func() {

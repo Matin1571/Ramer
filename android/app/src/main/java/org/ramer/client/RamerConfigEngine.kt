@@ -577,6 +577,73 @@ object RamerConfigEngine {
         "1.1.1.1"
     )
 
+    val EXTENDED_OFFLINE_RESOLVERS = listOf(
+        "178.22.122.100", "185.51.200.2", "10.202.10.202", "10.202.10.102",
+        "10.202.10.10", "10.202.10.11", "78.157.42.100", "78.157.42.101",
+        "185.55.226.26", "185.55.225.25", "194.36.174.161", "172.29.0.100",
+        "172.29.2.100", "5.202.100.100", "5.202.100.101", "217.218.155.155",
+        "217.218.127.127", "195.46.39.39", "195.46.39.40", "85.15.1.14",
+        "85.15.1.15", "91.99.101.1", "91.99.102.1", "185.97.117.187",
+        "185.97.117.188", "5.200.200.200", "5.200.200.100", "31.24.234.100",
+        "37.156.29.50", "185.141.171.100", "185.113.59.253", "217.219.88.2",
+        "92.242.195.2", "2.188.21.132", "2.189.44.44", "80.191.40.41",
+        "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9",
+        "149.112.112.112", "94.140.14.14", "94.140.15.15", "208.67.222.222",
+        "208.67.220.220", "76.76.2.0", "76.76.10.0", "185.228.168.9",
+        "185.228.169.9", "194.242.2.2", "194.242.2.3", "45.90.28.0",
+        "45.90.30.0", "95.85.95.85", "4.2.2.1", "4.2.2.2", "4.2.2.4",
+        "77.88.8.8", "77.88.8.1", "84.200.69.80", "84.200.70.40",
+        "199.85.126.10", "156.154.70.1", "156.154.71.1", "64.6.64.6",
+        "64.6.65.6", "80.80.80.80", "80.80.81.81", "216.146.35.35",
+        "37.235.1.174", "91.239.100.100", "89.233.43.71", "74.82.42.42",
+        "109.69.8.51", "185.121.177.177", "42.120.21.30", "168.95.1.1",
+        "162.159.36.1", "162.159.46.1", "108.162.192.1", "172.64.32.1"
+    )
+
+    fun parseResolverImportText(raw: String, maxTotal: Int = 512): List<String> {
+        val clean = normalizePersianDigits(raw.trim().trimStart('\uFEFF'))
+        if (clean.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        val tokenRegex = Regex("""(\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2}|:\d{1,5})?)""")
+        for (m in tokenRegex.findAll(clean)) {
+            if (out.size >= maxTotal) break
+            val token = m.groupValues[1].trim()
+            val octetsPart = token.substringBefore('/').substringBefore(':')
+            val octets = octetsPart.split('.')
+            if (octets.size != 4) continue
+            val nums = octets.mapNotNull { it.toIntOrNull()?.takeIf { v -> v in 0..255 } }
+            if (nums.size != 4) continue
+            if (token.contains('/')) {
+                val prefix = token.substringAfter('/').toIntOrNull() ?: continue
+                if (prefix !in 16..32) continue
+                if (prefix >= 27) {
+                    val baseIp = (nums[0].toLong() shl 24) or (nums[1].toLong() shl 16) or
+                        (nums[2].toLong() shl 8) or nums[3].toLong()
+                    val hostBits = 32 - prefix
+                    val count = 1 shl hostBits
+                    val mask = if (prefix == 0) 0L else (-1L shl hostBits) and 0xFFFFFFFFL
+                    val net = baseIp and mask
+                    for (offset in 0 until count) {
+                        if (prefix < 31 && (offset == 0 || offset == count - 1)) continue
+                        val ipVal = net + offset
+                        val ipStr = "${(ipVal ushr 24) and 255}.${(ipVal ushr 16) and 255}.${(ipVal ushr 8) and 255}.${ipVal and 255}"
+                        out.add(ipStr)
+                        if (out.size >= maxTotal) break
+                    }
+                } else {
+                    out.add(token)
+                }
+            } else if (token.contains(':')) {
+                val port = token.substringAfter(':').toIntOrNull() ?: continue
+                if (port !in 1..65535) continue
+                out.add(if (port == 53) octetsPart else "$octetsPart:$port")
+            } else {
+                out.add(octetsPart)
+            }
+        }
+        return out.toList()
+    }
+
     val TELEGRAM_ANDROID_PACKAGES = listOf(
         "org.telegram.messenger",
         "org.telegram.messenger.web",
@@ -665,7 +732,8 @@ object RamerConfigEngine {
     const val SAMPLE_VLESS_URI =
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
-    const val TELEGRAM_CHANNEL_URL = "https://t.me/ram_vpn_channel"
+    const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
+    const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
     const val TRON_DONATE_ADDRESS = "TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz"
     const val DEFAULT_PROXY_LISTEN_IP = "127.0.0.1"
     const val DEFAULT_PROXY_SOCKS_PORT = 10808
@@ -802,6 +870,79 @@ object RamerConfigEngine {
         val flag = countryFlagEmoji(code)
         val name = countryPersianName(code)
         return "$flag $name".trim()
+    }
+
+    fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
+        val combined = "$tag ${rawUri.substringAfter('#', "")}"
+        // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
+        var i = 0
+        while (i < combined.length) {
+            val cp1 = combined.codePointAt(i)
+            val c1 = Character.charCount(cp1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < combined.length) {
+                val cp2 = combined.codePointAt(i + c1)
+                if (cp2 in 0x1F1E6..0x1F1FF) {
+                    val ch1 = ('A'.code + (cp1 - 0x1F1E6)).toChar()
+                    val ch2 = ('A'.code + (cp2 - 0x1F1E6)).toChar()
+                    return "$ch1$ch2"
+                }
+            }
+            i += c1
+        }
+        val lower = "$tag $rawUri $host".lowercase(Locale.US)
+        val keywordMap = listOf(
+            "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE",
+            "netherlands" to "NL", "holland" to "NL", "amsterdam" to "NL", "rotterdam" to "NL", "هلند" to "NL",
+            "united states" to "US", "america" to "US", "newyork" to "US", "losangeles" to "US", "dallas" to "US", "ashburn" to "US", "miami" to "US", "آمریکا" to "US", "usa" to "US",
+            "turkey" to "TR", "turkiye" to "TR", "istanbul" to "TR", "ankara" to "TR", "izmir" to "TR", "ترکیه" to "TR",
+            "united kingdom" to "GB", "london" to "GB", "england" to "GB", "britain" to "GB", "انگلیس" to "GB",
+            "france" to "FR", "paris" to "FR", "marseille" to "FR", "فرانسه" to "FR",
+            "canada" to "CA", "toronto" to "CA", "montreal" to "CA", "vancouver" to "CA", "کانادا" to "CA",
+            "finland" to "FI", "helsinki" to "FI", "فنلاند" to "FI",
+            "switzerland" to "CH", "zurich" to "CH", "geneva" to "CH", "سوئیس" to "CH",
+            "sweden" to "SE", "stockholm" to "SE", "سوئد" to "SE",
+            "austria" to "AT", "vienna" to "AT", "اتریش" to "AT",
+            "poland" to "PL", "warsaw" to "PL", "لهستان" to "PL",
+            "singapore" to "SG", "سنگاپور" to "SG",
+            "japan" to "JP", "tokyo" to "JP", "osaka" to "JP", "ژاپن" to "JP",
+            "emirates" to "AE", "dubai" to "AE", "امارات" to "AE",
+            "romania" to "RO", "bucharest" to "RO", "رومانی" to "RO",
+            "spain" to "ES", "madrid" to "ES", "اسپانیا" to "ES",
+            "italy" to "IT", "milan" to "IT", "rome" to "IT", "ایتالیا" to "IT",
+            "india" to "IN", "mumbai" to "IN", "هند" to "IN",
+            "australia" to "AU", "sydney" to "AU", "استرالیا" to "AU",
+            "hongkong" to "HK", "hong kong" to "HK",
+            "korea" to "KR", "seoul" to "KR",
+            "ukraine" to "UA", "kyiv" to "UA",
+            "bulgaria" to "BG", "sofia" to "BG",
+            "hungary" to "HU", "budapest" to "HU",
+            "ireland" to "IE", "dublin" to "IE",
+            "belgium" to "BE", "brussels" to "BE",
+            "norway" to "NO", "oslo" to "NO",
+            "denmark" to "DK", "copenhagen" to "DK",
+            "czech" to "CZ", "prague" to "CZ",
+            "estonia" to "EE", "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
+            "armenia" to "AM", "georgia" to "GE", "azerbaijan" to "AZ", "brazil" to "BR"
+        )
+        for ((kw, cc) in keywordMap) {
+            if (lower.contains(kw)) return cc
+        }
+        val knownIsos = setOf(
+            "DE", "NL", "US", "TR", "GB", "UK", "FR", "CA", "CH", "AT", "SE", "NO", "FI", "DK",
+            "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "JP", "SG", "IN", "ID", "AU",
+            "AE", "HK", "KR", "BG", "HU", "EE", "UA", "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "GR"
+        )
+        val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(tag)
+        for (m in isoMatches) {
+            val cand = m.groupValues[1].uppercase(Locale.US)
+            if (cand in knownIsos) return if (cand == "UK") "GB" else cand
+        }
+        val tldMatch = Regex("""\.([a-z]{2})$""").find(host.trim().lowercase(Locale.US))
+        if (tldMatch != null) {
+            val cc = tldMatch.groupValues[1].uppercase(Locale.US)
+            if (cc in knownIsos) return if (cc == "UK") "GB" else cc
+        }
+        return "AUTO"
     }
 
     fun registerWarpCredentials(): WarpCredentials {
@@ -1835,7 +1976,12 @@ object RamerConfigEngine {
             val eq = line.indexOf('=')
             if (eq <= 0) continue
             val k = line.substring(0, eq).trim().lowercase(Locale.US)
-            val v = line.substring(eq + 1).trim()
+            val rawV = line.substring(eq + 1).trim()
+            val v = if (k in setOf("i1", "i2", "i3", "i4", "i5", "privatekey", "publickey", "presharedkey")) {
+                rawV
+            } else {
+                rawV.replace(Regex("""\s+[#;].*$"""), "").trim()
+            }
             if (section == "interface") iface[k] = v
             else if (section == "peer") peer[k] = v
         }
@@ -2122,30 +2268,24 @@ object RamerConfigEngine {
             )
         }
 
-        return try {
-            val parseTarget = if (scheme == "wireguard" || scheme == "amneziawg") {
-                "https://" + trimmed.substringAfter("://")
-            } else {
-                trimmed
-            }
-            val uri = Uri.parse(parseTarget)
-            val host = (uri.host ?: "").trim('[', ']')
-            val defaultPort = when (scheme) {
-                "http" -> if (lowerTrim.startsWith("https://")) 443 else 8080
-                "wireguard", "amneziawg" -> 51820
-                else -> 443
-            }
-            val port = if (uri.port > 0) uri.port else defaultPort
-            val rawUserInfo = urlDecodePreservePlus(uri.userInfo)
-            if (host.isEmpty() || port !in 1..65535) {
-                return Pair(null, "آدرس سرور یا شماره پورت در لینک نامعتبر است.")
-            }
-
-            // Parse raw encodedQuery manually so base64 '+' characters in pbk/sid/path/publickey are NEVER corrupted!
-            val qp = parseRawQueryMap(uri.encodedQuery)
-            val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
-
-            if (scheme == "wireguard" || scheme == "amneziawg") {
+        if (scheme == "wireguard" || scheme == "amneziawg") {
+            return try {
+                val rawAfterScheme = trimmed.substringAfter("://")
+                val hashIdx = rawAfterScheme.indexOf('#')
+                val beforeHash = if (hashIdx >= 0) rawAfterScheme.substring(0, hashIdx) else rawAfterScheme
+                val rawFrag = if (hashIdx >= 0) rawAfterScheme.substring(hashIdx + 1) else ""
+                val qIdx = beforeHash.indexOf('?')
+                val hostAndAuth = if (qIdx >= 0) beforeHash.substring(0, qIdx) else beforeHash
+                val rawQuery = if (qIdx >= 0) beforeHash.substring(qIdx + 1) else ""
+                val atIdx = hostAndAuth.lastIndexOf('@')
+                val rawUserInfo = if (atIdx >= 0) urlDecodePreservePlus(hostAndAuth.substring(0, atIdx)) else ""
+                val hostPortPart = if (atIdx >= 0) hostAndAuth.substring(atIdx + 1) else hostAndAuth
+                val (host, port) = splitEndpointHostPort(hostPortPart, 51820)
+                if (host.isEmpty() || port !in 1..65535) {
+                    return Pair(null, "آدرس سرور یا شماره پورت در لینک WireGuard/AmneziaWG نامعتبر است.")
+                }
+                val qp = parseRawQueryMap(rawQuery)
+                val tag = urlDecodePreservePlus(rawFrag).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
                 val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: qp["secretKey"] ?: "" }
                 val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: ""
                 if (privKey.isEmpty() || peerPub.isEmpty()) {
@@ -2173,7 +2313,7 @@ object RamerConfigEngine {
                 val localIp = qp["address"] ?: qp["ip"] ?: "172.16.0.2/32"
                 val wgDns = qp["dns"] ?: "1.1.1.1,8.8.8.8"
                 val psk = qp["presharedkey"] ?: qp["psk"] ?: ""
-                return Pair(
+                Pair(
                     ParsedProxy(
                         scheme = effScheme,
                         tag = tag,
@@ -2208,7 +2348,27 @@ object RamerConfigEngine {
                     ),
                     null
                 )
+            } catch (_: Throwable) {
+                Pair(null, "لینک WireGuard/AmneziaWG قابل تجزیه نیست؛ فرمت آن را بررسی کنید.")
             }
+        }
+
+        return try {
+            val uri = Uri.parse(trimmed)
+            val host = (uri.host ?: "").trim('[', ']')
+            val defaultPort = when (scheme) {
+                "http" -> if (lowerTrim.startsWith("https://")) 443 else 8080
+                else -> 443
+            }
+            val port = if (uri.port > 0) uri.port else defaultPort
+            val rawUserInfo = urlDecodePreservePlus(uri.userInfo)
+            if (host.isEmpty() || port !in 1..65535) {
+                return Pair(null, "آدرس سرور یا شماره پورت در لینک نامعتبر است.")
+            }
+
+            // Parse raw encodedQuery manually so base64 '+' characters in pbk/sid/path/publickey are NEVER corrupted!
+            val qp = parseRawQueryMap(uri.encodedQuery)
+            val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
 
             if (scheme == "http") {
                 val userPart = if (rawUserInfo.contains(":")) rawUserInfo.substringBefore(":") else rawUserInfo
@@ -3254,7 +3414,7 @@ object RamerConfigEngine {
             if (masqueSni.trim().isNotEmpty()) put("masque_sni", masqueSni.trim())
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
-            put("max_qps_per_resolver", maxQps.coerceIn(1, 15))
+            put("max_qps_per_resolver", maxQps.coerceIn(1, 10))
             put("resolvers", resolverArr)
             put("domestic_suffixes", suffixArr)
             put("bypass_iran", domesticSplit)

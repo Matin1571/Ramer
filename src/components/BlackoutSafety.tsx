@@ -27,11 +27,14 @@ import {
   buildDnsShareUri,
   DEFAULT_DOMESTIC_RESOLVERS,
   DEFAULT_PROXY_SETTINGS,
+  DEFAULT_QPS_PER_RESOLVER,
   detectDnsEncryptedScheme,
   DNS_RECORD_TYPES,
   evaluateSafetyGuardrails,
   EXTENDED_OFFLINE_RESOLVERS,
+  MAX_QPS_PER_RESOLVER,
   parseDnsConfigUriAsync,
+  parseResolverImportText,
 } from '../utils/protocolEngine';
 import { QrShareModal } from './QrShareModal';
 import { QrScannerModal } from './QrScannerModal';
@@ -88,6 +91,7 @@ export function BlackoutSafety({
   proxySettings = DEFAULT_PROXY_SETTINGS,
 }: BlackoutSafetyProps) {
   const dnsFileInputRef = useRef<HTMLInputElement | null>(null);
+  const resolverFileInputRef = useRef<HTMLInputElement | null>(null);
   const [uriInput, setUriInput] = useState<string>('');
   const [uriError, setUriError] = useState<string | null>(null);
   const [uriStatus, setUriStatus] = useState<string | null>(null);
@@ -135,21 +139,30 @@ export function BlackoutSafety({
   const [sshPassphrase, setSshPassphrase] = useState<string>('');
 
   const [resolvers, setResolvers] = useState<string[]>(DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4));
+  const [activeResolvers, setActiveResolvers] = useState<string[]>(DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4));
+  const [maxSelectedResolvers, setMaxSelectedResolvers] = useState<number>(4);
   const [newResolver, setNewResolver] = useState<string>('');
   const [resolverError, setResolverError] = useState<string | null>(null);
-  const [resolverPings, setResolverPings] = useState<Record<string, { loading?: boolean; label: string; ok?: boolean }>>({});
+  const [resolverNotice, setResolverNotice] = useState<string | null>(null);
+  const [resolverPings, setResolverPings] = useState<Record<string, { loading?: boolean; label: string; delayMs?: number; ok?: boolean }>>({});
+  const [scanTelemetry, setScanTelemetry] = useState<{ scanning: boolean; tested: number; total: number; healthy: number } | null>(null);
   const [configPingState, setConfigPingState] = useState<{ loading: boolean; ok?: boolean; label: string; detail?: string } | null>(null);
 
-  const [qpsPerResolver, setQpsPerResolver] = useState<number>(8);
+  const [qpsPerResolver, setQpsPerResolver] = useState<number>(DEFAULT_QPS_PER_RESOLVER);
   const [maxConcurrentPaths, setMaxConcurrentPaths] = useState<number>(4);
   const [fallbackTurnRelay, setFallbackTurnRelay] = useState<string>('turn:relay.ramer-net.org:3478');
   const [copied, setCopied] = useState<boolean>(false);
 
   const activeEngine = combineEngineWithSsh(baseEngine, sshEnabled);
 
+  const effectiveActiveResolvers = useMemo(() => {
+    const filtered = activeResolvers.filter((r) => resolvers.includes(r)).slice(0, maxSelectedResolvers);
+    return filtered.length > 0 ? filtered : resolvers.slice(0, maxSelectedResolvers);
+  }, [activeResolvers, resolvers, maxSelectedResolvers]);
+
   const audit = useMemo(
-    () => evaluateSafetyGuardrails(guardrails, qpsPerResolver, resolvers.length),
-    [guardrails, qpsPerResolver, resolvers.length]
+    () => evaluateSafetyGuardrails(guardrails, qpsPerResolver, effectiveActiveResolvers.length),
+    [guardrails, qpsPerResolver, effectiveActiveResolvers.length]
   );
 
   const dnsBundleJson = useMemo(
@@ -186,7 +199,7 @@ export function BlackoutSafety({
             sshAuthType,
             sshPrivKey,
             sshPassphrase,
-            resolvers,
+            resolvers: effectiveActiveResolvers,
             qpsPerResolver,
             maxConcurrentPaths,
             fallbackTurnRelay,
@@ -227,7 +240,7 @@ export function BlackoutSafety({
       sshAuthType,
       sshPrivKey,
       sshPassphrase,
-      resolvers,
+      effectiveActiveResolvers,
       qpsPerResolver,
       maxConcurrentPaths,
       fallbackTurnRelay,
@@ -297,6 +310,7 @@ export function BlackoutSafety({
 
       if (p.resolvers.length > 0) {
         setResolvers(p.resolvers);
+        setActiveResolvers(p.resolvers.slice(0, maxSelectedResolvers));
       }
       setUriStatus(
         `پروفایل «${p.name}» با هسته ${p.engine.toUpperCase()} (${p.recordType || 'Auto'} · ${p.resolvers.length} ریزالور) با موفقیت وارد شد.`
@@ -374,7 +388,8 @@ export function BlackoutSafety({
       return;
     }
     setResolverError(null);
-    setResolvers((prev) => [...prev, clean]);
+    setResolvers((prev) => [clean, ...prev]);
+    setActiveResolvers((prev) => (prev.length < maxSelectedResolvers && !prev.includes(clean) ? [...prev, clean] : prev));
     setNewResolver('');
   };
 
@@ -384,19 +399,103 @@ export function BlackoutSafety({
       const merged = Array.from(new Set([...prev, ...EXTENDED_OFFLINE_RESOLVERS.map((r) => r.ip)]));
       return merged;
     });
-    setUriStatus(`${EXTENDED_OFFLINE_RESOLVERS.length} ریزالور آفلاین پیشنهادی به فهرست اضافه شد.`);
+    setResolverNotice(`${EXTENDED_OFFLINE_RESOLVERS.length} ریزالور آفلاین پیشنهادی به مخزن اضافه شد.`);
+  };
+
+  const handleImportResolversFile = async (file?: File | null) => {
+    if (!file) return;
+    setResolverError(null);
+    setResolverNotice(null);
+    try {
+      const raw = (await file.text()).trim();
+      const parsed = parseResolverImportText(raw, 512);
+      if (parsed.length === 0) {
+        setResolverError('هیچ IPv4 یا رنج CIDR معتبری در فایل انتخاب‌شده پیدا نشد.');
+        return;
+      }
+      let addedCount = 0;
+      setResolvers((prev) => {
+        const next = [...prev];
+        for (const ip of parsed) {
+          if (!next.includes(ip)) {
+            next.unshift(ip);
+            addedCount++;
+          }
+        }
+        return next.slice(0, 512);
+      });
+      setActiveResolvers((prev) => {
+        const next = [...prev];
+        for (const ip of parsed) {
+          if (next.length >= maxSelectedResolvers) break;
+          if (!next.includes(ip)) next.push(ip);
+        }
+        return next;
+      });
+      setResolverNotice(`✓ ${parsed.length} ریزالور از فایل خوانده شد (${addedCount} مورد جدید به مخزن اضافه شد).`);
+    } catch {
+      setResolverError('خواندن فایل ریزالورها با خطا مواجه شد.');
+    }
+  };
+
+  const toggleActiveResolver = (ip: string) => {
+    setResolverError(null);
+    setActiveResolvers((prev) => {
+      const normalized = prev.filter((r) => resolvers.includes(r)).slice(0, maxSelectedResolvers);
+      if (normalized.includes(ip)) {
+        if (normalized.length <= 1) {
+          setResolverError('حداقل ۱ ریزالور باید در حالت فعال باقی بماند.');
+          return normalized;
+        }
+        return normalized.filter((r) => r !== ip);
+      }
+      if (normalized.length >= maxSelectedResolvers) {
+        setResolverError(`سقف انتخاب همزمان روی ${maxSelectedResolvers} ریزالور است (با دکمه + می‌توانید افزایش دهید).`);
+        return normalized;
+      }
+      return [...normalized, ip];
+    });
+  };
+
+  const adjustMaxSelectedResolvers = (delta: number) => {
+    setResolverError(null);
+    const nextLimit = Math.min(12, Math.max(1, maxSelectedResolvers + delta));
+    setMaxSelectedResolvers(nextLimit);
+    setActiveResolvers((prev) => {
+      const next = prev.filter((r) => resolvers.includes(r)).slice(0, nextLimit);
+      while (next.length < nextLimit) {
+        const cand = resolvers.find((r) => !next.includes(r));
+        if (!cand) break;
+        next.push(cand);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectBestResolvers = () => {
+    setResolverError(null);
+    const sorted = [...resolvers].sort((a, b) => {
+      const pa = resolverPings[a];
+      const pb = resolverPings[b];
+      const da = pa?.ok && pa.delayMs ? pa.delayMs : 999999;
+      const db = pb?.ok && pb.delayMs ? pb.delayMs : 999999;
+      return da - db;
+    });
+    setActiveResolvers(sorted.slice(0, maxSelectedResolvers));
+    setResolverNotice(`${Math.min(maxSelectedResolvers, sorted.length)} ریزالور برتر انتخاب و فعال شدند.`);
   };
 
   const handleRemoveResolver = (ip: string) => {
     if (resolvers.length <= 1) return;
-    setResolvers((prev) => prev.filter((item) => item !== ip));
+    const remaining = resolvers.filter((item) => item !== ip);
+    setResolvers(remaining);
+    setActiveResolvers((prev) => {
+      const filtered = prev.filter((item) => item !== ip);
+      return filtered.length > 0 ? filtered : remaining.slice(0, 1);
+    });
   };
 
-  const handlePingResolver = async (ip: string) => {
-    setResolverPings((prev) => ({
-      ...prev,
-      [ip]: { loading: true, label: 'در حال پینگ...' },
-    }));
+  const probeSingleResolver = async (ip: string): Promise<{ ok: boolean; delayMs?: number; label: string }> => {
     try {
       const res = await fetch('/api/dns/ping', {
         method: 'POST',
@@ -411,29 +510,75 @@ export function BlackoutSafety({
       });
       const data = (await res.json()) as { ok?: boolean; delayMs?: number; error?: string };
       if (data.ok && typeof data.delayMs === 'number' && data.delayMs > 0) {
-        setResolverPings((prev) => ({
-          ...prev,
-          [ip]: { ok: true, label: `${data.delayMs} ms` },
-        }));
-      } else {
-        setResolverPings((prev) => ({
-          ...prev,
-          [ip]: { ok: false, label: data.error || 'خطا' },
-        }));
+        return { ok: true, delayMs: data.delayMs, label: `${data.delayMs} ms` };
       }
+      return { ok: false, label: data.error || 'خطا' };
     } catch {
-      setResolverPings((prev) => ({
-        ...prev,
-        [ip]: { ok: false, label: 'ناموفق' },
-      }));
+      return { ok: false, label: 'ناموفق' };
     }
+  };
+
+  const handlePingResolver = async (ip: string) => {
+    setResolverPings((prev) => ({
+      ...prev,
+      [ip]: { loading: true, label: 'در حال پینگ...' },
+    }));
+    const result = await probeSingleResolver(ip);
+    setResolverPings((prev) => ({
+      ...prev,
+      [ip]: result,
+    }));
+  };
+
+  const handleScanPoolResolvers = async () => {
+    if (scanTelemetry?.scanning) return;
+    const targets = Array.from(new Set([...resolvers, ...EXTENDED_OFFLINE_RESOLVERS.map((r) => r.ip)])).slice(0, 80);
+    setResolvers(targets);
+    setResolverError(null);
+    setResolverNotice(null);
+    setScanTelemetry({ scanning: true, tested: 0, total: targets.length, healthy: 0 });
+
+    let nextIdx = 0;
+    let testedCount = 0;
+    let healthyCount = 0;
+    const scored: Array<{ ip: string; delayMs: number }> = [];
+    const workerCount = Math.min(4, targets.length);
+
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= targets.length) break;
+        const ip = targets[idx];
+        const result = await probeSingleResolver(ip);
+        testedCount++;
+        if (result.ok && result.delayMs) {
+          healthyCount++;
+          scored.push({ ip, delayMs: result.delayMs });
+        }
+        setResolverPings((prev) => ({ ...prev, [ip]: result }));
+        setScanTelemetry({ scanning: true, tested: testedCount, total: targets.length, healthy: healthyCount });
+      }
+    });
+
+    await Promise.all(workers);
+    scored.sort((a, b) => a.delayMs - b.delayMs);
+    if (scored.length > 0) {
+      const topIps = scored.map((s) => s.ip);
+      const merged = Array.from(new Set([...topIps, ...targets]));
+      setResolvers(merged);
+      setActiveResolvers(topIps.slice(0, maxSelectedResolvers));
+    }
+    setScanTelemetry({ scanning: false, tested: testedCount, total: targets.length, healthy: healthyCount });
+    setResolverNotice(
+      `✓ از ${testedCount} ریزالور اسکن‌شده: ${healthyCount} ریزالور سالم پیدا شد و ${Math.min(maxSelectedResolvers, Math.max(1, healthyCount))} مورد برتر فعال شدند.`
+    );
   };
 
   const handlePingDnsConfig = async () => {
     const cleanTarget =
       baseEngine === 'doh' || transport === 'doh'
         ? dohUrl
-        : resolvers[0] || DEFAULT_DOMESTIC_RESOLVERS[0];
+        : effectiveActiveResolvers[0] || DEFAULT_DOMESTIC_RESOLVERS[0];
     setConfigPingState({ loading: true, label: 'در حال تست پینگ و کوئری DNS...' });
     try {
       const res = await fetch('/api/dns/ping', {
@@ -1100,15 +1245,15 @@ export function BlackoutSafety({
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <label htmlFor="qps-range" className="font-medium text-slate-700">
-                    نرخ درخواست (QPS / ریزالور)
+                    نرخ درخواست (۱ تا {MAX_QPS_PER_RESOLVER} · پیش‌فرض {DEFAULT_QPS_PER_RESOLVER} QPS)
                   </label>
                   <span className="font-mono tabular-nums text-slate-900">{qpsPerResolver} QPS</span>
                 </div>
                 <input
                   id="qps-range"
                   type="range"
-                  min={2}
-                  max={20}
+                  min={1}
+                  max={MAX_QPS_PER_RESOLVER}
                   value={qpsPerResolver}
                   onChange={(e) => setQpsPerResolver(Number(e.target.value))}
                   className="w-full accent-teal-700"
@@ -1133,20 +1278,94 @@ export function BlackoutSafety({
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-slate-100 pt-3">
+            <div className="space-y-2.5 border-t border-slate-100 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-700">ریزالورهای DNS فعال ({resolvers.length})</span>
-                <div className="flex items-center gap-3">
+                <div className="space-y-0.5">
+                  <span className="block text-xs font-semibold text-slate-800">
+                    ریزالورهای انتخابی فعال: {effectiveActiveResolvers.length} از حداکثر {maxSelectedResolvers} (کل مخزن: {resolvers.length})
+                  </span>
+                  <span className="block text-[11px] text-slate-500">
+                    روی هر ریزالور بزنید تا از ۱ تا {maxSelectedResolvers} مورد برای اتصال فعال شود · مصرف باتری: {audit.batteryImpactLabel}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleAddExtendedResolvers}
-                    className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                    onClick={() => adjustMaxSelectedResolvers(-1)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    aria-label="کاهش سقف انتخاب ریزالور"
                   >
-                    + افزودن ریزالورهای آفلاین پیشنهادی
+                    −
                   </button>
-                  <span className="text-xs text-slate-500">مصرف باتری: {audit.batteryImpactLabel}</span>
+                  <span className="font-mono text-xs font-semibold text-slate-800 px-1" data-testid="max-resolvers-count">
+                    سقف: {maxSelectedResolvers}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => adjustMaxSelectedResolvers(1)}
+                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    aria-label="افزایش سقف انتخاب ریزالور"
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSelectBestResolvers}
+                    className="rounded border border-teal-700 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                  >
+                    انتخاب بهترین‌ها
+                  </button>
                 </div>
               </div>
+
+              <input
+                ref={resolverFileInputRef}
+                type="file"
+                accept=".txt,.csv,.json,.conf,*/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleImportResolversFile(f);
+                }}
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => resolverFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>وارد کردن فایل ریزالورها</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddExtendedResolvers}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  + مخزن آفلاین ({EXTENDED_OFFLINE_RESOLVERS.length}+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleScanPoolResolvers()}
+                  disabled={scanTelemetry?.scanning}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
+                >
+                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{scanTelemetry?.scanning ? 'در حال اسکن استخر...' : 'اسکن و پینگ همه‌جانبه'}</span>
+                </button>
+              </div>
+
+              {scanTelemetry && (
+                <div role="status" className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+                  {scanTelemetry.scanning ? 'در حال اسکن' : 'اسکن تکمیل شد'}:{' '}
+                  <span className="font-mono font-semibold">{scanTelemetry.tested}</span> از{' '}
+                  <span className="font-mono font-semibold">{scanTelemetry.total}</span> ریزالور · سالم:{' '}
+                  <span className="font-mono font-semibold text-emerald-700">{scanTelemetry.healthy}</span> · فعال:{' '}
+                  <span className="font-mono font-semibold">{effectiveActiveResolvers.length}</span>
+                </div>
+              )}
 
               <div className="flex gap-2">
                 <input
@@ -1172,15 +1391,42 @@ export function BlackoutSafety({
                   {resolverError}
                 </p>
               )}
+              {resolverNotice && (
+                <p role="status" className="text-xs text-teal-800">
+                  {resolverNotice}
+                </p>
+              )}
 
               <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100 border-t border-slate-100">
                 {resolvers.map((ip) => {
                   const pingInfo = resolverPings[ip];
+                  const isActive = effectiveActiveResolvers.includes(ip);
                   return (
-                    <li key={ip} className="flex items-center justify-between gap-2 py-2 text-xs">
-                      <span dir="ltr" className="font-mono tabular-nums text-slate-800 truncate">
-                        {ip.includes('/') || ip.includes(':') ? ip : `${ip}:53`}
-                      </span>
+                    <li
+                      key={ip}
+                      className={`flex items-center justify-between gap-2 py-2 px-1.5 text-xs rounded transition-colors ${
+                        isActive ? 'bg-teal-50/70' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleActiveResolver(ip)}
+                        className="flex items-center gap-2 text-right min-w-0 flex-1"
+                        aria-pressed={isActive}
+                      >
+                        <span
+                          className={`inline-flex h-4 w-4 items-center justify-center rounded border text-[10px] font-bold shrink-0 ${
+                            isActive
+                              ? 'border-teal-700 bg-teal-700 text-white'
+                              : 'border-slate-300 bg-white text-transparent'
+                          }`}
+                        >
+                          ✓
+                        </span>
+                        <span dir="ltr" className="font-mono tabular-nums text-slate-800 truncate">
+                          {ip.includes('/') || ip.includes(':') ? ip : `${ip}:53`}
+                        </span>
+                      </button>
                       <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"

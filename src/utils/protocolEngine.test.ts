@@ -15,27 +15,32 @@ import {
   computeSubscriptionMetrics,
   decodeSubscriptionHeaderTitle,
   DEFAULT_PROXY_SETTINGS,
+  DEFAULT_QPS_PER_RESOLVER,
   defaultSniForPsiphonCdnProvider,
   detectDnsEncryptedScheme,
   DNS_RECORD_TYPES,
   evaluateSafetyGuardrails,
+  EXTENDED_OFFLINE_RESOLVERS,
   extractMultipleProxyUris,
   formatBytesCompact,
   FREE_V2RAY_REPOS,
   FREE_V2RAY_WARNING_TEXT,
   isValidVlessEncryption,
   MASQUE_WHITELIST_SNIS,
+  MAX_QPS_PER_RESOLVER,
   normalizeRegimeForProtocol,
   normalizeVlessEncryption,
   parseDnsConfigUri,
   parseDnsConfigUriAsync,
   parseIkev2ShareUri,
   parseProxyUri,
+  parseResolverImportText,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
   TELEGRAM_CHANNEL_URL,
   TRON_DONATE_ADDRESS,
   validateLegacyServerInput,
+  X_CHANNEL_URL,
 } from './protocolEngine';
 import { generateGithubRepoFiles } from './githubTemplates';
 import { buildZipArchive, crc32 } from './zipBuilder';
@@ -1617,11 +1622,11 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
   assert.doesNotMatch(mainActivityKt.content, /v2raySubUrlInput\.setText\(cleanUrl\)/);
   assert.doesNotMatch(mainActivityKt.content, /v2raySubUrlInput\.setText\(item\.url\)/);
 
-  // 3. 3-by-3 batched ping all + Free repo cap-10 healthy scan & 3-by-3 speed benchmark
+  // 3. Streaming 3-worker ping all + Free repo cap-10 healthy scan & speed benchmark
   assert.match(mainActivityKt.content, /fun pingV2rayUrisInBatchesOfThree/);
   assert.match(mainActivityKt.content, /fun pingIkev2ServersInBatchesOfThree/);
-  assert.match(mainActivityKt.content, /queue\.chunked\(3\)/);
-  assert.match(mainActivityKt.content, /prepared\.chunked\(3\)/);
+  assert.match(mainActivityKt.content, /val nextIdx = AtomicInteger\(0\)/);
+  assert.match(mainActivityKt.content, /val workerCount = minOf\(3, queue\.size\)/);
   assert.match(mainActivityKt.content, /fun freeRepoTargetPoolSize/);
   assert.match(mainActivityKt.content, /if \(repoId == "homayoun"\) 20 else 10/);
   assert.match(mainActivityKt.content, /\.take\(targetPoolSize\)/);
@@ -2126,11 +2131,62 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
 
 test('Go CI fixes, WireGuard/AmneziaWG/SOCKS, multi-config split, QR/Share URIs, Proxy mode, MASQUE SNI whitelist, and Header links pass full verification', () => {
   // 1. Constants & Whitelist SNIs
-  assert.equal(TELEGRAM_CHANNEL_URL, 'https://t.me/ram_vpn_channel');
+  assert.equal(TELEGRAM_CHANNEL_URL, 'https://t.me/RamAINews');
+  assert.equal(X_CHANNEL_URL, 'https://x.com/Ram_Newss');
   assert.equal(TRON_DONATE_ADDRESS, 'TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz');
+  assert.equal(DEFAULT_QPS_PER_RESOLVER, 4);
+  assert.equal(MAX_QPS_PER_RESOLVER, 10);
+  assert.ok(EXTENDED_OFFLINE_RESOLVERS.length >= 25);
+  assert.equal(FREE_V2RAY_REPOS[0].id, 'homayoun');
   assert.ok(MASQUE_WHITELIST_SNIS.includes('chatgpt.com'));
   assert.ok(MASQUE_WHITELIST_SNIS.includes('github.com'));
   assert.ok(!MASQUE_WHITELIST_SNIS.includes('www.cloudflare.com' as never));
+
+  // 1b. DNS resolver import parser (Persian digits, CIDR expansion, port normalization, dedupe)
+  const importedResolvers = parseResolverImportText(`
+    ۱۷۸.۲۲.۱۲۲.۱۰۰:۵۳
+    185.51.200.2:5353
+    192.0.2.0/29
+    178.22.122.100
+  `);
+  assert.ok(importedResolvers.includes('178.22.122.100'));
+  assert.ok(importedResolvers.includes('185.51.200.2:5353'));
+  assert.ok(importedResolvers.includes('192.0.2.1'));
+  assert.ok(importedResolvers.includes('192.0.2.6'));
+  assert.ok(!importedResolvers.includes('192.0.2.0'));
+  assert.equal(importedResolvers.filter((x) => x === '178.22.122.100').length, 1);
+
+  // 1c. WireGuard / AmneziaWG Base64 slash/plus key & INI inline comment parsing
+  const wgSlash = parseProxyUri(
+    'wireguard://aB+cD/eF12345678901234567890123456789012=@162.159.192.1:2408?publickey=xY/zA+12345678901234567890123456789012=&address=172.16.0.2/32#WG-Slash'
+  );
+  assert.equal(wgSlash.ok, true);
+  if (wgSlash.ok) {
+    assert.equal(wgSlash.parsed.scheme, 'wireguard');
+    assert.equal(wgSlash.parsed.idOrPassword, 'aB+cD/eF12345678901234567890123456789012=');
+    assert.equal(wgSlash.parsed.pbk, 'xY/zA+12345678901234567890123456789012=');
+    assert.equal(wgSlash.parsed.host, '162.159.192.1');
+    assert.equal(wgSlash.parsed.port, 2408);
+  }
+  const awgIni = parseProxyUri(`[Interface]
+PrivateKey = aB+cD/eF12345678901234567890123456789012=
+Address = 10.8.0.2/32 # ipv4
+Jc = 4 # junk count
+Jmin = 20 ; min
+Jmax = 80
+[Peer]
+PublicKey = xY/zA+12345678901234567890123456789012=
+Endpoint = 188.114.98.5:51820 # endpoint`);
+  assert.equal(awgIni.ok, true);
+  if (awgIni.ok) {
+    assert.equal(awgIni.parsed.scheme, 'amneziawg');
+    assert.equal(awgIni.parsed.host, '188.114.98.5');
+    assert.equal(awgIni.parsed.port, 51820);
+    assert.equal(awgIni.parsed.localIp, '10.8.0.2/32');
+    assert.equal(awgIni.parsed.jc, 4);
+    assert.equal(awgIni.parsed.jmin, 20);
+    assert.equal(awgIni.parsed.jmax, 80);
+  }
 
   // 2. Multi-config extraction from mixed Telegram message (VLESS + WG + AWG + SOCKS5)
   const mixedTelegramMsg = `
@@ -2351,6 +2407,10 @@ test('Go CI fixes, WireGuard/AmneziaWG/SOCKS, multi-config split, QR/Share URIs,
   const manifestXml = files.find((f) => f.path === 'android/app/src/main/AndroidManifest.xml')!.content;
   const appGradle = files.find((f) => f.path === 'android/app/build.gradle')!.content;
 
+  const mainKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+  const dnsGo = files.find((f) => f.path === 'core/transport/dns_tunnel_engine.go')!.content;
+  const jniGo = files.find((f) => f.path === 'core/ramer_jni.go')!.content;
+
   // Go CI compile fixes verified
   assert.match(amneziaGo, /append\(out, cb\[:\]\.\.\.\)/);
   assert.match(amneziaGo, /append\(out, tb\[:\]\.\.\.\)/);
@@ -2361,6 +2421,17 @@ test('Go CI fixes, WireGuard/AmneziaWG/SOCKS, multi-config split, QR/Share URIs,
   assert.match(aetherGo, /chatgpt\.com/);
   assert.doesNotMatch(manifestXml, /android\.permission\.CAMERA/);
   assert.match(appGradle, /com\.google\.zxing:core:3\.5\.3/);
+
+  // Latest Go/Android feature & banner upgrades verified
+  assert.match(dnsGo, /func GetDnsScanProgressJSON\(\) string/);
+  assert.match(jniGo, /Java_org_ramer_client_RamerNative_getDnsScanProgress/);
+  assert.match(amneziaGo, /func testWireguardDelayJSON/);
+  assert.match(engineGo, /testWireguardDelayJSON\(/);
+  assert.doesNotMatch(mainKt, /Toast\.makeText/);
+  assert.match(mainKt, /fun showInAppBanner/);
+  assert.match(mainKt, /effectiveActiveResolvers/);
+  assert.match(mainKt, /https:\/\/t\.me\/RamAINews/);
+  assert.match(mainKt, /https:\/\/x\.com\/Ram_Newss/);
 });
 
 

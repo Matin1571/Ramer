@@ -60,7 +60,6 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -88,6 +87,7 @@ import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -176,6 +176,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DNS_SSH_PRIV_KEY = "dns_ssh_priv_key"
         private const val KEY_DNS_SSH_PASSPHRASE = "dns_ssh_passphrase"
         private const val KEY_DNS_RESOLVERS_LIST = "dns_resolvers_list"
+        private const val KEY_DNS_ACTIVE_RESOLVERS_LIST = "dns_active_resolvers_list"
+        private const val KEY_DNS_MAX_SELECTED_RESOLVERS = "dns_max_selected_resolvers"
         private const val KEY_DNS_QPS = "dns_qps_per_resolver"
         private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
         private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
@@ -188,7 +190,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PROXY_AUTH_USER = "proxy_auth_user"
         private const val KEY_PROXY_AUTH_PASS = "proxy_auth_pass"
         private const val KEY_FREE_V2RAY_CONSENT_ACCEPTED = "free_v2ray_consent_accepted"
-        private const val TELEGRAM_CHANNEL_URL = "https://t.me/ram_vpn_channel"
+        private const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
+        private const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
     }
 
     @Volatile
@@ -251,8 +254,10 @@ class MainActivity : AppCompatActivity() {
     private var coreVersionLoaded = false
     @Volatile
     private var connectAttemptId = 0L
-    private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
-    private var qpsPerResolver = 8
+    private var resolversList = RamerConfigEngine.EXTENDED_OFFLINE_RESOLVERS.toMutableList()
+    private var activeResolversList = RamerConfigEngine.EXTENDED_OFFLINE_RESOLVERS.take(4).toMutableList()
+    private var maxSelectedResolvers = 4
+    private var qpsPerResolver = 4
     private var dnsEngine = "soar"
     private var dnsTransport = "udp"
     private var dnsRecordType = ""
@@ -267,6 +272,14 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var dnsConfigPingInFlight = false
     private val resolverPingCache = mutableMapOf<String, String>()
+    private val v2rayParsedCache = HashMap<String, ParsedProxy?>()
+    private data class V2rayNodeRowHolder(val uri: String, val parsed: ParsedProxy?, val row: LinearLayout, val tv: TextView, val pingBtn: Button)
+    private data class Ikev2RowHolder(val id: String, val name: String, val host: String, val port: Int, val user: String, val srvId: String, val row: LinearLayout, val tv: TextView, val pingBtn: Button)
+    private data class FreeRepoRowHolder(val repoId: String, val title: String, val card: LinearLayout, val titleTv: TextView, val badgeTv: TextView)
+    private val v2raySubNodeHolders = mutableListOf<V2rayNodeRowHolder>()
+    private val v2rayManualNodeHolders = mutableListOf<V2rayNodeRowHolder>()
+    private val ikev2RowHolders = mutableListOf<Ikev2RowHolder>()
+    private val freeRepoRowHolders = mutableListOf<FreeRepoRowHolder>()
     private var savedDnsProfiles = mutableListOf<DnsTunnelProfile>()
     private var selectedDnsProfileId = ""
     private var isSyncingDnsFields = false
@@ -617,7 +630,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var qpsLabelText: TextView
     private lateinit var qpsSeekBar: SeekBar
     private lateinit var btnScanDnsResolvers: Button
+    private lateinit var btnImportDnsResolversFile: Button
     private lateinit var dnsScanStatusText: TextView
+    private lateinit var dnsActiveResolversSummary: TextView
     private lateinit var newResolverInput: EditText
     private lateinit var btnAddResolver: Button
     private lateinit var resolverErrorText: TextView
@@ -625,6 +640,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPingDnsConfig: Button
     private lateinit var dnsConfigPingStatusText: TextView
     private lateinit var btnApplyDns: Button
+    private lateinit var inAppBannerCard: LinearLayout
+    private lateinit var inAppBannerText: TextView
+    private var inAppBannerHideRunnable: Runnable? = null
 
     // Tab 2: Settings & About
     private lateinit var themeNightBtn: Button
@@ -699,7 +717,7 @@ class MainActivity : AppCompatActivity() {
                         val msg = errMsg ?: "اتصال برقرار نشد."
                         showHomeError(msg)
                         renderHeroState()
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        showInAppBanner(msg, isError = true)
                     }
                     else -> {
                         vpnConsentPending = false
@@ -838,7 +856,7 @@ class MainActivity : AppCompatActivity() {
                 connectionState = "disconnected"
                 connectedSinceMs = 0L
                 renderHeroState()
-                Toast.makeText(this, "اجازه ساخت VPN در اندروید داده نشد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("اجازه ساخت VPN در اندروید داده نشد.", isError = true)
             }
         }
 
@@ -851,12 +869,12 @@ class MainActivity : AppCompatActivity() {
                     stream.bufferedReader(Charsets.UTF_8).readText()
                 }?.trim().orEmpty()
                 if (text.isEmpty()) {
-                    Toast.makeText(this, "فایل انتخابی خالی است.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("فایل انتخابی خالی است.", isError = true)
                     return@registerForActivityResult
                 }
                 handleImportedConfigText(target, text, "فایل")
             } catch (t: Throwable) {
-                Toast.makeText(this, "خطا در خواندن فایل: ${t.message ?: "نامشخص"}", Toast.LENGTH_SHORT).show()
+                showInAppBanner("خطا در خواندن فایل: ${t.message ?: "نامشخص"}", isError = true)
             }
         }
 
@@ -869,12 +887,12 @@ class MainActivity : AppCompatActivity() {
                     BitmapFactory.decodeStream(stream)
                 }
                 if (bmp == null) {
-                    Toast.makeText(this, "خواندن تصویر انتخابی ناموفق بود.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("خواندن تصویر انتخابی ناموفق بود.", isError = true)
                     return@registerForActivityResult
                 }
                 handleDecodedQrBitmap(target, bmp)
             } catch (t: Throwable) {
-                Toast.makeText(this, "خطا در باز کردن تصویر: ${t.message ?: "نامشخص"}", Toast.LENGTH_SHORT).show()
+                showInAppBanner("خطا در باز کردن تصویر: ${t.message ?: "نامشخص"}", isError = true)
             }
         }
 
@@ -1636,7 +1654,9 @@ class MainActivity : AppCompatActivity() {
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
         btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
+        btnImportDnsResolversFile = findViewById(R.id.btnImportDnsResolversFile)
         dnsScanStatusText = findViewById(R.id.dnsScanStatusText)
+        dnsActiveResolversSummary = findViewById(R.id.dnsActiveResolversSummary)
         newResolverInput = findViewById(R.id.newResolverInput)
         btnAddResolver = findViewById(R.id.btnAddResolver)
         resolverErrorText = findViewById(R.id.resolverErrorText)
@@ -1644,6 +1664,9 @@ class MainActivity : AppCompatActivity() {
         btnPingDnsConfig = findViewById(R.id.btnPingDnsConfig)
         dnsConfigPingStatusText = findViewById(R.id.dnsConfigPingStatusText)
         btnApplyDns = findViewById(R.id.btnApplyDns)
+        inAppBannerCard = findViewById(R.id.inAppBannerCard)
+        inAppBannerText = findViewById(R.id.inAppBannerText)
+        inAppBannerCard.setOnClickListener { hideInAppBanner() }
 
         themeNightBtn = findViewById(R.id.themeNightBtn)
         themeDayBtn = findViewById(R.id.themeDayBtn)
@@ -1914,9 +1937,11 @@ class MainActivity : AppCompatActivity() {
             dnsSshPassInput.setText(prefs.getString(KEY_DNS_SSH_PASS, "") ?: "")
             dnsSshPrivKeyInput.setText(prefs.getString(KEY_DNS_SSH_PRIV_KEY, "") ?: "")
             dnsSshPassphraseInput.setText(prefs.getString(KEY_DNS_SSH_PASSPHRASE, "") ?: "")
-            qpsPerResolver = prefs.getInt(KEY_DNS_QPS, 8).coerceIn(2, 15)
-            qpsSeekBar.progress = (qpsPerResolver - 2).coerceIn(0, 13)
+            qpsPerResolver = prefs.getInt(KEY_DNS_QPS, 4).coerceIn(1, 10)
+            qpsSeekBar.max = 9
+            qpsSeekBar.progress = (qpsPerResolver - 1).coerceIn(0, 9)
             qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
+            maxSelectedResolvers = prefs.getInt(KEY_DNS_MAX_SELECTED_RESOLVERS, 4).coerceIn(1, 12)
             val rArr = JSONArray(prefs.getString(KEY_DNS_RESOLVERS_LIST, "[]") ?: "[]")
             if (rArr.length() > 0) {
                 val restoredRes = mutableListOf<String>()
@@ -1928,6 +1953,18 @@ class MainActivity : AppCompatActivity() {
                     resolversList.clear()
                     resolversList.addAll(restoredRes.distinct())
                 }
+            }
+            val actArr = JSONArray(prefs.getString(KEY_DNS_ACTIVE_RESOLVERS_LIST, "[]") ?: "[]")
+            val restoredActive = mutableListOf<String>()
+            for (i in 0 until actArr.length()) {
+                val v = actArr.optString(i, "").trim()
+                if (v.isNotEmpty() && v in resolversList && v !in restoredActive) restoredActive.add(v)
+            }
+            activeResolversList.clear()
+            if (restoredActive.isNotEmpty()) {
+                activeResolversList.addAll(restoredActive.take(maxSelectedResolvers))
+            } else {
+                activeResolversList.addAll(resolversList.take(maxSelectedResolvers))
             }
             selectedDnsProfileId = prefs.getString(KEY_SELECTED_DNS_PROFILE_ID, "") ?: ""
             val dnsArr = JSONArray(prefs.getString(KEY_SAVED_DNS_PROFILES, "[]") ?: "[]")
@@ -2456,11 +2493,11 @@ class MainActivity : AppCompatActivity() {
         btnShareActiveV2ray.setOnClickListener {
             val raw = proxyUriInput.text.toString().trim()
             if (raw.isEmpty()) {
-                Toast.makeText(this, "ابتدا یک کانفیگ وارد یا انتخاب کنید.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("ابتدا یک کانفیگ وارد یا انتخاب کنید.", isError = true)
                 return@setOnClickListener
             }
             val first = RamerConfigEngine.extractMultipleProxyUris(raw).firstOrNull() ?: raw
-            val tag = RamerConfigEngine.parseProxyUri(first).first?.tag ?: "کانفیگ V2Ray / WireGuard"
+            val tag = cachedParseProxyUri(first)?.tag ?: "کانفیگ V2Ray / WireGuard"
             showConfigShareDialog(tag, first)
         }
         btnImportV2raySubFile.setOnClickListener { launchFileImportPicker("v2ray_sub") }
@@ -2480,6 +2517,9 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "تنظیمات کامل V2Ray / Xray ▾"
             }
+            if (v2rayAdvancedFieldsOpen) {
+                populateV2rayAdvancedFields(cachedParseProxyUri(proxyUriInput.text.toString().trim()))
+            }
         }
 
         btnApplyAdvancedFieldsToUri.setOnClickListener {
@@ -2490,7 +2530,7 @@ class MainActivity : AppCompatActivity() {
                 ?: (existing?.port ?: 443)
             val advId = v2rayAdvIdInput.text.toString().trim().ifEmpty { existing?.idOrPassword.orEmpty() }
             if (advHost.isEmpty() || advId.isEmpty()) {
-                Toast.makeText(this, "آدرس سرور و شناسه (UUID یا پسورد) الزامی است.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("آدرس سرور و شناسه (UUID یا پسورد) الزامی است.", isError = true)
                 return@setOnClickListener
             }
             val netVal = v2rayAdvNetworkInput.text.toString().trim().ifEmpty { existing?.network ?: "tcp" }
@@ -2549,7 +2589,7 @@ class MainActivity : AppCompatActivity() {
                 isSyncingV2rayFields = false
                 updateV2rayParsedBanner(rebuilt)
                 updateProtocolUI()
-                Toast.makeText(this, "تنظیمات کامل V2Ray روی کانفیگ اعمال شد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("تنظیمات کامل V2Ray روی کانفیگ اعمال شد.")
             }
         }
 
@@ -2591,7 +2631,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -2610,7 +2650,7 @@ class MainActivity : AppCompatActivity() {
                 ""
             }
             if (clipText.isEmpty()) {
-                Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("کلیپ‌بورد خالی است.", isError = true)
                 return@setOnClickListener
             }
             v2raySubUrlInput.setText(clipText)
@@ -2636,7 +2676,7 @@ class MainActivity : AppCompatActivity() {
             val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
                 ?: savedV2raySubscriptions.firstOrNull()
             if (activeSub == null || activeSub.url.isEmpty()) {
-                Toast.makeText(this, "این اشتراک آدرس بروزرسانی ندارد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("این اشتراک آدرس بروزرسانی ندارد.", isError = true)
                 return@setOnClickListener
             }
             addOrRefreshV2raySubscription(
@@ -2650,11 +2690,11 @@ class MainActivity : AppCompatActivity() {
             val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
                 ?: savedV2raySubscriptions.firstOrNull()
             if (activeSub == null || activeSub.uris.isEmpty()) {
-                Toast.makeText(this, "نودی در اشتراک فعال وجود ندارد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("نودی در اشتراک فعال وجود ندارد.", isError = true)
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(activeSub.uris)
-            Toast.makeText(this, "تست پینگ ${activeSub.uris.size} نود (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("تست پینگ ${activeSub.uris.size} نود با صف هوشمند ۳تایی شروع شد.")
         }
 
         btnSelectFastestSubV2ray.setOnClickListener {
@@ -2669,7 +2709,7 @@ class MainActivity : AppCompatActivity() {
             activeV2rayGroup = if (activeV2raySubId.isNotEmpty()) activeV2raySubId else "manual"
             saveV2raySubscriptionsToPrefs()
             renderV2raySubscriptionsUI()
-            Toast.makeText(this, "اشتراک «${activeSub.title}» حذف شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("اشتراک «${activeSub.title}» حذف شد.")
         }
 
         btnSelectFastestV2ray.setOnClickListener {
@@ -2678,11 +2718,11 @@ class MainActivity : AppCompatActivity() {
 
         btnTestAllV2rayDelay.setOnClickListener {
             if (savedV2rayUris.isEmpty()) {
-                Toast.makeText(this, "لیست کانفیگ‌های دستی خالی است.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("لیست کانفیگ‌های دستی خالی است.", isError = true)
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(savedV2rayUris)
-            Toast.makeText(this, "تست پینگ ${savedV2rayUris.size} نود (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("تست پینگ ${savedV2rayUris.size} نود با صف هوشمند ۳تایی شروع شد.")
         }
 
         // Aether Config Manager (Custom Modal Picker replacing native Spinner)
@@ -2763,7 +2803,7 @@ class MainActivity : AppCompatActivity() {
                     updatePickerValueLabels()
                     updateSavedWarpBanner()
                     updateProtocolUI()
-                    Toast.makeText(this, "IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.")
                 }
             )
         }
@@ -2781,10 +2821,10 @@ class MainActivity : AppCompatActivity() {
                         warpCreds = creds
                         saveVerifiedWarpCreds(creds)
                         warpCredsInfoText.text = "ثبت کلید موفق · IP: ${creds.ipv4}"
-                        Toast.makeText(this, "کلید جدید Aether ثبت شد.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("کلید جدید Aether ثبت شد.")
                     } else {
                         warpCredsInfoText.text = creds.statusNote
-                        Toast.makeText(this, "دریافت آنلاین کلید ناموفق بود.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("دریافت آنلاین کلید ناموفق بود.", isError = true)
                     }
                 }
             }, "ramvpn-warp-reg").start()
@@ -2850,7 +2890,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -3116,7 +3156,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -3179,16 +3219,16 @@ class MainActivity : AppCompatActivity() {
             legacyErrorText.visibility = View.GONE
             val saved = upsertCurrentIkev2Server()
             updateProtocolUI()
-            Toast.makeText(this, "سرور IKEv2 «${saved.optString("name", host)}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("سرور IKEv2 «${saved.optString("name", host)}» ذخیره شد.")
         }
 
         btnTestAllIkev2Delay.setOnClickListener {
             if (savedIkev2Servers.isEmpty()) {
-                Toast.makeText(this, "لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", isError = true)
                 return@setOnClickListener
             }
             pingIkev2ServersInBatchesOfThree(savedIkev2Servers.toList())
-            Toast.makeText(this, "تست پینگ ${savedIkev2Servers.size} سرور IKEv2 (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("تست پینگ ${savedIkev2Servers.size} سرور IKEv2 شروع شد.")
         }
 
         btnApplyLegacy.setOnClickListener {
@@ -3214,7 +3254,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -3226,6 +3266,7 @@ class MainActivity : AppCompatActivity() {
         fun saveDnsState() {
             if (isSyncingDnsFields) return
             val arr = JSONArray().apply { resolversList.forEach { put(it) } }
+            val activeArr = JSONArray().apply { activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).forEach { put(it) } }
             val profilesArr = JSONArray().apply {
                 savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) }
             }
@@ -3264,6 +3305,8 @@ class MainActivity : AppCompatActivity() {
                 .putString(KEY_DNS_SSH_PRIV_KEY, dnsSshPrivKeyInput.text.toString().trim())
                 .putString(KEY_DNS_SSH_PASSPHRASE, dnsSshPassphraseInput.text.toString())
                 .putString(KEY_DNS_RESOLVERS_LIST, arr.toString())
+                .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, activeArr.toString())
+                .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
                 .putInt(KEY_DNS_QPS, qpsPerResolver)
                 .putString(KEY_SAVED_DNS_PROFILES, profilesArr.toString())
                 .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
@@ -3448,7 +3491,7 @@ class MainActivity : AppCompatActivity() {
                     dnsUriInput.setText(clip)
                     btnImportDnsUri.performClick()
                 } else {
-                    Toast.makeText(this, "متنی در حافظه (Clipboard) نیست.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("متنی در حافظه (Clipboard) نیست.", isError = true)
                 }
             } catch (_: Throwable) {
             }
@@ -3555,19 +3598,54 @@ class MainActivity : AppCompatActivity() {
             showConfigShareDialog("پروفایل تونل DNS (${curProf.name})", shareUri)
         }
 
+        btnImportDnsResolversFile.setOnClickListener {
+            launchFileImportPicker("dns_resolvers")
+        }
+
         btnScanDnsResolvers.setOnClickListener {
             if (dnsScanInFlight) return@setOnClickListener
             dnsScanInFlight = true
             btnScanDnsResolvers.isEnabled = false
-            btnScanDnsResolvers.text = "در حال اسکن استخر ۶۰,۰۰۰+ ریزالور آفلاین..."
-            dnsScanStatusText.text = "در حال پینگ و تست سلامت روی استخر ۶۰,۰۰۰+ ریزالور SlipNet / Unbar / Soar..."
+            btnScanDnsResolvers.text = "در حال اسکن زنده استخر ریزالورها..."
+            dnsScanStatusText.text = "در حال آماده‌سازی اسکن چندرشته‌ای ریزالورها..."
             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             dnsScanStatusText.visibility = View.VISIBLE
+
+            val progressPoller = object : Runnable {
+                override fun run() {
+                    if (!dnsScanInFlight || isFinishing || isDestroyed) return
+                    val progJson = try {
+                        RamerNative.getDnsScanProgress()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (progJson.isNotEmpty()) {
+                        try {
+                            val pObj = JSONObject(progJson)
+                            val total = pObj.optInt("total", 0)
+                            val tested = pObj.optInt("tested", 0)
+                            val healthy = pObj.optInt("healthy", 0)
+                            val verified = pObj.optInt("verified", 0)
+                            val stage = pObj.optString("stage", "probing")
+                            if (total > 0) {
+                                dnsScanStatusText.text = if (stage == "verifying") {
+                                    "مرحله ۲/۲: تأیید دامنه روی ${toPersianDigits(healthy)} ریزالور سالم (اسکن ${toPersianDigits(tested)} از ${toPersianDigits(total)}) · تأییدشده: ${toPersianDigits(verified)}"
+                                } else {
+                                    "در حال اسکن ${toPersianDigits(tested)} از ${toPersianDigits(total)} ریزالور · سالم: ${toPersianDigits(healthy)}${if (verified > 0) " · تأییدشده: ${toPersianDigits(verified)}" else ""}"
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    uiHandler.postDelayed(this, 350L)
+                }
+            }
+            uiHandler.postDelayed(progressPoller, 250L)
 
             val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = "dns",
                 regime = "direct",
-                endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+                endpoint = effectiveActiveResolvers().firstOrNull() ?: "178.22.122.100",
                 sni = "cloudflare-dns.com",
                 sharedSecret = tunnelDomainInput.text.toString().trim(),
                 fragmentSize = 5,
@@ -3601,14 +3679,15 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     dnsScanInFlight = false
+                    uiHandler.removeCallbacks(progressPoller)
                     btnScanDnsResolvers.isEnabled = true
-                    btnScanDnsResolvers.text = "🔍 اسکن ۶۰,۰۰۰+ ریزالور آفلاین (SlipNet + Unbar + Soar)"
+                    btnScanDnsResolvers.text = "🔍 اسکن و شناسایی ریزالورها"
                     try {
                         val obj = JSONObject(rawResp)
                         val arr = obj.optJSONArray("resolvers")
                         if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
                             val topAddrs = mutableListOf<String>()
-                            for (i in 0 until minOf(16, arr.length())) {
+                            for (i in 0 until minOf(100, arr.length())) {
                                 val item = arr.optJSONObject(i) ?: continue
                                 val addr = item.optString("addr", "").trim().substringBefore(":")
                                 if (addr.isNotEmpty() && !topAddrs.contains(addr)) {
@@ -3625,8 +3704,12 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             if (topAddrs.isNotEmpty()) {
+                                val customExtras = resolversList.filter { it !in topAddrs }.take(30)
                                 resolversList.clear()
                                 resolversList.addAll(topAddrs)
+                                resolversList.addAll(customExtras)
+                                activeResolversList.clear()
+                                activeResolversList.addAll(topAddrs.take(maxSelectedResolvers))
                                 saveDnsState()
                                 refreshDnsConfigSection()
                                 updateProtocolUI()
@@ -3634,12 +3717,14 @@ class MainActivity : AppCompatActivity() {
                             val tested = obj.optInt("total_tested", 0)
                             val okCnt = obj.optInt("stage1_ok", topAddrs.size)
                             val verCnt = obj.optInt("verified_count", 0)
+                            val activeCnt = activeResolversList.size
                             dnsScanStatusText.text = if (verCnt > 0) {
-                                "✓ از $tested ریزالور، $okCnt پاسخگو و $verCnt ریزالور تأییدشده برای دامنه شما پیدا شد."
+                                "✓ از ${toPersianDigits(tested)} ریزالور: ${toPersianDigits(okCnt)} سالم · ${toPersianDigits(verCnt)} تأییدشده با دامنه · ${toPersianDigits(activeCnt)} ریزالور فعال انتخاب شد."
                             } else {
-                                "✓ از $tested ریزالور، $okCnt ریزالور پاسخگو با کمترین پینگ انتخاب شد."
+                                "✓ از ${toPersianDigits(tested)} ریزالور: ${toPersianDigits(okCnt)} ریزالور سالم پیدا شد و ${toPersianDigits(activeCnt)} تای اول فعال شدند."
                             }
                             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                            showInAppBanner("اسکن کامل شد: ${toPersianDigits(okCnt)} ریزالور سالم یافت شد.")
                         } else {
                             dnsScanStatusText.text = obj.optString("error", "ریزالور پاسخگویی یافت نشد.")
                             dnsScanStatusText.setTextColor(Color.parseColor("#F87171"))
@@ -3670,15 +3755,16 @@ class MainActivity : AppCompatActivity() {
             dnsConfigPingStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             dnsConfigPingStatusText.visibility = View.VISIBLE
 
+            val activeRes = effectiveActiveResolvers()
             val pingProfile = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = "dns",
                 regime = "direct",
-                endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+                endpoint = activeRes.firstOrNull() ?: "178.22.122.100",
                 sni = "cloudflare-dns.com",
                 sharedSecret = domain.ifEmpty { "ramer-dns-key" },
                 fragmentSize = 5,
                 maxQps = qpsPerResolver,
-                resolvers = resolversList,
+                resolvers = activeRes,
                 domesticSplit = chkDomesticSplit.isChecked,
                 enforceE2E = true,
                 antiAmp = true,
@@ -3736,7 +3822,7 @@ class MainActivity : AppCompatActivity() {
                         if (obj.optBoolean("ok", false)) {
                             val rtt = obj.optLong("delay_ms", 0L)
                             val eng = obj.optString("engine", dnsEngine).uppercase(Locale.US)
-                            val resIp = obj.optString("resolver", resolversList.firstOrNull() ?: "")
+                            val resIp = obj.optString("resolver", activeRes.firstOrNull() ?: "")
                             val verCnt = obj.optInt("verified_count", 1)
                             dnsConfigPingStatusText.text = "✓ پینگ کانفیگ DNS موفق: ${rtt} ms · هسته $eng · ریزالور $resIp ($verCnt تأیید)"
                             dnsConfigPingStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
@@ -3757,16 +3843,30 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-dns-config-ping").start()
         }
 
+        qpsSeekBar.max = 9
         qpsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                qpsPerResolver = progress + 2
+                qpsPerResolver = (progress + 1).coerceIn(1, 10)
                 qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
-                saveDnsState()
-                refreshDnsConfigSection()
+                val audit = RamerConfigEngine.evaluateSafetyGuardrails(
+                    SafetyGuardrailsState(
+                        domesticSplitTunnel = chkDomesticSplit.isChecked,
+                        enforceE2eEncryption = true,
+                        killSwitch = chkKillSwitch.isChecked,
+                        adBlocker = chkAdBlocker.isChecked,
+                        dnsLeakProtection = chkKillSwitch.isChecked
+                    ),
+                    qpsPerResolver,
+                    effectiveActiveResolvers().size
+                )
+                safetyScoreText.text = "ایمنی: ${audit.passedCount} از ${audit.totalChecks}"
+                batteryImpactText.text = "باتری: ${audit.batteryImpactLabel}"
             }
 
             override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                saveDnsState()
+            }
         })
 
         btnAddResolver.setOnClickListener {
@@ -3783,11 +3883,15 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             resolverErrorText.visibility = View.GONE
-            resolversList.add(rawRes)
+            resolversList.add(0, rawRes)
+            if (activeResolversList.size < maxSelectedResolvers) {
+                activeResolversList.add(rawRes)
+            }
             newResolverInput.setText("")
             saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
+            showInAppBanner("ریزالور $rawRes اضافه شد.")
         }
 
         btnApplyDns.setOnClickListener {
@@ -3802,7 +3906,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "تونل کامل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("تونل کامل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -4066,7 +4170,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             "کانفیگ «$firstTag» به بخش دستی اضافه و انتخاب شد."
         }
-        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+        showInAppBanner(toastMsg)
         return extracted.size
     }
 
@@ -4147,7 +4251,7 @@ class MainActivity : AppCompatActivity() {
         try {
             openConfigFileLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream", "*/*"))
         } catch (_: Throwable) {
-            Toast.makeText(this, "باز کردن انتخابگر فایل با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("باز کردن انتخابگر فایل با خطا مواجه شد.", isError = true)
         }
     }
 
@@ -4193,7 +4297,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     captureQrPreviewLauncher.launch(null)
                 } catch (_: Throwable) {
-                    Toast.makeText(this@MainActivity, "باز کردن دوربین با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("باز کردن دوربین با خطا مواجه شد.", isError = true)
                 }
             }
         }
@@ -4212,7 +4316,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     openQrImageLauncher.launch(arrayOf("image/*"))
                 } catch (_: Throwable) {
-                    Toast.makeText(this@MainActivity, "باز کردن گالری با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("باز کردن گالری با خطا مواجه شد.", isError = true)
                 }
             }
         }
@@ -4229,7 +4333,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleDecodedQrBitmap(target: String, bitmap: Bitmap) {
         val text = decodeQrFromBitmap(bitmap)?.trim().orEmpty()
         if (text.isEmpty()) {
-            Toast.makeText(this, "کد QR معتبری در تصویر شناسایی نشد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("کد QR معتبری در تصویر شناسایی نشد.", isError = true)
             return
         }
         handleImportedConfigText(target, text, "QR")
@@ -4238,6 +4342,43 @@ class MainActivity : AppCompatActivity() {
     private fun handleImportedConfigText(target: String, rawText: String, sourceLabel: String) {
         val clean = rawText.trim().trimStart('\uFEFF')
         when (target) {
+            "dns_resolvers" -> {
+                val parsed = RamerConfigEngine.parseResolverImportText(clean, maxTotal = 512)
+                if (parsed.isEmpty()) {
+                    showInAppBanner("ریزالور معتبری در $sourceLabel پیدا نشد.", isError = true)
+                    return
+                }
+                var addedCount = 0
+                parsed.asReversed().forEach { r ->
+                    if (r !in resolversList) {
+                        resolversList.add(0, r)
+                        addedCount++
+                    }
+                }
+                while (resolversList.size > 512) {
+                    resolversList.removeAt(resolversList.lastIndex)
+                }
+                parsed.forEach { r ->
+                    if (activeResolversList.size < maxSelectedResolvers && r !in activeResolversList) {
+                        activeResolversList.add(r)
+                    }
+                }
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                    putString(KEY_DNS_RESOLVERS_LIST, JSONArray().apply { resolversList.forEach { put(it) } }.toString())
+                    putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, JSONArray().apply { activeResolversList.forEach { put(it) } }.toString())
+                }.apply()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+                val summary = if (addedCount > 0) {
+                    "✓ ${toPersianDigits(addedCount)} ریزالور جدید از $sourceLabel اضافه شد (مجموع: ${toPersianDigits(resolversList.size)})."
+                } else {
+                    "تمام ${toPersianDigits(parsed.size)} ریزالور فایل از قبل در لیست وجود داشت."
+                }
+                dnsScanStatusText.text = summary
+                dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                dnsScanStatusText.visibility = View.VISIBLE
+                showInAppBanner(summary)
+            }
             "dns" -> {
                 dnsUriInput.setText(clean)
                 importDnsUriTextWithDecrypt(clean)
@@ -4265,7 +4406,9 @@ class MainActivity : AppCompatActivity() {
                     activeV2rayGroup = parsedSub.id
                     saveV2raySubscriptionsToPrefs()
                     if (proxyUriInput.text.toString().trim().isEmpty()) {
+                        isSyncingV2rayFields = true
                         proxyUriInput.setText(parsedSub.uris.first())
+                        isSyncingV2rayFields = false
                         updateV2rayParsedBanner(parsedSub.uris.first())
                         saveV2rayUrisToPrefs()
                     }
@@ -4274,11 +4417,11 @@ class MainActivity : AppCompatActivity() {
                     v2raySubFeedbackText.visibility = View.VISIBLE
                     renderV2raySubscriptionsUI()
                     updateProtocolUI()
-                    Toast.makeText(this, "اشتراک با ${parsedSub.uris.size} نود از $sourceLabel اضافه شد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("اشتراک با ${parsedSub.uris.size} نود از $sourceLabel اضافه شد.")
                 } else {
                     val count = importMultipleV2rayConfigs(clean, autoSelect = true)
                     if (count <= 0) {
-                        Toast.makeText(this, err ?: "محتوای $sourceLabel معتبر نیست.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner(err ?: "محتوای $sourceLabel معتبر نیست.", isError = true)
                     }
                 }
             }
@@ -4289,7 +4432,7 @@ class MainActivity : AppCompatActivity() {
                     proxyUriInput.setText(clean)
                     isSyncingV2rayFields = false
                     updateV2rayParsedBanner(clean)
-                    Toast.makeText(this, "کانفیگ معتبر در $sourceLabel پیدا نشد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("کانفیگ معتبر در $sourceLabel پیدا نشد.", isError = true)
                 }
             }
         }
@@ -4460,75 +4603,139 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(18), dp(20), dp(16))
         }
         val titleTv = TextView(this).apply {
-            text = "کانال رسمی تلگرام RAM VPN"
-            textSize = 15.5f
+            text = "کانال‌های رسمی RAM VPN"
+            textSize = 16f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
         }
         val descTv = TextView(this).apply {
-            text = "برای دریافت آخرین نسخه‌ها، اخبار اختلال‌ها و کانفیگ‌ها عضو کانال تلگرام ما شوید:"
-            textSize = 12.5f
+            text = "برای دریافت آخرین نسخه‌ها، اطلاعیه‌های اختلال اینترنت و کانفیگ‌ها ما را در تلگرام و ایکس (توییتر) دنبال کنید:"
+            textSize = 12f
             setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(10)
+                topMargin = dp(6)
+                bottomMargin = dp(12)
             }
-        }
-        val urlBox = TextView(this).apply {
-            text = TELEGRAM_CHANNEL_URL
-            textSize = 13f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
-            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setTextIsSelectable(true)
         }
         val dialog = AlertDialog.Builder(this).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(14)
-            }
-        }
-        val btnOpen = Button(this).apply {
-            text = "باز کردن در تلگرام"
-            textSize = 12f
-            isAllCaps = false
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            stateListAnimator = null
-            backgroundTintList = null
-            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.2f).apply { marginEnd = dp(6) }
-            setOnClickListener {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_CHANNEL_URL)))
-                } catch (_: Throwable) {
-                    copyToClipboard("Telegram Channel", TELEGRAM_CHANNEL_URL)
+
+        fun buildChannelSection(label: String, url: String, openLabel: String, copyTitle: String, accentBg: Int, accentHex: String): LinearLayout {
+            val sec = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(if (isDayTheme) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
                 }
             }
+            val headTv = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            }
+            val urlBox = TextView(this).apply {
+                text = url
+                textSize = 12f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(accentHex))
+                setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(6)
+                    bottomMargin = dp(8)
+                }
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            val btnOpen = Button(this).apply {
+                text = openLabel
+                textSize = 11.5f
+                isAllCaps = false
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(accentBg)
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.2f).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Throwable) {
+                        copyToClipboard(copyTitle, url)
+                    }
+                }
+            }
+            val btnCopy = Button(this).apply {
+                text = "کپی"
+                textSize = 11.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(idleTileTextHex()))
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.7f).apply { marginEnd = dp(6) }
+                setOnClickListener { copyToClipboard(copyTitle, url) }
+            }
+            val btnQr = Button(this).apply {
+                text = "QR"
+                textSize = 11.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(38))
+                setOnClickListener { showConfigShareDialog(copyTitle, url) }
+            }
+            row.addView(btnOpen)
+            row.addView(btnCopy)
+            row.addView(btnQr)
+            sec.addView(headTv)
+            sec.addView(urlBox)
+            sec.addView(row)
+            return sec
         }
-        val btnCopy = Button(this).apply {
-            text = "کپی لینک"
+
+        val tgSec = buildChannelSection(
+            label = "✈️ کانال تلگرام رسمی",
+            url = TELEGRAM_CHANNEL_URL,
+            openLabel = "باز کردن در تلگرام",
+            copyTitle = "Telegram Channel",
+            accentBg = R.drawable.bg_btn_tile_active_sky,
+            accentHex = if (isDayTheme) "#0284C7" else "#38BDF8"
+        )
+        val xSec = buildChannelSection(
+            label = "𝕏 چنل X (توییتر سابق)",
+            url = X_CHANNEL_URL,
+            openLabel = "باز کردن در X",
+            copyTitle = "X (Twitter) Channel",
+            accentBg = R.drawable.bg_btn_tile_active_indigo,
+            accentHex = if (isDayTheme) "#4F46E5" else "#A5B4FC"
+        )
+        val btnClose = Button(this).apply {
+            text = "بستن"
             textSize = 12f
             isAllCaps = false
             stateListAnimator = null
             backgroundTintList = null
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(idleTileTextHex()))
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.9f)
-            setOnClickListener { copyToClipboard("Telegram Channel", TELEGRAM_CHANNEL_URL) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40))
+            setOnClickListener { dialog.dismiss() }
         }
-        btnRow.addView(btnOpen)
-        btnRow.addView(btnCopy)
         card.addView(titleTv)
         card.addView(descTv)
-        card.addView(urlBox)
-        card.addView(btnRow)
+        card.addView(tgSec)
+        card.addView(xSec)
+        card.addView(btnClose)
         dialog.show()
         dialog.window?.let { w ->
-            w.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -4640,7 +4847,7 @@ class MainActivity : AppCompatActivity() {
             ""
         }
         if (clipText.isEmpty()) {
-            Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("کلیپ‌بورد خالی است.", isError = true)
             return
         }
         val addedCount = importMultipleV2rayConfigs(clipText, autoSelect = autoSelect)
@@ -4652,7 +4859,7 @@ class MainActivity : AppCompatActivity() {
             v2rayManualEditorBox.visibility = View.VISIBLE
             btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
             saveV2rayUrisToPrefs()
-            Toast.makeText(this, err ?: "ساختار لینک یا JSON معتبر نیست.", Toast.LENGTH_SHORT).show()
+            showInAppBanner(err ?: "ساختار لینک یا JSON معتبر نیست.", isError = true)
             if (autoSelect) {
                 activeFreeRepoId = ""
                 selectedProtocol = "v2ray"
@@ -4702,16 +4909,93 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cachedParseProxyUri(uri: String): ParsedProxy? {
+        val clean = uri.trim()
+        if (clean.isEmpty()) return null
+        if (v2rayParsedCache.size > 600) v2rayParsedCache.clear()
+        return v2rayParsedCache.getOrPut(clean) {
+            RamerConfigEngine.parseProxyUri(clean).first
+        }
+    }
+
+    private fun styleV2rayPingButton(pingBtn: Button, delayStr: String?) {
+        pingBtn.text = delayStr ?: "تست پینگ"
+        val pingColor = when {
+            delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+            delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+            else -> "#EF4444"
+        }
+        pingBtn.setTextColor(Color.parseColor(pingColor))
+    }
+
+    private fun updateV2raySinglePingBadge(uriStr: String, delayStr: String) {
+        v2rayDelayCache[uriStr] = delayStr
+        v2rayManualNodeHolders.forEach { h ->
+            if (h.uri == uriStr) styleV2rayPingButton(h.pingBtn, delayStr)
+        }
+        v2raySubNodeHolders.forEach { h ->
+            if (h.uri == uriStr) styleV2rayPingButton(h.pingBtn, delayStr)
+        }
+    }
+
+    private fun refreshV2raySelectionHoldersOnly() {
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val currentRawUri = proxyUriInput.text.toString().trim()
+        fun applyList(holders: List<V2rayNodeRowHolder>) {
+            holders.forEach { h ->
+                val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == h.uri
+                h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
+                val p = h.parsed
+                h.tv.text = if (p != null) {
+                    "${if (isSelected) "✓ " else ""}${p.tag}  (${p.scheme.uppercase(Locale.US)} · ${p.network}/${p.security})"
+                } else {
+                    "${if (isSelected) "✓ " else ""}${h.uri.take(40)}"
+                }
+            }
+        }
+        applyList(v2rayManualNodeHolders)
+        applyList(v2raySubNodeHolders)
+    }
+
+    private fun refreshFreeRepoSelectionHoldersOnly() {
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val okColor = if (isDayTheme) "#059669" else "#34D399"
+        val infoColor = if (isDayTheme) "#0369A1" else "#38BDF8"
+        val d = resources.displayMetrics.density
+        freeRepoRowHolders.forEach { h ->
+            val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == h.repoId
+            val isRecommended = h.repoId == "homayoun"
+            h.card.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
+            h.titleTv.text = "${if (isSelected) "✓ " else ""}${h.title}"
+            if (isRecommended) {
+                h.badgeTv.text = if (isSelected) "✓ انتخاب‌شده · ★ پیشنهادی" else "★ پیشنهادی ویژه"
+                h.badgeTv.textSize = 11.5f
+                h.badgeTv.setBackgroundResource(if (isSelected) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal)
+                h.badgeTv.setTextColor(Color.WHITE)
+                h.badgeTv.setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            } else {
+                h.badgeTv.background = null
+                h.badgeTv.setPadding(0, 0, 0, 0)
+                h.badgeTv.textSize = 10.5f
+                h.badgeTv.text = if (isSelected) "انتخاب‌شده" else "انتخاب مخزن"
+                h.badgeTv.setTextColor(Color.parseColor(if (isSelected) okColor else infoColor))
+            }
+        }
+    }
+
     private fun updateV2rayParsedBanner(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             parsedSummaryText.text = "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
             parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
-            populateV2rayAdvancedFields(null)
+            if (v2rayAdvancedFieldsOpen) populateV2rayAdvancedFields(null)
             return
         }
-        val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
-        if (err != null || parsed == null) {
+        val parsed = cachedParseProxyUri(trimmed)
+        if (parsed == null) {
+            val (_, err) = RamerConfigEngine.parseProxyUri(trimmed)
             parsedSummaryText.text = err ?: "ساختار لینک معتبر نیست"
             parsedSummaryText.setTextColor(Color.parseColor("#EF4444"))
             return
@@ -4721,7 +5005,7 @@ class MainActivity : AppCompatActivity() {
         val net = parsed.network.uppercase(Locale.US)
         parsedSummaryText.text = "✓ ${parsed.tag} | $proto · $net · $sec | ${parsed.host}:${parsed.port}"
         parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
-        populateV2rayAdvancedFields(parsed)
+        if (v2rayAdvancedFieldsOpen) populateV2rayAdvancedFields(parsed)
     }
 
     private fun measureSingleV2rayDelayLabel(
@@ -4732,8 +5016,7 @@ class MainActivity : AppCompatActivity() {
         resolvers: List<String>,
         adBlocker: Boolean
     ): String {
-        val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (parsed == null) return "نامعتبر"
+        val parsed = cachedParseProxyUri(uriStr) ?: return "نامعتبر"
         val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
             RamerConfigEngine.buildNativeTunnelProfile(
                 mode = parsed.scheme,
@@ -4773,32 +5056,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun testSingleV2rayDelay(uriStr: String) {
-        val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (parsed == null) {
-            v2rayDelayCache[uriStr] = "نامعتبر"
-            renderSavedV2rayList()
-            renderV2raySubNodesOnly()
+        if (cachedParseProxyUri(uriStr) == null) {
+            updateV2raySinglePingBadge(uriStr, "نامعتبر")
             return
         }
-        v2rayDelayCache[uriStr] = "..."
-        renderSavedV2rayList()
-        renderV2raySubNodesOnly()
+        updateV2raySinglePingBadge(uriStr, "...")
 
         val snapSni = customSniInput.text.toString()
         val snapFrag = chkV2rayFragment.isChecked
         val snapSplit = chkDomesticSplit.isChecked
-        val snapResolvers = resolversList.toList()
+        val snapResolvers = effectiveActiveResolvers()
         val snapAdBlocker = chkAdBlocker.isChecked
 
         if (delayTestExecutor.isShutdown) return
         try {
             delayTestExecutor.execute {
                 val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
-                v2rayDelayCache[uriStr] = label
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        renderSavedV2rayList()
-                        renderV2raySubNodesOnly()
+                        updateV2raySinglePingBadge(uriStr, label)
                     }
                 }
             }
@@ -4813,55 +5089,39 @@ class MainActivity : AppCompatActivity() {
         val snapSni = customSniInput.text.toString()
         val snapFrag = chkV2rayFragment.isChecked
         val snapSplit = chkDomesticSplit.isChecked
-        val snapResolvers = resolversList.toList()
+        val snapResolvers = effectiveActiveResolvers()
         val snapAdBlocker = chkAdBlocker.isChecked
 
+        queue.forEach { updateV2raySinglePingBadge(it, "...") }
+
         Thread({
-            val batchPool = Executors.newFixedThreadPool(3)
-            try {
-                for (chunk in queue.chunked(3)) {
-                    if (batchId != v2rayDelayBatchId || isFinishing || isDestroyed) break
-                    runOnUiThread {
-                        if (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
-                            chunk.forEach { v2rayDelayCache[it] = "..." }
-                            renderSavedV2rayList()
-                            renderV2raySubNodesOnly()
-                        }
-                    }
-                    val futures = chunk.map { uriStr ->
-                        batchPool.submit {
-                            if (batchId != v2rayDelayBatchId || isFinishing || isDestroyed) return@submit
-                            val label = measureSingleV2rayDelayLabel(
-                                uriStr,
-                                snapSni,
-                                snapFrag,
-                                snapSplit,
-                                snapResolvers,
-                                snapAdBlocker
-                            )
-                            v2rayDelayCache[uriStr] = label
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    renderSavedV2rayList()
-                                    renderV2raySubNodesOnly()
-                                }
+            val nextIdx = AtomicInteger(0)
+            val workerCount = minOf(3, queue.size)
+            val workers = (0 until workerCount).map {
+                Thread({
+                    while (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
+                        val idx = nextIdx.getAndIncrement()
+                        if (idx >= queue.size) break
+                        val uriStr = queue[idx]
+                        val label = measureSingleV2rayDelayLabel(
+                            uriStr,
+                            snapSni,
+                            snapFrag,
+                            snapSplit,
+                            snapResolvers,
+                            snapAdBlocker
+                        )
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                updateV2raySinglePingBadge(uriStr, label)
                             }
                         }
                     }
-                    futures.forEach { fut ->
-                        try {
-                            fut.get()
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            } finally {
-                try {
-                    batchPool.shutdownNow()
-                } catch (_: Throwable) {
-                }
+                }, "ramvpn-v2ray-ping-w$it")
             }
-        }, "ramvpn-v2ray-batch3-ping").start()
+            workers.forEach { it.start() }
+            workers.forEach { try { it.join() } catch (_: Throwable) {} }
+        }, "ramvpn-v2ray-stream-ping").start()
     }
 
     private fun parseDelayMsValue(label: String?): Long? {
@@ -4883,7 +5143,7 @@ class MainActivity : AppCompatActivity() {
             }
         }.toList()
         if (pool.isEmpty()) {
-            Toast.makeText(this, "ابتدا کانفیگ یا لینک اشتراک اضافه کنید.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("ابتدا کانفیگ یا لینک اشتراک اضافه کنید.", isError = true)
             return
         }
         val best = pool
@@ -4891,13 +5151,15 @@ class MainActivity : AppCompatActivity() {
             .minByOrNull { it.second }
         if (best == null) {
             pingV2rayUrisInBatchesOfThree(pool)
-            Toast.makeText(this, "در حال تست پینگ ۳ به ۳ نودها؛ پس از اتمام دوباره بزنید یا نود سبز را لمس کنید.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("در حال تست پینگ سریع نودها؛ به محض اتمام دوباره بزنید یا نود سبز را لمس کنید.")
             return
         }
         val (bestUri, bestMs) = best
-        val (parsed, _) = RamerConfigEngine.parseProxyUri(bestUri)
+        val parsed = cachedParseProxyUri(bestUri)
         activeFreeRepoId = ""
+        isSyncingV2rayFields = true
         proxyUriInput.setText(bestUri)
+        isSyncingV2rayFields = false
         updateV2rayParsedBanner(bestUri)
         saveV2rayUrisToPrefs()
         selectedProtocol = "v2ray"
@@ -4905,9 +5167,9 @@ class MainActivity : AppCompatActivity() {
         saveSelectionPrefs()
         updateProtocolUI()
         updateRegimeUI()
-        renderSavedV2rayList()
-        renderV2raySubNodesOnly()
-        Toast.makeText(this, "سریع‌ترین نود انتخاب شد (${parsed?.tag ?: "V2Ray"} · $bestMs ms) — از بخش اتصال متصل شوید.", Toast.LENGTH_SHORT).show()
+        refreshV2raySelectionHoldersOnly()
+        refreshFreeRepoSelectionHoldersOnly()
+        showInAppBanner("سریع‌ترین نود انتخاب شد (${parsed?.tag ?: "V2Ray"} · $bestMs ms) — از بخش اتصال متصل شوید.")
     }
 
     private fun addOrRefreshV2raySubscription(
@@ -4959,7 +5221,7 @@ class MainActivity : AppCompatActivity() {
                     v2raySubFeedbackText.text = msg
                     v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                     v2raySubFeedbackText.visibility = View.VISIBLE
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    showInAppBanner(msg, isError = true)
                     return@runOnUiThread
                 }
 
@@ -5000,7 +5262,7 @@ class MainActivity : AppCompatActivity() {
                 v2raySubFeedbackText.visibility = View.VISIBLE
                 renderV2raySubscriptionsUI()
                 updateProtocolUI()
-                Toast.makeText(this, "اشتراک «${finalSub.title}» ذخیره شد (${finalSub.uris.size} نود).", Toast.LENGTH_SHORT).show()
+                showInAppBanner("اشتراک «${finalSub.title}» ذخیره شد (${finalSub.uris.size} نود).")
             }
         }, "ramvpn-v2ray-sub-fetch").start()
     }
@@ -5302,23 +5564,44 @@ class MainActivity : AppCompatActivity() {
         "سرور ${toPersianDigits(indexZeroBased + 1)}"
 
     private fun probeFreeUriMultiPing(uriStr: String, probeTimeoutMs: Long = 2200L): FreeDelayProbe {
-        val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (err != null || parsed == null) return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
-            parsed = parsed,
-            regime = currentRegime,
-            customSni = "",
-            enableFragment = chkV2rayFragment.isChecked,
-            domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList,
-            adBlocker = chkAdBlocker.isChecked
-        )
-        val payload = JSONObject()
-            .put("xray_config_json", xrayJson)
-            .put("speed_test", false)
-            .put("stability_check", true)
-            .put("probe_timeout_ms", probeTimeoutMs)
-            .toString()
+        val parsed = cachedParseProxyUri(uriStr) ?: return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+            val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+                mode = parsed.scheme,
+                regime = currentRegime,
+                endpoint = "${parsed.host}:${parsed.port}",
+                sni = parsed.sni,
+                sharedSecret = parsed.idOrPassword,
+                fragmentSize = 0,
+                maxQps = qpsPerResolver,
+                resolvers = effectiveActiveResolvers(),
+                domesticSplit = chkDomesticSplit.isChecked,
+                enforceE2E = true,
+                antiAmp = true,
+                parsedWireguard = parsed
+            )
+            JSONObject(nativeJson)
+                .put("speed_test", false)
+                .put("stability_check", true)
+                .put("probe_timeout_ms", probeTimeoutMs)
+                .toString()
+        } else {
+            val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+                parsed = parsed,
+                regime = currentRegime,
+                customSni = "",
+                enableFragment = chkV2rayFragment.isChecked,
+                domesticSplit = chkDomesticSplit.isChecked,
+                resolvers = effectiveActiveResolvers(),
+                adBlocker = chkAdBlocker.isChecked
+            )
+            JSONObject()
+                .put("xray_config_json", xrayJson)
+                .put("speed_test", false)
+                .put("stability_check", true)
+                .put("probe_timeout_ms", probeTimeoutMs)
+                .toString()
+        }
         return try {
             val resRaw = RamerNative.testProxyDelay(payload)
             val obj = JSONObject(resRaw)
@@ -5442,6 +5725,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderFreeV2rayRepos() {
         if (!::v2rayFreeReposContainer.isInitialized) return
         v2rayFreeReposContainer.removeAllViews()
+        freeRepoRowHolders.clear()
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val titleColor = if (isDayTheme) "#0F172A" else "#F8FAFC"
@@ -5454,6 +5738,7 @@ class MainActivity : AppCompatActivity() {
         RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
             val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == repo.id
             val hasRemembered = getFreeRepoLastUri(repo.id).isNotEmpty()
+            val isRecommended = repo.id == "homayoun"
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 isClickable = true
@@ -5474,15 +5759,12 @@ class MainActivity : AppCompatActivity() {
                             selectedProtocol = "v2ray"
                             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                             saveSelectionPrefs()
-                            renderFreeV2rayRepos()
+                            refreshFreeRepoSelectionHoldersOnly()
+                            refreshV2raySelectionHoldersOnly()
                             updateProtocolUI()
                             updateRegimeUI()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "مخزن «${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("مخزن «${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -5500,16 +5782,20 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(titleColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val isRecommended = repo.id == "homayoun"
             val badgeTv = TextView(this).apply {
-                text = when {
-                    isSelected -> "انتخاب‌شده"
-                    isRecommended -> "★ پیشنهادی"
-                    else -> "انتخاب مخزن"
+                if (isRecommended) {
+                    text = if (isSelected) "✓ انتخاب‌شده · ★ پیشنهادی" else "★ پیشنهادی ویژه"
+                    textSize = 11.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setBackgroundResource(if (isSelected) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal)
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                } else {
+                    text = if (isSelected) "انتخاب‌شده" else "انتخاب مخزن"
+                    textSize = 10.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.parseColor(if (isSelected) okColor else infoColor))
                 }
-                textSize = 10.5f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(Color.parseColor(if (isSelected || isRecommended) okColor else infoColor))
             }
             topRow.addView(titleTv)
             topRow.addView(badgeTv)
@@ -5562,11 +5848,7 @@ class MainActivity : AppCompatActivity() {
                         clearFreeRepoLastUri(repo.id)
                         renderFreeV2rayRepos()
                         updateProtocolUI()
-                        Toast.makeText(
-                            this@MainActivity,
-                            "حافظه مخزن «${repo.title}» پاک شد؛ در اتصال بعدی اسکن تازه انجام می‌شود.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        showInAppBanner("حافظه مخزن «${repo.title}» پاک شد؛ در اتصال بعدی اسکن تازه انجام می‌شود.")
                     }
                 }
                 bottomRow.addView(resetBtn)
@@ -5576,6 +5858,7 @@ class MainActivity : AppCompatActivity() {
             card.addView(subTv)
             card.addView(bottomRow)
             v2rayFreeReposContainer.addView(card)
+            freeRepoRowHolders.add(FreeRepoRowHolder(repo.id, repo.title, card, titleTv, badgeTv))
         }
     }
 
@@ -5585,20 +5868,22 @@ class MainActivity : AppCompatActivity() {
             ?: savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
             ?: savedV2raySubscriptions.firstOrNull()
         v2raySubNodesContainer.removeAllViews()
+        v2raySubNodeHolders.clear()
         if (activeSub == null) return
 
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
+        val d = resources.displayMetrics.density
 
         activeSub.uris.forEach { uriStr ->
-            val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
                 "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
-                uriStr.take(40)
+                "${if (isSelected) "✓ " else ""}${uriStr.take(40)}"
             }
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
@@ -5623,7 +5908,9 @@ class MainActivity : AppCompatActivity() {
                         detail = "برای اتصال به کانفیگ «${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
                         onConfirmApply = {
                             activeFreeRepoId = ""
+                            isSyncingV2rayFields = true
                             proxyUriInput.setText(uriStr)
+                            isSyncingV2rayFields = false
                             updateV2rayParsedBanner(uriStr)
                             saveV2rayUrisToPrefs()
                             selectedProtocol = "v2ray"
@@ -5631,14 +5918,10 @@ class MainActivity : AppCompatActivity() {
                             saveSelectionPrefs()
                             updateProtocolUI()
                             updateRegimeUI()
-                            renderV2raySubNodesOnly(activeSub)
-                            renderFreeV2rayRepos()
+                            refreshV2raySelectionHoldersOnly()
+                            refreshFreeRepoSelectionHoldersOnly()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "سرور «${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("سرور «${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -5652,7 +5935,6 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
                 minWidth = 0
                 minimumWidth = 0
                 setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
@@ -5665,29 +5947,25 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                val pingColor = when {
-                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
-                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
-                    else -> "#EF4444"
-                }
-                setTextColor(Color.parseColor(pingColor))
+                styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             row.addView(tv)
             row.addView(qrBtn)
             row.addView(pingBtn)
             v2raySubNodesContainer.addView(row)
+            v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
     }
 
     private fun renderSavedV2rayList() {
         savedConfigsContainer.removeAllViews()
+        v2rayManualNodeHolders.clear()
         if (savedV2rayUris.isEmpty()) {
             val tv = TextView(this).apply {
                 text = "هنوز کانفیگ دستی ذخیره نشده است؛ دکمه «چسباندن لینک یا JSON» را بزنید."
@@ -5702,13 +5980,14 @@ class MainActivity : AppCompatActivity() {
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
+        val d = resources.displayMetrics.density
         savedV2rayUris.forEach { uriStr ->
-            val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
                 "${if (isSelected) "✓ " else ""}${parsed.tag}  (${parsed.scheme.uppercase(Locale.US)} · ${parsed.network}/${parsed.security})"
             } else {
-                uriStr.take(40)
+                "${if (isSelected) "✓ " else ""}${uriStr.take(40)}"
             }
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
@@ -5733,7 +6012,9 @@ class MainActivity : AppCompatActivity() {
                         detail = "برای تغییر کانفیگ V2Ray به «${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
                         onConfirmApply = {
                             activeFreeRepoId = ""
+                            isSyncingV2rayFields = true
                             proxyUriInput.setText(uriStr)
+                            isSyncingV2rayFields = false
                             updateV2rayParsedBanner(uriStr)
                             saveV2rayUrisToPrefs()
                             selectedProtocol = "v2ray"
@@ -5741,14 +6022,10 @@ class MainActivity : AppCompatActivity() {
                             saveSelectionPrefs()
                             updateProtocolUI()
                             updateRegimeUI()
-                            renderSavedV2rayList()
-                            renderFreeV2rayRepos()
+                            refreshV2raySelectionHoldersOnly()
+                            refreshFreeRepoSelectionHoldersOnly()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "کانفیگ «${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("کانفیگ «${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -5762,7 +6039,6 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
                 minWidth = 0
                 minimumWidth = 0
                 setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
@@ -5775,18 +6051,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                val pingColor = when {
-                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
-                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
-                    else -> "#EF4444"
-                }
-                setTextColor(Color.parseColor(pingColor))
+                styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             val del = Button(this).apply {
@@ -5809,6 +6079,7 @@ class MainActivity : AppCompatActivity() {
             row.addView(pingBtn)
             row.addView(del)
             savedConfigsContainer.addView(row)
+            v2rayManualNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
     }
 
@@ -5834,7 +6105,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = pass,
             fragmentSize = 0,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -5862,15 +6133,41 @@ class MainActivity : AppCompatActivity() {
         return id to payload
     }
 
+    private fun styleIkev2PingButton(pingBtn: Button, delayStr: String?) {
+        pingBtn.text = delayStr ?: "تست"
+        val pingColor = when {
+            delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+            delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+            else -> "#EF4444"
+        }
+        pingBtn.setTextColor(Color.parseColor(pingColor))
+    }
+
+    private fun updateIkev2SinglePingBadge(id: String, label: String) {
+        ikev2DelayCache[id] = label
+        ikev2RowHolders.forEach { h ->
+            if (h.id == id) styleIkev2PingButton(h.pingBtn, label)
+        }
+    }
+
+    private fun refreshIkev2SelectionHoldersOnly() {
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        ikev2RowHolders.forEach { h ->
+            val isSelected = selectedIkev2Id == h.id && selectedIkev2Id.isNotEmpty()
+            h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
+            val idTag = if (h.srvId.isNotEmpty() && h.srvId != h.host) " · ${h.srvId}" else ""
+            h.tv.text = "${if (isSelected) "✓ " else ""}${h.name}\n${h.host}:${h.port} (${h.user})$idTag"
+        }
+    }
+
     private fun testSingleIkev2Delay(item: JSONObject) {
         val (id, payload) = buildIkev2DelayPayload(item)
         if (payload == null) {
-            ikev2DelayCache[id] = "ناقص"
-            renderSavedIkev2List()
+            updateIkev2SinglePingBadge(id, "ناقص")
             return
         }
-        ikev2DelayCache[id] = "..."
-        renderSavedIkev2List()
+        updateIkev2SinglePingBadge(id, "...")
         if (delayTestExecutor.isShutdown) return
         try {
             delayTestExecutor.execute {
@@ -5884,10 +6181,9 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                     label = "خطا"
                 }
-                ikev2DelayCache[id] = label
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        renderSavedIkev2List()
+                        updateIkev2SinglePingBadge(id, label)
                     }
                 }
             }
@@ -5899,59 +6195,52 @@ class MainActivity : AppCompatActivity() {
         if (items.isEmpty()) return
         val prepared = items.map { buildIkev2DelayPayload(it) }
         val batchId = ++ikev2DelayBatchId
-        Thread({
-            val batchPool = Executors.newFixedThreadPool(3)
-            try {
-                for (chunk in prepared.chunked(3)) {
-                    if (batchId != ikev2DelayBatchId || isFinishing || isDestroyed) break
-                    runOnUiThread {
-                        if (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
-                            chunk.forEach { (id, payload) ->
-                                ikev2DelayCache[id] = if (payload == null) "ناقص" else "..."
-                            }
-                            renderSavedIkev2List()
-                        }
-                    }
-                    val futures = chunk.mapNotNull { (id, payload) ->
-                        if (payload == null) return@mapNotNull null
-                        batchPool.submit {
-                            if (batchId != ikev2DelayBatchId || isFinishing || isDestroyed) return@submit
-                            var label = "خطا"
-                            try {
-                                val resRaw = RamerNative.testProxyDelay(payload)
-                                val obj = JSONObject(resRaw)
-                                val ok = obj.optBoolean("ok", false)
-                                val ms = obj.optLong("delay_ms", -1L)
-                                label = if (ok && ms > 0L) "$ms ms" else "خطا"
-                            } catch (_: Throwable) {
-                                label = "خطا"
-                            }
-                            ikev2DelayCache[id] = label
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    renderSavedIkev2List()
-                                }
-                            }
-                        }
-                    }
-                    futures.forEach { fut ->
-                        try {
-                            fut.get()
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            } finally {
-                try {
-                    batchPool.shutdownNow()
-                } catch (_: Throwable) {
-                }
+        val queue = mutableListOf<Pair<String, String>>()
+        prepared.forEach { (id, payload) ->
+            if (payload == null) {
+                updateIkev2SinglePingBadge(id, "ناقص")
+            } else {
+                updateIkev2SinglePingBadge(id, "...")
+                queue.add(id to payload)
             }
-        }, "ramvpn-ikev2-batch3-ping").start()
+        }
+        if (queue.isEmpty()) return
+
+        Thread({
+            val nextIdx = AtomicInteger(0)
+            val workerCount = minOf(3, queue.size)
+            val workers = (0 until workerCount).map {
+                Thread({
+                    while (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
+                        val idx = nextIdx.getAndIncrement()
+                        if (idx >= queue.size) break
+                        val (id, payload) = queue[idx]
+                        var label = "خطا"
+                        try {
+                            val resRaw = RamerNative.testProxyDelay(payload)
+                            val obj = JSONObject(resRaw)
+                            val ok = obj.optBoolean("ok", false)
+                            val ms = obj.optLong("delay_ms", -1L)
+                            label = if (ok && ms > 0L) "$ms ms" else "خطا"
+                        } catch (_: Throwable) {
+                            label = "خطا"
+                        }
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                updateIkev2SinglePingBadge(id, label)
+                            }
+                        }
+                    }
+                }, "ramvpn-ikev2-ping-w$it")
+            }
+            workers.forEach { it.start() }
+            workers.forEach { try { it.join() } catch (_: Throwable) {} }
+        }, "ramvpn-ikev2-stream-ping").start()
     }
 
     private fun renderSavedIkev2List() {
         savedIkev2ServersContainer.removeAllViews()
+        ikev2RowHolders.clear()
         if (savedIkev2Servers.isEmpty()) {
             val tv = TextView(this).apply {
                 text = "هنوز سرور IKEv2 ذخیره نشده است؛ مشخصات را وارد کرده و «ذخیره در لیست سرورها» را بزنید."
@@ -5965,6 +6254,7 @@ class MainActivity : AppCompatActivity() {
         val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val d = resources.displayMetrics.density
         savedIkev2Servers.forEach { item ->
             val id = item.optString("id", item.optString("host"))
             val name = item.optString("name", "").ifEmpty { item.optString("host") }
@@ -6011,7 +6301,7 @@ class MainActivity : AppCompatActivity() {
                             suppressSettingChangePrompt = false
                             legacyErrorText.visibility = View.GONE
                             saveLegacyInputs()
-                            renderSavedIkev2List()
+                            refreshIkev2SelectionHoldersOnly()
 
                             selectedProtocol = "relay"
                             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
@@ -6019,11 +6309,7 @@ class MainActivity : AppCompatActivity() {
                             updateProtocolUI()
                             updateRegimeUI()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -6037,7 +6323,6 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
                 minWidth = 0
                 minimumWidth = 0
                 setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
@@ -6055,18 +6340,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                val pingColor = when {
-                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
-                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
-                    else -> "#EF4444"
-                }
-                setTextColor(Color.parseColor(pingColor))
+                styleIkev2PingButton(this, delayStr)
                 setOnClickListener { testSingleIkev2Delay(item) }
             }
             val del = Button(this).apply {
@@ -6089,7 +6368,14 @@ class MainActivity : AppCompatActivity() {
             row.addView(pingBtn)
             row.addView(del)
             savedIkev2ServersContainer.addView(row)
+            ikev2RowHolders.add(Ikev2RowHolder(id, name, host, port, user, srvId, row, tv, pingBtn))
         }
+    }
+
+    private fun effectiveActiveResolvers(): List<String> {
+        val cleaned = activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers)
+        if (cleaned.isNotEmpty()) return cleaned
+        return resolversList.take(maxSelectedResolvers).ifEmpty { listOf("178.22.122.100") }
     }
 
     private fun refreshDnsConfigSection() {
@@ -6198,25 +6484,209 @@ class MainActivity : AppCompatActivity() {
             savedDnsProfilesContainer.addView(row)
         }
 
+        if (activeResolversList.isEmpty() && resolversList.isNotEmpty()) {
+            activeResolversList.addAll(resolversList.take(maxSelectedResolvers))
+        }
+        val activeSet = activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).toMutableSet()
+        if (activeSet.isEmpty() && resolversList.isNotEmpty()) {
+            activeSet.add(resolversList.first())
+            activeResolversList.clear()
+            activeResolversList.addAll(activeSet)
+        }
+
+        fun syncDnsActiveSummaryText() {
+            val curActive = activeResolversList.count { it in resolversList }
+            dnsActiveResolversSummary.text = "فعال: ${toPersianDigits(curActive)} از حداکثر ${toPersianDigits(maxSelectedResolvers)} ریزالور (کل مخزن: ${toPersianDigits(resolversList.size)}) · برای انتخاب ضربه بزنید"
+        }
+        syncDnsActiveSummaryText()
+
         resolversContainer.removeAllViews()
         val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val subColor = if (isDayTheme) "#475569" else "#94A3B8"
         val accentPingColor = if (isDayTheme) "#0369A1" else "#38BDF8"
-        resolversList.forEach { ip ->
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+
+        val limitBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        val limitTitleTv = TextView(this).apply {
+            text = "تعداد انتخابی مجاز: ${toPersianDigits(maxSelectedResolvers)}"
+            textSize = 11.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun persistActiveResolversPrefs() {
+            val allArr = JSONArray().apply { resolversList.forEach { put(it) } }
+            val actArr = JSONArray().apply { activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).forEach { put(it) } }
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_DNS_RESOLVERS_LIST, allArr.toString())
+                .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, actArr.toString())
+                .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
+                .apply()
+        }
+        val btnDecLimit = Button(this).apply {
+            text = "−"
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginEnd = dp(4) }
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                if (maxSelectedResolvers > 1) {
+                    maxSelectedResolvers--
+                    while (activeResolversList.size > maxSelectedResolvers) {
+                        activeResolversList.removeAt(activeResolversList.lastIndex)
+                    }
+                    persistActiveResolversPrefs()
+                    refreshDnsConfigSection()
+                    updateProtocolUI()
+                }
+            }
+        }
+        val btnIncLimit = Button(this).apply {
+            text = "+"
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginEnd = dp(6) }
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                if (maxSelectedResolvers < 12) {
+                    maxSelectedResolvers++
+                    while (activeResolversList.size < maxSelectedResolvers) {
+                        val nextCandidate = resolversList.firstOrNull { it !in activeResolversList } ?: break
+                        activeResolversList.add(nextCandidate)
+                    }
+                    persistActiveResolversPrefs()
+                    refreshDnsConfigSection()
+                    updateProtocolUI()
+                }
+            }
+        }
+        val btnAutoPickTop = Button(this).apply {
+            text = "بهترین‌ها"
+            textSize = 10.5f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30))
+            setOnClickListener {
+                val sorted = resolversList.sortedWith(
+                    compareBy<String> { ip ->
+                        val badge = resolverPingCache[ip.substringBefore(":")] ?: resolverPingCache[ip]
+                        when {
+                            badge != null && badge.startsWith("✓") -> 0
+                            badge != null && badge.contains("ms") -> 1
+                            badge == "ناموفق" -> 3
+                            else -> 2
+                        }
+                    }.thenBy { ip ->
+                        val badge = resolverPingCache[ip.substringBefore(":")] ?: resolverPingCache[ip]
+                        Regex("(\\d+)\\s*ms").find(badge ?: "")?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 99999L
+                    }
+                )
+                activeResolversList.clear()
+                activeResolversList.addAll(sorted.take(maxSelectedResolvers))
+                persistActiveResolversPrefs()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+                showInAppBanner("${toPersianDigits(activeResolversList.size)} ریزالور برتر فعال شدند.")
+            }
+        }
+        limitBar.addView(limitTitleTv)
+        limitBar.addView(btnDecLimit)
+        limitBar.addView(btnIncLimit)
+        limitBar.addView(btnAutoPickTop)
+        resolversContainer.addView(limitBar)
+
+        data class ResolverRowRef(val ip: String, val row: LinearLayout, val tv: TextView)
+        val rowRefs = mutableListOf<ResolverRowRef>()
+        fun updateResolverRowVisual(ref: ResolverRowRef) {
+            val active = ref.ip in activeResolversList
+            ref.row.setBackgroundResource(if (active) rowBgSelected else rowBgNormal)
+            val displayAddr = if (ref.ip.contains(":") || ref.ip.contains("/")) ref.ip else "${ref.ip}:53"
+            ref.tv.text = "${if (active) "✓ " else "○ "}$displayAddr"
+            ref.tv.setTextColor(Color.parseColor(if (active) (if (isDayTheme) "#047857" else "#6EE7B7") else ipColor))
+        }
+
+        resolversList.take(120).forEach { ip ->
             val cleanIpKey = ip.substringBefore(":")
             val pingBadge = resolverPingCache[cleanIpKey] ?: resolverPingCache[ip]
+            val active = ip in activeResolversList
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(6, 4, 6, 4)
+                setBackgroundResource(if (active) rowBgSelected else rowBgNormal)
+                setPadding(dp(8), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
             }
+            val displayAddr = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
             val tv = TextView(this).apply {
-                text = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
-                textSize = 12f
-                setTextColor(Color.parseColor(ipColor))
+                text = "${if (active) "✓ " else "○ "}$displayAddr"
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(if (active) (if (isDayTheme) "#047857" else "#6EE7B7") else ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
+            val ref = ResolverRowRef(ip, row, tv)
+            rowRefs.add(ref)
+            tv.setOnClickListener {
+                if (ip in activeResolversList) {
+                    if (activeResolversList.size <= 1) {
+                        showInAppBanner("حداقل ۱ ریزالور باید فعال بماند.", isError = true)
+                        return@setOnClickListener
+                    }
+                    activeResolversList.remove(ip)
+                } else {
+                    if (activeResolversList.size >= maxSelectedResolvers) {
+                        showInAppBanner("حداکثر ${toPersianDigits(maxSelectedResolvers)} ریزالور فعال مجاز است؛ یکی را غیرفعال کنید یا سقف انتخاب را افزایش دهید.", isError = true)
+                        return@setOnClickListener
+                    }
+                    activeResolversList.add(ip)
+                }
+                persistActiveResolversPrefs()
+                updateResolverRowVisual(ref)
+                syncDnsActiveSummaryText()
+                val auditNow = RamerConfigEngine.evaluateSafetyGuardrails(
+                    SafetyGuardrailsState(
+                        domesticSplitTunnel = chkDomesticSplit.isChecked,
+                        enforceE2eEncryption = true,
+                        killSwitch = chkKillSwitch.isChecked,
+                        adBlocker = chkAdBlocker.isChecked,
+                        dnsLeakProtection = chkKillSwitch.isChecked
+                    ),
+                    qpsPerResolver,
+                    effectiveActiveResolvers().size
+                )
+                safetyScoreText.text = "ایمنی: ${auditNow.passedCount} از ${auditNow.totalChecks}"
+                batteryImpactText.text = "باتری: ${auditNow.batteryImpactLabel}"
+                updateProtocolUI()
+            }
             val pingBtn = Button(this).apply {
-                text = pingBadge ?: "تست پینگ"
+                text = pingBadge ?: "پینگ"
                 textSize = 10.5f
                 isAllCaps = false
                 stateListAnimator = null
@@ -6227,13 +6697,16 @@ class MainActivity : AppCompatActivity() {
                     else if (pingBadge == "ناموفق") "#EF4444"
                     else accentPingColor
                 ))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(8), 0, dp(8), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 6 }
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     resolverPingCache[cleanIpKey] = "..."
-                    refreshDnsConfigSection()
+                    text = "..."
                     val singleProf = RamerConfigEngine.buildNativeTunnelProfile(
                         mode = "dns",
                         regime = "direct",
@@ -6276,27 +6749,37 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (!isFinishing && !isDestroyed) {
                                 resolverPingCache[cleanIpKey] = nextLabel
-                                refreshDnsConfigSection()
+                                text = nextLabel
+                                setTextColor(Color.parseColor(
+                                    if (nextLabel.startsWith("✓")) "#10B981"
+                                    else if (nextLabel == "ناموفق") "#EF4444"
+                                    else accentPingColor
+                                ))
                             }
                         }
                     }, "ramvpn-dns-single-ping").start()
                 }
             }
             val del = Button(this).apply {
-                text = "حذف"
+                text = "✕"
                 textSize = 11f
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor("#EF4444"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(8), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(30))
                 isEnabled = resolversList.size > 1
                 setOnClickListener {
                     if (resolversList.size > 1) {
                         resolversList.remove(ip)
-                        val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                            .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
-                            .apply()
+                        activeResolversList.remove(ip)
+                        if (activeResolversList.isEmpty() && resolversList.isNotEmpty()) {
+                            activeResolversList.add(resolversList.first())
+                        }
+                        persistActiveResolversPrefs()
                         refreshDnsConfigSection()
                     }
                 }
@@ -6305,6 +6788,15 @@ class MainActivity : AppCompatActivity() {
             row.addView(pingBtn)
             row.addView(del)
             resolversContainer.addView(row)
+        }
+        if (resolversList.size > 120) {
+            val moreTv = TextView(this).apply {
+                text = "+ ${toPersianDigits(resolversList.size - 120)} ریزالور دیگر در مخزن آماده است"
+                textSize = 10.5f
+                setTextColor(Color.parseColor(subColor))
+                setPadding(dp(6), dp(6), dp(6), dp(2))
+            }
+            resolversContainer.addView(moreTv)
         }
 
         val audit = RamerConfigEngine.evaluateSafetyGuardrails(
@@ -6316,7 +6808,7 @@ class MainActivity : AppCompatActivity() {
                 dnsLeakProtection = chkKillSwitch.isChecked
             ),
             qpsPerResolver,
-            resolversList.size
+            effectiveActiveResolvers().size
         )
         safetyScoreText.text = "ایمنی: ${audit.passedCount} از ${audit.totalChecks}"
         batteryImpactText.text = "باتری: ${audit.batteryImpactLabel}"
@@ -6411,7 +6903,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = creds.privateKey,
             fragmentSize = 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -6465,7 +6957,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = "ramer-psiphon-session",
             fragmentSize = if (currentRegime == "standard") 0 else 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -6593,7 +7085,7 @@ class MainActivity : AppCompatActivity() {
         declineBtn.setOnClickListener {
             uiHandler.removeCallbacks(tickRunnable)
             dialog.dismiss()
-            Toast.makeText(this, "استفاده از مخزن رایگان لغو شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("استفاده از مخزن رایگان لغو شد.")
         }
         dialog.setOnDismissListener {
             uiHandler.removeCallbacks(tickRunnable)
@@ -6650,7 +7142,7 @@ class MainActivity : AppCompatActivity() {
             customSni = effectiveCustomSni,
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
@@ -6661,7 +7153,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = parsed.idOrPassword,
             fragmentSize = if (currentRegime == "standard" || !chkV2rayFragment.isChecked) 0 else 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -6720,7 +7212,7 @@ class MainActivity : AppCompatActivity() {
                         sharedSecret = parsed.idOrPassword,
                         fragmentSize = 0,
                         maxQps = qpsPerResolver,
-                        resolvers = resolversList,
+                        resolvers = effectiveActiveResolvers(),
                         domesticSplit = chkDomesticSplit.isChecked,
                         enforceE2E = true,
                         antiAmp = true,
@@ -6733,7 +7225,7 @@ class MainActivity : AppCompatActivity() {
                         customSni = "",
                         enableFragment = chkV2rayFragment.isChecked,
                         domesticSplit = chkDomesticSplit.isChecked,
-                        resolvers = resolversList,
+                        resolvers = effectiveActiveResolvers(),
                         adBlocker = chkAdBlocker.isChecked
                     )
                     JSONObject()
@@ -7032,7 +7524,7 @@ class MainActivity : AppCompatActivity() {
 
         val snapRegime = currentRegime
         val snapQps = qpsPerResolver
-        val snapResolvers = resolversList.toList()
+        val snapResolvers = effectiveActiveResolvers()
         val snapDomestic = chkDomesticSplit.isChecked
         val snapTimeout = connectTimeoutSec
         val snapDeep = switchWarpDeepScan.isChecked
@@ -7114,15 +7606,16 @@ class MainActivity : AppCompatActivity() {
 
         fun formInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
 
+        val activeRes = effectiveActiveResolvers()
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "dns",
             regime = "direct",
-            endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+            endpoint = activeRes.firstOrNull() ?: "178.22.122.100",
             sni = "cloudflare-dns.com",
             sharedSecret = domain.ifEmpty { "ramer-dns-key" },
             fragmentSize = 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = activeRes,
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -7770,7 +8263,7 @@ class MainActivity : AppCompatActivity() {
     private fun switchActiveFreeRepoServer(repo: FreeV2rayRepo, targetUri: String) {
         val (parsed, err) = RamerConfigEngine.parseProxyUri(targetUri)
         if (err != null || parsed == null) {
-            Toast.makeText(this, "پیکربندی سرور انتخابی معتبر نیست.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("پیکربندی سرور انتخابی معتبر نیست.", isError = true)
             return
         }
         connectAttemptId++
@@ -7921,6 +8414,12 @@ class MainActivity : AppCompatActivity() {
 
             servers.forEachIndexed { idx, uri ->
                 val isCurrent = uri == activeFreeRepoServerUri
+                val parsedFree = cachedParseProxyUri(uri)
+                val countryCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                    uri,
+                    parsedFree?.tag ?: "",
+                    parsedFree?.host ?: ""
+                )
                 val itemBg = when {
                     isCurrent && isDayTheme -> R.drawable.bg_picker_item_active_day
                     isCurrent -> R.drawable.bg_picker_item_active
@@ -7948,6 +8447,22 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
+                val titleFlagRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val flagIv = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(17)).apply { marginEnd = dp(8) }
+                }
+                val flagFallbackTv = TextView(this).apply {
+                    textSize = 14f
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(8)
+                    }
+                    visibility = View.GONE
+                }
+                bindFlagToViews(countryCode.ifEmpty { "AUTO" }, flagIv, flagFallbackTv)
                 val nameTv = TextView(this).apply {
                     text = persianFreeServerLabel(idx) + if (isCurrent) " · متصل فعلی ✓" else ""
                     textSize = 13f
@@ -7963,6 +8478,9 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
+                titleFlagRow.addView(flagIv)
+                titleFlagRow.addView(flagFallbackTv)
+                titleFlagRow.addView(nameTv)
                 val pingVal = freeRepoPingCache[uri]
                 val pingTv = TextView(this).apply {
                     text = pingVal ?: "پینگ: تست نشده"
@@ -7978,7 +8496,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
-                leftCol.addView(nameTv)
+                leftCol.addView(titleFlagRow)
                 leftCol.addView(pingTv)
                 row.addView(leftCol)
 
@@ -7998,17 +8516,19 @@ class MainActivity : AppCompatActivity() {
                     ).apply { marginEnd = dp(6) }
                     setOnClickListener {
                         freeRepoPingCache[uri] = "در حال تست..."
-                        renderServerRows()
+                        pingTv.text = "در حال تست..."
+                        pingTv.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                         if (!delayTestExecutor.isShutdown) {
                             delayTestExecutor.execute {
                                 val probe = probeFreeUriMultiPing(uri)
                                 runOnUiThread {
                                     if (!isFinishing && !isDestroyed) {
-                                        freeRepoPingCache[uri] = if (probe.ok) {
+                                        val nextLabel = if (probe.ok) {
                                             formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable)
                                         } else {
                                             "ناموفق"
                                         }
+                                        freeRepoPingCache[uri] = nextLabel
                                         activeFreeServerSwitcherRefreshUi?.invoke()
                                     }
                                 }
@@ -8049,33 +8569,32 @@ class MainActivity : AppCompatActivity() {
 
         btnPingAll.setOnClickListener {
             val targets = activeFreeRepoServers.take(targetPoolSize)
-            if (targets.isEmpty() || delayTestExecutor.isShutdown) return@setOnClickListener
+            if (targets.isEmpty()) return@setOnClickListener
             val batchId = ++freeRepoModalBatchId
             targets.forEach { uri -> freeRepoPingCache[uri] = "در حال تست..." }
             renderServerRows()
             Thread({
-                for (chunk in targets.chunked(3)) {
-                    if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) break
-                    val futures = chunk.map { uri ->
-                        delayTestExecutor.submit<Pair<String, String>> {
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, targets.size)
+                val workers = (0 until workerCount).map {
+                    Thread({
+                        while (!isFinishing && !isDestroyed && batchId == freeRepoModalBatchId) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= targets.size) break
+                            val uri = targets[idx]
                             val probe = probeFreeUriMultiPing(uri)
-                            uri to (if (probe.ok) formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable) else "ناموفق")
+                            val lbl = if (probe.ok) formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable) else "ناموفق"
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) return@runOnUiThread
+                                freeRepoPingCache[uri] = lbl
+                                activeFreeServerSwitcherRefreshUi?.invoke()
+                            }
                         }
-                    }
-                    val results = futures.mapNotNull { fut ->
-                        try {
-                            fut.get()
-                        } catch (_: Throwable) {
-                            null
-                        }
-                    }
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) return@runOnUiThread
-                        results.forEach { (u, lbl) -> freeRepoPingCache[u] = lbl }
-                        activeFreeServerSwitcherRefreshUi?.invoke()
-                    }
+                    }, "ramvpn-free-ping-w$it")
                 }
-            }, "ramvpn-free-modal-ping").start()
+                workers.forEach { it.start() }
+                workers.forEach { try { it.join() } catch (_: Throwable) {} }
+            }, "ramvpn-free-modal-stream-ping").start()
         }
 
         activeFreeServerSwitcherRefreshUi = {
@@ -8796,7 +9315,7 @@ class MainActivity : AppCompatActivity() {
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnConfirm.setOnClickListener {
             if (effectiveMode == "include" && workingSelected.isEmpty()) {
-                Toast.makeText(this, "در حالت «فقط انتخابی‌ها» حداقل یک برنامه را انتخاب کنید.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("در حالت «فقط انتخابی‌ها» حداقل یک برنامه را انتخاب کنید.", isError = true)
                 return@setOnClickListener
             }
             val changed = splitTunnelMode != effectiveMode || splitTunnelPackages != workingSelected
@@ -9307,6 +9826,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initThemeBaseline() {
+        val validBgKeys = setOf(
+            "bg_card", "bg_card_indigo", "bg_card_accent", "bg_section_glass",
+            "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
+            "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
+            "bg_nav_idle", "bg_header_glass", "bg_bottom_dock"
+        )
         val stateToKey = HashMap<android.graphics.drawable.Drawable.ConstantState, String>()
         val mapped = listOf(
             R.drawable.bg_card to "bg_card",
@@ -9331,8 +9856,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         fun walk(v: View) {
-            v.background?.constantState?.let { st ->
-                stateToKey[st]?.let { key -> themeBgMap[v] = key }
+            val xmlTagKey = (v.tag as? String)?.takeIf { it in validBgKeys }
+            if (xmlTagKey != null) {
+                themeBgMap[v] = xmlTagKey
+            } else {
+                v.background?.constantState?.let { st ->
+                    stateToKey[st]?.let { key -> themeBgMap[v] = key }
+                }
             }
             if (v is TextView && v !is Button) {
                 themeTextBaseColors[v] = v.currentTextColor
@@ -9378,6 +9908,10 @@ class MainActivity : AppCompatActivity() {
             btnHeaderDonate.setBackgroundResource(idleTileBgRes())
             btnHeaderDonate.setColorFilter(Color.parseColor(if (isDay) "#E11D48" else "#FB7185"))
         }
+        if (::inAppBannerCard.isInitialized) {
+            inAppBannerCard.setBackgroundResource(if (isDay) R.drawable.bg_pill_badge_day else R.drawable.bg_pill_badge)
+            inAppBannerText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))
+        }
 
         val bgResLookup = mapOf(
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
@@ -9408,6 +9942,7 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
             Color.parseColor("#34D399") to Color.parseColor("#047857"),
             Color.parseColor("#38BDF8") to Color.parseColor("#0369A1"),
+            Color.parseColor("#FECACA") to Color.parseColor("#991B1B"),
             Color.parseColor("#FCA5A5") to Color.parseColor("#991B1B"),
             Color.parseColor("#F87171") to Color.parseColor("#DC2626"),
             Color.parseColor("#FBBF24") to Color.parseColor("#B45309"),
@@ -9443,7 +9978,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         fun applyWalk(v: View) {
-            if (v !== heroCard && v !== connectButton) {
+            if (v !== heroCard && v !== connectButton && v !== inAppBannerCard) {
                 themeBgMap[v]?.let { key ->
                     bgResLookup[key]?.let { resId -> v.setBackgroundResource(resId) }
                 }
@@ -9456,6 +9991,7 @@ class MainActivity : AppCompatActivity() {
                 is SwitchCompat -> {
                     v.thumbTintList = switchThumbTint
                     v.trackTintList = switchTrackTint
+                    v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#E2E8F0"))
                 }
                 is SeekBar -> {
                     val accent = ColorStateList.valueOf(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
@@ -9463,7 +9999,7 @@ class MainActivity : AppCompatActivity() {
                     v.thumbTintList = accent
                 }
                 is TextView -> {
-                    if (v !is Button && v !in protectedDarkContainerTexts) {
+                    if (v !is Button && v !in protectedDarkContainerTexts && v !== inAppBannerText) {
                         val baseColor = themeTextBaseColors[v]
                         if (baseColor != null) {
                             val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
@@ -9483,7 +10019,7 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
-                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers,
+                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnToggleDnsAdvanced,
                     btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnPingDnsConfig,
                     btnCopyProxyEndpoints, btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
@@ -9495,14 +10031,14 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
-                            v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
+                            v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
@@ -9552,6 +10088,63 @@ class MainActivity : AppCompatActivity() {
         scheduleBottomDockBlurUpdate()
     }
 
+    private fun hideInAppBanner() {
+        if (!::inAppBannerCard.isInitialized) return
+        inAppBannerHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        inAppBannerCard.animate()
+            .alpha(0f)
+            .translationY(-18f)
+            .setDuration(180L)
+            .withEndAction {
+                if (!isFinishing && !isDestroyed) {
+                    inAppBannerCard.visibility = View.GONE
+                }
+            }
+            .start()
+    }
+
+    private fun showInAppBanner(message: String, isError: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { showInAppBanner(message, isError) }
+            return
+        }
+        if (!::inAppBannerCard.isInitialized) return
+        inAppBannerHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        inAppBannerCard.animate().cancel()
+        inAppBannerCard.setBackgroundResource(
+            when {
+                isError && isDayTheme -> R.drawable.bg_error_box_day
+                isError -> R.drawable.bg_error_box
+                isDayTheme -> R.drawable.bg_pill_badge_day
+                else -> R.drawable.bg_pill_badge
+            }
+        )
+        inAppBannerText.text = message
+        inAppBannerText.setTextColor(
+            Color.parseColor(
+                when {
+                    isError && isDayTheme -> "#991B1B"
+                    isError -> "#FECACA"
+                    isDayTheme -> "#0F172A"
+                    else -> "#F8FAFC"
+                }
+            )
+        )
+        inAppBannerCard.visibility = View.VISIBLE
+        inAppBannerCard.alpha = 0f
+        inAppBannerCard.translationY = -20f
+        inAppBannerCard.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(OvershootInterpolator(1.05f))
+            .start()
+        val r = Runnable { hideInAppBanner() }
+        inAppBannerHideRunnable = r
+        uiHandler.postDelayed(r, if (isError) 3600L else 2800L)
+    }
+
     private fun updateSavedWarpBanner() {
         if (savedWarpEndpoint.isNotEmpty()) {
             savedWarpBox.visibility = View.VISIBLE
@@ -9584,7 +10177,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
             cm.setPrimaryClip(ClipData.newPlainText(label, text))
-            Toast.makeText(this, "در حافظه کپی شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("در حافظه کپی شد.")
         } catch (_: Throwable) {
         }
     }

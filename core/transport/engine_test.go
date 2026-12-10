@@ -2168,5 +2168,35 @@ func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
 	}
 }
 
+func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
+	rawProg := GetDnsScanProgressJSON()
+	var prog struct {
+		Active bool   `json:"active"`
+		Stage  string `json:"stage"`
+		Total  int64  `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(rawProg), &prog); err != nil {
+		t.Fatalf("GetDnsScanProgressJSON invalid json: %v", err)
+	}
+	if prog.Stage == "" {
+		t.Fatalf("expected non-empty scan stage in GetDnsScanProgressJSON")
+	}
+
+	sbWg := `{"outbounds":[{"type":"wireguard","private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server":"1.2.3.4","server_port":51820,"local_address":["10.0.0.2/32"],"mtu":1120}]}`
+	cfg, err := buildAmneziaConfigFromProfile(ClientProfile{
+		Mode:           "xray",
+		XrayConfigJSON: sbWg,
+	})
+	if err != nil {
+		t.Fatalf("expected sing-box wireguard profile to parse cleanly, got %v", err)
+	}
+	if cfg.MTU != 1120 || cfg.Endpoint != "1.2.3.4:51820" {
+		t.Fatalf("unexpected wg config parsed: mtu=%d endpoint=%s", cfg.MTU, cfg.Endpoint)
+	}
+	if len(bundledIranianResolvers) < 200 {
+		t.Fatalf("expected expanded bundledIranianResolvers >= 200, got %d", len(bundledIranianResolvers))
+	}
+}
+
 
 

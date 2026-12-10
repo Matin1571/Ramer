@@ -11,6 +11,7 @@ import {
   DEFAULT_PROXY_SETTINGS,
   TELEGRAM_CHANNEL_URL,
   TRON_DONATE_ADDRESS,
+  X_CHANNEL_URL,
 } from './utils/protocolEngine';
 import type {
   GithubBuildConfig,
@@ -534,11 +535,23 @@ export default function App() {
 
       <QrShareModal
         open={activeShareModal === 'telegram'}
-        title="کانال تلگرام رسمی RAM VPN"
-        subtitle="برای دریافت آخرین اخبار، آپدیت‌ها و کانفیگ‌های پشتیبانی عضو کانال شوید."
+        title="کانال تلگرام و X (توییتر) رسمی RAM VPN"
+        subtitle="برای دریافت آخرین اخبار، آپدیت‌ها و کانفیگ‌ها از هر دو کانال رسمی ما بازدید کنید."
         value={TELEGRAM_CHANNEL_URL}
-        actionLabel="باز کردن کانال تلگرام"
-        actionHref={TELEGRAM_CHANNEL_URL}
+        links={[
+          {
+            id: 'telegram',
+            label: 'کانال تلگرام (Telegram)',
+            url: TELEGRAM_CHANNEL_URL,
+            actionLabel: 'باز کردن تلگرام',
+          },
+          {
+            id: 'x',
+            label: 'چنل X (توییتر سابق)',
+            url: X_CHANNEL_URL,
+            actionLabel: 'باز کردن چنل X',
+          },
+        ]}
         onClose={() => setActiveShareModal(null)}
       />
 

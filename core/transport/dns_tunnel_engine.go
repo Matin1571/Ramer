@@ -1203,14 +1203,56 @@ func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsR
 	return dnsResolverProbeItem{Addr: addr}
 }
 
+var (
+	dnsScanActive   atomic.Bool
+	dnsScanStage    atomic.Value
+	dnsScanTotal    atomic.Int64
+	dnsScanTested   atomic.Int64
+	dnsScanHealthy  atomic.Int64
+	dnsScanVerified atomic.Int64
+)
+
+// GetDnsScanProgressJSON returns real-time progress for an in-flight or completed DNS resolver scan.
+func GetDnsScanProgressJSON() string {
+	stage, _ := dnsScanStage.Load().(string)
+	if stage == "" {
+		stage = "idle"
+	}
+	b, _ := json.Marshal(struct {
+		Active   bool   `json:"active"`
+		Stage    string `json:"stage"`
+		Total    int64  `json:"total"`
+		Tested   int64  `json:"tested"`
+		Healthy  int64  `json:"healthy"`
+		Verified int64  `json:"verified"`
+	}{
+		Active:   dnsScanActive.Load(),
+		Stage:    stage,
+		Total:    dnsScanTotal.Load(),
+		Tested:   dnsScanTested.Load(),
+		Healthy:  dnsScanHealthy.Load(),
+		Verified: dnsScanVerified.Load(),
+	})
+	return string(b)
+}
+
 func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout time.Duration) []dnsResolverProbeItem {
+	return scanDnsResolversStage1Tracked(candidates, limit, mode, timeout, false)
+}
+
+func scanDnsResolversStage1Tracked(candidates []string, limit int, mode string, timeout time.Duration, trackProgress bool) []dnsResolverProbeItem {
 	if limit > 0 && len(candidates) > limit {
 		candidates = candidates[:limit]
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	workers := 28
+	if trackProgress {
+		dnsScanTotal.Store(int64(len(candidates)))
+		dnsScanTested.Store(0)
+		dnsScanHealthy.Store(0)
+	}
+	workers := 36
 	if len(candidates) < workers {
 		workers = len(candidates)
 	}
@@ -1228,7 +1270,13 @@ func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout
 					return
 				}
 				res := probePlainDnsResolver(candidates[i], mode, timeout)
+				if trackProgress {
+					dnsScanTested.Add(1)
+				}
 				if res.Responding {
+					if trackProgress {
+						dnsScanHealthy.Add(1)
+					}
 					mu.Lock()
 					out = append(out, res)
 					mu.Unlock()
@@ -1258,17 +1306,27 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		b, _ := json.Marshal(r)
 		return string(b)
 	}
-	defer func() { _ = recover() }()
+	dnsScanActive.Store(true)
+	dnsScanStage.Store("preparing")
+	dnsScanTotal.Store(0)
+	dnsScanTested.Store(0)
+	dnsScanHealthy.Store(0)
+	dnsScanVerified.Store(0)
+	defer func() {
+		_ = recover()
+		dnsScanActive.Store(false)
+		dnsScanStage.Store("done")
+	}()
 
 	var prof ClientProfile
 	if strings.TrimSpace(profileJSON) != "" {
 		_ = json.Unmarshal([]byte(profileJSON), &prof)
 	}
 
-	pool := make([]string, 0, 520)
-	seen := make(map[string]struct{}, 520)
+	pool := make([]string, 0, 1400)
+	seen := make(map[string]struct{}, 1400)
 	discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
-	if discMode == "custom" && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
+	if (discMode == "custom" || strings.TrimSpace(prof.DnsDiscoveryCustom) != "") && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
 		for _, r := range expandDnsResolverSpecs([]string{prof.DnsDiscoveryCustom}) {
 			if _, ok := seen[r]; !ok {
 				seen[r] = struct{}{}
@@ -1284,7 +1342,7 @@ func ScanDnsResolversJSON(profileJSON string) string {
 	}
 	if discMode != "single" {
 		for _, r := range bundledIranianResolvers {
-			if len(pool) >= 320 {
+			if len(pool) >= 750 {
 				break
 			}
 			if _, ok := seen[r]; !ok {
@@ -1292,9 +1350,9 @@ func ScanDnsResolversJSON(profileJSON string) string {
 				pool = append(pool, r)
 			}
 		}
-		targetCap := 520
+		targetCap := 950
 		if discMode == "app" {
-			targetCap = 900
+			targetCap = 1350
 		}
 		for _, r := range bundledSlipnetResolvers {
 			if len(pool) >= targetCap {
@@ -1314,7 +1372,8 @@ func ScanDnsResolversJSON(profileJSON string) string {
 	if tcpMode == "" {
 		tcpMode = "auto"
 	}
-	stage1 := scanDnsResolversStage1(pool, len(pool), tcpMode, 1300*time.Millisecond)
+	dnsScanStage.Store("probing")
+	stage1 := scanDnsResolversStage1Tracked(pool, len(pool), tcpMode, 1200*time.Millisecond, true)
 	if len(stage1) == 0 {
 		return encode(scanResp{
 			Ok:          false,
@@ -1323,17 +1382,18 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		})
 	}
 
-	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 32 responders
+	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 40 responders
 	verifiedMap := make(map[string]int64)
 	zone := strings.TrimSuffix(strings.TrimSpace(prof.DnsDomain), ".")
 	if zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
 		if keyBytes, _, err := decodeDnsServerPubKey(prof.DnsPubKey); err == nil {
 			engKind := resolveEffectiveDnsEngine(prof)
 			if engKind == "soar" || engKind == "soar_ssh" {
-				vetList := make([]string, 0, 32)
+				dnsScanStage.Store("verifying")
+				vetList := make([]string, 0, 40)
 				for _, item := range stage1 {
 					vetList = append(vetList, item.Addr)
-					if len(vetList) >= 32 {
+					if len(vetList) >= 40 {
 						break
 					}
 				}
@@ -1358,6 +1418,7 @@ func ScanDnsResolversJSON(profileJSON string) string {
 					}
 					_ = vc.Close()
 				}
+				dnsScanVerified.Store(int64(len(verifiedMap)))
 			}
 		}
 	}
@@ -1374,14 +1435,15 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		}
 		return stage1[i].RTTMs < stage1[j].RTTMs
 	})
-	if len(stage1) > 60 {
-		stage1 = stage1[:60]
+	stage1OkCount := len(stage1)
+	if len(stage1) > 120 {
+		stage1 = stage1[:120]
 	}
 
 	return encode(scanResp{
 		Ok:          true,
 		TotalTested: len(pool),
-		Stage1Ok:    len(stage1),
+		Stage1Ok:    stage1OkCount,
 		VerifiedCnt: len(verifiedMap),
 		Resolvers:   stage1,
 	})

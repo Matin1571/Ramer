@@ -271,21 +271,33 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 						continue
 					}
 					proto, _ := ob["protocol"].(string)
-					if !strings.EqualFold(proto, "wireguard") && !strings.EqualFold(proto, "amneziawg") {
+					obType, _ := ob["type"].(string)
+					isSingboxWg := strings.EqualFold(obType, "wireguard") || strings.EqualFold(obType, "amneziawg")
+					if !strings.EqualFold(proto, "wireguard") && !strings.EqualFold(proto, "amneziawg") && !isSingboxWg {
 						continue
 					}
 					settings, _ := ob["settings"].(map[string]any)
+					if settings == nil && isSingboxWg {
+						settings = ob
+					}
 					if settings == nil {
 						continue
 					}
 					if priv == "" {
 						priv, _ = settings["secretKey"].(string)
+						if priv == "" {
+							priv, _ = settings["private_key"].(string)
+						}
 					}
 					if mtu <= 0 {
 						mtu = jsonToInt(settings["mtu"], 1280)
 					}
 					if localIPStr == "" {
-						if addrs, okA := settings["address"].([]any); okA {
+						addrRaw := settings["address"]
+						if addrRaw == nil {
+							addrRaw = settings["local_address"]
+						}
+						if addrs, okA := addrRaw.([]any); okA {
 							parts := make([]string, 0, len(addrs))
 							for _, a := range addrs {
 								if s, okS := a.(string); okS && strings.TrimSpace(s) != "" {
@@ -293,6 +305,8 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 								}
 							}
 							localIPStr = strings.Join(parts, ",")
+						} else if s, okS := addrRaw.(string); okS {
+							localIPStr = strings.TrimSpace(s)
 						}
 					}
 					if len(reserved) < 3 {
@@ -304,13 +318,40 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 						if peer, okPm := peers[0].(map[string]any); okPm && peer != nil {
 							if pub == "" {
 								pub, _ = peer["publicKey"].(string)
+								if pub == "" {
+									pub, _ = peer["public_key"].(string)
+								}
 							}
 							if psk == "" {
 								psk, _ = peer["preSharedKey"].(string)
+								if psk == "" {
+									psk, _ = peer["pre_shared_key"].(string)
+								}
 							}
 							if ep == "" {
 								ep, _ = peer["endpoint"].(string)
+								if ep == "" {
+									srv, _ := peer["server"].(string)
+									srvPort := jsonToInt(peer["server_port"], 51820)
+									if strings.TrimSpace(srv) != "" {
+										ep = net.JoinHostPort(strings.TrimSpace(srv), strconv.Itoa(srvPort))
+									}
+								}
 							}
+							if len(reserved) < 3 {
+								if resArr, okR := peer["reserved"].([]any); okR && len(resArr) >= 3 {
+									reserved = []int{jsonToInt(resArr[0], 0), jsonToInt(resArr[1], 0), jsonToInt(resArr[2], 0)}
+								}
+							}
+						}
+					}
+					if pub == "" {
+						pub, _ = settings["peer_public_key"].(string)
+					}
+					if ep == "" {
+						if srv, _ := settings["server"].(string); strings.TrimSpace(srv) != "" {
+							srvPort := jsonToInt(settings["server_port"], 51820)
+							ep = net.JoinHostPort(strings.TrimSpace(srv), strconv.Itoa(srvPort))
 						}
 					}
 					// Check optional AWG metadata inside settings
@@ -388,7 +429,7 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 		dnsAddrs = append(dnsAddrs, netip.MustParseAddr("1.1.1.1"))
 	}
 
-	if mtu < 1200 || mtu > 1500 {
+	if mtu < 576 || mtu > 1500 {
 		mtu = 1280
 	}
 	if jc < 0 || jc > 32 {
@@ -759,7 +800,7 @@ func (s *amneziaWireguardSession) Dial(ctx context.Context, network, addr string
 	return s.tnet.DialContext(ctx, network, addr)
 }
 
-func startAmneziaSessionFromConfig(ctx context.Context, cfg *amneziaWgConfig) (*amneziaWireguardSession, error) {
+func startAmneziaSessionRaw(cfg *amneziaWgConfig) (*amneziaWireguardSession, error) {
 	if cfg == nil {
 		return nil, errors.New("nil wireguard config")
 	}
@@ -792,20 +833,188 @@ func startAmneziaSessionFromConfig(ctx context.Context, cfg *amneziaWgConfig) (*
 		return nil, err
 	}
 
-	sess := &amneziaWireguardSession{
+	return &amneziaWireguardSession{
 		dev:       dev,
 		tnet:      tnet,
 		bind:      bind,
 		dnsAddrs:  cfg.DNSAddrs,
 		endpoint:  resolvedEP,
 		isAmnezia: cfg.IsAmnezia,
-	}
+	}, nil
+}
 
+func startAmneziaSessionFromConfig(ctx context.Context, cfg *amneziaWgConfig) (*amneziaWireguardSession, error) {
+	sess, err := startAmneziaSessionRaw(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if err := verifyAmneziaSessionConnectivity(ctx, sess); err != nil {
 		sess.Close()
 		return nil, err
 	}
 	return sess, nil
+}
+
+func probeWgTlsTarget(ctx context.Context, sess *amneziaWireguardSession, addrPort, sni string) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	start := time.Now()
+	c, err := sess.tnet.DialContext(ctx, "tcp", addrPort)
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+	tConn := tls.Client(c, &tls.Config{
+		ServerName:         sni,
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+	})
+	if hErr := tConn.HandshakeContext(ctx); hErr != nil {
+		return -1, hErr
+	}
+	_ = tConn.Close()
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
+func probeWgHttpFallback(ctx context.Context, sess *amneziaWireguardSession) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	start := time.Now()
+	c, err := sess.tnet.DialContext(ctx, "tcp", "1.1.1.1:80")
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+	if _, err := io.WriteString(c, "HEAD /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n"); err != nil {
+		return -1, err
+	}
+	var hdr [12]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return -1, err
+	}
+	if !bytes.HasPrefix(hdr[:], []byte("HTTP/")) {
+		return -1, errors.New("invalid http response through wireguard")
+	}
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
+func probeWgUdpDnsFallback(ctx context.Context, sess *amneziaWireguardSession) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	dnsHost := "1.1.1.1"
+	if len(sess.dnsAddrs) > 0 && sess.dnsAddrs[0].IsValid() {
+		dnsHost = sess.dnsAddrs[0].String()
+	}
+	query := buildDNSQueryPacket("cloudflare.com", 1)
+	start := time.Now()
+	c, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(dnsHost, "53"))
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+	}
+	if _, err := c.Write(query); err != nil {
+		return -1, err
+	}
+	buf := make([]byte, 512)
+	n, err := c.Read(buf)
+	if err != nil || n < 12 {
+		if err != nil {
+			return -1, err
+		}
+		return -1, errors.New("short dns reply over wireguard")
+	}
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
+func probeAmneziaSessionRtt(ctx context.Context, sess *amneziaWireguardSession) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+
+	type probeRes struct {
+		ms  int64
+		err error
+	}
+	ch := make(chan probeRes, 2)
+	go func() {
+		ms, err := probeWgTlsTarget(raceCtx, sess, "1.1.1.1:443", "cloudflare-dns.com")
+		ch <- probeRes{ms: ms, err: err}
+	}()
+	go func() {
+		ms, err := probeWgTlsTarget(raceCtx, sess, "8.8.8.8:443", "dns.google")
+		ch <- probeRes{ms: ms, err: err}
+	}()
+
+	var firstErr error
+	for i := 0; i < 2; i++ {
+		select {
+		case res := <-ch:
+			if res.err == nil && res.ms > 0 {
+				raceCancel()
+				return res.ms, nil
+			}
+			if firstErr == nil {
+				firstErr = res.err
+			}
+		case <-ctx.Done():
+			firstErr = ctx.Err()
+			i = 2
+		}
+	}
+
+	httpCtx, httpCancel := context.WithTimeout(ctx, 2200*time.Millisecond)
+	ms, hErr := probeWgHttpFallback(httpCtx, sess)
+	httpCancel()
+	if hErr == nil && ms > 0 {
+		return ms, nil
+	}
+
+	udpCtx, udpCancel := context.WithTimeout(ctx, 2000*time.Millisecond)
+	ums, uErr := probeWgUdpDnsFallback(udpCtx, sess)
+	udpCancel()
+	if uErr == nil && ums > 0 {
+		return ums, nil
+	}
+
+	if firstErr != nil {
+		return -1, firstErr
+	}
+	if hErr != nil {
+		return -1, hErr
+	}
+	return -1, uErr
 }
 
 func verifyAmneziaSessionConnectivity(ctx context.Context, sess *amneziaWireguardSession) error {
@@ -815,26 +1024,8 @@ func verifyAmneziaSessionConnectivity(ctx context.Context, sess *amneziaWireguar
 	if err := probeNetstackTLS(ctx, sess.tnet); err == nil {
 		return nil
 	}
-	// Fallback plain HTTP probe over netstack (works even if TLS 1.1.1.1 blocked/slow)
-	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	c, err := sess.tnet.DialContext(dialCtx, "tcp", "1.1.1.1:80")
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
-	if _, err := io.WriteString(c, "HEAD /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n"); err != nil {
-		return err
-	}
-	var hdr [12]byte
-	if _, err := io.ReadFull(c, hdr[:]); err != nil {
-		return err
-	}
-	if !bytes.HasPrefix(hdr[:], []byte("HTTP/")) {
-		return errors.New("invalid http response through wireguard")
-	}
-	return nil
+	_, err := probeAmneziaSessionRtt(ctx, sess)
+	return err
 }
 
 func (e *Engine) getAmneziaSess() *amneziaWireguardSession {
@@ -984,53 +1175,35 @@ func testWireguardDelayJSON(profileJSON string) string {
 	if probeTimeout < 4500*time.Millisecond {
 		probeTimeout = 4500 * time.Millisecond
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
 
-	t0 := time.Now()
-	sess, err := startAmneziaSessionFromConfig(ctx, cfg)
+	sess, err := startAmneziaSessionRaw(cfg)
 	if err != nil {
 		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	defer sess.Close()
 
-	// Measure end-to-end RTT after session handshake
-	probeOnce := func() int64 {
-		pCtx, pCancel := context.WithTimeout(context.Background(), probeTimeout)
+	probeOnce := func(timeout time.Duration) (int64, error) {
+		pCtx, pCancel := context.WithTimeout(context.Background(), timeout)
 		defer pCancel()
-		start := time.Now()
-		c, dErr := sess.Dial(pCtx, "tcp", "1.1.1.1:443")
-		if dErr != nil {
-			return -1
-		}
-		defer c.Close()
-		_ = c.SetDeadline(time.Now().Add(probeTimeout))
-		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "cloudflare-dns.com",
-			InsecureSkipVerify: true,
-			MinVersion:         tls.VersionTLS12,
-		})
-		if hErr := tConn.HandshakeContext(pCtx); hErr != nil {
-			return -1
-		}
-		ms := time.Since(start).Milliseconds()
-		if ms < 1 {
-			ms = 1
-		}
-		return ms
+		return probeAmneziaSessionRtt(pCtx, sess)
 	}
 
-	d1 := probeOnce()
-	if d1 <= 0 {
-		d1 = time.Since(t0).Milliseconds()
-		if d1 < 1 {
-			d1 = 1
+	d1, pErr := probeOnce(probeTimeout)
+	if pErr != nil || d1 <= 0 {
+		errMsg := "wireguard probe timed out"
+		if pErr != nil {
+			errMsg = pErr.Error()
 		}
+		return encodeResp(false, -1, -1, -1, 0, 0, false, errMsg)
 	}
 	if !wrapper.StabilityCheck {
 		return encodeResp(true, d1, d1, d1, 0, 0, true, "")
 	}
-	d2 := probeOnce()
+	d2, p2Err := probeOnce(probeTimeout)
+	if p2Err != nil || d2 <= 0 {
+		// Second probe failed after initial handshake succeeded: keep first sample or mark unstable
+		return encodeResp(true, d1, d1, -1, 0, 0, false, "")
+	}
 	avg, jitter, stable := evaluateMultiPingStability(d1, d2)
 	return encodeResp(true, avg, d1, d2, jitter, 0, stable, "")
 }

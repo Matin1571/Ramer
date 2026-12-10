@@ -419,6 +419,16 @@ func Java_${jniPkg}_RamerNative_scanDnsResolvers(env *C.JNIEnv, cls C.jclass, pr
 	return returnCStringToJava(env, transport.ScanDnsResolversJSON(profileJSON))
 }
 
+//export Java_${jniPkg}_RamerNative_getDnsScanProgress
+func Java_${jniPkg}_RamerNative_getDnsScanProgress(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, \`{"active":false,"stage":"idle","total":0,"tested":0,"healthy":0,"verified":0}\`)
+		}
+	}()
+	return returnCStringToJava(env, transport.GetDnsScanProgressJSON())
+}
+
 //export Java_${jniPkg}_RamerNative_pingDnsConfig
 func Java_${jniPkg}_RamerNative_pingDnsConfig(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
 	defer func() {
@@ -6033,8 +6043,10 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			return fmt.Errorf("invalid profile json: %w", err)
 		}
 	}
-	if prof.MaxQPS <= 0 || prof.MaxQPS > 15 {
-		prof.MaxQPS = 8
+	if prof.MaxQPS <= 0 {
+		prof.MaxQPS = 4
+	} else if prof.MaxQPS > 10 {
+		prof.MaxQPS = 10
 	}
 	if prof.LocalSocksAddr == "" {
 		prof.LocalSocksAddr = "127.0.0.1:10808"
@@ -6648,14 +6660,31 @@ func buildDownloadRequest(hostHdr, path, rangeHdr string) string {
 // TestProxyDelayJSON spins up an isolated ephemeral proxy/tunnel instance and probes real end-to-end delay (and optional throughput/multi-ping stability).
 func TestProxyDelayJSON(profileJSON string) string {
 	var modeProbe struct {
-		Mode string \`json:"mode"\`
+		Mode           string \`json:"mode"\`
+		WgEndpoint     string \`json:"wg_endpoint"\`
+		XrayConfigJSON string \`json:"xray_config_json"\`
 	}
 	if err := json.Unmarshal([]byte(profileJSON), &modeProbe); err == nil {
 		if isIkev2Mode(modeProbe.Mode) {
 			return testIkev2DelayJSON(profileJSON)
 		}
-		if isWireguardEngineMode(modeProbe.Mode) {
+		if isWireguardEngineMode(modeProbe.Mode) || strings.TrimSpace(modeProbe.WgEndpoint) != "" {
 			return testWireguardDelayJSON(profileJSON)
+		}
+		rawCandidate := strings.TrimSpace(modeProbe.XrayConfigJSON)
+		if rawCandidate == "" {
+			rawCandidate = profileJSON
+		}
+		if cfgMap, ok := unwrapCustomXrayConfigMap(rawCandidate); ok && cfgMap != nil {
+			if outbounds, okOut := cfgMap["outbounds"].([]any); okOut && len(outbounds) > 0 {
+				if firstOb, okOb := outbounds[0].(map[string]any); okOb && firstOb != nil {
+					p, _ := firstOb["protocol"].(string)
+					t, _ := firstOb["type"].(string)
+					if isWireguardEngineMode(p) || isWireguardEngineMode(t) {
+						return testWireguardDelayJSON(profileJSON)
+					}
+				}
+			}
 		}
 	}
 
@@ -18329,21 +18358,33 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 						continue
 					}
 					proto, _ := ob["protocol"].(string)
-					if !strings.EqualFold(proto, "wireguard") && !strings.EqualFold(proto, "amneziawg") {
+					obType, _ := ob["type"].(string)
+					isSingboxWg := strings.EqualFold(obType, "wireguard") || strings.EqualFold(obType, "amneziawg")
+					if !strings.EqualFold(proto, "wireguard") && !strings.EqualFold(proto, "amneziawg") && !isSingboxWg {
 						continue
 					}
 					settings, _ := ob["settings"].(map[string]any)
+					if settings == nil && isSingboxWg {
+						settings = ob
+					}
 					if settings == nil {
 						continue
 					}
 					if priv == "" {
 						priv, _ = settings["secretKey"].(string)
+						if priv == "" {
+							priv, _ = settings["private_key"].(string)
+						}
 					}
 					if mtu <= 0 {
 						mtu = jsonToInt(settings["mtu"], 1280)
 					}
 					if localIPStr == "" {
-						if addrs, okA := settings["address"].([]any); okA {
+						addrRaw := settings["address"]
+						if addrRaw == nil {
+							addrRaw = settings["local_address"]
+						}
+						if addrs, okA := addrRaw.([]any); okA {
 							parts := make([]string, 0, len(addrs))
 							for _, a := range addrs {
 								if s, okS := a.(string); okS && strings.TrimSpace(s) != "" {
@@ -18351,6 +18392,8 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 								}
 							}
 							localIPStr = strings.Join(parts, ",")
+						} else if s, okS := addrRaw.(string); okS {
+							localIPStr = strings.TrimSpace(s)
 						}
 					}
 					if len(reserved) < 3 {
@@ -18362,13 +18405,40 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 						if peer, okPm := peers[0].(map[string]any); okPm && peer != nil {
 							if pub == "" {
 								pub, _ = peer["publicKey"].(string)
+								if pub == "" {
+									pub, _ = peer["public_key"].(string)
+								}
 							}
 							if psk == "" {
 								psk, _ = peer["preSharedKey"].(string)
+								if psk == "" {
+									psk, _ = peer["pre_shared_key"].(string)
+								}
 							}
 							if ep == "" {
 								ep, _ = peer["endpoint"].(string)
+								if ep == "" {
+									srv, _ := peer["server"].(string)
+									srvPort := jsonToInt(peer["server_port"], 51820)
+									if strings.TrimSpace(srv) != "" {
+										ep = net.JoinHostPort(strings.TrimSpace(srv), strconv.Itoa(srvPort))
+									}
+								}
 							}
+							if len(reserved) < 3 {
+								if resArr, okR := peer["reserved"].([]any); okR && len(resArr) >= 3 {
+									reserved = []int{jsonToInt(resArr[0], 0), jsonToInt(resArr[1], 0), jsonToInt(resArr[2], 0)}
+								}
+							}
+						}
+					}
+					if pub == "" {
+						pub, _ = settings["peer_public_key"].(string)
+					}
+					if ep == "" {
+						if srv, _ := settings["server"].(string); strings.TrimSpace(srv) != "" {
+							srvPort := jsonToInt(settings["server_port"], 51820)
+							ep = net.JoinHostPort(strings.TrimSpace(srv), strconv.Itoa(srvPort))
 						}
 					}
 					// Check optional AWG metadata inside settings
@@ -18446,7 +18516,7 @@ func buildAmneziaConfigFromProfile(prof ClientProfile) (*amneziaWgConfig, error)
 		dnsAddrs = append(dnsAddrs, netip.MustParseAddr("1.1.1.1"))
 	}
 
-	if mtu < 1200 || mtu > 1500 {
+	if mtu < 576 || mtu > 1500 {
 		mtu = 1280
 	}
 	if jc < 0 || jc > 32 {
@@ -18817,7 +18887,7 @@ func (s *amneziaWireguardSession) Dial(ctx context.Context, network, addr string
 	return s.tnet.DialContext(ctx, network, addr)
 }
 
-func startAmneziaSessionFromConfig(ctx context.Context, cfg *amneziaWgConfig) (*amneziaWireguardSession, error) {
+func startAmneziaSessionRaw(cfg *amneziaWgConfig) (*amneziaWireguardSession, error) {
 	if cfg == nil {
 		return nil, errors.New("nil wireguard config")
 	}
@@ -18850,20 +18920,188 @@ func startAmneziaSessionFromConfig(ctx context.Context, cfg *amneziaWgConfig) (*
 		return nil, err
 	}
 
-	sess := &amneziaWireguardSession{
+	return &amneziaWireguardSession{
 		dev:       dev,
 		tnet:      tnet,
 		bind:      bind,
 		dnsAddrs:  cfg.DNSAddrs,
 		endpoint:  resolvedEP,
 		isAmnezia: cfg.IsAmnezia,
-	}
+	}, nil
+}
 
+func startAmneziaSessionFromConfig(ctx context.Context, cfg *amneziaWgConfig) (*amneziaWireguardSession, error) {
+	sess, err := startAmneziaSessionRaw(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if err := verifyAmneziaSessionConnectivity(ctx, sess); err != nil {
 		sess.Close()
 		return nil, err
 	}
 	return sess, nil
+}
+
+func probeWgTlsTarget(ctx context.Context, sess *amneziaWireguardSession, addrPort, sni string) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	start := time.Now()
+	c, err := sess.tnet.DialContext(ctx, "tcp", addrPort)
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+	tConn := tls.Client(c, &tls.Config{
+		ServerName:         sni,
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+	})
+	if hErr := tConn.HandshakeContext(ctx); hErr != nil {
+		return -1, hErr
+	}
+	_ = tConn.Close()
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
+func probeWgHttpFallback(ctx context.Context, sess *amneziaWireguardSession) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	start := time.Now()
+	c, err := sess.tnet.DialContext(ctx, "tcp", "1.1.1.1:80")
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+	if _, err := io.WriteString(c, "HEAD /cdn-cgi/trace HTTP/1.1\\r\\nHost: 1.1.1.1\\r\\nConnection: close\\r\\n\\r\\n"); err != nil {
+		return -1, err
+	}
+	var hdr [12]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil {
+		return -1, err
+	}
+	if !bytes.HasPrefix(hdr[:], []byte("HTTP/")) {
+		return -1, errors.New("invalid http response through wireguard")
+	}
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
+func probeWgUdpDnsFallback(ctx context.Context, sess *amneziaWireguardSession) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	dnsHost := "1.1.1.1"
+	if len(sess.dnsAddrs) > 0 && sess.dnsAddrs[0].IsValid() {
+		dnsHost = sess.dnsAddrs[0].String()
+	}
+	query := buildDNSQueryPacket("cloudflare.com", 1)
+	start := time.Now()
+	c, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(dnsHost, "53"))
+	if err != nil {
+		return -1, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	} else {
+		_ = c.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+	}
+	if _, err := c.Write(query); err != nil {
+		return -1, err
+	}
+	buf := make([]byte, 512)
+	n, err := c.Read(buf)
+	if err != nil || n < 12 {
+		if err != nil {
+			return -1, err
+		}
+		return -1, errors.New("short dns reply over wireguard")
+	}
+	ms := time.Since(start).Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, nil
+}
+
+func probeAmneziaSessionRtt(ctx context.Context, sess *amneziaWireguardSession) (int64, error) {
+	if sess == nil || sess.tnet == nil {
+		return -1, errors.New("nil wireguard session")
+	}
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+
+	type probeRes struct {
+		ms  int64
+		err error
+	}
+	ch := make(chan probeRes, 2)
+	go func() {
+		ms, err := probeWgTlsTarget(raceCtx, sess, "1.1.1.1:443", "cloudflare-dns.com")
+		ch <- probeRes{ms: ms, err: err}
+	}()
+	go func() {
+		ms, err := probeWgTlsTarget(raceCtx, sess, "8.8.8.8:443", "dns.google")
+		ch <- probeRes{ms: ms, err: err}
+	}()
+
+	var firstErr error
+	for i := 0; i < 2; i++ {
+		select {
+		case res := <-ch:
+			if res.err == nil && res.ms > 0 {
+				raceCancel()
+				return res.ms, nil
+			}
+			if firstErr == nil {
+				firstErr = res.err
+			}
+		case <-ctx.Done():
+			firstErr = ctx.Err()
+			i = 2
+		}
+	}
+
+	httpCtx, httpCancel := context.WithTimeout(ctx, 2200*time.Millisecond)
+	ms, hErr := probeWgHttpFallback(httpCtx, sess)
+	httpCancel()
+	if hErr == nil && ms > 0 {
+		return ms, nil
+	}
+
+	udpCtx, udpCancel := context.WithTimeout(ctx, 2000*time.Millisecond)
+	ums, uErr := probeWgUdpDnsFallback(udpCtx, sess)
+	udpCancel()
+	if uErr == nil && ums > 0 {
+		return ums, nil
+	}
+
+	if firstErr != nil {
+		return -1, firstErr
+	}
+	if hErr != nil {
+		return -1, hErr
+	}
+	return -1, uErr
 }
 
 func verifyAmneziaSessionConnectivity(ctx context.Context, sess *amneziaWireguardSession) error {
@@ -18873,26 +19111,8 @@ func verifyAmneziaSessionConnectivity(ctx context.Context, sess *amneziaWireguar
 	if err := probeNetstackTLS(ctx, sess.tnet); err == nil {
 		return nil
 	}
-	// Fallback plain HTTP probe over netstack (works even if TLS 1.1.1.1 blocked/slow)
-	dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	c, err := sess.tnet.DialContext(dialCtx, "tcp", "1.1.1.1:80")
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
-	if _, err := io.WriteString(c, "HEAD /cdn-cgi/trace HTTP/1.1\\r\\nHost: 1.1.1.1\\r\\nConnection: close\\r\\n\\r\\n"); err != nil {
-		return err
-	}
-	var hdr [12]byte
-	if _, err := io.ReadFull(c, hdr[:]); err != nil {
-		return err
-	}
-	if !bytes.HasPrefix(hdr[:], []byte("HTTP/")) {
-		return errors.New("invalid http response through wireguard")
-	}
-	return nil
+	_, err := probeAmneziaSessionRtt(ctx, sess)
+	return err
 }
 
 func (e *Engine) getAmneziaSess() *amneziaWireguardSession {
@@ -19042,53 +19262,35 @@ func testWireguardDelayJSON(profileJSON string) string {
 	if probeTimeout < 4500*time.Millisecond {
 		probeTimeout = 4500 * time.Millisecond
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-	defer cancel()
 
-	t0 := time.Now()
-	sess, err := startAmneziaSessionFromConfig(ctx, cfg)
+	sess, err := startAmneziaSessionRaw(cfg)
 	if err != nil {
 		return encodeResp(false, -1, -1, -1, 0, 0, false, err.Error())
 	}
 	defer sess.Close()
 
-	// Measure end-to-end RTT after session handshake
-	probeOnce := func() int64 {
-		pCtx, pCancel := context.WithTimeout(context.Background(), probeTimeout)
+	probeOnce := func(timeout time.Duration) (int64, error) {
+		pCtx, pCancel := context.WithTimeout(context.Background(), timeout)
 		defer pCancel()
-		start := time.Now()
-		c, dErr := sess.Dial(pCtx, "tcp", "1.1.1.1:443")
-		if dErr != nil {
-			return -1
-		}
-		defer c.Close()
-		_ = c.SetDeadline(time.Now().Add(probeTimeout))
-		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "cloudflare-dns.com",
-			InsecureSkipVerify: true,
-			MinVersion:         tls.VersionTLS12,
-		})
-		if hErr := tConn.HandshakeContext(pCtx); hErr != nil {
-			return -1
-		}
-		ms := time.Since(start).Milliseconds()
-		if ms < 1 {
-			ms = 1
-		}
-		return ms
+		return probeAmneziaSessionRtt(pCtx, sess)
 	}
 
-	d1 := probeOnce()
-	if d1 <= 0 {
-		d1 = time.Since(t0).Milliseconds()
-		if d1 < 1 {
-			d1 = 1
+	d1, pErr := probeOnce(probeTimeout)
+	if pErr != nil || d1 <= 0 {
+		errMsg := "wireguard probe timed out"
+		if pErr != nil {
+			errMsg = pErr.Error()
 		}
+		return encodeResp(false, -1, -1, -1, 0, 0, false, errMsg)
 	}
 	if !wrapper.StabilityCheck {
 		return encodeResp(true, d1, d1, d1, 0, 0, true, "")
 	}
-	d2 := probeOnce()
+	d2, p2Err := probeOnce(probeTimeout)
+	if p2Err != nil || d2 <= 0 {
+		// Second probe failed after initial handshake succeeded: keep first sample or mark unstable
+		return encodeResp(true, d1, d1, -1, 0, 0, false, "")
+	}
 	avg, jitter, stable := evaluateMultiPingStability(d1, d2)
 	return encodeResp(true, avg, d1, d2, jitter, 0, stable, "")
 }
@@ -23037,6 +23239,146 @@ func getEmbeddedPsiphonServerList() string {
 172.253.12.145:53
 47.252.82.250:53
 47.89.180.96:53
+# Extended Iranian Anti-Sanction & ISP DNS Resolvers
+178.22.122.100:53
+185.51.200.2:53
+10.202.10.202:53
+10.202.10.102:53
+10.202.10.10:53
+10.202.10.11:53
+78.157.42.100:53
+78.157.42.101:53
+185.55.226.26:53
+185.55.225.25:53
+194.36.174.161:53
+172.29.0.100:53
+172.29.2.100:53
+5.202.100.100:53
+5.202.100.101:53
+217.218.155.155:53
+217.218.127.127:53
+195.46.39.39:53
+195.46.39.40:53
+85.15.1.14:53
+85.15.1.15:53
+91.99.101.1:53
+91.99.102.1:53
+185.97.117.187:53
+185.97.117.188:53
+185.161.112.34:53
+185.161.112.38:53
+5.200.200.200:53
+5.200.200.100:53
+31.24.234.100:53
+31.24.234.101:53
+37.156.29.50:53
+37.156.29.51:53
+185.141.171.100:53
+185.141.171.101:53
+185.113.59.253:53
+185.113.59.254:53
+217.219.88.2:53
+217.219.88.3:53
+92.242.195.2:53
+92.242.195.3:53
+2.188.21.132:53
+2.189.44.44:53
+80.191.40.41:53
+80.191.40.42:53
+# Clean Anycast & Anti-Filter Global Resolvers
+1.1.1.1:53
+1.0.0.1:53
+8.8.8.8:53
+8.8.4.4:53
+9.9.9.9:53
+149.112.112.112:53
+9.9.9.11:53
+149.112.112.11:53
+94.140.14.14:53
+94.140.15.15:53
+94.140.14.140:53
+94.140.14.141:53
+208.67.222.222:53
+208.67.220.220:53
+208.67.222.2:53
+208.67.220.2:53
+76.76.2.0:53
+76.76.10.0:53
+76.76.2.1:53
+76.76.10.1:53
+76.76.19.19:53
+76.223.122.150:53
+185.228.168.9:53
+185.228.169.9:53
+185.228.168.168:53
+185.228.169.168:53
+194.242.2.2:53
+194.242.2.3:53
+194.242.2.4:53
+185.222.222.222:53
+45.11.45.11:53
+45.90.28.0:53
+45.90.30.0:53
+95.85.95.85:53
+2.56.220.2:53
+156.154.70.1:53
+156.154.71.1:53
+64.6.64.6:53
+64.6.65.6:53
+4.2.2.1:53
+4.2.2.2:53
+4.2.2.3:53
+4.2.2.4:53
+4.2.2.5:53
+4.2.2.6:53
+8.26.56.26:53
+8.20.247.20:53
+77.88.8.8:53
+77.88.8.1:53
+77.88.8.88:53
+77.88.8.2:53
+84.200.69.80:53
+84.200.70.40:53
+199.85.126.10:53
+199.85.127.10:53
+80.80.80.80:53
+80.80.81.81:53
+216.146.35.35:53
+216.146.36.36:53
+37.235.1.174:53
+37.235.1.177:53
+91.239.100.100:53
+89.233.43.71:53
+74.82.42.42:53
+109.69.8.51:53
+185.121.177.177:53
+169.239.202.202:53
+42.120.21.30:53
+223.5.5.5:53
+223.6.6.6:53
+119.29.29.29:53
+168.95.1.1:53
+168.95.192.1:53
+209.244.0.3:53
+209.244.0.4:53
+198.101.242.72:53
+23.253.163.53:53
+195.129.12.122:53
+193.110.81.0:53
+185.253.5.0:53
+193.138.218.74:53
+194.242.2.9:53
+45.77.165.194:53
+103.86.96.100:53
+103.86.99.100:53
+198.54.117.10:53
+198.54.117.11:53
+162.159.36.1:53
+162.159.46.1:53
+108.162.192.1:53
+172.64.32.1:53
+172.64.36.1:53
+172.64.36.2:53
 `;
 
   const goDnsTunnelEngine = `package transport
@@ -24244,14 +24586,56 @@ func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsR
 	return dnsResolverProbeItem{Addr: addr}
 }
 
+var (
+	dnsScanActive   atomic.Bool
+	dnsScanStage    atomic.Value
+	dnsScanTotal    atomic.Int64
+	dnsScanTested   atomic.Int64
+	dnsScanHealthy  atomic.Int64
+	dnsScanVerified atomic.Int64
+)
+
+// GetDnsScanProgressJSON returns real-time progress for an in-flight or completed DNS resolver scan.
+func GetDnsScanProgressJSON() string {
+	stage, _ := dnsScanStage.Load().(string)
+	if stage == "" {
+		stage = "idle"
+	}
+	b, _ := json.Marshal(struct {
+		Active   bool   \`json:"active"\`
+		Stage    string \`json:"stage"\`
+		Total    int64  \`json:"total"\`
+		Tested   int64  \`json:"tested"\`
+		Healthy  int64  \`json:"healthy"\`
+		Verified int64  \`json:"verified"\`
+	}{
+		Active:   dnsScanActive.Load(),
+		Stage:    stage,
+		Total:    dnsScanTotal.Load(),
+		Tested:   dnsScanTested.Load(),
+		Healthy:  dnsScanHealthy.Load(),
+		Verified: dnsScanVerified.Load(),
+	})
+	return string(b)
+}
+
 func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout time.Duration) []dnsResolverProbeItem {
+	return scanDnsResolversStage1Tracked(candidates, limit, mode, timeout, false)
+}
+
+func scanDnsResolversStage1Tracked(candidates []string, limit int, mode string, timeout time.Duration, trackProgress bool) []dnsResolverProbeItem {
 	if limit > 0 && len(candidates) > limit {
 		candidates = candidates[:limit]
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	workers := 28
+	if trackProgress {
+		dnsScanTotal.Store(int64(len(candidates)))
+		dnsScanTested.Store(0)
+		dnsScanHealthy.Store(0)
+	}
+	workers := 36
 	if len(candidates) < workers {
 		workers = len(candidates)
 	}
@@ -24269,7 +24653,13 @@ func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout
 					return
 				}
 				res := probePlainDnsResolver(candidates[i], mode, timeout)
+				if trackProgress {
+					dnsScanTested.Add(1)
+				}
 				if res.Responding {
+					if trackProgress {
+						dnsScanHealthy.Add(1)
+					}
 					mu.Lock()
 					out = append(out, res)
 					mu.Unlock()
@@ -24299,17 +24689,27 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		b, _ := json.Marshal(r)
 		return string(b)
 	}
-	defer func() { _ = recover() }()
+	dnsScanActive.Store(true)
+	dnsScanStage.Store("preparing")
+	dnsScanTotal.Store(0)
+	dnsScanTested.Store(0)
+	dnsScanHealthy.Store(0)
+	dnsScanVerified.Store(0)
+	defer func() {
+		_ = recover()
+		dnsScanActive.Store(false)
+		dnsScanStage.Store("done")
+	}()
 
 	var prof ClientProfile
 	if strings.TrimSpace(profileJSON) != "" {
 		_ = json.Unmarshal([]byte(profileJSON), &prof)
 	}
 
-	pool := make([]string, 0, 520)
-	seen := make(map[string]struct{}, 520)
+	pool := make([]string, 0, 1400)
+	seen := make(map[string]struct{}, 1400)
 	discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
-	if discMode == "custom" && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
+	if (discMode == "custom" || strings.TrimSpace(prof.DnsDiscoveryCustom) != "") && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
 		for _, r := range expandDnsResolverSpecs([]string{prof.DnsDiscoveryCustom}) {
 			if _, ok := seen[r]; !ok {
 				seen[r] = struct{}{}
@@ -24325,7 +24725,7 @@ func ScanDnsResolversJSON(profileJSON string) string {
 	}
 	if discMode != "single" {
 		for _, r := range bundledIranianResolvers {
-			if len(pool) >= 320 {
+			if len(pool) >= 750 {
 				break
 			}
 			if _, ok := seen[r]; !ok {
@@ -24333,9 +24733,9 @@ func ScanDnsResolversJSON(profileJSON string) string {
 				pool = append(pool, r)
 			}
 		}
-		targetCap := 520
+		targetCap := 950
 		if discMode == "app" {
-			targetCap = 900
+			targetCap = 1350
 		}
 		for _, r := range bundledSlipnetResolvers {
 			if len(pool) >= targetCap {
@@ -24355,7 +24755,8 @@ func ScanDnsResolversJSON(profileJSON string) string {
 	if tcpMode == "" {
 		tcpMode = "auto"
 	}
-	stage1 := scanDnsResolversStage1(pool, len(pool), tcpMode, 1300*time.Millisecond)
+	dnsScanStage.Store("probing")
+	stage1 := scanDnsResolversStage1Tracked(pool, len(pool), tcpMode, 1200*time.Millisecond, true)
 	if len(stage1) == 0 {
 		return encode(scanResp{
 			Ok:          false,
@@ -24364,17 +24765,18 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		})
 	}
 
-	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 32 responders
+	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 40 responders
 	verifiedMap := make(map[string]int64)
 	zone := strings.TrimSuffix(strings.TrimSpace(prof.DnsDomain), ".")
 	if zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
 		if keyBytes, _, err := decodeDnsServerPubKey(prof.DnsPubKey); err == nil {
 			engKind := resolveEffectiveDnsEngine(prof)
 			if engKind == "soar" || engKind == "soar_ssh" {
-				vetList := make([]string, 0, 32)
+				dnsScanStage.Store("verifying")
+				vetList := make([]string, 0, 40)
 				for _, item := range stage1 {
 					vetList = append(vetList, item.Addr)
-					if len(vetList) >= 32 {
+					if len(vetList) >= 40 {
 						break
 					}
 				}
@@ -24399,6 +24801,7 @@ func ScanDnsResolversJSON(profileJSON string) string {
 					}
 					_ = vc.Close()
 				}
+				dnsScanVerified.Store(int64(len(verifiedMap)))
 			}
 		}
 	}
@@ -24415,14 +24818,15 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		}
 		return stage1[i].RTTMs < stage1[j].RTTMs
 	})
-	if len(stage1) > 60 {
-		stage1 = stage1[:60]
+	stage1OkCount := len(stage1)
+	if len(stage1) > 120 {
+		stage1 = stage1[:120]
 	}
 
 	return encode(scanResp{
 		Ok:          true,
 		TotalTested: len(pool),
-		Stage1Ok:    len(stage1),
+		Stage1Ok:    stage1OkCount,
 		VerifiedCnt: len(verifiedMap),
 		Resolvers:   stage1,
 	})
@@ -26776,6 +27180,36 @@ func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
 	}
 }
 
+func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
+	rawProg := GetDnsScanProgressJSON()
+	var prog struct {
+		Active bool   \`json:"active"\`
+		Stage  string \`json:"stage"\`
+		Total  int64  \`json:"total"\`
+	}
+	if err := json.Unmarshal([]byte(rawProg), &prog); err != nil {
+		t.Fatalf("GetDnsScanProgressJSON invalid json: %v", err)
+	}
+	if prog.Stage == "" {
+		t.Fatalf("expected non-empty scan stage in GetDnsScanProgressJSON")
+	}
+
+	sbWg := \`{"outbounds":[{"type":"wireguard","private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server":"1.2.3.4","server_port":51820,"local_address":["10.0.0.2/32"],"mtu":1120}]}\`
+	cfg, err := buildAmneziaConfigFromProfile(ClientProfile{
+		Mode:           "xray",
+		XrayConfigJSON: sbWg,
+	})
+	if err != nil {
+		t.Fatalf("expected sing-box wireguard profile to parse cleanly, got %v", err)
+	}
+	if cfg.MTU != 1120 || cfg.Endpoint != "1.2.3.4:51820" {
+		t.Fatalf("unexpected wg config parsed: mtu=%d endpoint=%s", cfg.MTU, cfg.Endpoint)
+	}
+	if len(bundledIranianResolvers) < 200 {
+		t.Fatalf("expected expanded bundledIranianResolvers >= 200, got %d", len(bundledIranianResolvers))
+	}
+}
+
 
 
 `;
@@ -28511,6 +28945,7 @@ dependencies {
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_header_glass"
+        android:tag="bg_header_glass"
         android:elevation="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
@@ -28560,6 +28995,7 @@ dependencies {
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:background="@drawable/bg_btn_tile_idle"
+            android:tag="bg_btn_tile_idle"
             android:clickable="true"
             android:contentDescription="کانال تلگرام RAM VPN"
             android:focusable="true"
@@ -28574,6 +29010,7 @@ dependencies {
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:background="@drawable/bg_btn_tile_idle"
+            android:tag="bg_btn_tile_idle"
             android:clickable="true"
             android:contentDescription="حمایت مالی (ترون)"
             android:focusable="true"
@@ -28587,6 +29024,7 @@ dependencies {
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_pill_badge"
+            android:tag="bg_pill_badge"
             android:paddingStart="12dp"
             android:paddingTop="6dp"
             android:paddingEnd="12dp"
@@ -28635,6 +29073,7 @@ dependencies {
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_card_indigo"
+                    android:tag="bg_card_indigo"
                     android:elevation="6dp"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
@@ -28765,6 +29204,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="7dp"
                         android:background="@drawable/bg_pill_badge"
+                        android:tag="bg_pill_badge"
                         android:fontFamily="monospace"
                         android:paddingStart="16dp"
                         android:paddingTop="4dp"
@@ -28783,6 +29223,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_pill_badge"
+                        android:tag="bg_pill_badge"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center_vertical"
@@ -28809,6 +29250,7 @@ dependencies {
                         android:layout_height="34dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:minHeight="34dp"
                         android:paddingStart="16dp"
                         android:paddingEnd="16dp"
@@ -28840,6 +29282,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_error_box"
+                        android:tag="bg_error_box"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -28858,6 +29301,7 @@ dependencies {
                             android:layout_height="34dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
@@ -28880,6 +29324,7 @@ dependencies {
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_telemetry_down"
+                            android:tag="bg_telemetry_down"
                             android:gravity="center"
                             android:orientation="vertical"
                             android:padding="12dp">
@@ -28925,6 +29370,7 @@ dependencies {
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_telemetry_up"
+                            android:tag="bg_telemetry_up"
                             android:gravity="center"
                             android:orientation="vertical"
                             android:padding="12dp">
@@ -28972,6 +29418,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:elevation="4dp"
                     android:orientation="vertical"
                     android:padding="16dp">
@@ -28997,6 +29444,7 @@ dependencies {
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:drawablePadding="6dp"
                             android:drawableStart="@drawable/ic_proto_warp"
                             android:gravity="center"
@@ -29015,6 +29463,7 @@ dependencies {
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:drawablePadding="6dp"
                             android:drawableStart="@drawable/ic_proto_psiphon"
                             android:gravity="center"
@@ -29040,6 +29489,7 @@ dependencies {
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:drawablePadding="6dp"
                             android:drawableStart="@drawable/ic_proto_v2ray"
                             android:gravity="center"
@@ -29058,6 +29508,7 @@ dependencies {
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:drawablePadding="6dp"
                             android:drawableStart="@drawable/ic_proto_ikev2"
                             android:gravity="center"
@@ -29076,6 +29527,7 @@ dependencies {
                         android:layout_height="44dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:drawablePadding="6dp"
                         android:drawableStart="@drawable/ic_proto_dns"
                         android:gravity="center"
@@ -29093,6 +29545,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:padding="11dp">
@@ -29112,6 +29565,7 @@ dependencies {
                             android:layout_height="34dp"
                             android:layout_marginStart="8dp"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
@@ -29130,6 +29584,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:elevation="4dp"
                     android:orientation="vertical"
                     android:padding="15dp"
@@ -29176,6 +29631,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
                             android:background="@drawable/bg_pill_badge"
+                            android:tag="bg_pill_badge"
                             android:paddingStart="10dp"
                             android:paddingTop="4dp"
                             android:paddingEnd="10dp"
@@ -29200,6 +29656,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="9dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="10dp">
 
@@ -29268,6 +29725,7 @@ dependencies {
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="بروزرسانی اشتراک"
                             android:textAllCaps="false"
@@ -29282,6 +29740,7 @@ dependencies {
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="نودها و مدیریت"
                             android:textAllCaps="false"
@@ -29297,6 +29756,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:elevation="4dp"
                     android:orientation="vertical"
                     android:padding="16dp">
@@ -29331,6 +29791,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29347,6 +29808,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29364,6 +29826,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29381,6 +29844,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29398,6 +29862,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29414,6 +29879,7 @@ dependencies {
                             android:layout_marginStart="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29436,6 +29902,7 @@ dependencies {
                             android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29452,6 +29919,7 @@ dependencies {
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="DPI عادی"
                             android:textAllCaps="false"
@@ -29472,6 +29940,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29489,6 +29958,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29504,6 +29974,7 @@ dependencies {
                             android:layout_marginStart="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
@@ -29528,6 +29999,7 @@ dependencies {
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_section_glass"
+                    android:tag="bg_section_glass"
                     android:elevation="3dp"
                     android:orientation="horizontal"
                     android:padding="5dp">
@@ -29539,6 +30011,7 @@ dependencies {
                         android:layout_margin="2dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
@@ -29554,6 +30027,7 @@ dependencies {
                         android:layout_margin="2dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
@@ -29569,6 +30043,7 @@ dependencies {
                         android:layout_margin="2dp"
                         android:layout_weight="1.15"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
@@ -29584,6 +30059,7 @@ dependencies {
                         android:layout_margin="2dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
@@ -29599,6 +30075,7 @@ dependencies {
                         android:layout_margin="2dp"
                         android:layout_weight="0.9"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:paddingStart="2dp"
                         android:paddingEnd="2dp"
                         android:stateListAnimator="@null"
@@ -29615,6 +30092,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="visible">
@@ -29641,6 +30119,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -29658,6 +30137,7 @@ dependencies {
                             android:layout_height="40dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="نام دلخواه اشتراک (اختیاری)"
                             android:inputType="text"
                             android:paddingStart="12dp"
@@ -29674,6 +30154,7 @@ dependencies {
                             android:layout_height="40dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="https://example.com/sub/..."
                             android:inputType="textUri|textNoSuggestions"
                             android:paddingStart="12dp"
@@ -29697,6 +30178,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="0.9"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="چسباندن لینک ساب"
                                 android:textAllCaps="false"
@@ -29732,6 +30214,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="📄 وارد کردن از فایل"
                                 android:textAllCaps="false"
@@ -29746,6 +30229,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="📷 اسکن / عکس QR"
                                 android:textAllCaps="false"
@@ -29771,6 +30255,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -29809,6 +30294,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="0.85"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="ویرایش دستی ▾"
                                 android:textAllCaps="false"
@@ -29830,6 +30316,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="📄 از فایل"
                                 android:textAllCaps="false"
@@ -29845,6 +30332,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="1.15"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="📷 اسکن / QR"
                                 android:textAllCaps="false"
@@ -29859,6 +30347,7 @@ dependencies {
                                 android:layout_marginStart="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="🔗 لینک و QR"
                                 android:textAllCaps="false"
@@ -29873,6 +30362,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:padding="10dp"
                             android:text="لینک کانفیگ یا JSON را بچسبانید تا خودکار بررسی و ذخیره شود."
                             android:textColor="#94A3B8"
@@ -29898,6 +30388,7 @@ dependencies {
                                     android:layout_marginEnd="4dp"
                                     android:layout_weight="1"
                                     android:background="@drawable/bg_btn_tile_idle"
+                                    android:tag="bg_btn_tile_idle"
                                     android:stateListAnimator="@null"
                                     android:text="نمونه VLESS"
                                     android:textAllCaps="false"
@@ -29911,6 +30402,7 @@ dependencies {
                                     android:layout_marginStart="4dp"
                                     android:layout_weight="0.8"
                                     android:background="@drawable/bg_btn_tile_idle"
+                                    android:tag="bg_btn_tile_idle"
                                     android:stateListAnimator="@null"
                                     android:text="پاک کردن"
                                     android:textAllCaps="false"
@@ -29924,6 +30416,7 @@ dependencies {
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="8dp"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:gravity="top|start"
                                 android:hint="vless:// · vmess:// · wireguard:// · amneziawg:// · vpn:// · socks5:// یا [Interface] یا JSON (تک یا چندتایی)"
                                 android:inputType="textMultiLine|textNoSuggestions"
@@ -29940,6 +30433,7 @@ dependencies {
                                 android:layout_height="36dp"
                                 android:layout_marginTop="8dp"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="تنظیمات کامل V2Ray / Xray ▾"
                                 android:textAllCaps="false"
@@ -29960,6 +30454,7 @@ dependencies {
                                     android:layout_width="match_parent"
                                     android:layout_height="38dp"
                                     android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
                                     android:hint="نام کانفیگ (remarks)"
                                     android:paddingStart="10dp"
                                     android:paddingEnd="10dp"
@@ -29981,6 +30476,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1.8"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="آدرس سرور (address)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -29996,6 +30492,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="0.8"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="پورت"
                                         android:inputType="number"
                                         android:paddingStart="10dp"
@@ -30013,6 +30510,7 @@ dependencies {
                                     android:layout_height="38dp"
                                     android:layout_marginTop="6dp"
                                     android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
                                     android:hint="شناسه یا رمز عبور (id / password)"
                                     android:paddingStart="10dp"
                                     android:paddingEnd="10dp"
@@ -30035,6 +30533,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="encryption (none / PQ)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30050,6 +30549,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="flow (xtls-rprx-vision)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30073,6 +30573,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="Network (tcp/xhttp/ws/grpc/kcp)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30088,6 +30589,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="XHTTP Mode (auto/stream-up/packet-up)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30111,6 +30613,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="http host / authority"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30126,6 +30629,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="path / serviceName"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30142,6 +30646,7 @@ dependencies {
                                     android:layout_height="38dp"
                                     android:layout_marginTop="6dp"
                                     android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
                                     android:hint="XHTTP Extra JSON (e.g. {&quot;xPaddingBytes&quot;:&quot;100-1000&quot;})"
                                     android:paddingStart="10dp"
                                     android:paddingEnd="10dp"
@@ -30157,6 +30662,7 @@ dependencies {
                                     android:layout_height="38dp"
                                     android:layout_marginTop="6dp"
                                     android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
                                     android:hint="finalMask raw JSON (اختیاری)"
                                     android:paddingStart="10dp"
                                     android:paddingEnd="10dp"
@@ -30179,6 +30685,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="dialMode (default)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30194,6 +30701,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="targetStrategy (AsIs / IPIfNonMatch)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30227,6 +30735,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="security (tls / reality / none)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30242,6 +30751,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="SNI (serverName)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30265,6 +30775,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="alpn (h2,http/1.1)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30280,6 +30791,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="fingerprint (chrome)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30303,6 +30815,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="pcs (pinnedPeerCertSha256)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30318,6 +30831,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="vcn (verifyPeerCertByName)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30341,6 +30855,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1.3"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="ech (echConfigList)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30356,6 +30871,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="0.7"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="echForceQuery"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30379,6 +30895,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="curvePreferences"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30394,6 +30911,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="REALITY pbk (publicKey)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30417,6 +30935,7 @@ dependencies {
                                         android:layout_marginEnd="6dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="shortId (sid)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30432,6 +30951,7 @@ dependencies {
                                         android:layout_height="38dp"
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
                                         android:hint="spiderX (spx)"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
@@ -30448,6 +30968,7 @@ dependencies {
                                     android:layout_height="38dp"
                                     android:layout_marginTop="6dp"
                                     android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
                                     android:hint="mldsa65Verify (pqv)"
                                     android:paddingStart="10dp"
                                     android:paddingEnd="10dp"
@@ -30463,6 +30984,7 @@ dependencies {
                                     android:layout_height="38dp"
                                     android:layout_marginTop="8dp"
                                     android:background="@drawable/bg_btn_tile_idle"
+                                    android:tag="bg_btn_tile_idle"
                                     android:stateListAnimator="@null"
                                     android:text="اعمال فیلدهای کامل به لینک کانفیگ"
                                     android:textAllCaps="false"
@@ -30477,6 +30999,7 @@ dependencies {
                                 android:layout_height="40dp"
                                 android:layout_marginTop="8dp"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="SNI جایگزین (اختیاری - خالی = تنظیم اصلی کانفیگ)"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
@@ -30499,6 +31022,7 @@ dependencies {
                                     android:layout_marginEnd="6dp"
                                     android:layout_weight="1"
                                     android:background="@drawable/bg_btn_tile_idle"
+                                    android:tag="bg_btn_tile_idle"
                                     android:stateListAnimator="@null"
                                     android:text="افزودن به دستی"
                                     android:textAllCaps="false"
@@ -30543,6 +31067,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -30567,6 +31092,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1.15"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="انتخاب سریع‌ترین نود"
                                 android:textAllCaps="false"
@@ -30581,6 +31107,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="تست پینگ"
                                 android:textAllCaps="false"
@@ -30604,6 +31131,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -30640,6 +31168,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_card_accent"
+                        android:tag="bg_card_accent"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -30668,6 +31197,7 @@ dependencies {
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="8dp"
                                 android:background="@drawable/bg_pill_badge"
+                                android:tag="bg_pill_badge"
                                 android:paddingStart="9dp"
                                 android:paddingTop="3dp"
                                 android:paddingEnd="9dp"
@@ -30751,6 +31281,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="0.95"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="بروزرسانی"
                                 android:textAllCaps="false"
@@ -30766,6 +31297,7 @@ dependencies {
                                 android:layout_marginEnd="2dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="تست پینگ"
                                 android:textAllCaps="false"
@@ -30781,6 +31313,7 @@ dependencies {
                                 android:layout_marginEnd="2dp"
                                 android:layout_weight="0.95"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="سریع‌ترین"
                                 android:textAllCaps="false"
@@ -30795,6 +31328,7 @@ dependencies {
                                 android:layout_marginStart="3dp"
                                 android:layout_weight="0.65"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="حذف"
                                 android:textAllCaps="false"
@@ -30829,6 +31363,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="gone">
@@ -30848,6 +31383,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_card_accent"
+                        android:tag="bg_card_accent"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:padding="10dp"
@@ -30868,6 +31404,7 @@ dependencies {
                             android:layout_width="wrap_content"
                             android:layout_height="32dp"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
                             android:stateListAnimator="@null"
@@ -30882,6 +31419,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -30910,6 +31448,7 @@ dependencies {
                                 android:layout_height="44dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="اسکن و ذخیره IP تمیز"
                                 android:textAllCaps="false"
@@ -30923,6 +31462,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
                             android:paddingStart="12dp"
@@ -30967,6 +31507,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:padding="10dp"
                             android:text="اسکن واقعی با هندشیک Noise-IK روی IPها و پورت‌های تمیز کلودفلر انجام می‌شود."
                             android:textColor="#CBD5E1"
@@ -30978,6 +31519,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -30987,6 +31529,7 @@ dependencies {
                             android:layout_height="44dp"
                             android:layout_marginBottom="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31022,6 +31565,7 @@ dependencies {
                             android:layout_height="44dp"
                             android:layout_marginBottom="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31056,6 +31600,7 @@ dependencies {
                             android:layout_width="match_parent"
                             android:layout_height="46dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31098,6 +31643,7 @@ dependencies {
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="2"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="IP دلخواه Aether (خالی = خودکار)"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
@@ -31113,6 +31659,7 @@ dependencies {
                                 android:layout_height="42dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="پورت (خودکار)"
                                 android:inputType="number"
                                 android:paddingStart="12dp"
@@ -31130,6 +31677,7 @@ dependencies {
                             android:layout_height="42dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="MASQUE SNI دلخواه (خالی = تست خودکار ۲۳ دامنه مجاز)"
                             android:inputType="textNoSuggestions"
                             android:paddingStart="12dp"
@@ -31171,6 +31719,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card_indigo"
+                    android:tag="bg_card_indigo"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="gone">
@@ -31196,6 +31745,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -31220,6 +31770,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="خودکار (Auto)"
                                 android:textAllCaps="false"
@@ -31233,6 +31784,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="توربو ضدافت (Turbo)"
                                 android:textAllCaps="false"
@@ -31253,6 +31805,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="مستقیم (Direct)"
                                 android:textAllCaps="false"
@@ -31266,6 +31819,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="CDN Fronting"
                                 android:textAllCaps="false"
@@ -31284,6 +31838,7 @@ dependencies {
                                 android:layout_width="match_parent"
                                 android:layout_height="40dp"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="کاندویت (Conduit P2P)"
                                 android:textAllCaps="false"
@@ -31298,6 +31853,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -31314,6 +31870,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
                             android:paddingStart="12dp"
@@ -31357,6 +31914,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
                             android:paddingStart="12dp"
@@ -31400,6 +31958,7 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
                             android:paddingStart="12dp"
@@ -31446,6 +32005,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -31464,6 +32024,7 @@ dependencies {
                             android:layout_height="46dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31501,6 +32062,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -31519,6 +32081,7 @@ dependencies {
                             android:layout_height="46dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31554,6 +32117,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -31571,6 +32135,7 @@ dependencies {
                             android:layout_height="46dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31617,6 +32182,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -31635,6 +32201,7 @@ dependencies {
                             android:layout_height="46dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31679,6 +32246,7 @@ dependencies {
                             android:layout_height="46dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:clickable="true"
                             android:focusable="true"
                             android:gravity="center_vertical"
@@ -31714,6 +32282,7 @@ dependencies {
                             android:layout_height="42dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="SNI / دامنه CDN Fronting (مثلاً pypi.org یا digikala.com)"
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
@@ -31738,6 +32307,7 @@ dependencies {
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="IP تمیز CDN (اختیاری، با کاما جدا کنید)"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
@@ -31752,6 +32322,7 @@ dependencies {
                                 android:layout_width="wrap_content"
                                 android:layout_height="42dp"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:stateListAnimator="@null"
@@ -31778,6 +32349,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:padding="10dp"
                         android:text="حالت خودکار (Auto) · آماده اتصال با Beast Mode (۵۰ Worker) و تست همه کشورها"
                         android:textColor="#A5B4FC"
@@ -31804,6 +32376,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="gone">
@@ -31828,6 +32401,7 @@ dependencies {
                             android:layout_width="wrap_content"
                             android:layout_height="34dp"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
@@ -31851,6 +32425,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:padding="12dp">
@@ -31898,6 +32473,7 @@ dependencies {
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1.4"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:gravity="center"
                             android:text="IKEv2 EAP-MSCHAPv2 · strongSwan Go"
                             android:textColor="#38BDF8"
@@ -31910,6 +32486,7 @@ dependencies {
                             android:layout_height="42dp"
                             android:layout_weight="0.8"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="پورت (4500/500)"
                             android:inputType="number"
                             android:paddingStart="10dp"
@@ -31928,6 +32505,7 @@ dependencies {
                         android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="نام یا برچسب سرور (اختیاری - مثلاً Germany-01)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -31942,6 +32520,7 @@ dependencies {
                         android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="آدرس IP یا دامنه سرور IKEv2"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -31957,6 +32536,7 @@ dependencies {
                         android:layout_height="42dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="Server Identity (اختیاری - خالی = آدرس سرور)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -31979,6 +32559,7 @@ dependencies {
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="نام کاربری EAP"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
@@ -31994,6 +32575,7 @@ dependencies {
                             android:layout_height="42dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="رمز عبور EAP"
                             android:inputType="textPassword"
                             android:paddingStart="10dp"
@@ -32027,6 +32609,7 @@ dependencies {
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1.3"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="ذخیره در لیست سرورها"
                             android:textAllCaps="false"
@@ -32040,6 +32623,7 @@ dependencies {
                             android:layout_height="40dp"
                             android:layout_weight="0.7"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="پاک کردن فرم"
                             android:textAllCaps="false"
@@ -32066,6 +32650,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="12dp">
 
@@ -32089,6 +32674,7 @@ dependencies {
                                 android:layout_width="wrap_content"
                                 android:layout_height="34dp"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
@@ -32123,6 +32709,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp"
                     android:visibility="gone">
@@ -32140,6 +32727,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:background="@drawable/bg_card_accent"
+                        android:tag="bg_card_accent"
                         android:padding="10dp"
                         android:text="کل ترافیک گوشی با استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar) از روی پورت ۵۳/DoT/DoH با هسته‌های Soar، VayDNS، DNSTT، Noiz/SayeDNS، DoH و تونل SSH عبور می‌کند."
                         android:textColor="#6EE7B7"
@@ -32176,6 +32764,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="10dp">
 
@@ -32193,6 +32782,7 @@ dependencies {
                             android:layout_height="68dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:gravity="top|start"
                             android:hint="unbar:// · slipnet:// · slipnet-enc:// · slipnet-bundle-enc:// · dnstt:// · vaydns:// · JSON"
                             android:padding="9dp"
@@ -32214,6 +32804,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="جایگذاری"
                                 android:textAllCaps="false"
@@ -32229,6 +32820,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1.2"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="تحلیل و ذخیره"
                                 android:textAllCaps="false"
@@ -32242,6 +32834,7 @@ dependencies {
                                 android:layout_height="36dp"
                                 android:layout_marginStart="4dp"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
@@ -32265,6 +32858,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="📄 از فایل"
                                 android:textAllCaps="false"
@@ -32280,6 +32874,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="1.1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="📷 اسکن / QR"
                                 android:textAllCaps="false"
@@ -32294,6 +32889,7 @@ dependencies {
                                 android:layout_marginStart="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="🔗 لینک و QR"
                                 android:textAllCaps="false"
@@ -32358,6 +32954,7 @@ dependencies {
                             android:layout_marginEnd="2dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="2dp"
                             android:paddingEnd="2dp"
                             android:stateListAnimator="@null"
@@ -32375,6 +32972,7 @@ dependencies {
                             android:layout_marginEnd="2dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="2dp"
                             android:paddingEnd="2dp"
                             android:stateListAnimator="@null"
@@ -32392,6 +32990,7 @@ dependencies {
                             android:layout_marginEnd="2dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="2dp"
                             android:paddingEnd="2dp"
                             android:stateListAnimator="@null"
@@ -32408,6 +33007,7 @@ dependencies {
                             android:layout_marginStart="3dp"
                             android:layout_weight="0.85"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="2dp"
                             android:paddingEnd="2dp"
                             android:stateListAnimator="@null"
@@ -32432,6 +33032,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="بستر: UDP"
                             android:textAllCaps="false"
@@ -32447,6 +33048,7 @@ dependencies {
                             android:layout_marginEnd="3dp"
                             android:layout_weight="1.1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="رکورد: خودکار"
                             android:textAllCaps="false"
@@ -32461,6 +33063,7 @@ dependencies {
                             android:layout_marginStart="3dp"
                             android:layout_weight="1.1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="TCP: Auto"
                             android:textAllCaps="false"
@@ -32475,6 +33078,7 @@ dependencies {
                         android:layout_height="38dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="نام پروفایل (اختیاری، مثلاً Unbar IR)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -32489,6 +33093,7 @@ dependencies {
                         android:layout_height="40dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="دامنه NS تونل (t.ramer-dns.org)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -32505,6 +33110,7 @@ dependencies {
                         android:layout_height="40dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="کلید عمومی سرور (64-hex یا Base64 برای Soar/DNSTT)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -32520,6 +33126,7 @@ dependencies {
                         android:layout_height="38dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:hint="آدرس DoH اختیاری (https://1.1.1.1/dns-query)"
                         android:paddingStart="12dp"
                         android:paddingEnd="12dp"
@@ -32556,6 +33163,7 @@ dependencies {
                         android:layout_height="36dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:stateListAnimator="@null"
                         android:text="تنظیمات پیشرفته SlipNet / Unbar (کد کشور، Fanout، QName، MTU) ▾"
                         android:textAllCaps="false"
@@ -32569,6 +33177,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="10dp"
                         android:visibility="gone">
@@ -32585,6 +33194,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="کشور: IR"
                                 android:textAllCaps="false"
@@ -32600,6 +33210,7 @@ dependencies {
                                 android:layout_marginEnd="3dp"
                                 android:layout_weight="1.2"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="توزیع: RoundRobin"
                                 android:textAllCaps="false"
@@ -32614,6 +33225,7 @@ dependencies {
                                 android:layout_marginStart="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="لیست: Soar"
                                 android:textAllCaps="false"
@@ -32635,6 +33247,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="Max QName (0=auto)"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32652,6 +33265,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="Max Labels (0=auto)"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32676,6 +33290,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="ClientID Size"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32693,6 +33308,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="RPS (0=auto)"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32717,6 +33333,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="Idle Timeout (s)"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32734,6 +33351,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="Keepalive (s)"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32758,6 +33376,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="UDP Timeout (ms)"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32775,6 +33394,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="MTU / Payload"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32799,6 +33419,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="Soar MaxAnswer"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32816,6 +33437,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="Soar SafeQName"
                                 android:inputType="number"
                                 android:paddingStart="8dp"
@@ -32840,6 +33462,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="SOCKS5 User (اختیاری)"
                                 android:paddingStart="8dp"
                                 android:paddingEnd="8dp"
@@ -32856,6 +33479,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="SOCKS5 Pass"
                                 android:inputType="textPassword"
                                 android:paddingStart="8dp"
@@ -32874,6 +33498,7 @@ dependencies {
                         android:layout_height="36dp"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:stateListAnimator="@null"
                         android:text="تونل SSH روی DNS (اختیاری) ▾"
                         android:textAllCaps="false"
@@ -32887,6 +33512,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="10dp"
                         android:visibility="gone">
@@ -32913,6 +33539,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="2"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="هاست SSH (127.0.0.1)"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
@@ -32930,6 +33557,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="22"
                                 android:inputType="number"
                                 android:paddingStart="10dp"
@@ -32955,6 +33583,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="نام کاربری SSH"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
@@ -32971,6 +33600,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="رمز SSH"
                                 android:inputType="textPassword"
                                 android:paddingStart="10dp"
@@ -32988,6 +33618,7 @@ dependencies {
                             android:layout_height="52dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:gravity="top|start"
                             android:hint="کلید خصوصی SSH (اختیاری - PEM OpenSSH)"
                             android:padding="8dp"
@@ -33002,6 +33633,7 @@ dependencies {
                             android:layout_height="36dp"
                             android:layout_marginTop="6dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="Passphrase کلید خصوصی SSH (اختیاری)"
                             android:inputType="textPassword"
                             android:paddingStart="10dp"
@@ -33018,7 +33650,7 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:text="نرخ درخواست روی هر ریزالور: 8 QPS"
+                        android:text="نرخ درخواست روی هر ریزالور: 4 QPS"
                         android:textColor="#CBD5E1"
                         android:textSize="12sp" />
 
@@ -33026,8 +33658,8 @@ dependencies {
                         android:id="@+id/qpsSeekBar"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:max="13"
-                        android:progress="6" />
+                        android:max="9"
+                        android:progress="3" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -33037,13 +33669,30 @@ dependencies {
 
                         <Button
                             android:id="@+id/btnScanDnsResolvers"
-                            android:layout_width="match_parent"
+                            android:layout_width="0dp"
                             android:layout_height="38dp"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1.35"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
-                            android:text="🔍 اسکن ۶۰,۰۰۰+ ریزالور آفلاین (SlipNet + Unbar + Soar)"
+                            android:text="🔍 اسکن و شناسایی ریزالورها"
                             android:textAllCaps="false"
                             android:textColor="#38BDF8"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnImportDnsResolversFile"
+                            android:layout_width="0dp"
+                            android:layout_height="38dp"
+                            android:layout_weight="0.85"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="📁 فایل ریزالور"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
                             android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -33056,6 +33705,16 @@ dependencies {
                         android:textColor="#94A3B8"
                         android:textSize="11sp"
                         android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/dnsActiveResolversSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="فعال: ۴ از حداکثر ۴ ریزالور · برای انتخاب یا تغییر تیک بزنید"
+                        android:textColor="#34D399"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -33070,6 +33729,7 @@ dependencies {
                             android:layout_marginEnd="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="افزودن IPv4 یا رنج CIDR ریزالور"
                             android:paddingStart="10dp"
                             android:paddingEnd="10dp"
@@ -33116,6 +33776,7 @@ dependencies {
                         android:layout_height="40dp"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:stateListAnimator="@null"
                         android:text="📡 تست پینگ و اتصال کانفیگ DNS"
                         android:textAllCaps="false"
@@ -33162,6 +33823,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33186,6 +33848,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="horizontal"
                         android:padding="8dp">
 
@@ -33210,6 +33873,7 @@ dependencies {
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="☀️ حالت روز"
                             android:textAllCaps="false"
@@ -33226,6 +33890,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33250,6 +33915,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="horizontal"
                         android:padding="8dp">
 
@@ -33274,6 +33940,7 @@ dependencies {
                             android:layout_marginStart="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="🔌 حالت Proxy"
                             android:textAllCaps="false"
@@ -33288,6 +33955,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="10dp"
                         android:visibility="gone">
@@ -33297,6 +33965,7 @@ dependencies {
                             android:layout_width="match_parent"
                             android:layout_height="40dp"
                             android:background="@drawable/bg_input"
+                            android:tag="bg_input"
                             android:hint="آی‌پی گوش‌دادن (127.0.0.1 یا 0.0.0.0 برای اشتراک LAN)"
                             android:inputType="textNoSuggestions"
                             android:paddingStart="10dp"
@@ -33321,6 +33990,7 @@ dependencies {
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="پورت SOCKS5 (10808)"
                                 android:inputType="number"
                                 android:paddingStart="10dp"
@@ -33338,6 +34008,7 @@ dependencies {
                                 android:layout_height="40dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="پورت HTTP (10809)"
                                 android:inputType="number"
                                 android:paddingStart="10dp"
@@ -33363,6 +34034,7 @@ dependencies {
                                 android:layout_marginEnd="6dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="نام کاربری (اختیاری)"
                                 android:inputType="textNoSuggestions"
                                 android:paddingStart="10dp"
@@ -33379,6 +34051,7 @@ dependencies {
                                 android:layout_height="40dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_input"
+                                android:tag="bg_input"
                                 android:hint="رمز عبور (اختیاری)"
                                 android:inputType="textNoSuggestions"
                                 android:paddingStart="10dp"
@@ -33414,6 +34087,7 @@ dependencies {
                                 android:layout_height="34dp"
                                 android:layout_marginStart="6dp"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
@@ -33431,6 +34105,7 @@ dependencies {
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33455,6 +34130,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="10dp">
 
@@ -33470,6 +34146,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۳۰ ثانیه"
                                 android:textAllCaps="false"
@@ -33484,6 +34161,7 @@ dependencies {
                                 android:layout_marginEnd="2dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۶۰ ثانیه"
                                 android:textAllCaps="false"
@@ -33497,6 +34175,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۹۰ ثانیه"
                                 android:textAllCaps="false"
@@ -33517,6 +34196,7 @@ dependencies {
                                 android:layout_marginEnd="4dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۱۲۰ ثانیه"
                                 android:textAllCaps="false"
@@ -33530,6 +34210,7 @@ dependencies {
                                 android:layout_marginStart="4dp"
                                 android:layout_weight="1.35"
                                 android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
                                 android:text="۵ دقیقه (پیش‌فرض)"
                                 android:textAllCaps="false"
@@ -33546,6 +34227,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33569,6 +34251,7 @@ dependencies {
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_pill_badge"
+                            android:tag="bg_pill_badge"
                             android:paddingStart="10dp"
                             android:paddingTop="3dp"
                             android:paddingEnd="10dp"
@@ -33592,6 +34275,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
                         android:paddingStart="10dp"
                         android:paddingTop="6dp"
                         android:paddingEnd="10dp"
@@ -33616,6 +34300,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33640,6 +34325,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="horizontal"
                         android:padding="8dp">
 
@@ -33665,6 +34351,7 @@ dependencies {
                             android:layout_marginEnd="2dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="فقط انتخابی‌ها"
                             android:textAllCaps="false"
@@ -33679,6 +34366,7 @@ dependencies {
                             android:layout_marginStart="3dp"
                             android:layout_weight="1.15"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:stateListAnimator="@null"
                             android:text="همه به جز انتخابی"
                             android:textAllCaps="false"
@@ -33693,6 +34381,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_input"
+                        android:tag="bg_input"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:paddingStart="12dp"
@@ -33715,6 +34404,7 @@ dependencies {
                             android:layout_height="34dp"
                             android:layout_marginStart="8dp"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:stateListAnimator="@null"
@@ -33732,6 +34422,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card"
+                    android:tag="bg_card"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33748,6 +34439,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
                         android:paddingStart="10dp"
                         android:paddingTop="6dp"
                         android:paddingEnd="10dp"
@@ -33768,6 +34460,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
                         android:paddingStart="10dp"
                         android:paddingTop="6dp"
                         android:paddingEnd="10dp"
@@ -33788,6 +34481,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
                         android:paddingStart="10dp"
                         android:paddingTop="6dp"
                         android:paddingEnd="10dp"
@@ -33808,6 +34502,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
                         android:paddingStart="10dp"
                         android:paddingTop="6dp"
                         android:paddingEnd="10dp"
@@ -33830,6 +34525,7 @@ dependencies {
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:background="@drawable/bg_card_indigo"
+                    android:tag="bg_card_indigo"
                     android:orientation="vertical"
                     android:padding="16dp">
 
@@ -33877,6 +34573,7 @@ dependencies {
                         android:layout_height="40dp"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
                         android:stateListAnimator="@null"
                         android:text="مشاهده پروفایل JSON فعال (پیشرفته) ▾"
                         android:textAllCaps="false"
@@ -33896,6 +34593,7 @@ dependencies {
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_code_box"
+                            android:tag="bg_code_box"
                             android:fontFamily="monospace"
                             android:gravity="top|start"
                             android:inputType="textMultiLine|textNoSuggestions"
@@ -33911,6 +34609,7 @@ dependencies {
                             android:layout_height="36dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
                             android:paddingStart="14dp"
                             android:paddingEnd="14dp"
                             android:stateListAnimator="@null"
@@ -33923,6 +34622,40 @@ dependencies {
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
+
+    <!-- In-App Animated Feedback Banner (replaces bottom system Toasts cleanly above bottom dock) -->
+    <LinearLayout
+        android:id="@+id/inAppBannerCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginStart="18dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="18dp"
+        android:background="@drawable/bg_pill_badge"
+        android:tag="bg_pill_badge"
+        android:clickable="true"
+        android:elevation="18dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/inAppBannerText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:lineSpacingExtra="2dp"
+            android:text=""
+            android:textColor="#F8FAFC"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <!-- Floating True Liquid Glass 3-Tab Bottom Navigation Dock (blurred live backdrop + specular glass lens) -->
     <FrameLayout
@@ -33948,6 +34681,7 @@ dependencies {
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:background="@drawable/bg_bottom_dock"
+            android:tag="bg_bottom_dock"
             android:gravity="center"
             android:orientation="horizontal"
             android:padding="6dp">
@@ -33977,6 +34711,7 @@ dependencies {
                 android:layout_margin="2dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_nav_idle"
+                android:tag="bg_nav_idle"
                 android:drawablePadding="5dp"
                 android:drawableStart="@drawable/ic_nav_configs"
                 android:gravity="center"
@@ -33995,6 +34730,7 @@ dependencies {
                 android:layout_margin="2dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_nav_idle"
+                android:tag="bg_nav_idle"
                 android:drawablePadding="5dp"
                 android:drawableStart="@drawable/ic_nav_settings"
                 android:gravity="center"
@@ -34041,6 +34777,7 @@ dependencies {
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_pill_badge"
+                    android:tag="bg_pill_badge"
                     android:paddingStart="10dp"
                     android:paddingTop="4dp"
                     android:paddingEnd="10dp"
@@ -34060,6 +34797,7 @@ dependencies {
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_pill_badge"
+                    android:tag="bg_pill_badge"
                     android:paddingStart="12dp"
                     android:paddingTop="4dp"
                     android:paddingEnd="12dp"
@@ -34077,7 +34815,8 @@ dependencies {
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="10dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_card">
+                android:background="@drawable/bg_card"
+                android:tag="bg_card">
 
                 <WebView
                     android:id="@+id/launchAdWebView"
@@ -34136,6 +34875,7 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
                         android:background="@drawable/bg_pill_badge"
+                        android:tag="bg_pill_badge"
                         android:paddingStart="14dp"
                         android:paddingTop="6dp"
                         android:paddingEnd="14dp"
@@ -34275,6 +35015,9 @@ object RamerNative {
 
     @JvmStatic
     external fun scanDnsResolvers(profileJson: String): String
+
+    @JvmStatic
+    external fun getDnsScanProgress(): String
 
     @JvmStatic
     external fun pingDnsConfig(profileJson: String): String
@@ -34863,6 +35606,73 @@ object RamerConfigEngine {
         "1.1.1.1"
     )
 
+    val EXTENDED_OFFLINE_RESOLVERS = listOf(
+        "178.22.122.100", "185.51.200.2", "10.202.10.202", "10.202.10.102",
+        "10.202.10.10", "10.202.10.11", "78.157.42.100", "78.157.42.101",
+        "185.55.226.26", "185.55.225.25", "194.36.174.161", "172.29.0.100",
+        "172.29.2.100", "5.202.100.100", "5.202.100.101", "217.218.155.155",
+        "217.218.127.127", "195.46.39.39", "195.46.39.40", "85.15.1.14",
+        "85.15.1.15", "91.99.101.1", "91.99.102.1", "185.97.117.187",
+        "185.97.117.188", "5.200.200.200", "5.200.200.100", "31.24.234.100",
+        "37.156.29.50", "185.141.171.100", "185.113.59.253", "217.219.88.2",
+        "92.242.195.2", "2.188.21.132", "2.189.44.44", "80.191.40.41",
+        "1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9",
+        "149.112.112.112", "94.140.14.14", "94.140.15.15", "208.67.222.222",
+        "208.67.220.220", "76.76.2.0", "76.76.10.0", "185.228.168.9",
+        "185.228.169.9", "194.242.2.2", "194.242.2.3", "45.90.28.0",
+        "45.90.30.0", "95.85.95.85", "4.2.2.1", "4.2.2.2", "4.2.2.4",
+        "77.88.8.8", "77.88.8.1", "84.200.69.80", "84.200.70.40",
+        "199.85.126.10", "156.154.70.1", "156.154.71.1", "64.6.64.6",
+        "64.6.65.6", "80.80.80.80", "80.80.81.81", "216.146.35.35",
+        "37.235.1.174", "91.239.100.100", "89.233.43.71", "74.82.42.42",
+        "109.69.8.51", "185.121.177.177", "42.120.21.30", "168.95.1.1",
+        "162.159.36.1", "162.159.46.1", "108.162.192.1", "172.64.32.1"
+    )
+
+    fun parseResolverImportText(raw: String, maxTotal: Int = 512): List<String> {
+        val clean = normalizePersianDigits(raw.trim().trimStart('\\uFEFF'))
+        if (clean.isEmpty()) return emptyList()
+        val out = LinkedHashSet<String>()
+        val tokenRegex = Regex("""(\\d{1,3}(?:\\.\\d{1,3}){3}(?:/\\d{1,2}|:\\d{1,5})?)""")
+        for (m in tokenRegex.findAll(clean)) {
+            if (out.size >= maxTotal) break
+            val token = m.groupValues[1].trim()
+            val octetsPart = token.substringBefore('/').substringBefore(':')
+            val octets = octetsPart.split('.')
+            if (octets.size != 4) continue
+            val nums = octets.mapNotNull { it.toIntOrNull()?.takeIf { v -> v in 0..255 } }
+            if (nums.size != 4) continue
+            if (token.contains('/')) {
+                val prefix = token.substringAfter('/').toIntOrNull() ?: continue
+                if (prefix !in 16..32) continue
+                if (prefix >= 27) {
+                    val baseIp = (nums[0].toLong() shl 24) or (nums[1].toLong() shl 16) or
+                        (nums[2].toLong() shl 8) or nums[3].toLong()
+                    val hostBits = 32 - prefix
+                    val count = 1 shl hostBits
+                    val mask = if (prefix == 0) 0L else (-1L shl hostBits) and 0xFFFFFFFFL
+                    val net = baseIp and mask
+                    for (offset in 0 until count) {
+                        if (prefix < 31 && (offset == 0 || offset == count - 1)) continue
+                        val ipVal = net + offset
+                        val ipStr = "\${(ipVal ushr 24) and 255}.\${(ipVal ushr 16) and 255}.\${(ipVal ushr 8) and 255}.\${ipVal and 255}"
+                        out.add(ipStr)
+                        if (out.size >= maxTotal) break
+                    }
+                } else {
+                    out.add(token)
+                }
+            } else if (token.contains(':')) {
+                val port = token.substringAfter(':').toIntOrNull() ?: continue
+                if (port !in 1..65535) continue
+                out.add(if (port == 53) octetsPart else "$octetsPart:$port")
+            } else {
+                out.add(octetsPart)
+            }
+        }
+        return out.toList()
+    }
+
     val TELEGRAM_ANDROID_PACKAGES = listOf(
         "org.telegram.messenger",
         "org.telegram.messenger.web",
@@ -34951,7 +35761,8 @@ object RamerConfigEngine {
     const val SAMPLE_VLESS_URI =
         "vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#RAM-Edge"
 
-    const val TELEGRAM_CHANNEL_URL = "https://t.me/ram_vpn_channel"
+    const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
+    const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
     const val TRON_DONATE_ADDRESS = "TTZUsqLA9kb9iYNhSGEVnFdGYTvw6E9pSz"
     const val DEFAULT_PROXY_LISTEN_IP = "127.0.0.1"
     const val DEFAULT_PROXY_SOCKS_PORT = 10808
@@ -35088,6 +35899,79 @@ object RamerConfigEngine {
         val flag = countryFlagEmoji(code)
         val name = countryPersianName(code)
         return "$flag $name".trim()
+    }
+
+    fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
+        val combined = "$tag \${rawUri.substringAfter('#', "")}"
+        // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
+        var i = 0
+        while (i < combined.length) {
+            val cp1 = combined.codePointAt(i)
+            val c1 = Character.charCount(cp1)
+            if (cp1 in 0x1F1E6..0x1F1FF && i + c1 < combined.length) {
+                val cp2 = combined.codePointAt(i + c1)
+                if (cp2 in 0x1F1E6..0x1F1FF) {
+                    val ch1 = ('A'.code + (cp1 - 0x1F1E6)).toChar()
+                    val ch2 = ('A'.code + (cp2 - 0x1F1E6)).toChar()
+                    return "$ch1$ch2"
+                }
+            }
+            i += c1
+        }
+        val lower = "$tag $rawUri $host".lowercase(Locale.US)
+        val keywordMap = listOf(
+            "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE",
+            "netherlands" to "NL", "holland" to "NL", "amsterdam" to "NL", "rotterdam" to "NL", "هلند" to "NL",
+            "united states" to "US", "america" to "US", "newyork" to "US", "losangeles" to "US", "dallas" to "US", "ashburn" to "US", "miami" to "US", "آمریکا" to "US", "usa" to "US",
+            "turkey" to "TR", "turkiye" to "TR", "istanbul" to "TR", "ankara" to "TR", "izmir" to "TR", "ترکیه" to "TR",
+            "united kingdom" to "GB", "london" to "GB", "england" to "GB", "britain" to "GB", "انگلیس" to "GB",
+            "france" to "FR", "paris" to "FR", "marseille" to "FR", "فرانسه" to "FR",
+            "canada" to "CA", "toronto" to "CA", "montreal" to "CA", "vancouver" to "CA", "کانادا" to "CA",
+            "finland" to "FI", "helsinki" to "FI", "فنلاند" to "FI",
+            "switzerland" to "CH", "zurich" to "CH", "geneva" to "CH", "سوئیس" to "CH",
+            "sweden" to "SE", "stockholm" to "SE", "سوئد" to "SE",
+            "austria" to "AT", "vienna" to "AT", "اتریش" to "AT",
+            "poland" to "PL", "warsaw" to "PL", "لهستان" to "PL",
+            "singapore" to "SG", "سنگاپور" to "SG",
+            "japan" to "JP", "tokyo" to "JP", "osaka" to "JP", "ژاپن" to "JP",
+            "emirates" to "AE", "dubai" to "AE", "امارات" to "AE",
+            "romania" to "RO", "bucharest" to "RO", "رومانی" to "RO",
+            "spain" to "ES", "madrid" to "ES", "اسپانیا" to "ES",
+            "italy" to "IT", "milan" to "IT", "rome" to "IT", "ایتالیا" to "IT",
+            "india" to "IN", "mumbai" to "IN", "هند" to "IN",
+            "australia" to "AU", "sydney" to "AU", "استرالیا" to "AU",
+            "hongkong" to "HK", "hong kong" to "HK",
+            "korea" to "KR", "seoul" to "KR",
+            "ukraine" to "UA", "kyiv" to "UA",
+            "bulgaria" to "BG", "sofia" to "BG",
+            "hungary" to "HU", "budapest" to "HU",
+            "ireland" to "IE", "dublin" to "IE",
+            "belgium" to "BE", "brussels" to "BE",
+            "norway" to "NO", "oslo" to "NO",
+            "denmark" to "DK", "copenhagen" to "DK",
+            "czech" to "CZ", "prague" to "CZ",
+            "estonia" to "EE", "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
+            "armenia" to "AM", "georgia" to "GE", "azerbaijan" to "AZ", "brazil" to "BR"
+        )
+        for ((kw, cc) in keywordMap) {
+            if (lower.contains(kw)) return cc
+        }
+        val knownIsos = setOf(
+            "DE", "NL", "US", "TR", "GB", "UK", "FR", "CA", "CH", "AT", "SE", "NO", "FI", "DK",
+            "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "JP", "SG", "IN", "ID", "AU",
+            "AE", "HK", "KR", "BG", "HU", "EE", "UA", "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "GR"
+        )
+        val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(tag)
+        for (m in isoMatches) {
+            val cand = m.groupValues[1].uppercase(Locale.US)
+            if (cand in knownIsos) return if (cand == "UK") "GB" else cand
+        }
+        val tldMatch = Regex("""\\.([a-z]{2})$""").find(host.trim().lowercase(Locale.US))
+        if (tldMatch != null) {
+            val cc = tldMatch.groupValues[1].uppercase(Locale.US)
+            if (cc in knownIsos) return if (cc == "UK") "GB" else cc
+        }
+        return "AUTO"
     }
 
     fun registerWarpCredentials(): WarpCredentials {
@@ -36121,7 +37005,12 @@ object RamerConfigEngine {
             val eq = line.indexOf('=')
             if (eq <= 0) continue
             val k = line.substring(0, eq).trim().lowercase(Locale.US)
-            val v = line.substring(eq + 1).trim()
+            val rawV = line.substring(eq + 1).trim()
+            val v = if (k in setOf("i1", "i2", "i3", "i4", "i5", "privatekey", "publickey", "presharedkey")) {
+                rawV
+            } else {
+                rawV.replace(Regex("""\\s+[#;].*$"""), "").trim()
+            }
             if (section == "interface") iface[k] = v
             else if (section == "peer") peer[k] = v
         }
@@ -36408,30 +37297,24 @@ object RamerConfigEngine {
             )
         }
 
-        return try {
-            val parseTarget = if (scheme == "wireguard" || scheme == "amneziawg") {
-                "https://" + trimmed.substringAfter("://")
-            } else {
-                trimmed
-            }
-            val uri = Uri.parse(parseTarget)
-            val host = (uri.host ?: "").trim('[', ']')
-            val defaultPort = when (scheme) {
-                "http" -> if (lowerTrim.startsWith("https://")) 443 else 8080
-                "wireguard", "amneziawg" -> 51820
-                else -> 443
-            }
-            val port = if (uri.port > 0) uri.port else defaultPort
-            val rawUserInfo = urlDecodePreservePlus(uri.userInfo)
-            if (host.isEmpty() || port !in 1..65535) {
-                return Pair(null, "آدرس سرور یا شماره پورت در لینک نامعتبر است.")
-            }
-
-            // Parse raw encodedQuery manually so base64 '+' characters in pbk/sid/path/publickey are NEVER corrupted!
-            val qp = parseRawQueryMap(uri.encodedQuery)
-            val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "\${scheme.uppercase(Locale.US)}-$host" }
-
-            if (scheme == "wireguard" || scheme == "amneziawg") {
+        if (scheme == "wireguard" || scheme == "amneziawg") {
+            return try {
+                val rawAfterScheme = trimmed.substringAfter("://")
+                val hashIdx = rawAfterScheme.indexOf('#')
+                val beforeHash = if (hashIdx >= 0) rawAfterScheme.substring(0, hashIdx) else rawAfterScheme
+                val rawFrag = if (hashIdx >= 0) rawAfterScheme.substring(hashIdx + 1) else ""
+                val qIdx = beforeHash.indexOf('?')
+                val hostAndAuth = if (qIdx >= 0) beforeHash.substring(0, qIdx) else beforeHash
+                val rawQuery = if (qIdx >= 0) beforeHash.substring(qIdx + 1) else ""
+                val atIdx = hostAndAuth.lastIndexOf('@')
+                val rawUserInfo = if (atIdx >= 0) urlDecodePreservePlus(hostAndAuth.substring(0, atIdx)) else ""
+                val hostPortPart = if (atIdx >= 0) hostAndAuth.substring(atIdx + 1) else hostAndAuth
+                val (host, port) = splitEndpointHostPort(hostPortPart, 51820)
+                if (host.isEmpty() || port !in 1..65535) {
+                    return Pair(null, "آدرس سرور یا شماره پورت در لینک WireGuard/AmneziaWG نامعتبر است.")
+                }
+                val qp = parseRawQueryMap(rawQuery)
+                val tag = urlDecodePreservePlus(rawFrag).ifEmpty { "\${scheme.uppercase(Locale.US)}-$host" }
                 val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: qp["secretKey"] ?: "" }
                 val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: ""
                 if (privKey.isEmpty() || peerPub.isEmpty()) {
@@ -36459,7 +37342,7 @@ object RamerConfigEngine {
                 val localIp = qp["address"] ?: qp["ip"] ?: "172.16.0.2/32"
                 val wgDns = qp["dns"] ?: "1.1.1.1,8.8.8.8"
                 val psk = qp["presharedkey"] ?: qp["psk"] ?: ""
-                return Pair(
+                Pair(
                     ParsedProxy(
                         scheme = effScheme,
                         tag = tag,
@@ -36494,7 +37377,27 @@ object RamerConfigEngine {
                     ),
                     null
                 )
+            } catch (_: Throwable) {
+                Pair(null, "لینک WireGuard/AmneziaWG قابل تجزیه نیست؛ فرمت آن را بررسی کنید.")
             }
+        }
+
+        return try {
+            val uri = Uri.parse(trimmed)
+            val host = (uri.host ?: "").trim('[', ']')
+            val defaultPort = when (scheme) {
+                "http" -> if (lowerTrim.startsWith("https://")) 443 else 8080
+                else -> 443
+            }
+            val port = if (uri.port > 0) uri.port else defaultPort
+            val rawUserInfo = urlDecodePreservePlus(uri.userInfo)
+            if (host.isEmpty() || port !in 1..65535) {
+                return Pair(null, "آدرس سرور یا شماره پورت در لینک نامعتبر است.")
+            }
+
+            // Parse raw encodedQuery manually so base64 '+' characters in pbk/sid/path/publickey are NEVER corrupted!
+            val qp = parseRawQueryMap(uri.encodedQuery)
+            val tag = urlDecodePreservePlus(uri.encodedFragment).ifEmpty { "\${scheme.uppercase(Locale.US)}-$host" }
 
             if (scheme == "http") {
                 val userPart = if (rawUserInfo.contains(":")) rawUserInfo.substringBefore(":") else rawUserInfo
@@ -37540,7 +38443,7 @@ object RamerConfigEngine {
             if (masqueSni.trim().isNotEmpty()) put("masque_sni", masqueSni.trim())
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
-            put("max_qps_per_resolver", maxQps.coerceIn(1, 15))
+            put("max_qps_per_resolver", maxQps.coerceIn(1, 10))
             put("resolvers", resolverArr)
             put("domestic_suffixes", suffixArr)
             put("bypass_iran", domesticSplit)
@@ -38947,7 +39850,6 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -38975,6 +39877,7 @@ import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
@@ -39063,6 +39966,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_DNS_SSH_PRIV_KEY = "dns_ssh_priv_key"
         private const val KEY_DNS_SSH_PASSPHRASE = "dns_ssh_passphrase"
         private const val KEY_DNS_RESOLVERS_LIST = "dns_resolvers_list"
+        private const val KEY_DNS_ACTIVE_RESOLVERS_LIST = "dns_active_resolvers_list"
+        private const val KEY_DNS_MAX_SELECTED_RESOLVERS = "dns_max_selected_resolvers"
         private const val KEY_DNS_QPS = "dns_qps_per_resolver"
         private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
         private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
@@ -39075,7 +39980,8 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PROXY_AUTH_USER = "proxy_auth_user"
         private const val KEY_PROXY_AUTH_PASS = "proxy_auth_pass"
         private const val KEY_FREE_V2RAY_CONSENT_ACCEPTED = "free_v2ray_consent_accepted"
-        private const val TELEGRAM_CHANNEL_URL = "https://t.me/ram_vpn_channel"
+        private const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
+        private const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
     }
 
     @Volatile
@@ -39138,8 +40044,10 @@ class MainActivity : AppCompatActivity() {
     private var coreVersionLoaded = false
     @Volatile
     private var connectAttemptId = 0L
-    private var resolversList = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.toMutableList()
-    private var qpsPerResolver = 8
+    private var resolversList = RamerConfigEngine.EXTENDED_OFFLINE_RESOLVERS.toMutableList()
+    private var activeResolversList = RamerConfigEngine.EXTENDED_OFFLINE_RESOLVERS.take(4).toMutableList()
+    private var maxSelectedResolvers = 4
+    private var qpsPerResolver = 4
     private var dnsEngine = "soar"
     private var dnsTransport = "udp"
     private var dnsRecordType = ""
@@ -39154,6 +40062,14 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var dnsConfigPingInFlight = false
     private val resolverPingCache = mutableMapOf<String, String>()
+    private val v2rayParsedCache = HashMap<String, ParsedProxy?>()
+    private data class V2rayNodeRowHolder(val uri: String, val parsed: ParsedProxy?, val row: LinearLayout, val tv: TextView, val pingBtn: Button)
+    private data class Ikev2RowHolder(val id: String, val name: String, val host: String, val port: Int, val user: String, val srvId: String, val row: LinearLayout, val tv: TextView, val pingBtn: Button)
+    private data class FreeRepoRowHolder(val repoId: String, val title: String, val card: LinearLayout, val titleTv: TextView, val badgeTv: TextView)
+    private val v2raySubNodeHolders = mutableListOf<V2rayNodeRowHolder>()
+    private val v2rayManualNodeHolders = mutableListOf<V2rayNodeRowHolder>()
+    private val ikev2RowHolders = mutableListOf<Ikev2RowHolder>()
+    private val freeRepoRowHolders = mutableListOf<FreeRepoRowHolder>()
     private var savedDnsProfiles = mutableListOf<DnsTunnelProfile>()
     private var selectedDnsProfileId = ""
     private var isSyncingDnsFields = false
@@ -39504,7 +40420,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var qpsLabelText: TextView
     private lateinit var qpsSeekBar: SeekBar
     private lateinit var btnScanDnsResolvers: Button
+    private lateinit var btnImportDnsResolversFile: Button
     private lateinit var dnsScanStatusText: TextView
+    private lateinit var dnsActiveResolversSummary: TextView
     private lateinit var newResolverInput: EditText
     private lateinit var btnAddResolver: Button
     private lateinit var resolverErrorText: TextView
@@ -39512,6 +40430,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPingDnsConfig: Button
     private lateinit var dnsConfigPingStatusText: TextView
     private lateinit var btnApplyDns: Button
+    private lateinit var inAppBannerCard: LinearLayout
+    private lateinit var inAppBannerText: TextView
+    private var inAppBannerHideRunnable: Runnable? = null
 
     // Tab 2: Settings & About
     private lateinit var themeNightBtn: Button
@@ -39586,7 +40507,7 @@ class MainActivity : AppCompatActivity() {
                         val msg = errMsg ?: "اتصال برقرار نشد."
                         showHomeError(msg)
                         renderHeroState()
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        showInAppBanner(msg, isError = true)
                     }
                     else -> {
                         vpnConsentPending = false
@@ -39725,7 +40646,7 @@ class MainActivity : AppCompatActivity() {
                 connectionState = "disconnected"
                 connectedSinceMs = 0L
                 renderHeroState()
-                Toast.makeText(this, "اجازه ساخت VPN در اندروید داده نشد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("اجازه ساخت VPN در اندروید داده نشد.", isError = true)
             }
         }
 
@@ -39738,12 +40659,12 @@ class MainActivity : AppCompatActivity() {
                     stream.bufferedReader(Charsets.UTF_8).readText()
                 }?.trim().orEmpty()
                 if (text.isEmpty()) {
-                    Toast.makeText(this, "فایل انتخابی خالی است.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("فایل انتخابی خالی است.", isError = true)
                     return@registerForActivityResult
                 }
                 handleImportedConfigText(target, text, "فایل")
             } catch (t: Throwable) {
-                Toast.makeText(this, "خطا در خواندن فایل: \${t.message ?: "نامشخص"}", Toast.LENGTH_SHORT).show()
+                showInAppBanner("خطا در خواندن فایل: \${t.message ?: "نامشخص"}", isError = true)
             }
         }
 
@@ -39756,12 +40677,12 @@ class MainActivity : AppCompatActivity() {
                     BitmapFactory.decodeStream(stream)
                 }
                 if (bmp == null) {
-                    Toast.makeText(this, "خواندن تصویر انتخابی ناموفق بود.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("خواندن تصویر انتخابی ناموفق بود.", isError = true)
                     return@registerForActivityResult
                 }
                 handleDecodedQrBitmap(target, bmp)
             } catch (t: Throwable) {
-                Toast.makeText(this, "خطا در باز کردن تصویر: \${t.message ?: "نامشخص"}", Toast.LENGTH_SHORT).show()
+                showInAppBanner("خطا در باز کردن تصویر: \${t.message ?: "نامشخص"}", isError = true)
             }
         }
 
@@ -40523,7 +41444,9 @@ class MainActivity : AppCompatActivity() {
         qpsLabelText = findViewById(R.id.qpsLabelText)
         qpsSeekBar = findViewById(R.id.qpsSeekBar)
         btnScanDnsResolvers = findViewById(R.id.btnScanDnsResolvers)
+        btnImportDnsResolversFile = findViewById(R.id.btnImportDnsResolversFile)
         dnsScanStatusText = findViewById(R.id.dnsScanStatusText)
+        dnsActiveResolversSummary = findViewById(R.id.dnsActiveResolversSummary)
         newResolverInput = findViewById(R.id.newResolverInput)
         btnAddResolver = findViewById(R.id.btnAddResolver)
         resolverErrorText = findViewById(R.id.resolverErrorText)
@@ -40531,6 +41454,9 @@ class MainActivity : AppCompatActivity() {
         btnPingDnsConfig = findViewById(R.id.btnPingDnsConfig)
         dnsConfigPingStatusText = findViewById(R.id.dnsConfigPingStatusText)
         btnApplyDns = findViewById(R.id.btnApplyDns)
+        inAppBannerCard = findViewById(R.id.inAppBannerCard)
+        inAppBannerText = findViewById(R.id.inAppBannerText)
+        inAppBannerCard.setOnClickListener { hideInAppBanner() }
 
         themeNightBtn = findViewById(R.id.themeNightBtn)
         themeDayBtn = findViewById(R.id.themeDayBtn)
@@ -40801,9 +41727,11 @@ class MainActivity : AppCompatActivity() {
             dnsSshPassInput.setText(prefs.getString(KEY_DNS_SSH_PASS, "") ?: "")
             dnsSshPrivKeyInput.setText(prefs.getString(KEY_DNS_SSH_PRIV_KEY, "") ?: "")
             dnsSshPassphraseInput.setText(prefs.getString(KEY_DNS_SSH_PASSPHRASE, "") ?: "")
-            qpsPerResolver = prefs.getInt(KEY_DNS_QPS, 8).coerceIn(2, 15)
-            qpsSeekBar.progress = (qpsPerResolver - 2).coerceIn(0, 13)
+            qpsPerResolver = prefs.getInt(KEY_DNS_QPS, 4).coerceIn(1, 10)
+            qpsSeekBar.max = 9
+            qpsSeekBar.progress = (qpsPerResolver - 1).coerceIn(0, 9)
             qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
+            maxSelectedResolvers = prefs.getInt(KEY_DNS_MAX_SELECTED_RESOLVERS, 4).coerceIn(1, 12)
             val rArr = JSONArray(prefs.getString(KEY_DNS_RESOLVERS_LIST, "[]") ?: "[]")
             if (rArr.length() > 0) {
                 val restoredRes = mutableListOf<String>()
@@ -40815,6 +41743,18 @@ class MainActivity : AppCompatActivity() {
                     resolversList.clear()
                     resolversList.addAll(restoredRes.distinct())
                 }
+            }
+            val actArr = JSONArray(prefs.getString(KEY_DNS_ACTIVE_RESOLVERS_LIST, "[]") ?: "[]")
+            val restoredActive = mutableListOf<String>()
+            for (i in 0 until actArr.length()) {
+                val v = actArr.optString(i, "").trim()
+                if (v.isNotEmpty() && v in resolversList && v !in restoredActive) restoredActive.add(v)
+            }
+            activeResolversList.clear()
+            if (restoredActive.isNotEmpty()) {
+                activeResolversList.addAll(restoredActive.take(maxSelectedResolvers))
+            } else {
+                activeResolversList.addAll(resolversList.take(maxSelectedResolvers))
             }
             selectedDnsProfileId = prefs.getString(KEY_SELECTED_DNS_PROFILE_ID, "") ?: ""
             val dnsArr = JSONArray(prefs.getString(KEY_SAVED_DNS_PROFILES, "[]") ?: "[]")
@@ -41343,11 +42283,11 @@ class MainActivity : AppCompatActivity() {
         btnShareActiveV2ray.setOnClickListener {
             val raw = proxyUriInput.text.toString().trim()
             if (raw.isEmpty()) {
-                Toast.makeText(this, "ابتدا یک کانفیگ وارد یا انتخاب کنید.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("ابتدا یک کانفیگ وارد یا انتخاب کنید.", isError = true)
                 return@setOnClickListener
             }
             val first = RamerConfigEngine.extractMultipleProxyUris(raw).firstOrNull() ?: raw
-            val tag = RamerConfigEngine.parseProxyUri(first).first?.tag ?: "کانفیگ V2Ray / WireGuard"
+            val tag = cachedParseProxyUri(first)?.tag ?: "کانفیگ V2Ray / WireGuard"
             showConfigShareDialog(tag, first)
         }
         btnImportV2raySubFile.setOnClickListener { launchFileImportPicker("v2ray_sub") }
@@ -41367,6 +42307,9 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "تنظیمات کامل V2Ray / Xray ▾"
             }
+            if (v2rayAdvancedFieldsOpen) {
+                populateV2rayAdvancedFields(cachedParseProxyUri(proxyUriInput.text.toString().trim()))
+            }
         }
 
         btnApplyAdvancedFieldsToUri.setOnClickListener {
@@ -41377,7 +42320,7 @@ class MainActivity : AppCompatActivity() {
                 ?: (existing?.port ?: 443)
             val advId = v2rayAdvIdInput.text.toString().trim().ifEmpty { existing?.idOrPassword.orEmpty() }
             if (advHost.isEmpty() || advId.isEmpty()) {
-                Toast.makeText(this, "آدرس سرور و شناسه (UUID یا پسورد) الزامی است.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("آدرس سرور و شناسه (UUID یا پسورد) الزامی است.", isError = true)
                 return@setOnClickListener
             }
             val netVal = v2rayAdvNetworkInput.text.toString().trim().ifEmpty { existing?.network ?: "tcp" }
@@ -41436,7 +42379,7 @@ class MainActivity : AppCompatActivity() {
                 isSyncingV2rayFields = false
                 updateV2rayParsedBanner(rebuilt)
                 updateProtocolUI()
-                Toast.makeText(this, "تنظیمات کامل V2Ray روی کانفیگ اعمال شد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("تنظیمات کامل V2Ray روی کانفیگ اعمال شد.")
             }
         }
 
@@ -41478,7 +42421,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("کانفیگ V2Ray انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -41497,7 +42440,7 @@ class MainActivity : AppCompatActivity() {
                 ""
             }
             if (clipText.isEmpty()) {
-                Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("کلیپ‌بورد خالی است.", isError = true)
                 return@setOnClickListener
             }
             v2raySubUrlInput.setText(clipText)
@@ -41523,7 +42466,7 @@ class MainActivity : AppCompatActivity() {
             val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
                 ?: savedV2raySubscriptions.firstOrNull()
             if (activeSub == null || activeSub.url.isEmpty()) {
-                Toast.makeText(this, "این اشتراک آدرس بروزرسانی ندارد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("این اشتراک آدرس بروزرسانی ندارد.", isError = true)
                 return@setOnClickListener
             }
             addOrRefreshV2raySubscription(
@@ -41537,11 +42480,11 @@ class MainActivity : AppCompatActivity() {
             val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
                 ?: savedV2raySubscriptions.firstOrNull()
             if (activeSub == null || activeSub.uris.isEmpty()) {
-                Toast.makeText(this, "نودی در اشتراک فعال وجود ندارد.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("نودی در اشتراک فعال وجود ندارد.", isError = true)
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(activeSub.uris)
-            Toast.makeText(this, "تست پینگ \${activeSub.uris.size} نود (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("تست پینگ \${activeSub.uris.size} نود با صف هوشمند ۳تایی شروع شد.")
         }
 
         btnSelectFastestSubV2ray.setOnClickListener {
@@ -41556,7 +42499,7 @@ class MainActivity : AppCompatActivity() {
             activeV2rayGroup = if (activeV2raySubId.isNotEmpty()) activeV2raySubId else "manual"
             saveV2raySubscriptionsToPrefs()
             renderV2raySubscriptionsUI()
-            Toast.makeText(this, "اشتراک «\${activeSub.title}» حذف شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("اشتراک «\${activeSub.title}» حذف شد.")
         }
 
         btnSelectFastestV2ray.setOnClickListener {
@@ -41565,11 +42508,11 @@ class MainActivity : AppCompatActivity() {
 
         btnTestAllV2rayDelay.setOnClickListener {
             if (savedV2rayUris.isEmpty()) {
-                Toast.makeText(this, "لیست کانفیگ‌های دستی خالی است.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("لیست کانفیگ‌های دستی خالی است.", isError = true)
                 return@setOnClickListener
             }
             pingV2rayUrisInBatchesOfThree(savedV2rayUris)
-            Toast.makeText(this, "تست پینگ \${savedV2rayUris.size} نود (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("تست پینگ \${savedV2rayUris.size} نود با صف هوشمند ۳تایی شروع شد.")
         }
 
         // Aether Config Manager (Custom Modal Picker replacing native Spinner)
@@ -41650,7 +42593,7 @@ class MainActivity : AppCompatActivity() {
                     updatePickerValueLabels()
                     updateSavedWarpBanner()
                     updateProtocolUI()
-                    Toast.makeText(this, "IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("IP ذخیره‌شده پاک شد؛ اتصال از رنج خودکار استفاده می‌کند.")
                 }
             )
         }
@@ -41668,10 +42611,10 @@ class MainActivity : AppCompatActivity() {
                         warpCreds = creds
                         saveVerifiedWarpCreds(creds)
                         warpCredsInfoText.text = "ثبت کلید موفق · IP: \${creds.ipv4}"
-                        Toast.makeText(this, "کلید جدید Aether ثبت شد.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("کلید جدید Aether ثبت شد.")
                     } else {
                         warpCredsInfoText.text = creds.statusNote
-                        Toast.makeText(this, "دریافت آنلاین کلید ناموفق بود.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("دریافت آنلاین کلید ناموفق بود.", isError = true)
                     }
                 }
             }, "ramvpn-warp-reg").start()
@@ -41737,7 +42680,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -42003,7 +42946,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -42066,16 +43009,16 @@ class MainActivity : AppCompatActivity() {
             legacyErrorText.visibility = View.GONE
             val saved = upsertCurrentIkev2Server()
             updateProtocolUI()
-            Toast.makeText(this, "سرور IKEv2 «\${saved.optString("name", host)}» ذخیره شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("سرور IKEv2 «\${saved.optString("name", host)}» ذخیره شد.")
         }
 
         btnTestAllIkev2Delay.setOnClickListener {
             if (savedIkev2Servers.isEmpty()) {
-                Toast.makeText(this, "لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("لیست سرورهای IKEv2 خالی است؛ ابتدا سروری را ذخیره کنید.", isError = true)
                 return@setOnClickListener
             }
             pingIkev2ServersInBatchesOfThree(savedIkev2Servers.toList())
-            Toast.makeText(this, "تست پینگ \${savedIkev2Servers.size} سرور IKEv2 (۳ تا ۳ تا) شروع شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("تست پینگ \${savedIkev2Servers.size} سرور IKEv2 شروع شد.")
         }
 
         btnApplyLegacy.setOnClickListener {
@@ -42101,7 +43044,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("سرور IKEv2 انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -42113,6 +43056,7 @@ class MainActivity : AppCompatActivity() {
         fun saveDnsState() {
             if (isSyncingDnsFields) return
             val arr = JSONArray().apply { resolversList.forEach { put(it) } }
+            val activeArr = JSONArray().apply { activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).forEach { put(it) } }
             val profilesArr = JSONArray().apply {
                 savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) }
             }
@@ -42151,6 +43095,8 @@ class MainActivity : AppCompatActivity() {
                 .putString(KEY_DNS_SSH_PRIV_KEY, dnsSshPrivKeyInput.text.toString().trim())
                 .putString(KEY_DNS_SSH_PASSPHRASE, dnsSshPassphraseInput.text.toString())
                 .putString(KEY_DNS_RESOLVERS_LIST, arr.toString())
+                .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, activeArr.toString())
+                .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
                 .putInt(KEY_DNS_QPS, qpsPerResolver)
                 .putString(KEY_SAVED_DNS_PROFILES, profilesArr.toString())
                 .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
@@ -42335,7 +43281,7 @@ class MainActivity : AppCompatActivity() {
                     dnsUriInput.setText(clip)
                     btnImportDnsUri.performClick()
                 } else {
-                    Toast.makeText(this, "متنی در حافظه (Clipboard) نیست.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("متنی در حافظه (Clipboard) نیست.", isError = true)
                 }
             } catch (_: Throwable) {
             }
@@ -42442,19 +43388,54 @@ class MainActivity : AppCompatActivity() {
             showConfigShareDialog("پروفایل تونل DNS (\${curProf.name})", shareUri)
         }
 
+        btnImportDnsResolversFile.setOnClickListener {
+            launchFileImportPicker("dns_resolvers")
+        }
+
         btnScanDnsResolvers.setOnClickListener {
             if (dnsScanInFlight) return@setOnClickListener
             dnsScanInFlight = true
             btnScanDnsResolvers.isEnabled = false
-            btnScanDnsResolvers.text = "در حال اسکن استخر ۶۰,۰۰۰+ ریزالور آفلاین..."
-            dnsScanStatusText.text = "در حال پینگ و تست سلامت روی استخر ۶۰,۰۰۰+ ریزالور SlipNet / Unbar / Soar..."
+            btnScanDnsResolvers.text = "در حال اسکن زنده استخر ریزالورها..."
+            dnsScanStatusText.text = "در حال آماده‌سازی اسکن چندرشته‌ای ریزالورها..."
             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             dnsScanStatusText.visibility = View.VISIBLE
+
+            val progressPoller = object : Runnable {
+                override fun run() {
+                    if (!dnsScanInFlight || isFinishing || isDestroyed) return
+                    val progJson = try {
+                        RamerNative.getDnsScanProgress()
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    if (progJson.isNotEmpty()) {
+                        try {
+                            val pObj = JSONObject(progJson)
+                            val total = pObj.optInt("total", 0)
+                            val tested = pObj.optInt("tested", 0)
+                            val healthy = pObj.optInt("healthy", 0)
+                            val verified = pObj.optInt("verified", 0)
+                            val stage = pObj.optString("stage", "probing")
+                            if (total > 0) {
+                                dnsScanStatusText.text = if (stage == "verifying") {
+                                    "مرحله ۲/۲: تأیید دامنه روی \${toPersianDigits(healthy)} ریزالور سالم (اسکن \${toPersianDigits(tested)} از \${toPersianDigits(total)}) · تأییدشده: \${toPersianDigits(verified)}"
+                                } else {
+                                    "در حال اسکن \${toPersianDigits(tested)} از \${toPersianDigits(total)} ریزالور · سالم: \${toPersianDigits(healthy)}\${if (verified > 0) " · تأییدشده: \${toPersianDigits(verified)}" else ""}"
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    uiHandler.postDelayed(this, 350L)
+                }
+            }
+            uiHandler.postDelayed(progressPoller, 250L)
 
             val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = "dns",
                 regime = "direct",
-                endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+                endpoint = effectiveActiveResolvers().firstOrNull() ?: "178.22.122.100",
                 sni = "cloudflare-dns.com",
                 sharedSecret = tunnelDomainInput.text.toString().trim(),
                 fragmentSize = 5,
@@ -42488,14 +43469,15 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     dnsScanInFlight = false
+                    uiHandler.removeCallbacks(progressPoller)
                     btnScanDnsResolvers.isEnabled = true
-                    btnScanDnsResolvers.text = "🔍 اسکن ۶۰,۰۰۰+ ریزالور آفلاین (SlipNet + Unbar + Soar)"
+                    btnScanDnsResolvers.text = "🔍 اسکن و شناسایی ریزالورها"
                     try {
                         val obj = JSONObject(rawResp)
                         val arr = obj.optJSONArray("resolvers")
                         if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
                             val topAddrs = mutableListOf<String>()
-                            for (i in 0 until minOf(16, arr.length())) {
+                            for (i in 0 until minOf(100, arr.length())) {
                                 val item = arr.optJSONObject(i) ?: continue
                                 val addr = item.optString("addr", "").trim().substringBefore(":")
                                 if (addr.isNotEmpty() && !topAddrs.contains(addr)) {
@@ -42512,8 +43494,12 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             if (topAddrs.isNotEmpty()) {
+                                val customExtras = resolversList.filter { it !in topAddrs }.take(30)
                                 resolversList.clear()
                                 resolversList.addAll(topAddrs)
+                                resolversList.addAll(customExtras)
+                                activeResolversList.clear()
+                                activeResolversList.addAll(topAddrs.take(maxSelectedResolvers))
                                 saveDnsState()
                                 refreshDnsConfigSection()
                                 updateProtocolUI()
@@ -42521,12 +43507,14 @@ class MainActivity : AppCompatActivity() {
                             val tested = obj.optInt("total_tested", 0)
                             val okCnt = obj.optInt("stage1_ok", topAddrs.size)
                             val verCnt = obj.optInt("verified_count", 0)
+                            val activeCnt = activeResolversList.size
                             dnsScanStatusText.text = if (verCnt > 0) {
-                                "✓ از $tested ریزالور، $okCnt پاسخگو و $verCnt ریزالور تأییدشده برای دامنه شما پیدا شد."
+                                "✓ از \${toPersianDigits(tested)} ریزالور: \${toPersianDigits(okCnt)} سالم · \${toPersianDigits(verCnt)} تأییدشده با دامنه · \${toPersianDigits(activeCnt)} ریزالور فعال انتخاب شد."
                             } else {
-                                "✓ از $tested ریزالور، $okCnt ریزالور پاسخگو با کمترین پینگ انتخاب شد."
+                                "✓ از \${toPersianDigits(tested)} ریزالور: \${toPersianDigits(okCnt)} ریزالور سالم پیدا شد و \${toPersianDigits(activeCnt)} تای اول فعال شدند."
                             }
                             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                            showInAppBanner("اسکن کامل شد: \${toPersianDigits(okCnt)} ریزالور سالم یافت شد.")
                         } else {
                             dnsScanStatusText.text = obj.optString("error", "ریزالور پاسخگویی یافت نشد.")
                             dnsScanStatusText.setTextColor(Color.parseColor("#F87171"))
@@ -42557,15 +43545,16 @@ class MainActivity : AppCompatActivity() {
             dnsConfigPingStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             dnsConfigPingStatusText.visibility = View.VISIBLE
 
+            val activeRes = effectiveActiveResolvers()
             val pingProfile = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = "dns",
                 regime = "direct",
-                endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+                endpoint = activeRes.firstOrNull() ?: "178.22.122.100",
                 sni = "cloudflare-dns.com",
                 sharedSecret = domain.ifEmpty { "ramer-dns-key" },
                 fragmentSize = 5,
                 maxQps = qpsPerResolver,
-                resolvers = resolversList,
+                resolvers = activeRes,
                 domesticSplit = chkDomesticSplit.isChecked,
                 enforceE2E = true,
                 antiAmp = true,
@@ -42623,7 +43612,7 @@ class MainActivity : AppCompatActivity() {
                         if (obj.optBoolean("ok", false)) {
                             val rtt = obj.optLong("delay_ms", 0L)
                             val eng = obj.optString("engine", dnsEngine).uppercase(Locale.US)
-                            val resIp = obj.optString("resolver", resolversList.firstOrNull() ?: "")
+                            val resIp = obj.optString("resolver", activeRes.firstOrNull() ?: "")
                             val verCnt = obj.optInt("verified_count", 1)
                             dnsConfigPingStatusText.text = "✓ پینگ کانفیگ DNS موفق: \${rtt} ms · هسته $eng · ریزالور $resIp ($verCnt تأیید)"
                             dnsConfigPingStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
@@ -42644,16 +43633,30 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-dns-config-ping").start()
         }
 
+        qpsSeekBar.max = 9
         qpsSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                qpsPerResolver = progress + 2
+                qpsPerResolver = (progress + 1).coerceIn(1, 10)
                 qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
-                saveDnsState()
-                refreshDnsConfigSection()
+                val audit = RamerConfigEngine.evaluateSafetyGuardrails(
+                    SafetyGuardrailsState(
+                        domesticSplitTunnel = chkDomesticSplit.isChecked,
+                        enforceE2eEncryption = true,
+                        killSwitch = chkKillSwitch.isChecked,
+                        adBlocker = chkAdBlocker.isChecked,
+                        dnsLeakProtection = chkKillSwitch.isChecked
+                    ),
+                    qpsPerResolver,
+                    effectiveActiveResolvers().size
+                )
+                safetyScoreText.text = "ایمنی: \${audit.passedCount} از \${audit.totalChecks}"
+                batteryImpactText.text = "باتری: \${audit.batteryImpactLabel}"
             }
 
             override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                saveDnsState()
+            }
         })
 
         btnAddResolver.setOnClickListener {
@@ -42670,11 +43673,15 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             resolverErrorText.visibility = View.GONE
-            resolversList.add(rawRes)
+            resolversList.add(0, rawRes)
+            if (activeResolversList.size < maxSelectedResolvers) {
+                activeResolversList.add(rawRes)
+            }
             newResolverInput.setText("")
             saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
+            showInAppBanner("ریزالور $rawRes اضافه شد.")
         }
 
         btnApplyDns.setOnClickListener {
@@ -42689,7 +43696,7 @@ class MainActivity : AppCompatActivity() {
                     updateRegimeUI()
                     switchMainTab(0)
                     if (connectionState == "disconnected") {
-                        Toast.makeText(this, "تونل کامل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner("تونل کامل DNS انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
                     }
                 }
             )
@@ -42953,7 +43960,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             "کانفیگ «$firstTag» به بخش دستی اضافه و انتخاب شد."
         }
-        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+        showInAppBanner(toastMsg)
         return extracted.size
     }
 
@@ -43034,7 +44041,7 @@ class MainActivity : AppCompatActivity() {
         try {
             openConfigFileLauncher.launch(arrayOf("text/*", "application/json", "application/octet-stream", "*/*"))
         } catch (_: Throwable) {
-            Toast.makeText(this, "باز کردن انتخابگر فایل با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("باز کردن انتخابگر فایل با خطا مواجه شد.", isError = true)
         }
     }
 
@@ -43080,7 +44087,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     captureQrPreviewLauncher.launch(null)
                 } catch (_: Throwable) {
-                    Toast.makeText(this@MainActivity, "باز کردن دوربین با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("باز کردن دوربین با خطا مواجه شد.", isError = true)
                 }
             }
         }
@@ -43099,7 +44106,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     openQrImageLauncher.launch(arrayOf("image/*"))
                 } catch (_: Throwable) {
-                    Toast.makeText(this@MainActivity, "باز کردن گالری با خطا مواجه شد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("باز کردن گالری با خطا مواجه شد.", isError = true)
                 }
             }
         }
@@ -43116,7 +44123,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleDecodedQrBitmap(target: String, bitmap: Bitmap) {
         val text = decodeQrFromBitmap(bitmap)?.trim().orEmpty()
         if (text.isEmpty()) {
-            Toast.makeText(this, "کد QR معتبری در تصویر شناسایی نشد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("کد QR معتبری در تصویر شناسایی نشد.", isError = true)
             return
         }
         handleImportedConfigText(target, text, "QR")
@@ -43125,6 +44132,43 @@ class MainActivity : AppCompatActivity() {
     private fun handleImportedConfigText(target: String, rawText: String, sourceLabel: String) {
         val clean = rawText.trim().trimStart('\\uFEFF')
         when (target) {
+            "dns_resolvers" -> {
+                val parsed = RamerConfigEngine.parseResolverImportText(clean, maxTotal = 512)
+                if (parsed.isEmpty()) {
+                    showInAppBanner("ریزالور معتبری در $sourceLabel پیدا نشد.", isError = true)
+                    return
+                }
+                var addedCount = 0
+                parsed.asReversed().forEach { r ->
+                    if (r !in resolversList) {
+                        resolversList.add(0, r)
+                        addedCount++
+                    }
+                }
+                while (resolversList.size > 512) {
+                    resolversList.removeAt(resolversList.lastIndex)
+                }
+                parsed.forEach { r ->
+                    if (activeResolversList.size < maxSelectedResolvers && r !in activeResolversList) {
+                        activeResolversList.add(r)
+                    }
+                }
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                    putString(KEY_DNS_RESOLVERS_LIST, JSONArray().apply { resolversList.forEach { put(it) } }.toString())
+                    putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, JSONArray().apply { activeResolversList.forEach { put(it) } }.toString())
+                }.apply()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+                val summary = if (addedCount > 0) {
+                    "✓ \${toPersianDigits(addedCount)} ریزالور جدید از $sourceLabel اضافه شد (مجموع: \${toPersianDigits(resolversList.size)})."
+                } else {
+                    "تمام \${toPersianDigits(parsed.size)} ریزالور فایل از قبل در لیست وجود داشت."
+                }
+                dnsScanStatusText.text = summary
+                dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+                dnsScanStatusText.visibility = View.VISIBLE
+                showInAppBanner(summary)
+            }
             "dns" -> {
                 dnsUriInput.setText(clean)
                 importDnsUriTextWithDecrypt(clean)
@@ -43152,7 +44196,9 @@ class MainActivity : AppCompatActivity() {
                     activeV2rayGroup = parsedSub.id
                     saveV2raySubscriptionsToPrefs()
                     if (proxyUriInput.text.toString().trim().isEmpty()) {
+                        isSyncingV2rayFields = true
                         proxyUriInput.setText(parsedSub.uris.first())
+                        isSyncingV2rayFields = false
                         updateV2rayParsedBanner(parsedSub.uris.first())
                         saveV2rayUrisToPrefs()
                     }
@@ -43161,11 +44207,11 @@ class MainActivity : AppCompatActivity() {
                     v2raySubFeedbackText.visibility = View.VISIBLE
                     renderV2raySubscriptionsUI()
                     updateProtocolUI()
-                    Toast.makeText(this, "اشتراک با \${parsedSub.uris.size} نود از $sourceLabel اضافه شد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("اشتراک با \${parsedSub.uris.size} نود از $sourceLabel اضافه شد.")
                 } else {
                     val count = importMultipleV2rayConfigs(clean, autoSelect = true)
                     if (count <= 0) {
-                        Toast.makeText(this, err ?: "محتوای $sourceLabel معتبر نیست.", Toast.LENGTH_SHORT).show()
+                        showInAppBanner(err ?: "محتوای $sourceLabel معتبر نیست.", isError = true)
                     }
                 }
             }
@@ -43176,7 +44222,7 @@ class MainActivity : AppCompatActivity() {
                     proxyUriInput.setText(clean)
                     isSyncingV2rayFields = false
                     updateV2rayParsedBanner(clean)
-                    Toast.makeText(this, "کانفیگ معتبر در $sourceLabel پیدا نشد.", Toast.LENGTH_SHORT).show()
+                    showInAppBanner("کانفیگ معتبر در $sourceLabel پیدا نشد.", isError = true)
                 }
             }
         }
@@ -43347,75 +44393,139 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(18), dp(20), dp(16))
         }
         val titleTv = TextView(this).apply {
-            text = "کانال رسمی تلگرام RAM VPN"
-            textSize = 15.5f
+            text = "کانال‌های رسمی RAM VPN"
+            textSize = 16f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
         }
         val descTv = TextView(this).apply {
-            text = "برای دریافت آخرین نسخه‌ها، اخبار اختلال‌ها و کانفیگ‌ها عضو کانال تلگرام ما شوید:"
-            textSize = 12.5f
+            text = "برای دریافت آخرین نسخه‌ها، اطلاعیه‌های اختلال اینترنت و کانفیگ‌ها ما را در تلگرام و ایکس (توییتر) دنبال کنید:"
+            textSize = 12f
             setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(10)
+                topMargin = dp(6)
+                bottomMargin = dp(12)
             }
-        }
-        val urlBox = TextView(this).apply {
-            text = TELEGRAM_CHANNEL_URL
-            textSize = 13f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isDayTheme) "#0284C7" else "#38BDF8"))
-            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setTextIsSelectable(true)
         }
         val dialog = AlertDialog.Builder(this).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(14)
-            }
-        }
-        val btnOpen = Button(this).apply {
-            text = "باز کردن در تلگرام"
-            textSize = 12f
-            isAllCaps = false
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            stateListAnimator = null
-            backgroundTintList = null
-            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.2f).apply { marginEnd = dp(6) }
-            setOnClickListener {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_CHANNEL_URL)))
-                } catch (_: Throwable) {
-                    copyToClipboard("Telegram Channel", TELEGRAM_CHANNEL_URL)
+
+        fun buildChannelSection(label: String, url: String, openLabel: String, copyTitle: String, accentBg: Int, accentHex: String): LinearLayout {
+            val sec = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(if (isDayTheme) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(10)
                 }
             }
+            val headTv = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            }
+            val urlBox = TextView(this).apply {
+                text = url
+                textSize = 12f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(accentHex))
+                setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(6)
+                    bottomMargin = dp(8)
+                }
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            val btnOpen = Button(this).apply {
+                text = openLabel
+                textSize = 11.5f
+                isAllCaps = false
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(accentBg)
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.2f).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Throwable) {
+                        copyToClipboard(copyTitle, url)
+                    }
+                }
+            }
+            val btnCopy = Button(this).apply {
+                text = "کپی"
+                textSize = 11.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(idleTileTextHex()))
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.7f).apply { marginEnd = dp(6) }
+                setOnClickListener { copyToClipboard(copyTitle, url) }
+            }
+            val btnQr = Button(this).apply {
+                text = "QR"
+                textSize = 11.5f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(38))
+                setOnClickListener { showConfigShareDialog(copyTitle, url) }
+            }
+            row.addView(btnOpen)
+            row.addView(btnCopy)
+            row.addView(btnQr)
+            sec.addView(headTv)
+            sec.addView(urlBox)
+            sec.addView(row)
+            return sec
         }
-        val btnCopy = Button(this).apply {
-            text = "کپی لینک"
+
+        val tgSec = buildChannelSection(
+            label = "✈️ کانال تلگرام رسمی",
+            url = TELEGRAM_CHANNEL_URL,
+            openLabel = "باز کردن در تلگرام",
+            copyTitle = "Telegram Channel",
+            accentBg = R.drawable.bg_btn_tile_active_sky,
+            accentHex = if (isDayTheme) "#0284C7" else "#38BDF8"
+        )
+        val xSec = buildChannelSection(
+            label = "𝕏 چنل X (توییتر سابق)",
+            url = X_CHANNEL_URL,
+            openLabel = "باز کردن در X",
+            copyTitle = "X (Twitter) Channel",
+            accentBg = R.drawable.bg_btn_tile_active_indigo,
+            accentHex = if (isDayTheme) "#4F46E5" else "#A5B4FC"
+        )
+        val btnClose = Button(this).apply {
+            text = "بستن"
             textSize = 12f
             isAllCaps = false
             stateListAnimator = null
             backgroundTintList = null
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(idleTileTextHex()))
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.9f)
-            setOnClickListener { copyToClipboard("Telegram Channel", TELEGRAM_CHANNEL_URL) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40))
+            setOnClickListener { dialog.dismiss() }
         }
-        btnRow.addView(btnOpen)
-        btnRow.addView(btnCopy)
         card.addView(titleTv)
         card.addView(descTv)
-        card.addView(urlBox)
-        card.addView(btnRow)
+        card.addView(tgSec)
+        card.addView(xSec)
+        card.addView(btnClose)
         dialog.show()
         dialog.window?.let { w ->
-            w.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
@@ -43527,7 +44637,7 @@ class MainActivity : AppCompatActivity() {
             ""
         }
         if (clipText.isEmpty()) {
-            Toast.makeText(this, "کلیپ‌بورد خالی است.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("کلیپ‌بورد خالی است.", isError = true)
             return
         }
         val addedCount = importMultipleV2rayConfigs(clipText, autoSelect = autoSelect)
@@ -43539,7 +44649,7 @@ class MainActivity : AppCompatActivity() {
             v2rayManualEditorBox.visibility = View.VISIBLE
             btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
             saveV2rayUrisToPrefs()
-            Toast.makeText(this, err ?: "ساختار لینک یا JSON معتبر نیست.", Toast.LENGTH_SHORT).show()
+            showInAppBanner(err ?: "ساختار لینک یا JSON معتبر نیست.", isError = true)
             if (autoSelect) {
                 activeFreeRepoId = ""
                 selectedProtocol = "v2ray"
@@ -43589,16 +44699,93 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cachedParseProxyUri(uri: String): ParsedProxy? {
+        val clean = uri.trim()
+        if (clean.isEmpty()) return null
+        if (v2rayParsedCache.size > 600) v2rayParsedCache.clear()
+        return v2rayParsedCache.getOrPut(clean) {
+            RamerConfigEngine.parseProxyUri(clean).first
+        }
+    }
+
+    private fun styleV2rayPingButton(pingBtn: Button, delayStr: String?) {
+        pingBtn.text = delayStr ?: "تست پینگ"
+        val pingColor = when {
+            delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+            delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+            else -> "#EF4444"
+        }
+        pingBtn.setTextColor(Color.parseColor(pingColor))
+    }
+
+    private fun updateV2raySinglePingBadge(uriStr: String, delayStr: String) {
+        v2rayDelayCache[uriStr] = delayStr
+        v2rayManualNodeHolders.forEach { h ->
+            if (h.uri == uriStr) styleV2rayPingButton(h.pingBtn, delayStr)
+        }
+        v2raySubNodeHolders.forEach { h ->
+            if (h.uri == uriStr) styleV2rayPingButton(h.pingBtn, delayStr)
+        }
+    }
+
+    private fun refreshV2raySelectionHoldersOnly() {
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val currentRawUri = proxyUriInput.text.toString().trim()
+        fun applyList(holders: List<V2rayNodeRowHolder>) {
+            holders.forEach { h ->
+                val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == h.uri
+                h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
+                val p = h.parsed
+                h.tv.text = if (p != null) {
+                    "\${if (isSelected) "✓ " else ""}\${p.tag}  (\${p.scheme.uppercase(Locale.US)} · \${p.network}/\${p.security})"
+                } else {
+                    "\${if (isSelected) "✓ " else ""}\${h.uri.take(40)}"
+                }
+            }
+        }
+        applyList(v2rayManualNodeHolders)
+        applyList(v2raySubNodeHolders)
+    }
+
+    private fun refreshFreeRepoSelectionHoldersOnly() {
+        val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val okColor = if (isDayTheme) "#059669" else "#34D399"
+        val infoColor = if (isDayTheme) "#0369A1" else "#38BDF8"
+        val d = resources.displayMetrics.density
+        freeRepoRowHolders.forEach { h ->
+            val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == h.repoId
+            val isRecommended = h.repoId == "homayoun"
+            h.card.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
+            h.titleTv.text = "\${if (isSelected) "✓ " else ""}\${h.title}"
+            if (isRecommended) {
+                h.badgeTv.text = if (isSelected) "✓ انتخاب‌شده · ★ پیشنهادی" else "★ پیشنهادی ویژه"
+                h.badgeTv.textSize = 11.5f
+                h.badgeTv.setBackgroundResource(if (isSelected) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal)
+                h.badgeTv.setTextColor(Color.WHITE)
+                h.badgeTv.setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            } else {
+                h.badgeTv.background = null
+                h.badgeTv.setPadding(0, 0, 0, 0)
+                h.badgeTv.textSize = 10.5f
+                h.badgeTv.text = if (isSelected) "انتخاب‌شده" else "انتخاب مخزن"
+                h.badgeTv.setTextColor(Color.parseColor(if (isSelected) okColor else infoColor))
+            }
+        }
+    }
+
     private fun updateV2rayParsedBanner(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             parsedSummaryText.text = "لینک کانفیگ را وارد کنید تا مشخصات خودکار بررسی شود."
             parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
-            populateV2rayAdvancedFields(null)
+            if (v2rayAdvancedFieldsOpen) populateV2rayAdvancedFields(null)
             return
         }
-        val (parsed, err) = RamerConfigEngine.parseProxyUri(trimmed)
-        if (err != null || parsed == null) {
+        val parsed = cachedParseProxyUri(trimmed)
+        if (parsed == null) {
+            val (_, err) = RamerConfigEngine.parseProxyUri(trimmed)
             parsedSummaryText.text = err ?: "ساختار لینک معتبر نیست"
             parsedSummaryText.setTextColor(Color.parseColor("#EF4444"))
             return
@@ -43608,7 +44795,7 @@ class MainActivity : AppCompatActivity() {
         val net = parsed.network.uppercase(Locale.US)
         parsedSummaryText.text = "✓ \${parsed.tag} | $proto · $net · $sec | \${parsed.host}:\${parsed.port}"
         parsedSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
-        populateV2rayAdvancedFields(parsed)
+        if (v2rayAdvancedFieldsOpen) populateV2rayAdvancedFields(parsed)
     }
 
     private fun measureSingleV2rayDelayLabel(
@@ -43619,8 +44806,7 @@ class MainActivity : AppCompatActivity() {
         resolvers: List<String>,
         adBlocker: Boolean
     ): String {
-        val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (parsed == null) return "نامعتبر"
+        val parsed = cachedParseProxyUri(uriStr) ?: return "نامعتبر"
         val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
             RamerConfigEngine.buildNativeTunnelProfile(
                 mode = parsed.scheme,
@@ -43660,32 +44846,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun testSingleV2rayDelay(uriStr: String) {
-        val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (parsed == null) {
-            v2rayDelayCache[uriStr] = "نامعتبر"
-            renderSavedV2rayList()
-            renderV2raySubNodesOnly()
+        if (cachedParseProxyUri(uriStr) == null) {
+            updateV2raySinglePingBadge(uriStr, "نامعتبر")
             return
         }
-        v2rayDelayCache[uriStr] = "..."
-        renderSavedV2rayList()
-        renderV2raySubNodesOnly()
+        updateV2raySinglePingBadge(uriStr, "...")
 
         val snapSni = customSniInput.text.toString()
         val snapFrag = chkV2rayFragment.isChecked
         val snapSplit = chkDomesticSplit.isChecked
-        val snapResolvers = resolversList.toList()
+        val snapResolvers = effectiveActiveResolvers()
         val snapAdBlocker = chkAdBlocker.isChecked
 
         if (delayTestExecutor.isShutdown) return
         try {
             delayTestExecutor.execute {
                 val label = measureSingleV2rayDelayLabel(uriStr, snapSni, snapFrag, snapSplit, snapResolvers, snapAdBlocker)
-                v2rayDelayCache[uriStr] = label
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        renderSavedV2rayList()
-                        renderV2raySubNodesOnly()
+                        updateV2raySinglePingBadge(uriStr, label)
                     }
                 }
             }
@@ -43700,55 +44879,39 @@ class MainActivity : AppCompatActivity() {
         val snapSni = customSniInput.text.toString()
         val snapFrag = chkV2rayFragment.isChecked
         val snapSplit = chkDomesticSplit.isChecked
-        val snapResolvers = resolversList.toList()
+        val snapResolvers = effectiveActiveResolvers()
         val snapAdBlocker = chkAdBlocker.isChecked
 
+        queue.forEach { updateV2raySinglePingBadge(it, "...") }
+
         Thread({
-            val batchPool = Executors.newFixedThreadPool(3)
-            try {
-                for (chunk in queue.chunked(3)) {
-                    if (batchId != v2rayDelayBatchId || isFinishing || isDestroyed) break
-                    runOnUiThread {
-                        if (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
-                            chunk.forEach { v2rayDelayCache[it] = "..." }
-                            renderSavedV2rayList()
-                            renderV2raySubNodesOnly()
-                        }
-                    }
-                    val futures = chunk.map { uriStr ->
-                        batchPool.submit {
-                            if (batchId != v2rayDelayBatchId || isFinishing || isDestroyed) return@submit
-                            val label = measureSingleV2rayDelayLabel(
-                                uriStr,
-                                snapSni,
-                                snapFrag,
-                                snapSplit,
-                                snapResolvers,
-                                snapAdBlocker
-                            )
-                            v2rayDelayCache[uriStr] = label
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    renderSavedV2rayList()
-                                    renderV2raySubNodesOnly()
-                                }
+            val nextIdx = AtomicInteger(0)
+            val workerCount = minOf(3, queue.size)
+            val workers = (0 until workerCount).map {
+                Thread({
+                    while (batchId == v2rayDelayBatchId && !isFinishing && !isDestroyed) {
+                        val idx = nextIdx.getAndIncrement()
+                        if (idx >= queue.size) break
+                        val uriStr = queue[idx]
+                        val label = measureSingleV2rayDelayLabel(
+                            uriStr,
+                            snapSni,
+                            snapFrag,
+                            snapSplit,
+                            snapResolvers,
+                            snapAdBlocker
+                        )
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                updateV2raySinglePingBadge(uriStr, label)
                             }
                         }
                     }
-                    futures.forEach { fut ->
-                        try {
-                            fut.get()
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            } finally {
-                try {
-                    batchPool.shutdownNow()
-                } catch (_: Throwable) {
-                }
+                }, "ramvpn-v2ray-ping-w$it")
             }
-        }, "ramvpn-v2ray-batch3-ping").start()
+            workers.forEach { it.start() }
+            workers.forEach { try { it.join() } catch (_: Throwable) {} }
+        }, "ramvpn-v2ray-stream-ping").start()
     }
 
     private fun parseDelayMsValue(label: String?): Long? {
@@ -43770,7 +44933,7 @@ class MainActivity : AppCompatActivity() {
             }
         }.toList()
         if (pool.isEmpty()) {
-            Toast.makeText(this, "ابتدا کانفیگ یا لینک اشتراک اضافه کنید.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("ابتدا کانفیگ یا لینک اشتراک اضافه کنید.", isError = true)
             return
         }
         val best = pool
@@ -43778,13 +44941,15 @@ class MainActivity : AppCompatActivity() {
             .minByOrNull { it.second }
         if (best == null) {
             pingV2rayUrisInBatchesOfThree(pool)
-            Toast.makeText(this, "در حال تست پینگ ۳ به ۳ نودها؛ پس از اتمام دوباره بزنید یا نود سبز را لمس کنید.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("در حال تست پینگ سریع نودها؛ به محض اتمام دوباره بزنید یا نود سبز را لمس کنید.")
             return
         }
         val (bestUri, bestMs) = best
-        val (parsed, _) = RamerConfigEngine.parseProxyUri(bestUri)
+        val parsed = cachedParseProxyUri(bestUri)
         activeFreeRepoId = ""
+        isSyncingV2rayFields = true
         proxyUriInput.setText(bestUri)
+        isSyncingV2rayFields = false
         updateV2rayParsedBanner(bestUri)
         saveV2rayUrisToPrefs()
         selectedProtocol = "v2ray"
@@ -43792,9 +44957,9 @@ class MainActivity : AppCompatActivity() {
         saveSelectionPrefs()
         updateProtocolUI()
         updateRegimeUI()
-        renderSavedV2rayList()
-        renderV2raySubNodesOnly()
-        Toast.makeText(this, "سریع‌ترین نود انتخاب شد (\${parsed?.tag ?: "V2Ray"} · $bestMs ms) — از بخش اتصال متصل شوید.", Toast.LENGTH_SHORT).show()
+        refreshV2raySelectionHoldersOnly()
+        refreshFreeRepoSelectionHoldersOnly()
+        showInAppBanner("سریع‌ترین نود انتخاب شد (\${parsed?.tag ?: "V2Ray"} · $bestMs ms) — از بخش اتصال متصل شوید.")
     }
 
     private fun addOrRefreshV2raySubscription(
@@ -43846,7 +45011,7 @@ class MainActivity : AppCompatActivity() {
                     v2raySubFeedbackText.text = msg
                     v2raySubFeedbackText.setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
                     v2raySubFeedbackText.visibility = View.VISIBLE
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    showInAppBanner(msg, isError = true)
                     return@runOnUiThread
                 }
 
@@ -43887,7 +45052,7 @@ class MainActivity : AppCompatActivity() {
                 v2raySubFeedbackText.visibility = View.VISIBLE
                 renderV2raySubscriptionsUI()
                 updateProtocolUI()
-                Toast.makeText(this, "اشتراک «\${finalSub.title}» ذخیره شد (\${finalSub.uris.size} نود).", Toast.LENGTH_SHORT).show()
+                showInAppBanner("اشتراک «\${finalSub.title}» ذخیره شد (\${finalSub.uris.size} نود).")
             }
         }, "ramvpn-v2ray-sub-fetch").start()
     }
@@ -44189,23 +45354,44 @@ class MainActivity : AppCompatActivity() {
         "سرور \${toPersianDigits(indexZeroBased + 1)}"
 
     private fun probeFreeUriMultiPing(uriStr: String, probeTimeoutMs: Long = 2200L): FreeDelayProbe {
-        val (parsed, err) = RamerConfigEngine.parseProxyUri(uriStr)
-        if (err != null || parsed == null) return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
-            parsed = parsed,
-            regime = currentRegime,
-            customSni = "",
-            enableFragment = chkV2rayFragment.isChecked,
-            domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList,
-            adBlocker = chkAdBlocker.isChecked
-        )
-        val payload = JSONObject()
-            .put("xray_config_json", xrayJson)
-            .put("speed_test", false)
-            .put("stability_check", true)
-            .put("probe_timeout_ms", probeTimeoutMs)
-            .toString()
+        val parsed = cachedParseProxyUri(uriStr) ?: return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+            val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+                mode = parsed.scheme,
+                regime = currentRegime,
+                endpoint = "\${parsed.host}:\${parsed.port}",
+                sni = parsed.sni,
+                sharedSecret = parsed.idOrPassword,
+                fragmentSize = 0,
+                maxQps = qpsPerResolver,
+                resolvers = effectiveActiveResolvers(),
+                domesticSplit = chkDomesticSplit.isChecked,
+                enforceE2E = true,
+                antiAmp = true,
+                parsedWireguard = parsed
+            )
+            JSONObject(nativeJson)
+                .put("speed_test", false)
+                .put("stability_check", true)
+                .put("probe_timeout_ms", probeTimeoutMs)
+                .toString()
+        } else {
+            val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+                parsed = parsed,
+                regime = currentRegime,
+                customSni = "",
+                enableFragment = chkV2rayFragment.isChecked,
+                domesticSplit = chkDomesticSplit.isChecked,
+                resolvers = effectiveActiveResolvers(),
+                adBlocker = chkAdBlocker.isChecked
+            )
+            JSONObject()
+                .put("xray_config_json", xrayJson)
+                .put("speed_test", false)
+                .put("stability_check", true)
+                .put("probe_timeout_ms", probeTimeoutMs)
+                .toString()
+        }
         return try {
             val resRaw = RamerNative.testProxyDelay(payload)
             val obj = JSONObject(resRaw)
@@ -44329,6 +45515,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderFreeV2rayRepos() {
         if (!::v2rayFreeReposContainer.isInitialized) return
         v2rayFreeReposContainer.removeAllViews()
+        freeRepoRowHolders.clear()
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val titleColor = if (isDayTheme) "#0F172A" else "#F8FAFC"
@@ -44341,6 +45528,7 @@ class MainActivity : AppCompatActivity() {
         RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
             val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == repo.id
             val hasRemembered = getFreeRepoLastUri(repo.id).isNotEmpty()
+            val isRecommended = repo.id == "homayoun"
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 isClickable = true
@@ -44361,15 +45549,12 @@ class MainActivity : AppCompatActivity() {
                             selectedProtocol = "v2ray"
                             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
                             saveSelectionPrefs()
-                            renderFreeV2rayRepos()
+                            refreshFreeRepoSelectionHoldersOnly()
+                            refreshV2raySelectionHoldersOnly()
                             updateProtocolUI()
                             updateRegimeUI()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "مخزن «\${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("مخزن «\${repo.title}» انتخاب شد — در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -44387,16 +45572,20 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(titleColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val isRecommended = repo.id == "homayoun"
             val badgeTv = TextView(this).apply {
-                text = when {
-                    isSelected -> "انتخاب‌شده"
-                    isRecommended -> "★ پیشنهادی"
-                    else -> "انتخاب مخزن"
+                if (isRecommended) {
+                    text = if (isSelected) "✓ انتخاب‌شده · ★ پیشنهادی" else "★ پیشنهادی ویژه"
+                    textSize = 11.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setBackgroundResource(if (isSelected) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal)
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                } else {
+                    text = if (isSelected) "انتخاب‌شده" else "انتخاب مخزن"
+                    textSize = 10.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.parseColor(if (isSelected) okColor else infoColor))
                 }
-                textSize = 10.5f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setTextColor(Color.parseColor(if (isSelected || isRecommended) okColor else infoColor))
             }
             topRow.addView(titleTv)
             topRow.addView(badgeTv)
@@ -44449,11 +45638,7 @@ class MainActivity : AppCompatActivity() {
                         clearFreeRepoLastUri(repo.id)
                         renderFreeV2rayRepos()
                         updateProtocolUI()
-                        Toast.makeText(
-                            this@MainActivity,
-                            "حافظه مخزن «\${repo.title}» پاک شد؛ در اتصال بعدی اسکن تازه انجام می‌شود.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        showInAppBanner("حافظه مخزن «\${repo.title}» پاک شد؛ در اتصال بعدی اسکن تازه انجام می‌شود.")
                     }
                 }
                 bottomRow.addView(resetBtn)
@@ -44463,6 +45648,7 @@ class MainActivity : AppCompatActivity() {
             card.addView(subTv)
             card.addView(bottomRow)
             v2rayFreeReposContainer.addView(card)
+            freeRepoRowHolders.add(FreeRepoRowHolder(repo.id, repo.title, card, titleTv, badgeTv))
         }
     }
 
@@ -44472,20 +45658,22 @@ class MainActivity : AppCompatActivity() {
             ?: savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
             ?: savedV2raySubscriptions.firstOrNull()
         v2raySubNodesContainer.removeAllViews()
+        v2raySubNodeHolders.clear()
         if (activeSub == null) return
 
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
+        val d = resources.displayMetrics.density
 
         activeSub.uris.forEach { uriStr ->
-            val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
                 "\${if (isSelected) "✓ " else ""}\${parsed.tag}  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
             } else {
-                uriStr.take(40)
+                "\${if (isSelected) "✓ " else ""}\${uriStr.take(40)}"
             }
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
@@ -44510,7 +45698,9 @@ class MainActivity : AppCompatActivity() {
                         detail = "برای اتصال به کانفیگ «\${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
                         onConfirmApply = {
                             activeFreeRepoId = ""
+                            isSyncingV2rayFields = true
                             proxyUriInput.setText(uriStr)
+                            isSyncingV2rayFields = false
                             updateV2rayParsedBanner(uriStr)
                             saveV2rayUrisToPrefs()
                             selectedProtocol = "v2ray"
@@ -44518,14 +45708,10 @@ class MainActivity : AppCompatActivity() {
                             saveSelectionPrefs()
                             updateProtocolUI()
                             updateRegimeUI()
-                            renderV2raySubNodesOnly(activeSub)
-                            renderFreeV2rayRepos()
+                            refreshV2raySelectionHoldersOnly()
+                            refreshFreeRepoSelectionHoldersOnly()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "سرور «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("سرور «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -44539,7 +45725,6 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
                 minWidth = 0
                 minimumWidth = 0
                 setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
@@ -44552,29 +45737,25 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                val pingColor = when {
-                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
-                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
-                    else -> "#EF4444"
-                }
-                setTextColor(Color.parseColor(pingColor))
+                styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             row.addView(tv)
             row.addView(qrBtn)
             row.addView(pingBtn)
             v2raySubNodesContainer.addView(row)
+            v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
     }
 
     private fun renderSavedV2rayList() {
         savedConfigsContainer.removeAllViews()
+        v2rayManualNodeHolders.clear()
         if (savedV2rayUris.isEmpty()) {
             val tv = TextView(this).apply {
                 text = "هنوز کانفیگ دستی ذخیره نشده است؛ دکمه «چسباندن لینک یا JSON» را بزنید."
@@ -44589,13 +45770,14 @@ class MainActivity : AppCompatActivity() {
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
+        val d = resources.displayMetrics.density
         savedV2rayUris.forEach { uriStr ->
-            val (parsed, _) = RamerConfigEngine.parseProxyUri(uriStr)
+            val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
                 "\${if (isSelected) "✓ " else ""}\${parsed.tag}  (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.network}/\${parsed.security})"
             } else {
-                uriStr.take(40)
+                "\${if (isSelected) "✓ " else ""}\${uriStr.take(40)}"
             }
             val delayStr = v2rayDelayCache[uriStr]
             val row = LinearLayout(this).apply {
@@ -44620,7 +45802,9 @@ class MainActivity : AppCompatActivity() {
                         detail = "برای تغییر کانفیگ V2Ray به «\${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
                         onConfirmApply = {
                             activeFreeRepoId = ""
+                            isSyncingV2rayFields = true
                             proxyUriInput.setText(uriStr)
+                            isSyncingV2rayFields = false
                             updateV2rayParsedBanner(uriStr)
                             saveV2rayUrisToPrefs()
                             selectedProtocol = "v2ray"
@@ -44628,14 +45812,10 @@ class MainActivity : AppCompatActivity() {
                             saveSelectionPrefs()
                             updateProtocolUI()
                             updateRegimeUI()
-                            renderSavedV2rayList()
-                            renderFreeV2rayRepos()
+                            refreshV2raySelectionHoldersOnly()
+                            refreshFreeRepoSelectionHoldersOnly()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "کانفیگ «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("کانفیگ «\${parsed?.tag ?: "V2Ray"}» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -44649,7 +45829,6 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
                 minWidth = 0
                 minimumWidth = 0
                 setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
@@ -44662,18 +45841,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست پینگ"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                val pingColor = when {
-                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
-                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
-                    else -> "#EF4444"
-                }
-                setTextColor(Color.parseColor(pingColor))
+                styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             val del = Button(this).apply {
@@ -44696,6 +45869,7 @@ class MainActivity : AppCompatActivity() {
             row.addView(pingBtn)
             row.addView(del)
             savedConfigsContainer.addView(row)
+            v2rayManualNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
     }
 
@@ -44721,7 +45895,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = pass,
             fragmentSize = 0,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -44749,15 +45923,41 @@ class MainActivity : AppCompatActivity() {
         return id to payload
     }
 
+    private fun styleIkev2PingButton(pingBtn: Button, delayStr: String?) {
+        pingBtn.text = delayStr ?: "تست"
+        val pingColor = when {
+            delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
+            delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
+            else -> "#EF4444"
+        }
+        pingBtn.setTextColor(Color.parseColor(pingColor))
+    }
+
+    private fun updateIkev2SinglePingBadge(id: String, label: String) {
+        ikev2DelayCache[id] = label
+        ikev2RowHolders.forEach { h ->
+            if (h.id == id) styleIkev2PingButton(h.pingBtn, label)
+        }
+    }
+
+    private fun refreshIkev2SelectionHoldersOnly() {
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        ikev2RowHolders.forEach { h ->
+            val isSelected = selectedIkev2Id == h.id && selectedIkev2Id.isNotEmpty()
+            h.row.setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
+            val idTag = if (h.srvId.isNotEmpty() && h.srvId != h.host) " · \${h.srvId}" else ""
+            h.tv.text = "\${if (isSelected) "✓ " else ""}\${h.name}\\n\${h.host}:\${h.port} (\${h.user})$idTag"
+        }
+    }
+
     private fun testSingleIkev2Delay(item: JSONObject) {
         val (id, payload) = buildIkev2DelayPayload(item)
         if (payload == null) {
-            ikev2DelayCache[id] = "ناقص"
-            renderSavedIkev2List()
+            updateIkev2SinglePingBadge(id, "ناقص")
             return
         }
-        ikev2DelayCache[id] = "..."
-        renderSavedIkev2List()
+        updateIkev2SinglePingBadge(id, "...")
         if (delayTestExecutor.isShutdown) return
         try {
             delayTestExecutor.execute {
@@ -44771,10 +45971,9 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                     label = "خطا"
                 }
-                ikev2DelayCache[id] = label
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed) {
-                        renderSavedIkev2List()
+                        updateIkev2SinglePingBadge(id, label)
                     }
                 }
             }
@@ -44786,59 +45985,52 @@ class MainActivity : AppCompatActivity() {
         if (items.isEmpty()) return
         val prepared = items.map { buildIkev2DelayPayload(it) }
         val batchId = ++ikev2DelayBatchId
-        Thread({
-            val batchPool = Executors.newFixedThreadPool(3)
-            try {
-                for (chunk in prepared.chunked(3)) {
-                    if (batchId != ikev2DelayBatchId || isFinishing || isDestroyed) break
-                    runOnUiThread {
-                        if (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
-                            chunk.forEach { (id, payload) ->
-                                ikev2DelayCache[id] = if (payload == null) "ناقص" else "..."
-                            }
-                            renderSavedIkev2List()
-                        }
-                    }
-                    val futures = chunk.mapNotNull { (id, payload) ->
-                        if (payload == null) return@mapNotNull null
-                        batchPool.submit {
-                            if (batchId != ikev2DelayBatchId || isFinishing || isDestroyed) return@submit
-                            var label = "خطا"
-                            try {
-                                val resRaw = RamerNative.testProxyDelay(payload)
-                                val obj = JSONObject(resRaw)
-                                val ok = obj.optBoolean("ok", false)
-                                val ms = obj.optLong("delay_ms", -1L)
-                                label = if (ok && ms > 0L) "$ms ms" else "خطا"
-                            } catch (_: Throwable) {
-                                label = "خطا"
-                            }
-                            ikev2DelayCache[id] = label
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) {
-                                    renderSavedIkev2List()
-                                }
-                            }
-                        }
-                    }
-                    futures.forEach { fut ->
-                        try {
-                            fut.get()
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
-            } finally {
-                try {
-                    batchPool.shutdownNow()
-                } catch (_: Throwable) {
-                }
+        val queue = mutableListOf<Pair<String, String>>()
+        prepared.forEach { (id, payload) ->
+            if (payload == null) {
+                updateIkev2SinglePingBadge(id, "ناقص")
+            } else {
+                updateIkev2SinglePingBadge(id, "...")
+                queue.add(id to payload)
             }
-        }, "ramvpn-ikev2-batch3-ping").start()
+        }
+        if (queue.isEmpty()) return
+
+        Thread({
+            val nextIdx = AtomicInteger(0)
+            val workerCount = minOf(3, queue.size)
+            val workers = (0 until workerCount).map {
+                Thread({
+                    while (batchId == ikev2DelayBatchId && !isFinishing && !isDestroyed) {
+                        val idx = nextIdx.getAndIncrement()
+                        if (idx >= queue.size) break
+                        val (id, payload) = queue[idx]
+                        var label = "خطا"
+                        try {
+                            val resRaw = RamerNative.testProxyDelay(payload)
+                            val obj = JSONObject(resRaw)
+                            val ok = obj.optBoolean("ok", false)
+                            val ms = obj.optLong("delay_ms", -1L)
+                            label = if (ok && ms > 0L) "$ms ms" else "خطا"
+                        } catch (_: Throwable) {
+                            label = "خطا"
+                        }
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                updateIkev2SinglePingBadge(id, label)
+                            }
+                        }
+                    }
+                }, "ramvpn-ikev2-ping-w$it")
+            }
+            workers.forEach { it.start() }
+            workers.forEach { try { it.join() } catch (_: Throwable) {} }
+        }, "ramvpn-ikev2-stream-ping").start()
     }
 
     private fun renderSavedIkev2List() {
         savedIkev2ServersContainer.removeAllViews()
+        ikev2RowHolders.clear()
         if (savedIkev2Servers.isEmpty()) {
             val tv = TextView(this).apply {
                 text = "هنوز سرور IKEv2 ذخیره نشده است؛ مشخصات را وارد کرده و «ذخیره در لیست سرورها» را بزنید."
@@ -44852,6 +46044,7 @@ class MainActivity : AppCompatActivity() {
         val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val d = resources.displayMetrics.density
         savedIkev2Servers.forEach { item ->
             val id = item.optString("id", item.optString("host"))
             val name = item.optString("name", "").ifEmpty { item.optString("host") }
@@ -44898,7 +46091,7 @@ class MainActivity : AppCompatActivity() {
                             suppressSettingChangePrompt = false
                             legacyErrorText.visibility = View.GONE
                             saveLegacyInputs()
-                            renderSavedIkev2List()
+                            refreshIkev2SelectionHoldersOnly()
 
                             selectedProtocol = "relay"
                             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
@@ -44906,11 +46099,7 @@ class MainActivity : AppCompatActivity() {
                             updateProtocolUI()
                             updateRegimeUI()
                             if (connectionState == "disconnected") {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showInAppBanner("سرور «$name» انتخاب شد؛ در بخش «اتصال» دکمه اتصال را بزنید.")
                             }
                         }
                     )
@@ -44924,7 +46113,6 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
                 minWidth = 0
                 minimumWidth = 0
                 setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
@@ -44942,18 +46130,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                text = delayStr ?: "تست"
                 textSize = 10.5f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                val pingColor = when {
-                    delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
-                    delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
-                    else -> "#EF4444"
-                }
-                setTextColor(Color.parseColor(pingColor))
+                styleIkev2PingButton(this, delayStr)
                 setOnClickListener { testSingleIkev2Delay(item) }
             }
             val del = Button(this).apply {
@@ -44976,7 +46158,14 @@ class MainActivity : AppCompatActivity() {
             row.addView(pingBtn)
             row.addView(del)
             savedIkev2ServersContainer.addView(row)
+            ikev2RowHolders.add(Ikev2RowHolder(id, name, host, port, user, srvId, row, tv, pingBtn))
         }
+    }
+
+    private fun effectiveActiveResolvers(): List<String> {
+        val cleaned = activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers)
+        if (cleaned.isNotEmpty()) return cleaned
+        return resolversList.take(maxSelectedResolvers).ifEmpty { listOf("178.22.122.100") }
     }
 
     private fun refreshDnsConfigSection() {
@@ -45085,25 +46274,209 @@ class MainActivity : AppCompatActivity() {
             savedDnsProfilesContainer.addView(row)
         }
 
+        if (activeResolversList.isEmpty() && resolversList.isNotEmpty()) {
+            activeResolversList.addAll(resolversList.take(maxSelectedResolvers))
+        }
+        val activeSet = activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).toMutableSet()
+        if (activeSet.isEmpty() && resolversList.isNotEmpty()) {
+            activeSet.add(resolversList.first())
+            activeResolversList.clear()
+            activeResolversList.addAll(activeSet)
+        }
+
+        fun syncDnsActiveSummaryText() {
+            val curActive = activeResolversList.count { it in resolversList }
+            dnsActiveResolversSummary.text = "فعال: \${toPersianDigits(curActive)} از حداکثر \${toPersianDigits(maxSelectedResolvers)} ریزالور (کل مخزن: \${toPersianDigits(resolversList.size)}) · برای انتخاب ضربه بزنید"
+        }
+        syncDnsActiveSummaryText()
+
         resolversContainer.removeAllViews()
         val ipColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
+        val subColor = if (isDayTheme) "#475569" else "#94A3B8"
         val accentPingColor = if (isDayTheme) "#0369A1" else "#38BDF8"
-        resolversList.forEach { ip ->
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+
+        val limitBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        val limitTitleTv = TextView(this).apply {
+            text = "تعداد انتخابی مجاز: \${toPersianDigits(maxSelectedResolvers)}"
+            textSize = 11.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun persistActiveResolversPrefs() {
+            val allArr = JSONArray().apply { resolversList.forEach { put(it) } }
+            val actArr = JSONArray().apply { activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).forEach { put(it) } }
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_DNS_RESOLVERS_LIST, allArr.toString())
+                .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, actArr.toString())
+                .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
+                .apply()
+        }
+        val btnDecLimit = Button(this).apply {
+            text = "−"
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginEnd = dp(4) }
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                if (maxSelectedResolvers > 1) {
+                    maxSelectedResolvers--
+                    while (activeResolversList.size > maxSelectedResolvers) {
+                        activeResolversList.removeAt(activeResolversList.lastIndex)
+                    }
+                    persistActiveResolversPrefs()
+                    refreshDnsConfigSection()
+                    updateProtocolUI()
+                }
+            }
+        }
+        val btnIncLimit = Button(this).apply {
+            text = "+"
+            textSize = 13f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply { marginEnd = dp(6) }
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                if (maxSelectedResolvers < 12) {
+                    maxSelectedResolvers++
+                    while (activeResolversList.size < maxSelectedResolvers) {
+                        val nextCandidate = resolversList.firstOrNull { it !in activeResolversList } ?: break
+                        activeResolversList.add(nextCandidate)
+                    }
+                    persistActiveResolversPrefs()
+                    refreshDnsConfigSection()
+                    updateProtocolUI()
+                }
+            }
+        }
+        val btnAutoPickTop = Button(this).apply {
+            text = "بهترین‌ها"
+            textSize = 10.5f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30))
+            setOnClickListener {
+                val sorted = resolversList.sortedWith(
+                    compareBy<String> { ip ->
+                        val badge = resolverPingCache[ip.substringBefore(":")] ?: resolverPingCache[ip]
+                        when {
+                            badge != null && badge.startsWith("✓") -> 0
+                            badge != null && badge.contains("ms") -> 1
+                            badge == "ناموفق" -> 3
+                            else -> 2
+                        }
+                    }.thenBy { ip ->
+                        val badge = resolverPingCache[ip.substringBefore(":")] ?: resolverPingCache[ip]
+                        Regex("(\\\\d+)\\\\s*ms").find(badge ?: "")?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 99999L
+                    }
+                )
+                activeResolversList.clear()
+                activeResolversList.addAll(sorted.take(maxSelectedResolvers))
+                persistActiveResolversPrefs()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+                showInAppBanner("\${toPersianDigits(activeResolversList.size)} ریزالور برتر فعال شدند.")
+            }
+        }
+        limitBar.addView(limitTitleTv)
+        limitBar.addView(btnDecLimit)
+        limitBar.addView(btnIncLimit)
+        limitBar.addView(btnAutoPickTop)
+        resolversContainer.addView(limitBar)
+
+        data class ResolverRowRef(val ip: String, val row: LinearLayout, val tv: TextView)
+        val rowRefs = mutableListOf<ResolverRowRef>()
+        fun updateResolverRowVisual(ref: ResolverRowRef) {
+            val active = ref.ip in activeResolversList
+            ref.row.setBackgroundResource(if (active) rowBgSelected else rowBgNormal)
+            val displayAddr = if (ref.ip.contains(":") || ref.ip.contains("/")) ref.ip else "\${ref.ip}:53"
+            ref.tv.text = "\${if (active) "✓ " else "○ "}$displayAddr"
+            ref.tv.setTextColor(Color.parseColor(if (active) (if (isDayTheme) "#047857" else "#6EE7B7") else ipColor))
+        }
+
+        resolversList.take(120).forEach { ip ->
             val cleanIpKey = ip.substringBefore(":")
             val pingBadge = resolverPingCache[cleanIpKey] ?: resolverPingCache[ip]
+            val active = ip in activeResolversList
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(6, 4, 6, 4)
+                setBackgroundResource(if (active) rowBgSelected else rowBgNormal)
+                setPadding(dp(8), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
             }
+            val displayAddr = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
             val tv = TextView(this).apply {
-                text = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
-                textSize = 12f
-                setTextColor(Color.parseColor(ipColor))
+                text = "\${if (active) "✓ " else "○ "}$displayAddr"
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(if (active) (if (isDayTheme) "#047857" else "#6EE7B7") else ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
+            val ref = ResolverRowRef(ip, row, tv)
+            rowRefs.add(ref)
+            tv.setOnClickListener {
+                if (ip in activeResolversList) {
+                    if (activeResolversList.size <= 1) {
+                        showInAppBanner("حداقل ۱ ریزالور باید فعال بماند.", isError = true)
+                        return@setOnClickListener
+                    }
+                    activeResolversList.remove(ip)
+                } else {
+                    if (activeResolversList.size >= maxSelectedResolvers) {
+                        showInAppBanner("حداکثر \${toPersianDigits(maxSelectedResolvers)} ریزالور فعال مجاز است؛ یکی را غیرفعال کنید یا سقف انتخاب را افزایش دهید.", isError = true)
+                        return@setOnClickListener
+                    }
+                    activeResolversList.add(ip)
+                }
+                persistActiveResolversPrefs()
+                updateResolverRowVisual(ref)
+                syncDnsActiveSummaryText()
+                val auditNow = RamerConfigEngine.evaluateSafetyGuardrails(
+                    SafetyGuardrailsState(
+                        domesticSplitTunnel = chkDomesticSplit.isChecked,
+                        enforceE2eEncryption = true,
+                        killSwitch = chkKillSwitch.isChecked,
+                        adBlocker = chkAdBlocker.isChecked,
+                        dnsLeakProtection = chkKillSwitch.isChecked
+                    ),
+                    qpsPerResolver,
+                    effectiveActiveResolvers().size
+                )
+                safetyScoreText.text = "ایمنی: \${auditNow.passedCount} از \${auditNow.totalChecks}"
+                batteryImpactText.text = "باتری: \${auditNow.batteryImpactLabel}"
+                updateProtocolUI()
+            }
             val pingBtn = Button(this).apply {
-                text = pingBadge ?: "تست پینگ"
+                text = pingBadge ?: "پینگ"
                 textSize = 10.5f
                 isAllCaps = false
                 stateListAnimator = null
@@ -45114,13 +46487,16 @@ class MainActivity : AppCompatActivity() {
                     else if (pingBadge == "ناموفق") "#EF4444"
                     else accentPingColor
                 ))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(8), 0, dp(8), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = 6 }
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     resolverPingCache[cleanIpKey] = "..."
-                    refreshDnsConfigSection()
+                    text = "..."
                     val singleProf = RamerConfigEngine.buildNativeTunnelProfile(
                         mode = "dns",
                         regime = "direct",
@@ -45163,27 +46539,37 @@ class MainActivity : AppCompatActivity() {
                         runOnUiThread {
                             if (!isFinishing && !isDestroyed) {
                                 resolverPingCache[cleanIpKey] = nextLabel
-                                refreshDnsConfigSection()
+                                text = nextLabel
+                                setTextColor(Color.parseColor(
+                                    if (nextLabel.startsWith("✓")) "#10B981"
+                                    else if (nextLabel == "ناموفق") "#EF4444"
+                                    else accentPingColor
+                                ))
                             }
                         }
                     }, "ramvpn-dns-single-ping").start()
                 }
             }
             val del = Button(this).apply {
-                text = "حذف"
+                text = "✕"
                 textSize = 11f
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor("#EF4444"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(8), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(30))
                 isEnabled = resolversList.size > 1
                 setOnClickListener {
                     if (resolversList.size > 1) {
                         resolversList.remove(ip)
-                        val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                            .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
-                            .apply()
+                        activeResolversList.remove(ip)
+                        if (activeResolversList.isEmpty() && resolversList.isNotEmpty()) {
+                            activeResolversList.add(resolversList.first())
+                        }
+                        persistActiveResolversPrefs()
                         refreshDnsConfigSection()
                     }
                 }
@@ -45192,6 +46578,15 @@ class MainActivity : AppCompatActivity() {
             row.addView(pingBtn)
             row.addView(del)
             resolversContainer.addView(row)
+        }
+        if (resolversList.size > 120) {
+            val moreTv = TextView(this).apply {
+                text = "+ \${toPersianDigits(resolversList.size - 120)} ریزالور دیگر در مخزن آماده است"
+                textSize = 10.5f
+                setTextColor(Color.parseColor(subColor))
+                setPadding(dp(6), dp(6), dp(6), dp(2))
+            }
+            resolversContainer.addView(moreTv)
         }
 
         val audit = RamerConfigEngine.evaluateSafetyGuardrails(
@@ -45203,7 +46598,7 @@ class MainActivity : AppCompatActivity() {
                 dnsLeakProtection = chkKillSwitch.isChecked
             ),
             qpsPerResolver,
-            resolversList.size
+            effectiveActiveResolvers().size
         )
         safetyScoreText.text = "ایمنی: \${audit.passedCount} از \${audit.totalChecks}"
         batteryImpactText.text = "باتری: \${audit.batteryImpactLabel}"
@@ -45298,7 +46693,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = creds.privateKey,
             fragmentSize = 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -45352,7 +46747,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = "ramer-psiphon-session",
             fragmentSize = if (currentRegime == "standard") 0 else 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -45480,7 +46875,7 @@ class MainActivity : AppCompatActivity() {
         declineBtn.setOnClickListener {
             uiHandler.removeCallbacks(tickRunnable)
             dialog.dismiss()
-            Toast.makeText(this, "استفاده از مخزن رایگان لغو شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("استفاده از مخزن رایگان لغو شد.")
         }
         dialog.setOnDismissListener {
             uiHandler.removeCallbacks(tickRunnable)
@@ -45537,7 +46932,7 @@ class MainActivity : AppCompatActivity() {
             customSni = effectiveCustomSni,
             enableFragment = chkV2rayFragment.isChecked,
             domesticSplit = chkDomesticSplit.isChecked,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
@@ -45548,7 +46943,7 @@ class MainActivity : AppCompatActivity() {
             sharedSecret = parsed.idOrPassword,
             fragmentSize = if (currentRegime == "standard" || !chkV2rayFragment.isChecked) 0 else 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = effectiveActiveResolvers(),
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -45607,7 +47002,7 @@ class MainActivity : AppCompatActivity() {
                         sharedSecret = parsed.idOrPassword,
                         fragmentSize = 0,
                         maxQps = qpsPerResolver,
-                        resolvers = resolversList,
+                        resolvers = effectiveActiveResolvers(),
                         domesticSplit = chkDomesticSplit.isChecked,
                         enforceE2E = true,
                         antiAmp = true,
@@ -45620,7 +47015,7 @@ class MainActivity : AppCompatActivity() {
                         customSni = "",
                         enableFragment = chkV2rayFragment.isChecked,
                         domesticSplit = chkDomesticSplit.isChecked,
-                        resolvers = resolversList,
+                        resolvers = effectiveActiveResolvers(),
                         adBlocker = chkAdBlocker.isChecked
                     )
                     JSONObject()
@@ -45919,7 +47314,7 @@ class MainActivity : AppCompatActivity() {
 
         val snapRegime = currentRegime
         val snapQps = qpsPerResolver
-        val snapResolvers = resolversList.toList()
+        val snapResolvers = effectiveActiveResolvers()
         val snapDomestic = chkDomesticSplit.isChecked
         val snapTimeout = connectTimeoutSec
         val snapDeep = switchWarpDeepScan.isChecked
@@ -46001,15 +47396,16 @@ class MainActivity : AppCompatActivity() {
 
         fun formInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
 
+        val activeRes = effectiveActiveResolvers()
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = "dns",
             regime = "direct",
-            endpoint = resolversList.firstOrNull() ?: "178.22.122.100",
+            endpoint = activeRes.firstOrNull() ?: "178.22.122.100",
             sni = "cloudflare-dns.com",
             sharedSecret = domain.ifEmpty { "ramer-dns-key" },
             fragmentSize = 5,
             maxQps = qpsPerResolver,
-            resolvers = resolversList,
+            resolvers = activeRes,
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
@@ -46657,7 +48053,7 @@ class MainActivity : AppCompatActivity() {
     private fun switchActiveFreeRepoServer(repo: FreeV2rayRepo, targetUri: String) {
         val (parsed, err) = RamerConfigEngine.parseProxyUri(targetUri)
         if (err != null || parsed == null) {
-            Toast.makeText(this, "پیکربندی سرور انتخابی معتبر نیست.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("پیکربندی سرور انتخابی معتبر نیست.", isError = true)
             return
         }
         connectAttemptId++
@@ -46808,6 +48204,12 @@ class MainActivity : AppCompatActivity() {
 
             servers.forEachIndexed { idx, uri ->
                 val isCurrent = uri == activeFreeRepoServerUri
+                val parsedFree = cachedParseProxyUri(uri)
+                val countryCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                    uri,
+                    parsedFree?.tag ?: "",
+                    parsedFree?.host ?: ""
+                )
                 val itemBg = when {
                     isCurrent && isDayTheme -> R.drawable.bg_picker_item_active_day
                     isCurrent -> R.drawable.bg_picker_item_active
@@ -46835,6 +48237,22 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 }
+                val titleFlagRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val flagIv = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(17)).apply { marginEnd = dp(8) }
+                }
+                val flagFallbackTv = TextView(this).apply {
+                    textSize = 14f
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = dp(8)
+                    }
+                    visibility = View.GONE
+                }
+                bindFlagToViews(countryCode.ifEmpty { "AUTO" }, flagIv, flagFallbackTv)
                 val nameTv = TextView(this).apply {
                     text = persianFreeServerLabel(idx) + if (isCurrent) " · متصل فعلی ✓" else ""
                     textSize = 13f
@@ -46850,6 +48268,9 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
+                titleFlagRow.addView(flagIv)
+                titleFlagRow.addView(flagFallbackTv)
+                titleFlagRow.addView(nameTv)
                 val pingVal = freeRepoPingCache[uri]
                 val pingTv = TextView(this).apply {
                     text = pingVal ?: "پینگ: تست نشده"
@@ -46865,7 +48286,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     )
                 }
-                leftCol.addView(nameTv)
+                leftCol.addView(titleFlagRow)
                 leftCol.addView(pingTv)
                 row.addView(leftCol)
 
@@ -46885,17 +48306,19 @@ class MainActivity : AppCompatActivity() {
                     ).apply { marginEnd = dp(6) }
                     setOnClickListener {
                         freeRepoPingCache[uri] = "در حال تست..."
-                        renderServerRows()
+                        pingTv.text = "در حال تست..."
+                        pingTv.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                         if (!delayTestExecutor.isShutdown) {
                             delayTestExecutor.execute {
                                 val probe = probeFreeUriMultiPing(uri)
                                 runOnUiThread {
                                     if (!isFinishing && !isDestroyed) {
-                                        freeRepoPingCache[uri] = if (probe.ok) {
+                                        val nextLabel = if (probe.ok) {
                                             formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable)
                                         } else {
                                             "ناموفق"
                                         }
+                                        freeRepoPingCache[uri] = nextLabel
                                         activeFreeServerSwitcherRefreshUi?.invoke()
                                     }
                                 }
@@ -46936,33 +48359,32 @@ class MainActivity : AppCompatActivity() {
 
         btnPingAll.setOnClickListener {
             val targets = activeFreeRepoServers.take(targetPoolSize)
-            if (targets.isEmpty() || delayTestExecutor.isShutdown) return@setOnClickListener
+            if (targets.isEmpty()) return@setOnClickListener
             val batchId = ++freeRepoModalBatchId
             targets.forEach { uri -> freeRepoPingCache[uri] = "در حال تست..." }
             renderServerRows()
             Thread({
-                for (chunk in targets.chunked(3)) {
-                    if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) break
-                    val futures = chunk.map { uri ->
-                        delayTestExecutor.submit<Pair<String, String>> {
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, targets.size)
+                val workers = (0 until workerCount).map {
+                    Thread({
+                        while (!isFinishing && !isDestroyed && batchId == freeRepoModalBatchId) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= targets.size) break
+                            val uri = targets[idx]
                             val probe = probeFreeUriMultiPing(uri)
-                            uri to (if (probe.ok) formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable) else "ناموفق")
+                            val lbl = if (probe.ok) formatFreePingLabel(probe.delayMs, probe.delay1Ms, probe.delay2Ms, probe.stable) else "ناموفق"
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) return@runOnUiThread
+                                freeRepoPingCache[uri] = lbl
+                                activeFreeServerSwitcherRefreshUi?.invoke()
+                            }
                         }
-                    }
-                    val results = futures.mapNotNull { fut ->
-                        try {
-                            fut.get()
-                        } catch (_: Throwable) {
-                            null
-                        }
-                    }
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed || batchId != freeRepoModalBatchId) return@runOnUiThread
-                        results.forEach { (u, lbl) -> freeRepoPingCache[u] = lbl }
-                        activeFreeServerSwitcherRefreshUi?.invoke()
-                    }
+                    }, "ramvpn-free-ping-w$it")
                 }
-            }, "ramvpn-free-modal-ping").start()
+                workers.forEach { it.start() }
+                workers.forEach { try { it.join() } catch (_: Throwable) {} }
+            }, "ramvpn-free-modal-stream-ping").start()
         }
 
         activeFreeServerSwitcherRefreshUi = {
@@ -47683,7 +49105,7 @@ class MainActivity : AppCompatActivity() {
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnConfirm.setOnClickListener {
             if (effectiveMode == "include" && workingSelected.isEmpty()) {
-                Toast.makeText(this, "در حالت «فقط انتخابی‌ها» حداقل یک برنامه را انتخاب کنید.", Toast.LENGTH_SHORT).show()
+                showInAppBanner("در حالت «فقط انتخابی‌ها» حداقل یک برنامه را انتخاب کنید.", isError = true)
                 return@setOnClickListener
             }
             val changed = splitTunnelMode != effectiveMode || splitTunnelPackages != workingSelected
@@ -48194,6 +49616,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initThemeBaseline() {
+        val validBgKeys = setOf(
+            "bg_card", "bg_card_indigo", "bg_card_accent", "bg_section_glass",
+            "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
+            "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
+            "bg_nav_idle", "bg_header_glass", "bg_bottom_dock"
+        )
         val stateToKey = HashMap<android.graphics.drawable.Drawable.ConstantState, String>()
         val mapped = listOf(
             R.drawable.bg_card to "bg_card",
@@ -48218,8 +49646,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         fun walk(v: View) {
-            v.background?.constantState?.let { st ->
-                stateToKey[st]?.let { key -> themeBgMap[v] = key }
+            val xmlTagKey = (v.tag as? String)?.takeIf { it in validBgKeys }
+            if (xmlTagKey != null) {
+                themeBgMap[v] = xmlTagKey
+            } else {
+                v.background?.constantState?.let { st ->
+                    stateToKey[st]?.let { key -> themeBgMap[v] = key }
+                }
             }
             if (v is TextView && v !is Button) {
                 themeTextBaseColors[v] = v.currentTextColor
@@ -48265,6 +49698,10 @@ class MainActivity : AppCompatActivity() {
             btnHeaderDonate.setBackgroundResource(idleTileBgRes())
             btnHeaderDonate.setColorFilter(Color.parseColor(if (isDay) "#E11D48" else "#FB7185"))
         }
+        if (::inAppBannerCard.isInitialized) {
+            inAppBannerCard.setBackgroundResource(if (isDay) R.drawable.bg_pill_badge_day else R.drawable.bg_pill_badge)
+            inAppBannerText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))
+        }
 
         val bgResLookup = mapOf(
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
@@ -48295,6 +49732,7 @@ class MainActivity : AppCompatActivity() {
             Color.parseColor("#7DD3FC") to Color.parseColor("#0369A1"),
             Color.parseColor("#34D399") to Color.parseColor("#047857"),
             Color.parseColor("#38BDF8") to Color.parseColor("#0369A1"),
+            Color.parseColor("#FECACA") to Color.parseColor("#991B1B"),
             Color.parseColor("#FCA5A5") to Color.parseColor("#991B1B"),
             Color.parseColor("#F87171") to Color.parseColor("#DC2626"),
             Color.parseColor("#FBBF24") to Color.parseColor("#B45309"),
@@ -48330,7 +49768,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         fun applyWalk(v: View) {
-            if (v !== heroCard && v !== connectButton) {
+            if (v !== heroCard && v !== connectButton && v !== inAppBannerCard) {
                 themeBgMap[v]?.let { key ->
                     bgResLookup[key]?.let { resId -> v.setBackgroundResource(resId) }
                 }
@@ -48343,6 +49781,7 @@ class MainActivity : AppCompatActivity() {
                 is SwitchCompat -> {
                     v.thumbTintList = switchThumbTint
                     v.trackTintList = switchTrackTint
+                    v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#E2E8F0"))
                 }
                 is SeekBar -> {
                     val accent = ColorStateList.valueOf(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
@@ -48350,7 +49789,7 @@ class MainActivity : AppCompatActivity() {
                     v.thumbTintList = accent
                 }
                 is TextView -> {
-                    if (v !is Button && v !in protectedDarkContainerTexts) {
+                    if (v !is Button && v !in protectedDarkContainerTexts && v !== inAppBannerText) {
                         val baseColor = themeTextBaseColors[v]
                         if (baseColor != null) {
                             val targetColor = if (isDay) (nightToDayColor[baseColor] ?: baseColor) else baseColor
@@ -48370,7 +49809,7 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
-                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers,
+                    btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnToggleDnsAdvanced,
                     btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnPingDnsConfig,
                     btnCopyProxyEndpoints, btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
@@ -48382,14 +49821,14 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
-                            v.setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#94A3B8"))
+                            v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
@@ -48439,6 +49878,63 @@ class MainActivity : AppCompatActivity() {
         scheduleBottomDockBlurUpdate()
     }
 
+    private fun hideInAppBanner() {
+        if (!::inAppBannerCard.isInitialized) return
+        inAppBannerHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        inAppBannerCard.animate()
+            .alpha(0f)
+            .translationY(-18f)
+            .setDuration(180L)
+            .withEndAction {
+                if (!isFinishing && !isDestroyed) {
+                    inAppBannerCard.visibility = View.GONE
+                }
+            }
+            .start()
+    }
+
+    private fun showInAppBanner(message: String, isError: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { showInAppBanner(message, isError) }
+            return
+        }
+        if (!::inAppBannerCard.isInitialized) return
+        inAppBannerHideRunnable?.let { uiHandler.removeCallbacks(it) }
+        inAppBannerCard.animate().cancel()
+        inAppBannerCard.setBackgroundResource(
+            when {
+                isError && isDayTheme -> R.drawable.bg_error_box_day
+                isError -> R.drawable.bg_error_box
+                isDayTheme -> R.drawable.bg_pill_badge_day
+                else -> R.drawable.bg_pill_badge
+            }
+        )
+        inAppBannerText.text = message
+        inAppBannerText.setTextColor(
+            Color.parseColor(
+                when {
+                    isError && isDayTheme -> "#991B1B"
+                    isError -> "#FECACA"
+                    isDayTheme -> "#0F172A"
+                    else -> "#F8FAFC"
+                }
+            )
+        )
+        inAppBannerCard.visibility = View.VISIBLE
+        inAppBannerCard.alpha = 0f
+        inAppBannerCard.translationY = -20f
+        inAppBannerCard.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(220L)
+            .setInterpolator(OvershootInterpolator(1.05f))
+            .start()
+        val r = Runnable { hideInAppBanner() }
+        inAppBannerHideRunnable = r
+        uiHandler.postDelayed(r, if (isError) 3600L else 2800L)
+    }
+
     private fun updateSavedWarpBanner() {
         if (savedWarpEndpoint.isNotEmpty()) {
             savedWarpBox.visibility = View.VISIBLE
@@ -48471,7 +49967,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
             cm.setPrimaryClip(ClipData.newPlainText(label, text))
-            Toast.makeText(this, "در حافظه کپی شد.", Toast.LENGTH_SHORT).show()
+            showInAppBanner("در حافظه کپی شد.")
         } catch (_: Throwable) {
         }
     }
