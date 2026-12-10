@@ -35629,6 +35629,18 @@ object RamerConfigEngine {
         "162.159.36.1", "162.159.46.1", "108.162.192.1", "172.64.32.1"
     )
 
+    private fun normalizePersianDigits(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when (ch) {
+                in '\\u06F0'..'\\u06F9' -> sb.append(('0'.code + (ch.code - 0x06F0)).toChar())
+                in '\\u0660'..'\\u0669' -> sb.append(('0'.code + (ch.code - 0x0660)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
     fun parseResolverImportText(raw: String, maxTotal: Int = 512): List<String> {
         val clean = normalizePersianDigits(raw.trim().trimStart('\\uFEFF'))
         if (clean.isEmpty()) return emptyList()
