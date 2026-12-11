@@ -2523,6 +2523,7 @@ test('DNS multi-server architecture, 5.38M+ pool streaming, 3-dot modal without 
 
   assert.match(cfgKt, /fun isAnycastCdnIp/);
   assert.match(mainKt, /freeRepoCountryCache/);
+  assert.match(mainKt, /fun toPersianDigits\(raw: String\)/);
 });
 
 

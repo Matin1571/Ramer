@@ -46745,9 +46745,13 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun toPersianDigits(num: Int): String {
+    private fun toPersianDigits(num: Int): String = toPersianDigits(num.toString())
+
+    private fun toPersianDigits(num: Long): String = toPersianDigits(num.toString())
+
+    private fun toPersianDigits(raw: String): String {
         val map = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
-        return num.toString().map { ch ->
+        return raw.map { ch ->
             if (ch in '0'..'9') map[ch - '0'] else ch
         }.joinToString("")
     }
