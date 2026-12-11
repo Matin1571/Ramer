@@ -121,6 +121,9 @@ type ClientProfile struct {
 	DnsPayloadSize      int      `json:"dns_payload_size"`
 	DnsDiscoveryList    string   `json:"dns_discovery_list"`
 	DnsDiscoveryCustom  string   `json:"dns_discovery_custom"`
+	DnsScanLimit        int      `json:"dns_scan_limit"`
+	DnsScanWorkers      int      `json:"dns_scan_workers"`
+	DnsScanSource       string   `json:"dns_scan_source"`
 	DnsSshEnabled       bool     `json:"dns_ssh_enabled"`
 	DnsSshHost          string   `json:"dns_ssh_host"`
 	DnsSshPort          int      `json:"dns_ssh_port"`
@@ -1065,6 +1068,50 @@ func parseCloudflareTraceCountry(body string) string {
 	return ""
 }
 
+func parseCountryIsJson(body string) string {
+	idx := strings.Index(body, "{")
+	if idx < 0 {
+		return ""
+	}
+	var payload struct {
+		Country string `json:"country"`
+	}
+	if err := json.Unmarshal([]byte(body[idx:]), &payload); err != nil {
+		return ""
+	}
+	code := strings.ToUpper(strings.TrimSpace(payload.Country))
+	if len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z' && code != "XX" && code != "T1" {
+		return code
+	}
+	return ""
+}
+
+func fetchCountryIsOverConn(rawConn net.Conn) string {
+	if rawConn == nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
+	tConn := tls.Client(rawConn, &tls.Config{
+		ServerName: "api.country.is",
+		MinVersion: tls.VersionTLS12,
+	})
+	if err := tConn.Handshake(); err != nil {
+		_ = tConn.Close()
+		return ""
+	}
+	defer tConn.Close()
+	if _, wErr := io.WriteString(tConn, "GET / HTTP/1.1\r\nHost: api.country.is\r\nUser-Agent: RAMVPN\r\nAccept: application/json\r\nConnection: close\r\n\r\n"); wErr != nil {
+		return ""
+	}
+	buf := make([]byte, 2048)
+	n, _ := io.ReadFull(tConn, buf)
+	if n <= 0 {
+		return ""
+	}
+	return parseCountryIsJson(string(buf[:n]))
+}
+
 func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	if rawConn == nil {
 		return ""
@@ -1095,6 +1142,20 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	return parseCloudflareTraceCountry(string(buf[:n]))
 }
 
+func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) string {
+	if c, err := dialTarget("api.country.is:443"); err == nil {
+		if cc := fetchCountryIsOverConn(c); cc != "" {
+			return cc
+		}
+	}
+	if c, err := dialTarget("1.1.1.1:443"); err == nil {
+		if cc := fetchCloudflareTraceCountry(c); cc != "" {
+			return cc
+		}
+	}
+	return ""
+}
+
 func (e *Engine) triggerCountryProbeAsync() {
 	if !e.running.Load() {
 		return
@@ -1113,50 +1174,48 @@ func (e *Engine) triggerCountryProbeAsync() {
 				switch e.profile.Mode {
 				case "psiphon":
 					if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
-						if c, err := dialViaSocks5(sAddr, "1.1.1.1:443", 4*time.Second); err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							return dialViaSocks5(sAddr, addr, 4*time.Second)
+						})
 					}
 				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
 					sAddr, sUser, sPass := e.activeInternalSocksAddr()
-					if c, err := dialViaSocks5WithAuth(sAddr, "1.1.1.1:443", sUser, sPass, 4*time.Second); err == nil {
-						code = fetchCloudflareTraceCountry(c)
+					if sAddr != "" {
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							return dialViaSocks5WithAuth(sAddr, addr, sUser, sPass, 4*time.Second)
+						})
 					}
 				case "wireguard", "wg", "amneziawg", "awg":
 					if awgSess := e.getAmneziaSess(); awgSess != nil {
-						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-						c, err := awgSess.Dial(ctx, "tcp", "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+							defer cancel()
+							return awgSess.Dial(ctx, "tcp", addr)
+						})
 					}
 				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
-						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+							defer cancel()
+							return wgN.DialContext(ctx, "tcp", addr)
+						})
 					}
 				case "ikev2", "relay", "ikev2-eap":
 					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
-						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-						c, err := ikSess.tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+							defer cancel()
+							return ikSess.tnet.DialContext(ctx, "tcp", addr)
+						})
 					}
 				default:
 					if isDnsTunnelMode(e.profile.Mode) {
-						ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
-						c, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+							defer cancel()
+							return e.dialDnsTunnelTarget(ctx, addr)
+						})
 					}
 				}
 				if code != "" && e.running.Load() {

@@ -1155,9 +1155,199 @@ type dnsResolverProbeItem struct {
 	Responding bool   `json:"responding"`
 }
 
+type dnsCidrBlock struct {
+	Label string
+	Start uint32
+	Count uint32
+	IsIR  bool
+}
+
+func ip4Uint32(a, b, c, d byte) uint32 {
+	return uint32(a)<<24 | uint32(b)<<16 | uint32(c)<<8 | uint32(d)
+}
+
+func uint32ToAddr53(v uint32) string {
+	return fmt.Sprintf("%d.%d.%d.%d:53", byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+}
+
+// multiMillionDnsCidrs represents a compact multi-million IPv4 search space (~5.35M+ IPs)
+// with zero heap allocation, spanning Iranian ISP/transit/anti-sanction blocks and global public resolvers/anycast edges.
+var multiMillionDnsCidrs = []dnsCidrBlock{
+	// Iranian ISPs, Mobile Operators, Datacenters & Anti-Sanction Pools (~3,220,000+ IPs)
+	{Label: "IR-TCI-5.112/13", Start: ip4Uint32(5, 112, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-Irancell-5.160/13", Start: ip4Uint32(5, 160, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-TCI-2.176/13", Start: ip4Uint32(2, 176, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-TCI-151.232/13", Start: ip4Uint32(151, 232, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-MCI-188.208/14", Start: ip4Uint32(188, 208, 0, 0), Count: 1 << 18, IsIR: true},
+	{Label: "IR-Rightel-31.56/14", Start: ip4Uint32(31, 56, 0, 0), Count: 1 << 18, IsIR: true},
+	{Label: "IR-Pars-46.224/14", Start: ip4Uint32(46, 224, 0, 0), Count: 1 << 18, IsIR: true},
+	{Label: "IR-MCI-37.254/15", Start: ip4Uint32(37, 254, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-TIC-78.38/15", Start: ip4Uint32(78, 38, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-Pars-91.98/15", Start: ip4Uint32(91, 98, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-Asiatech-94.182/15", Start: ip4Uint32(94, 182, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-Shatel-85.15/16", Start: ip4Uint32(85, 15, 0, 0), Count: 1 << 16, IsIR: true},
+	{Label: "IR-Afranet-79.127/16", Start: ip4Uint32(79, 127, 0, 0), Count: 1 << 16, IsIR: true},
+	{Label: "IR-Asiatech-89.165/16", Start: ip4Uint32(89, 165, 0, 0), Count: 1 << 16, IsIR: true},
+	{Label: "IR-Afranet-109.122.192/18", Start: ip4Uint32(109, 122, 192, 0), Count: 1 << 14, IsIR: true},
+	{Label: "IR-DC-176.65.192/18", Start: ip4Uint32(176, 65, 192, 0), Count: 1 << 14, IsIR: true},
+	{Label: "IR-Shecan-178.22.120/21", Start: ip4Uint32(178, 22, 120, 0), Count: 1 << 11, IsIR: true},
+	{Label: "IR-Arvan-185.143.232/22", Start: ip4Uint32(185, 143, 232, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Begzar-185.51.200/22", Start: ip4Uint32(185, 51, 200, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Respina-185.88.152/22", Start: ip4Uint32(185, 88, 152, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Mobinnet-185.105.236/22", Start: ip4Uint32(185, 105, 236, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Anycast-194.36.172/22", Start: ip4Uint32(194, 36, 172, 0), Count: 1 << 10, IsIR: true},
+
+	// Global Anycast, Public DNS & Transit Pools (~2,500,000+ IPs)
+	{Label: "GL-AWS-34.192/12", Start: ip4Uint32(34, 192, 0, 0), Count: 1 << 20, IsIR: false},
+	{Label: "GL-Cloudflare-104.16/13", Start: ip4Uint32(104, 16, 0, 0), Count: 1 << 19, IsIR: false},
+	{Label: "GL-Cloudflare-172.64/13", Start: ip4Uint32(172, 64, 0, 0), Count: 1 << 19, IsIR: false},
+	{Label: "GL-CloudFront-13.224/14", Start: ip4Uint32(13, 224, 0, 0), Count: 1 << 18, IsIR: false},
+	{Label: "GL-Cloudflare-162.158/15", Start: ip4Uint32(162, 158, 0, 0), Count: 1 << 17, IsIR: false},
+	{Label: "GL-Fastly-151.101/16", Start: ip4Uint32(151, 101, 0, 0), Count: 1 << 16, IsIR: false},
+	{Label: "GL-Fastly-199.232/16", Start: ip4Uint32(199, 232, 0, 0), Count: 1 << 16, IsIR: false},
+	{Label: "GL-Cloudflare-141.101.64/18", Start: ip4Uint32(141, 101, 64, 0), Count: 1 << 14, IsIR: false},
+	{Label: "GL-Cloudflare-188.114.96/20", Start: ip4Uint32(188, 114, 96, 0), Count: 1 << 12, IsIR: false},
+	{Label: "GL-OpenDNS-208.67.220/22", Start: ip4Uint32(208, 67, 220, 0), Count: 1 << 10, IsIR: false},
+	{Label: "GL-NextDNS-45.90.28/22", Start: ip4Uint32(45, 90, 28, 0), Count: 1 << 10, IsIR: false},
+	{Label: "GL-CleanBrowsing-185.228.168/23", Start: ip4Uint32(185, 228, 168, 0), Count: 1 << 9, IsIR: false},
+	{Label: "GL-AdGuard-94.140.14/23", Start: ip4Uint32(94, 140, 14, 0), Count: 1 << 9, IsIR: false},
+	{Label: "GL-Cloudflare-1.1.1/24", Start: ip4Uint32(1, 1, 1, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Cloudflare-1.0.0/24", Start: ip4Uint32(1, 0, 0, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Google-8.8.8/24", Start: ip4Uint32(8, 8, 8, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Google-8.8.4/24", Start: ip4Uint32(8, 8, 4, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Quad9-9.9.9/24", Start: ip4Uint32(9, 9, 9, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Quad9-149.112.112/24", Start: ip4Uint32(149, 112, 112, 0), Count: 1 << 8, IsIR: false},
+}
+
+func gcdUint64(a, b uint64) uint64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// computeMultiMillionPoolCapacity returns the total candidate count of the multi-million CIDR pool + embedded curated pools.
+func computeMultiMillionPoolCapacity(irOnly bool) int64 {
+	var cidrSum int64
+	for _, blk := range multiMillionDnsCidrs {
+		if irOnly && !blk.IsIR {
+			continue
+		}
+		cidrSum += int64(blk.Count)
+	}
+	curated := int64(len(bundledIranianResolvers))
+	if !irOnly {
+		curated += int64(len(bundledSlipnetResolvers))
+	}
+	return cidrSum + curated
+}
+
+// buildDnsCidrBlocksForSource returns CIDR blocks matching the requested scan source.
+func buildDnsCidrBlocksForSource(source string) []dnsCidrBlock {
+	if source == "slipnet" || source == "custom" || source == "single" {
+		return nil
+	}
+	irOnly := source == "ir"
+	blocks := make([]dnsCidrBlock, 0, len(multiMillionDnsCidrs))
+	for _, blk := range multiMillionDnsCidrs {
+		if irOnly && !blk.IsIR {
+			continue
+		}
+		blocks = append(blocks, blk)
+	}
+	return blocks
+}
+
+// dnsResolverStream iterates curated seed resolvers first and then uniformly covers multi-million CIDRs via coprime modular stride in O(1) memory.
+type dnsResolverStream struct {
+	seeds      []string
+	blocks     []dnsCidrBlock
+	blockTotal uint64
+	stride     uint64
+	totalCap   int64
+}
+
+func newDnsResolverStream(seeds []string, blocks []dnsCidrBlock) *dnsResolverStream {
+	var blockTotal uint64
+	for _, blk := range blocks {
+		blockTotal += uint64(blk.Count)
+	}
+	var stride uint64 = 1
+	if blockTotal > 3 {
+		// Golden-ratio stride coprime to blockTotal guarantees uniform coverage across subnets with zero duplicates
+		cand := uint64(float64(blockTotal) * 0.61803398875)
+		if cand < 17 {
+			cand = 17
+		}
+		if cand >= blockTotal {
+			cand = blockTotal - 1
+		}
+		for gcdUint64(cand, blockTotal) != 1 {
+			cand++
+			if cand >= blockTotal {
+				cand = 1
+			}
+		}
+		stride = cand
+	}
+	return &dnsResolverStream{
+		seeds:      seeds,
+		blocks:     blocks,
+		blockTotal: blockTotal,
+		stride:     stride,
+		totalCap:   int64(len(seeds)) + int64(blockTotal),
+	}
+}
+
+func (s *dnsResolverStream) at(index int64) string {
+	if index < 0 || index >= s.totalCap {
+		return ""
+	}
+	if index < int64(len(s.seeds)) {
+		return s.seeds[index]
+	}
+	if s.blockTotal == 0 {
+		return ""
+	}
+	rel := uint64(index - int64(len(s.seeds)))
+	// Avoid uint64 multiplication overflow by splitting hi/lo when blockTotal is large
+	slot := mulModUint64(rel, s.stride, s.blockTotal)
+	for _, blk := range s.blocks {
+		cnt := uint64(blk.Count)
+		if slot < cnt {
+			ip := blk.Start + uint32(slot)
+			lastOct := ip & 0xff
+			if lastOct == 0 {
+				ip |= 1
+			} else if lastOct == 255 {
+				ip--
+			}
+			return uint32ToAddr53(ip)
+		}
+		slot -= cnt
+	}
+	return ""
+}
+
+func mulModUint64(a, b, mod uint64) uint64 {
+	if mod == 0 {
+		return 0
+	}
+	var res uint64
+	a %= mod
+	for b > 0 {
+		if b&1 == 1 {
+			res = (res + a) % mod
+		}
+		a = (a << 1) % mod
+		b >>= 1
+	}
+	return res
+}
+
 func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsResolverProbeItem {
 	query := buildDNSQueryPacket("example.com", 1)
-	if mode != "tcp" {
+	if mode != "tcp" && mode != "only" {
 		start := time.Now()
 		c, err := net.DialTimeout("udp", addr, timeout)
 		if err == nil {
@@ -1177,7 +1367,7 @@ func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsR
 			_ = c.Close()
 		}
 	}
-	if mode == "tcp" || mode == "auto" {
+	if mode == "tcp" || mode == "only" || mode == "on" || mode == "auto" {
 		start := time.Now()
 		c, err := net.DialTimeout("tcp", addr, timeout)
 		if err == nil {
@@ -1204,116 +1394,237 @@ func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsR
 }
 
 var (
-	dnsScanActive   atomic.Bool
-	dnsScanStage    atomic.Value
-	dnsScanTotal    atomic.Int64
-	dnsScanTested   atomic.Int64
-	dnsScanHealthy  atomic.Int64
-	dnsScanVerified atomic.Int64
+	dnsScanActive       atomic.Bool
+	dnsScanStage        atomic.Value
+	dnsScanTotal        atomic.Int64
+	dnsScanTested       atomic.Int64
+	dnsScanHealthy      atomic.Int64
+	dnsScanVerified     atomic.Int64
+	dnsScanPoolCapacity atomic.Int64
+	dnsScanStartNano    atomic.Int64
+
+	dnsScanCancelMu sync.Mutex
+	dnsScanCancel   context.CancelFunc
+
+	dnsScanResultsMu sync.Mutex
+	dnsScanTopItems  []dnsResolverProbeItem
 )
 
-// GetDnsScanProgressJSON returns real-time progress for an in-flight or completed DNS resolver scan.
+const maxDnsTopStored = 250
+
+func recordDnsTopResultLocked(item dnsResolverProbeItem) {
+	for i := range dnsScanTopItems {
+		if dnsScanTopItems[i].Addr == item.Addr {
+			if item.Verified && !dnsScanTopItems[i].Verified || item.RTTMs < dnsScanTopItems[i].RTTMs {
+				dnsScanTopItems[i] = item
+			}
+			return
+		}
+	}
+	dnsScanTopItems = append(dnsScanTopItems, item)
+	sort.Slice(dnsScanTopItems, func(i, j int) bool {
+		if dnsScanTopItems[i].Verified != dnsScanTopItems[j].Verified {
+			return dnsScanTopItems[i].Verified
+		}
+		return dnsScanTopItems[i].RTTMs < dnsScanTopItems[j].RTTMs
+	})
+	if len(dnsScanTopItems) > maxDnsTopStored {
+		dnsScanTopItems = dnsScanTopItems[:maxDnsTopStored]
+	}
+}
+
+// StopDnsScan cancels an in-flight DNS resolver scan immediately.
+func StopDnsScan() {
+	dnsScanCancelMu.Lock()
+	cancel := dnsScanCancel
+	dnsScanCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// GetDnsScanProgressJSON returns real-time progress and top discovered resolvers for an in-flight or completed DNS resolver scan.
 func GetDnsScanProgressJSON() string {
 	stage, _ := dnsScanStage.Load().(string)
 	if stage == "" {
 		stage = "idle"
 	}
+	tested := dnsScanTested.Load()
+	var speedPerSec int64
+	if startNs := dnsScanStartNano.Load(); startNs > 0 && tested > 0 {
+		elapsedMs := max(int64(250), (time.Now().UnixNano()-startNs)/1e6)
+		speedPerSec = (tested * 1000) / elapsedMs
+	}
+	poolCap := dnsScanPoolCapacity.Load()
+	if poolCap <= 0 {
+		poolCap = computeMultiMillionPoolCapacity(false)
+	}
+	dnsScanResultsMu.Lock()
+	topCopy := append([]dnsResolverProbeItem(nil), dnsScanTopItems...)
+	dnsScanResultsMu.Unlock()
+	if len(topCopy) > 80 {
+		topCopy = topCopy[:80]
+	}
+
 	b, _ := json.Marshal(struct {
-		Active   bool   `json:"active"`
-		Stage    string `json:"stage"`
-		Total    int64  `json:"total"`
-		Tested   int64  `json:"tested"`
-		Healthy  int64  `json:"healthy"`
-		Verified int64  `json:"verified"`
+		Active       bool                   `json:"active"`
+		Stage        string                 `json:"stage"`
+		Total        int64                  `json:"total"`
+		Tested       int64                  `json:"tested"`
+		Healthy      int64                  `json:"healthy"`
+		Verified     int64                  `json:"verified"`
+		PoolCapacity int64                  `json:"pool_capacity"`
+		SpeedPerSec  int64                  `json:"speed_per_sec"`
+		TopResults   []dnsResolverProbeItem `json:"top_results,omitempty"`
 	}{
-		Active:   dnsScanActive.Load(),
-		Stage:    stage,
-		Total:    dnsScanTotal.Load(),
-		Tested:   dnsScanTested.Load(),
-		Healthy:  dnsScanHealthy.Load(),
-		Verified: dnsScanVerified.Load(),
+		Active:       dnsScanActive.Load(),
+		Stage:        stage,
+		Total:        dnsScanTotal.Load(),
+		Tested:       tested,
+		Healthy:      dnsScanHealthy.Load(),
+		Verified:     dnsScanVerified.Load(),
+		PoolCapacity: poolCap,
+		SpeedPerSec:  speedPerSec,
+		TopResults:   topCopy,
 	})
 	return string(b)
 }
 
 func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout time.Duration) []dnsResolverProbeItem {
-	return scanDnsResolversStage1Tracked(candidates, limit, mode, timeout, false)
+	stream := newDnsResolverStream(candidates, nil)
+	return scanDnsResolverStreamTracked(context.Background(), stream, int64(len(candidates)), mode, 36, timeout, false)
 }
 
-func scanDnsResolversStage1Tracked(candidates []string, limit int, mode string, timeout time.Duration, trackProgress bool) []dnsResolverProbeItem {
-	if limit > 0 && len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
-	if len(candidates) == 0 {
+func scanDnsResolverStreamTracked(ctx context.Context, stream *dnsResolverStream, limit int64, mode string, workers int, timeout time.Duration, trackProgress bool) []dnsResolverProbeItem {
+	if stream == nil || stream.totalCap <= 0 {
 		return nil
 	}
+	totalToScan := stream.totalCap
+	if limit > 0 && limit < totalToScan {
+		totalToScan = limit
+	}
+	if workers <= 0 {
+		workers = 64
+	}
+	if workers > 256 {
+		workers = 256
+	}
+	if int64(workers) > totalToScan {
+		workers = int(totalToScan)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	// For massive scans (>= 5000 IPs) in auto mode, avoid double-timeout TCP fallback on every dead IP so scan speed stays > 3000 IPs/s
+	effectiveMode := mode
+	if effectiveMode == "auto" && totalToScan >= 5000 {
+		effectiveMode = "udp"
+	}
+
 	if trackProgress {
-		dnsScanTotal.Store(int64(len(candidates)))
+		dnsScanTotal.Store(totalToScan)
 		dnsScanTested.Store(0)
 		dnsScanHealthy.Store(0)
+		dnsScanStartNano.Store(time.Now().UnixNano())
 	}
-	workers := 36
-	if len(candidates) < workers {
-		workers = len(candidates)
-	}
+
 	var idx atomic.Int64
-	var mu sync.Mutex
-	out := make([]dnsResolverProbeItem, 0, len(candidates))
 	var wg sync.WaitGroup
+	var localMu sync.Mutex
+	var localTop []dnsResolverProbeItem
+
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				i := int(idx.Add(1) - 1)
-				if i >= len(candidates) {
+				if ctx.Err() != nil {
 					return
 				}
-				res := probePlainDnsResolver(candidates[i], mode, timeout)
+				i := idx.Add(1) - 1
+				if i >= totalToScan {
+					return
+				}
+				addr := stream.at(i)
+				if addr == "" {
+					continue
+				}
+				res := probePlainDnsResolver(addr, effectiveMode, timeout)
 				if trackProgress {
 					dnsScanTested.Add(1)
 				}
 				if res.Responding {
 					if trackProgress {
 						dnsScanHealthy.Add(1)
+						dnsScanResultsMu.Lock()
+						recordDnsTopResultLocked(res)
+						dnsScanResultsMu.Unlock()
+					} else {
+						localMu.Lock()
+						localTop = append(localTop, res)
+						localMu.Unlock()
 					}
-					mu.Lock()
-					out = append(out, res)
-					mu.Unlock()
 				}
 			}
 		}()
 	}
 	wg.Wait()
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].RTTMs < out[j].RTTMs
+
+	if trackProgress {
+		dnsScanResultsMu.Lock()
+		out := append([]dnsResolverProbeItem(nil), dnsScanTopItems...)
+		dnsScanResultsMu.Unlock()
+		return out
+	}
+	sort.Slice(localTop, func(i, j int) bool {
+		return localTop[i].RTTMs < localTop[j].RTTMs
 	})
-	return out
+	return localTop
 }
 
-// ScanDnsResolversJSON probes Iranian/custom DNS resolvers for Stage-1 UDP/TCP reachability
+// ScanDnsResolversJSON probes the multi-million CIDR pool + curated DNS resolvers for Stage-1 UDP/TCP reachability
 // and optional Stage-2 authenticated Soar handshake vetting when domain + pubkey are present.
 func ScanDnsResolversJSON(profileJSON string) string {
 	type scanResp struct {
-		Ok          bool                   `json:"ok"`
-		TotalTested int                    `json:"total_tested"`
-		Stage1Ok    int                    `json:"stage1_ok"`
-		VerifiedCnt int                    `json:"verified_count"`
-		Resolvers   []dnsResolverProbeItem `json:"resolvers"`
-		Error       string                 `json:"error,omitempty"`
+		Ok           bool                   `json:"ok"`
+		Cancelled    bool                   `json:"cancelled,omitempty"`
+		TotalTested  int64                  `json:"total_tested"`
+		PoolCapacity int64                  `json:"pool_capacity"`
+		Stage1Ok     int64                  `json:"stage1_ok"`
+		VerifiedCnt  int                    `json:"verified_count"`
+		Resolvers    []dnsResolverProbeItem `json:"resolvers"`
+		Error        string                 `json:"error,omitempty"`
 	}
 	encode := func(r scanResp) string {
 		b, _ := json.Marshal(r)
 		return string(b)
 	}
+
+	// Cancel any stale scan before starting a fresh one
+	StopDnsScan()
+	ctx, cancel := context.WithCancel(context.Background())
+	dnsScanCancelMu.Lock()
+	dnsScanCancel = cancel
+	dnsScanCancelMu.Unlock()
+
 	dnsScanActive.Store(true)
 	dnsScanStage.Store("preparing")
 	dnsScanTotal.Store(0)
 	dnsScanTested.Store(0)
 	dnsScanHealthy.Store(0)
 	dnsScanVerified.Store(0)
+	dnsScanStartNano.Store(time.Now().UnixNano())
+	dnsScanResultsMu.Lock()
+	dnsScanTopItems = nil
+	dnsScanResultsMu.Unlock()
+
 	defer func() {
 		_ = recover()
+		cancel()
+		dnsScanCancelMu.Lock()
+		dnsScanCancel = nil
+		dnsScanCancelMu.Unlock()
 		dnsScanActive.Store(false)
 		dnsScanStage.Store("done")
 	}()
@@ -1323,49 +1634,94 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		_ = json.Unmarshal([]byte(profileJSON), &prof)
 	}
 
-	pool := make([]string, 0, 1400)
-	seen := make(map[string]struct{}, 1400)
-	discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
-	if (discMode == "custom" || strings.TrimSpace(prof.DnsDiscoveryCustom) != "") && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
+	source := strings.ToLower(strings.TrimSpace(prof.DnsScanSource))
+	if source == "" {
+		discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
+		switch discMode {
+		case "custom":
+			source = "custom"
+		case "single":
+			source = "custom"
+		default:
+			source = "all"
+		}
+	}
+
+	totalPoolCap := computeMultiMillionPoolCapacity(source == "ir")
+	if source == "slipnet" {
+		totalPoolCap = int64(len(bundledSlipnetResolvers))
+	}
+	dnsScanPoolCapacity.Store(totalPoolCap)
+
+	// Build curated seeds (custom imports + profile resolvers + bundled lists matching source)
+	seeds := make([]string, 0, 4096)
+	seen := make(map[string]struct{}, 4096)
+	appendSeed := func(addr string) {
+		if addr == "" {
+			return
+		}
+		if _, ok := seen[addr]; ok {
+			return
+		}
+		seen[addr] = struct{}{}
+		seeds = append(seeds, addr)
+	}
+
+	if strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
 		for _, r := range expandDnsResolverSpecs([]string{prof.DnsDiscoveryCustom}) {
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				pool = append(pool, r)
-			}
+			appendSeed(r)
 		}
 	}
-	for _, r := range expandDnsResolverSpecs(prof.Resolvers) {
-		if _, ok := seen[r]; !ok {
-			seen[r] = struct{}{}
-			pool = append(pool, r)
+	if source != "slipnet" {
+		for _, r := range expandDnsResolverSpecs(prof.Resolvers) {
+			appendSeed(r)
 		}
 	}
-	if discMode != "single" {
+	if source == "all" || source == "ir" {
 		for _, r := range bundledIranianResolvers {
-			if len(pool) >= 750 {
-				break
-			}
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				pool = append(pool, r)
-			}
-		}
-		targetCap := 950
-		if discMode == "app" {
-			targetCap = 1350
-		}
-		for _, r := range bundledSlipnetResolvers {
-			if len(pool) >= targetCap {
-				break
-			}
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				pool = append(pool, r)
-			}
+			appendSeed(r)
 		}
 	}
-	if len(pool) == 0 {
-		return encode(scanResp{Ok: false, Error: "لیست ریزالور خالی است"})
+	if source == "all" || source == "slipnet" {
+		for _, r := range bundledSlipnetResolvers {
+			appendSeed(r)
+		}
+	}
+	if source == "custom" {
+		totalPoolCap = int64(len(seeds))
+		dnsScanPoolCapacity.Store(totalPoolCap)
+	}
+
+	cidrBlocks := buildDnsCidrBlocksForSource(source)
+	stream := newDnsResolverStream(seeds, cidrBlocks)
+	if stream.totalCap == 0 {
+		return encode(scanResp{Ok: false, PoolCapacity: totalPoolCap, Error: "لیست ریزالور خالی است"})
+	}
+
+	scanLimit := int64(prof.DnsScanLimit)
+	if scanLimit == 0 {
+		scanLimit = 2500
+	} else if scanLimit < 0 {
+		// -1 = Full multi-million pool scan
+		scanLimit = stream.totalCap
+	}
+	if scanLimit > stream.totalCap {
+		scanLimit = stream.totalCap
+	}
+
+	workers := prof.DnsScanWorkers
+	if workers <= 0 {
+		if scanLimit >= 100000 {
+			workers = 192
+		} else if scanLimit >= 10000 {
+			workers = 128
+		} else {
+			workers = 64
+		}
+	}
+	probeTimeout := 1100 * time.Millisecond
+	if scanLimit >= 10000 {
+		probeTimeout = 800 * time.Millisecond
 	}
 
 	tcpMode := strings.ToLower(strings.TrimSpace(prof.DnsTcpMode))
@@ -1373,19 +1729,29 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		tcpMode = "auto"
 	}
 	dnsScanStage.Store("probing")
-	stage1 := scanDnsResolversStage1Tracked(pool, len(pool), tcpMode, 1200*time.Millisecond, true)
+	stage1 := scanDnsResolverStreamTracked(ctx, stream, scanLimit, tcpMode, workers, probeTimeout, true)
+	wasCancelled := ctx.Err() != nil
+	testedTotal := dnsScanTested.Load()
+	healthyTotal := dnsScanHealthy.Load()
+
 	if len(stage1) == 0 {
+		errMsg := "هیچ ریزالور پاسخگویی یافت نشد؛ اتصال شبکه یا محدوده اسکن را بررسی کنید."
+		if wasCancelled {
+			errMsg = "اسکن توسط کاربر متوقف شد."
+		}
 		return encode(scanResp{
-			Ok:          false,
-			TotalTested: len(pool),
-			Error:       "هیچ ریزالور پاسخگویی یافت نشد؛ اتصال شبکه یا لیست را بررسی کنید.",
+			Ok:           false,
+			Cancelled:    wasCancelled,
+			TotalTested:  testedTotal,
+			PoolCapacity: totalPoolCap,
+			Error:        errMsg,
 		})
 	}
 
-	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 40 responders
+	// Stage 2: If Soar zone & pubkey are provided (and scan wasn't cancelled), cryptographically verify top 40 responders
 	verifiedMap := make(map[string]int64)
 	zone := strings.TrimSuffix(strings.TrimSpace(prof.DnsDomain), ".")
-	if zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
+	if !wasCancelled && zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
 		if keyBytes, _, err := decodeDnsServerPubKey(prof.DnsPubKey); err == nil {
 			engKind := resolveEffectiveDnsEngine(prof)
 			if engKind == "soar" || engKind == "soar_ssh" {
@@ -1406,11 +1772,11 @@ func ScanDnsResolversJSON(profileJSON string) string {
 					MaxInflight: 64,
 				})
 				if vErr == nil {
-					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-					if conn, dErr := vc.DialContext(ctx, "tcp", "example.com:443"); dErr == nil {
+					vCtx, vCancel := context.WithTimeout(ctx, 6*time.Second)
+					if conn, dErr := vc.DialContext(vCtx, "tcp", "example.com:443"); dErr == nil {
 						_ = conn.Close()
 					}
-					cancel()
+					vCancel()
 					for _, ps := range vc.PathStats() {
 						if ps.Verified && !ps.Suspended {
 							verifiedMap[ps.Resolver] = max(int64(1), ps.RTT.Milliseconds())
@@ -1435,17 +1801,18 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		}
 		return stage1[i].RTTMs < stage1[j].RTTMs
 	})
-	stage1OkCount := len(stage1)
-	if len(stage1) > 120 {
-		stage1 = stage1[:120]
+	if len(stage1) > 150 {
+		stage1 = stage1[:150]
 	}
 
 	return encode(scanResp{
-		Ok:          true,
-		TotalTested: len(pool),
-		Stage1Ok:    stage1OkCount,
-		VerifiedCnt: len(verifiedMap),
-		Resolvers:   stage1,
+		Ok:           true,
+		Cancelled:    wasCancelled,
+		TotalTested:  testedTotal,
+		PoolCapacity: totalPoolCap,
+		Stage1Ok:     healthyTotal,
+		VerifiedCnt:  len(verifiedMap),
+		Resolvers:    stage1,
 	})
 }
 

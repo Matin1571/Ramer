@@ -36,6 +36,9 @@ object RamerNative {
     external fun getDnsScanProgress(): String
 
     @JvmStatic
+    external fun stopDnsScan()
+
+    @JvmStatic
     external fun pingDnsConfig(profileJson: String): String
 
     @JvmStatic

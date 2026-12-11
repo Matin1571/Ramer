@@ -3799,17 +3799,14 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:background="@drawable/bg_card_accent"
-                        android:tag="bg_card_accent"
-                        android:padding="10dp"
-                        android:text="کل ترافیک گوشی با استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar) از روی پورت ۵۳/DoT/DoH با هسته‌های Soar، VayDNS، DNSTT، Noiz/SayeDNS، DoH و تونل SSH عبور می‌کند."
-                        android:textColor="#6EE7B7"
-                        android:textSize="11.5sp" />
+                        android:text="مدیریت چندسرور تونل DNS با هسته‌های Soar / Unbar، VayDNS، DNSTT، Noiz/SayeDNS و DoH؛ برای ویرایش تنظیمات و ریزالورهای هر سرور روی «⋮» بزنید."
+                        android:textColor="#94A3B8"
+                        android:textSize="11sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
                         <TextView
@@ -3819,7 +3816,7 @@
                             android:layout_weight="1"
                             android:text="ایمنی: ۶ از ۶"
                             android:textColor="#34D399"
-                            android:textSize="12sp"
+                            android:textSize="11.5sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -3828,10 +3825,10 @@
                             android:layout_height="wrap_content"
                             android:text="باتری: بهینه"
                             android:textColor="#94A3B8"
-                            android:textSize="12sp" />
+                            android:textSize="11.5sp" />
                     </LinearLayout>
 
-                    <!-- Universal DNS URI Importer (unbar://, slipnet://, slipnet-enc://, slipnet-bundle-enc://, dnstt://, vaydns://, noizdns://, sayedns://, JSON) -->
+                    <!-- Card 1: Quick DNS URI Importer + New Server -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -3841,28 +3838,51 @@
                         android:orientation="vertical"
                         android:padding="10dp">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="ایمپورت لینک DNS (unbar:// · slipnet:// · slipnet-enc:// · slipnet-bundle-enc:// · dnstt:// · vaydns:// · noizdns:// · JSON)"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="افزودن یا ایمپورت سرور DNS"
+                                android:textColor="#E2E8F0"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnNewDnsServer"
+                                android:layout_width="wrap_content"
+                                android:layout_height="30dp"
+                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:minWidth="0dp"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="+ ساخت سرور"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <EditText
                             android:id="@+id/dnsUriInput"
                             android:layout_width="match_parent"
-                            android:layout_height="68dp"
-                            android:layout_marginTop="6dp"
+                            android:layout_height="56dp"
+                            android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
                             android:tag="bg_input"
                             android:gravity="top|start"
-                            android:hint="unbar:// · slipnet:// · slipnet-enc:// · slipnet-bundle-enc:// · dnstt:// · vaydns:// · JSON"
-                            android:padding="9dp"
+                            android:hint="unbar:// · slipnet:// · slipnet-enc:// · dnstt:// · vaydns:// · JSON"
+                            android:padding="8dp"
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textDirection="ltr"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -3873,8 +3893,8 @@
                             <Button
                                 android:id="@+id/btnPasteDnsUri"
                                 android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
@@ -3882,58 +3902,36 @@
                                 android:text="جایگذاری"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
-                                android:textSize="11sp"
+                                android:textSize="10.5sp"
                                 android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnImportDnsUri"
                                 android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1.2"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.25"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="تحلیل و ذخیره"
+                                android:text="افزودن به سرورها"
                                 android:textAllCaps="false"
                                 android:textColor="#34D399"
-                                android:textSize="11sp"
+                                android:textSize="10.5sp"
                                 android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnClearDnsForm"
-                                android:layout_width="wrap_content"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:stateListAnimator="@null"
-                                android:text="پاک"
-                                android:textAllCaps="false"
-                                android:textColor="#F87171"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
 
                             <Button
                                 android:id="@+id/btnImportDnsFile"
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
                                 android:layout_marginEnd="3dp"
-                                android:layout_weight="1"
+                                android:layout_weight="0.9"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="📄 از فایل"
+                                android:text="📄 فایل"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="10.5sp"
@@ -3945,28 +3943,30 @@
                                 android:layout_height="34dp"
                                 android:layout_marginStart="3dp"
                                 android:layout_marginEnd="3dp"
-                                android:layout_weight="1.1"
+                                android:layout_weight="0.8"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="📷 اسکن / QR"
+                                android:text="📷 QR"
                                 android:textAllCaps="false"
                                 android:textColor="#38BDF8"
                                 android:textSize="10.5sp"
                                 android:textStyle="bold" />
 
                             <Button
-                                android:id="@+id/btnShareCurrentDns"
-                                android:layout_width="0dp"
+                                android:id="@+id/btnClearDnsForm"
+                                android:layout_width="wrap_content"
                                 android:layout_height="34dp"
                                 android:layout_marginStart="3dp"
-                                android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
                                 android:stateListAnimator="@null"
-                                android:text="🔗 لینک و QR"
+                                android:text="پاک"
                                 android:textAllCaps="false"
-                                android:textColor="#34D399"
+                                android:textColor="#F87171"
                                 android:textSize="10.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
@@ -3979,905 +3979,439 @@
                             android:textColor="#34D399"
                             android:textSize="11sp"
                             android:visibility="gone" />
+                    </LinearLayout>
+
+                    <!-- Card 2: Multi-Server List (tap card to select/deselect, tap ⋮ for full per-server settings and resolvers) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="سرورهای DNS ذخیره‌شده"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnShareCurrentDns"
+                                android:layout_width="wrap_content"
+                                android:layout_height="30dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="🔗 اشتراک سرور فعال"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsEmptyServersHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="هنوز سرور DNSی ذخیره نشده است؛ از بالا لینک وارد کنید یا «+ ساخت سرور» را بزنید. (بدون انتخاب سرور هم می‌توانید در پایین ریزالور جستجو کنید.)"
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp" />
 
                         <LinearLayout
                             android:id="@+id/savedDnsProfilesContainer"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnPingDnsConfig"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="📡 پینگ سرور فعال"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnApplyDns"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_weight="1.25"
+                                android:background="@drawable/bg_btn_cta_emerald"
+                                android:stateListAnimator="@null"
+                                android:text="انتخاب برای اتصال"
+                                android:textAllCaps="false"
+                                android:textColor="#042F2E"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsConfigPingStatusText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:textColor="#34D399"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <!-- Card 3 (Bottom of DNS Section): Professional Multi-Million Resolver Search (Server-aware or Standalone) -->
+                    <LinearLayout
+                        android:id="@+id/dnsResolverSearchSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="🔍 جست و جو ریزالور"
+                                android:textColor="#F8FAFC"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/dnsPoolCapacityBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_pill_badge"
+                                android:tag="bg_pill_badge"
+                                android:paddingStart="8dp"
+                                android:paddingTop="3dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="3dp"
+                                android:text="استخر ۵٬۳۸۰٬۰۰۰+ IP"
+                                android:textColor="#38BDF8"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsSearchServerTargetText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="حالت آزاد: هیچ سروری انتخاب نشده — ریزالورهای سالم را اسکن، کپی یا خروجی بگیرید."
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="تعداد IP برای اسکن:"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanPreset500"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="۵۰۰"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPreset10k"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_active_indigo"
+                                android:stateListAnimator="@null"
+                                android:text="۱۰ هزار"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPreset100k"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="۱۰۰ هزار"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanPreset1m"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="۱ میلیون"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPresetAll"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.15"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="کل استخر (~۵.۳M)"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPresetCustom"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="دلخواه"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <EditText
+                            android:id="@+id/dnsScanCustomCountInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:hint="تعداد دلخواه IP برای اسکن (مثلاً 25000 یا 500000)"
+                            android:inputType="number"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="11.5sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnDnsScanSourcePicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.15"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="منبع: استخر کامل"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsScanWorkersPicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="سرعت: ۶۴ رشته"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanDnsResolvers"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1.4"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🔍 شروع جست و جو"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnStopDnsScan"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="0.8"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="■ توقف"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
+
+                            <Button
+                                android:id="@+id/btnImportDnsResolversFile"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="📁 فایل"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnExportDnsScanResults"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="📋 کپی کل"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <ProgressBar
+                            android:id="@+id/dnsScanProgressBar"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="6dp"
+                            android:layout_marginTop="8dp"
+                            android:max="1000"
+                            android:progress="0"
+                            android:progressTint="#38BDF8"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/dnsScanStatusText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <Button
+                            android:id="@+id/btnAddSelectedSearchToServer"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_tile_active_teal"
+                            android:stateListAnimator="@null"
+                            android:text="➕ افزودن ریزالورهای انتخاب‌شده به سرور فعال"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/dnsSearchResultsContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:orientation="vertical" />
                     </LinearLayout>
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="موتور تونل DNS"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/dnsEngineSoarBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginEnd="3dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_active_indigo"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="Soar"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineVaydnsBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="VayDNS"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineDnsttBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="DNSTT"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineSayeBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="Noiz/Saye"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineDohBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="3dp"
-                            android:layout_weight="0.85"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="DoH"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <!-- Transport, Record Type (TXT/AAAA/CNAME/A/MX/NS/SRV/NULL/CAA) and TCP Mode Pickers -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnDnsTransportPicker"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginEnd="3dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="بستر: UDP"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnDnsRecordTypePicker"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="3dp"
-                            android:layout_marginEnd="3dp"
-                            android:layout_weight="1.1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="رکورد: خودکار"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnDnsTcpModePicker"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="3dp"
-                            android:layout_weight="1.1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="TCP: Auto"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <EditText
-                        android:id="@+id/dnsProfileNameInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="نام پروفایل (اختیاری، مثلاً Unbar IR)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textSize="11.5sp" />
-
-                    <EditText
-                        android:id="@+id/tunnelDomainInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="دامنه NS تونل (t.ramer-dns.org)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:text="t.ramer-dns.org"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12sp" />
-
-                    <EditText
-                        android:id="@+id/dnsPubKeyInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="کلید عمومی سرور (64-hex یا Base64 برای Soar/DNSTT)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="11.5sp" />
-
-                    <EditText
-                        android:id="@+id/dnsDohUrlInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="آدرس DoH اختیاری (https://1.1.1.1/dns-query)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:text="https://1.1.1.1/dns-query"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="11.5sp" />
-
-                    <androidx.appcompat.widget.SwitchCompat
-                        android:id="@+id/switchDnsTcpMode"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:checked="true"
-                        android:text="پشتیبان خودکار TCP-DNS روی پورت ۵۳ (مقاوم در برابر فیلتر UDP)"
-                        android:textColor="#E2E8F0"
-                        android:textSize="11.5sp" />
-
-                    <androidx.appcompat.widget.SwitchCompat
-                        android:id="@+id/switchDnsBundledIr"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:checked="true"
-                        android:text="استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar برای قطعی کامل)"
-                        android:textColor="#E2E8F0"
-                        android:textSize="11.5sp" />
-
-                    <Button
-                        android:id="@+id/btnToggleDnsAdvanced"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:stateListAnimator="@null"
-                        android:text="تنظیمات پیشرفته SlipNet / Unbar (کد کشور، Fanout، QName، MTU) ▾"
-                        android:textAllCaps="false"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:id="@+id/dnsAdvancedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_section_glass"
-                        android:tag="bg_section_glass"
-                        android:orientation="vertical"
-                        android:padding="10dp"
-                        android:visibility="gone">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btnDnsCountryPicker"
-                                android:layout_width="0dp"
-                                android:layout_height="34dp"
-                                android:layout_marginEnd="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="کشور: IR"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnDnsResolverModePicker"
-                                android:layout_width="0dp"
-                                android:layout_height="34dp"
-                                android:layout_marginStart="3dp"
-                                android:layout_marginEnd="3dp"
-                                android:layout_weight="1.2"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="توزیع: RoundRobin"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnDnsDiscoveryListPicker"
-                                android:layout_width="0dp"
-                                android:layout_height="34dp"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="لیست: Soar"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsMaxQnameInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Max QName (0=auto)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsMaxLabelsInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Max Labels (0=auto)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsClientIdSizeInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="ClientID Size"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsRpsInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="RPS (0=auto)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsIdleTimeoutInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Idle Timeout (s)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsKeepaliveInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Keepalive (s)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsUdpTimeoutInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="UDP Timeout (ms)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsPayloadSizeInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="MTU / Payload"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsMaxAnswerInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Soar MaxAnswer"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSafeQnameInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Soar SafeQName"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsSocksUserInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="SOCKS5 User (اختیاری)"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSocksPassInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="SOCKS5 Pass"
-                                android:inputType="textPassword"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnToggleDnsSsh"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:stateListAnimator="@null"
-                        android:text="تونل SSH روی DNS (اختیاری) ▾"
-                        android:textAllCaps="false"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:id="@+id/dnsSshBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_section_glass"
-                        android:tag="bg_section_glass"
-                        android:orientation="vertical"
-                        android:padding="10dp"
-                        android:visibility="gone">
-
-                        <androidx.appcompat.widget.SwitchCompat
-                            android:id="@+id/switchDnsSshEnabled"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="false"
-                            android:text="فعال‌سازی لایه SSH روی تونل DNS"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsSshHostInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="2"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="هاست SSH (127.0.0.1)"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:text="127.0.0.1"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSshPortInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="22"
-                                android:inputType="number"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:text="22"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsSshUserInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="نام کاربری SSH"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSshPassInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="رمز SSH"
-                                android:inputType="textPassword"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-                        </LinearLayout>
-
-                        <EditText
-                            android:id="@+id/dnsSshPrivKeyInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="52dp"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:gravity="top|start"
-                            android:hint="کلید خصوصی SSH (اختیاری - PEM OpenSSH)"
-                            android:padding="8dp"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="10.5sp" />
-
-                        <EditText
-                            android:id="@+id/dnsSshPassphraseInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="36dp"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="Passphrase کلید خصوصی SSH (اختیاری)"
-                            android:inputType="textPassword"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/qpsLabelText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="نرخ درخواست روی هر ریزالور: 4 QPS"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/qpsSeekBar"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="9"
-                        android:progress="3" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnScanDnsResolvers"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1.35"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="🔍 اسکن و شناسایی ریزالورها"
-                            android:textAllCaps="false"
-                            android:textColor="#38BDF8"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnImportDnsResolversFile"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_weight="0.85"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="📁 فایل ریزالور"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/dnsScanStatusText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#94A3B8"
-                        android:textSize="11sp"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/dnsActiveResolversSummary"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="فعال: ۴ از حداکثر ۴ ریزالور · برای انتخاب یا تغییر تیک بزنید"
-                        android:textColor="#34D399"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/newResolverInput"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="افزودن IPv4 یا رنج CIDR ریزالور"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnAddResolver"
-                            android:layout_width="wrap_content"
-                            android:layout_height="40dp"
-                            android:background="@drawable/bg_btn_tile_active_teal"
-                            android:paddingStart="14dp"
-                            android:paddingEnd="14dp"
-                            android:stateListAnimator="@null"
-                            android:text="افزودن"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/resolverErrorText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#F87171"
-                        android:textSize="11.5sp"
-                        android:visibility="gone" />
-
-                    <LinearLayout
-                        android:id="@+id/resolversContainer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical" />
-
-                    <Button
-                        android:id="@+id/btnPingDnsConfig"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:stateListAnimator="@null"
-                        android:text="📡 تست پینگ و اتصال کانفیگ DNS"
-                        android:textAllCaps="false"
-                        android:textColor="#34D399"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/dnsConfigPingStatusText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#34D399"
-                        android:textSize="11sp"
-                        android:visibility="gone" />
-
-                    <Button
-                        android:id="@+id/btnApplyDns"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_emerald"
-                        android:stateListAnimator="@null"
-                        android:text="انتخاب تونل کامل DNS برای اتصال"
-                        android:textAllCaps="false"
-                        android:textColor="#042F2E"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -5818,6 +5352,972 @@
     </FrameLayout>
     </FrameLayout>
 </LinearLayout>
+
+    <!-- Dedicated Per-Server DNS Settings Modal (opened via ⋮ on any server; contains server settings + server resolvers ONLY, NO resolver scanner) -->
+    <FrameLayout
+        android:id="@+id/dnsServerSettingsOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#CC050814"
+        android:clickable="true"
+        android:elevation="18dp"
+        android:focusable="true"
+        android:layoutDirection="rtl"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/dnsServerSettingsDialogCard"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_picker_dialog"
+            android:tag="bg_picker_dialog"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/dnsServerSettingsModalTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="⚙️ تنظیمات سرور DNS"
+                        android:textColor="#F8FAFC"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/dnsServerSettingsModalSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="پیکربندی هسته، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور"
+                        android:textColor="#94A3B8"
+                        android:textSize="10.5sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnCloseDnsServerSettings"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@drawable/bg_btn_tile_idle"
+                    android:tag="bg_btn_tile_idle"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:stateListAnimator="@null"
+                    android:text="✕"
+                    android:textColor="#CBD5E1"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <ScrollView
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true"
+                android:scrollbars="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingBottom="10dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="موتور تونل DNS"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/dnsEngineSoarBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_active_indigo"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="Soar"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineVaydnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="VayDNS"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineDnsttBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="DNSTT"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineSayeBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="Noiz/Saye"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineDohBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="0.85"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="DoH"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnDnsTransportPicker"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="بستر: UDP"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnDnsRecordTypePicker"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1.1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="رکورد: خودکار"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnDnsTcpModePicker"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="1.1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="TCP: Auto"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/dnsProfileNameInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="نام سرور (مثلاً Unbar IR)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/tunnelDomainInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="دامنه NS تونل (t.ramer-dns.org)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="t.ramer-dns.org"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <EditText
+                        android:id="@+id/dnsPubKeyInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="کلید عمومی سرور (64-hex یا Base64)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/dnsDohUrlInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="آدرس DoH اختیاری (https://1.1.1.1/dns-query)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="https://1.1.1.1/dns-query"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="11.5sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchDnsTcpMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:checked="true"
+                        android:text="پشتیبان خودکار TCP-DNS روی پورت ۵۳ (مقاوم در برابر فیلتر UDP)"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchDnsBundledIr"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:checked="true"
+                        android:text="استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar)"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/qpsLabelText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="نرخ درخواست روی هر ریزالور: 4 QPS"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp" />
+
+                    <SeekBar
+                        android:id="@+id/qpsSeekBar"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:max="9"
+                        android:progress="3" />
+
+                    <Button
+                        android:id="@+id/btnToggleDnsAdvanced"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تنظیمات پیشرفته SlipNet / Unbar (کد کشور، Fanout، QName، MTU) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/dnsAdvancedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnDnsCountryPicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="کشور: IR"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsResolverModePicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.2"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="توزیع: RoundRobin"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsDiscoveryListPicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="لیست: Soar"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsMaxQnameInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Max QName (0=auto)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsMaxLabelsInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Max Labels (0=auto)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsClientIdSizeInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="ClientID Size"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsRpsInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="RPS (0=auto)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsIdleTimeoutInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Idle Timeout (s)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsKeepaliveInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Keepalive (s)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsUdpTimeoutInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="UDP Timeout (ms)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsPayloadSizeInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="MTU / Payload"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsMaxAnswerInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Soar MaxAnswer"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSafeQnameInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Soar SafeQName"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSocksUserInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="SOCKS5 User (اختیاری)"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSocksPassInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="SOCKS5 Pass"
+                                android:inputType="textPassword"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnToggleDnsSsh"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تونل SSH روی DNS (اختیاری) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/dnsSshBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <androidx.appcompat.widget.SwitchCompat
+                            android:id="@+id/switchDnsSshEnabled"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="فعال‌سازی لایه SSH روی تونل DNS"
+                            android:textColor="#E2E8F0"
+                            android:textSize="11.5sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSshHostInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="2"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="هاست SSH (127.0.0.1)"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:text="127.0.0.1"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSshPortInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="22"
+                                android:inputType="number"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:text="22"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSshUserInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="نام کاربری SSH"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSshPassInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="رمز SSH"
+                                android:inputType="textPassword"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <EditText
+                            android:id="@+id/dnsSshPrivKeyInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:gravity="top|start"
+                            android:hint="کلید خصوصی SSH (اختیاری - PEM OpenSSH)"
+                            android:padding="8dp"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="10.5sp" />
+
+                        <EditText
+                            android:id="@+id/dnsSshPassphraseInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:hint="Passphrase کلید خصوصی SSH (اختیاری)"
+                            android:inputType="textPassword"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Per-Server Resolvers ONLY (add/select/delete for this server — NO resolver search/scanner here) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="ریزالورهای این سرور (افزودن / انتخاب / حذف)"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/dnsActiveResolversSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="فعال: ۴ از حداکثر ۴ ریزالور · برای انتخاب ضربه بزنید"
+                            android:textColor="#34D399"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/newResolverInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="افزودن IPv4 یا رنج CIDR به این سرور"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <Button
+                                android:id="@+id/btnAddResolver"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:stateListAnimator="@null"
+                                android:text="افزودن"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/resolverErrorText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="#F87171"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/resolversContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
+                </LinearLayout>
+            </ScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSaveDnsServerSettings"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1.35"
+                    android:background="@drawable/bg_btn_cta_emerald"
+                    android:stateListAnimator="@null"
+                    android:text="✓ ذخیره تنظیمات سرور"
+                    android:textAllCaps="false"
+                    android:textColor="#042F2E"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnShareDnsModalServer"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="0.85"
+                    android:background="@drawable/bg_btn_tile_idle"
+                    android:tag="bg_btn_tile_idle"
+                    android:stateListAnimator="@null"
+                    android:text="🔗 QR"
+                    android:textAllCaps="false"
+                    android:textColor="#A5B4FC"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDeleteDnsServerInModal"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="0.75"
+                    android:background="@drawable/bg_btn_tile_idle"
+                    android:tag="bg_btn_tile_idle"
+                    android:stateListAnimator="@null"
+                    android:text="حذف"
+                    android:textAllCaps="false"
+                    android:textColor="#F87171"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
 
     <!-- Auto-Dismiss 5-Second Launch Ad Overlay (Auto-closes at 5s without close button) -->
     <FrameLayout

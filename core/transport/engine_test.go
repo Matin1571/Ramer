@@ -2171,9 +2171,10 @@ func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
 func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
 	rawProg := GetDnsScanProgressJSON()
 	var prog struct {
-		Active bool   `json:"active"`
-		Stage  string `json:"stage"`
-		Total  int64  `json:"total"`
+		Active       bool   `json:"active"`
+		Stage        string `json:"stage"`
+		Total        int64  `json:"total"`
+		PoolCapacity int64  `json:"pool_capacity"`
 	}
 	if err := json.Unmarshal([]byte(rawProg), &prog); err != nil {
 		t.Fatalf("GetDnsScanProgressJSON invalid json: %v", err)
@@ -2181,6 +2182,29 @@ func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
 	if prog.Stage == "" {
 		t.Fatalf("expected non-empty scan stage in GetDnsScanProgressJSON")
 	}
+	if prog.PoolCapacity < 5_000_000 {
+		t.Fatalf("expected multi-million DNS pool capacity >= 5,000,000, got %d", prog.PoolCapacity)
+	}
+
+	// Verify multi-million CIDR pool capacity & strided stream covers subnets uniquely
+	allCap := computeMultiMillionPoolCapacity(false)
+	irCap := computeMultiMillionPoolCapacity(true)
+	if allCap < 5_000_000 || irCap < 3_000_000 {
+		t.Fatalf("expected >=5M total and >=3M IR DNS capacity, got all=%d ir=%d", allCap, irCap)
+	}
+	stream := newDnsResolverStream([]string{"178.22.122.100:53"}, buildDnsCidrBlocksForSource("all"))
+	seenSample := make(map[string]struct{}, 64)
+	for i := int64(0); i < 64; i++ {
+		addr := stream.at(i)
+		if addr == "" || !strings.HasSuffix(addr, ":53") {
+			t.Fatalf("invalid streamed resolver at %d: %q", i, addr)
+		}
+		if _, dup := seenSample[addr]; dup {
+			t.Fatalf("duplicate streamed resolver %q at index %d", addr, i)
+		}
+		seenSample[addr] = struct{}{}
+	}
+	StopDnsScan()
 
 	sbWg := `{"outbounds":[{"type":"wireguard","private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server":"1.2.3.4","server_port":51820,"local_address":["10.0.0.2/32"],"mtu":1120}]}`
 	cfg, err := buildAmneziaConfigFromProfile(ClientProfile{

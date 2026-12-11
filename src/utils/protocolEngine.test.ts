@@ -12,7 +12,9 @@ import {
   buildProxyUriFromParsed,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
+  computeMultiMillionPoolCapacity,
   computeSubscriptionMetrics,
+  createDefaultDnsServerProfile,
   decodeSubscriptionHeaderTitle,
   DEFAULT_PROXY_SETTINGS,
   DEFAULT_QPS_PER_RESOLVER,
@@ -37,6 +39,7 @@ import {
   parseResolverImportText,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
+  sampleResolversFromPool,
   TELEGRAM_CHANNEL_URL,
   TRON_DONATE_ADDRESS,
   validateLegacyServerInput,
@@ -1223,32 +1226,34 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
   assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
 
-  // 5. Verify Free GitHub V2Ray repos (8 repos in exact order: Homayoun [پیشنهادی] -> EbraSha -> Morpheus -> Mahsa -> Matin -> others)
+  // 5. Verify Free GitHub V2Ray repos (8 repos: Homayoun -> EbraSha -> انونیموس [3rd] -> مهسانت -> پترنیها -> others)
   assert.equal(FREE_V2RAY_REPOS.length, 8);
   assert.deepEqual(
     FREE_V2RAY_REPOS.map((r) => r.id),
     [
       'homayoun',
       'ebrasha-public',
-      'morpheusadam-iran',
+      'anonymous',
       'mahsanet',
-      'matinghanbari',
+      'patterniha',
       '0xradikal-top100',
       '0xradikal-all',
       'barry-far',
     ]
   );
+  assert.equal(FREE_V2RAY_REPOS[2].id, 'anonymous');
+  assert.match(FREE_V2RAY_REPOS[2].title, /انونیموس/);
   assert.match(FREE_V2RAY_REPOS[0].title, /Homayoun.*پیشنهادی/);
   assert.equal(
-    FREE_V2RAY_REPOS.some((r) => r.id === 'patterniha' || r.url.includes('patterniha')),
+    FREE_V2RAY_REPOS.some((r) => r.id === 'morpheusadam-iran' || r.id === 'matinghanbari'),
     false
   );
   const expectedNewFreeUrls = [
-    'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
-    'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
-    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
-    'https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt',
     'https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt',
+    'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
+    'https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt',
+    'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
+    'https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt',
     'https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt',
@@ -1256,7 +1261,7 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   for (const url of expectedNewFreeUrls) {
     assert.ok(FREE_V2RAY_REPOS.some((r) => r.url === url), `Missing expected Free repo URL: ${url}`);
   }
-  assert.doesNotMatch(ramerConfigKt.content, /patterniha\/Free-Configs/);
+  assert.doesNotMatch(ramerConfigKt.content, /morpheusadam|MatinGhanbari/);
   for (const repo of FREE_V2RAY_REPOS) {
     assert.ok(ramerConfigKt.content.includes(repo.url), `Missing Free repo URL in Kotlin: ${repo.url}`);
   }
@@ -2120,7 +2125,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
 
   const pickerCalls = [...mainKt.matchAll(/showOptionPickerDialog\(([\s\S]*?)\)\s*\{([^->\n]+)->/g)];
-  assert.equal(pickerCalls.length, 14);
+  assert.equal(pickerCalls.length, 16);
   for (const call of pickerCalls) {
     assert.ok(
       call[2].includes(','),
@@ -2435,6 +2440,89 @@ Endpoint = 188.114.98.5:51820 # endpoint`);
   assert.match(mainKt, /effectiveActiveResolvers/);
   assert.match(mainKt, /https:\/\/t\.me\/RamAINews/);
   assert.match(mainKt, /https:\/\/x\.com\/Ram_Newss/);
+});
+
+test('DNS multi-server architecture, 5.38M+ pool streaming, 3-dot modal without search, and Free server GeoIP accuracy', () => {
+  // 1. Multi-million DNS pool capacity & deterministic sampling
+  const totalCap = computeMultiMillionPoolCapacity(false);
+  const irCap = computeMultiMillionPoolCapacity(true);
+  assert.ok(totalCap >= 5_000_000, `Expected 5M+ global pool, got ${totalCap}`);
+  assert.ok(irCap >= 2_500_000, `Expected 2.5M+ IR pool, got ${irCap}`);
+
+  const allSample = sampleResolversFromPool({ count: 150, source: 'all', seedOffset: 7 });
+  assert.equal(allSample.length, 150);
+  assert.equal(new Set(allSample).size, 150);
+
+  const irSample = sampleResolversFromPool({ count: 120, source: 'ir', seedOffset: 7 });
+  assert.equal(irSample.length, 120);
+
+  const customSample = sampleResolversFromPool({
+    count: 50,
+    source: 'custom',
+    customResolvers: ['178.22.122.100', '185.51.200.2'],
+  });
+  assert.deepEqual(customSample, ['178.22.122.100', '185.51.200.2']);
+
+  // 2. Default DNS server profile factory
+  const defSrv = createDefaultDnsServerProfile({ name: 'Test DNS' });
+  assert.equal(defSrv.name, 'Test DNS');
+  assert.equal(defSrv.maxSelectedResolvers, 4);
+  assert.equal(defSrv.qpsPerResolver, 4);
+  assert.ok(defSrv.id.startsWith('dns_'));
+
+  // 3. Full template-to-disk parity on DNS & GeoIP modified files
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '3.3.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  for (const rel of [
+    'core/ramer_jni.go',
+    'core/transport/dns_tunnel_engine.go',
+    'core/transport/engine.go',
+    'core/transport/engine_test.go',
+    'android/app/src/main/java/org/ramer/client/RamerNative.kt',
+    'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
+    'android/app/src/main/java/org/ramer/client/MainActivity.kt',
+    'android/app/src/main/res/layout/activity_main.xml',
+  ]) {
+    const entry = files.find((f) => f.path === rel);
+    assert.ok(entry, `Missing template ${rel}`);
+    assert.equal(entry.content, fs.readFileSync(rel, 'utf8'), `Mismatch on ${rel}`);
+  }
+
+  // 4. Verify Go & Android GeoIP + DNS Multi-Server Modal + Resolver Search structure
+  const engineGo = files.find((f) => f.path === 'core/transport/engine.go')!.content;
+  const dnsGo = files.find((f) => f.path === 'core/transport/dns_tunnel_engine.go')!.content;
+  const jniGo = files.find((f) => f.path === 'core/ramer_jni.go')!.content;
+  const nativeKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerNative.kt')!.content;
+  const layoutXml = files.find((f) => f.path === 'android/app/src/main/res/layout/activity_main.xml')!.content;
+  const mainKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/MainActivity.kt')!.content;
+  const cfgKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!.content;
+
+  assert.match(engineGo, /func probeTunnelExitCountry/);
+  assert.match(engineGo, /api\.country\.is/);
+  assert.match(dnsGo, /func StopDnsScan\(\)/);
+  assert.match(dnsGo, /var multiMillionDnsCidrs = \[\]dnsCidrBlock/);
+  assert.match(jniGo, /Java_org_ramer_client_RamerNative_stopDnsScan/);
+  assert.match(nativeKt, /external fun stopDnsScan\(\)/);
+
+  assert.match(layoutXml, /id="@\+id\/dnsServerSettingsOverlay"/);
+  assert.match(layoutXml, /id="@\+id\/dnsResolverSearchSection"/);
+  // Ensure 3-dot server settings overlay contains server resolvers list & zero search controls
+  const modalOverlayStart = layoutXml.indexOf('android:id="@+id/dnsServerSettingsOverlay"');
+  const modalOverlayEnd = layoutXml.indexOf('<!-- Auto-Dismiss 5-Second Launch Ad Overlay');
+  assert.ok(modalOverlayStart > 0 && modalOverlayEnd > modalOverlayStart);
+  const modalOverlayChunk = layoutXml.slice(modalOverlayStart, modalOverlayEnd);
+  assert.match(modalOverlayChunk, /resolversContainer/);
+  assert.doesNotMatch(modalOverlayChunk, /dnsResolverSearchSection|btnStartDnsScan|btnScanPreset/);
+
+  assert.match(cfgKt, /fun isAnycastCdnIp/);
+  assert.match(mainKt, /freeRepoCountryCache/);
 });
 
 

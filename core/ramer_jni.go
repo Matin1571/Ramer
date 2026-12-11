@@ -185,6 +185,14 @@ func Java_org_ramer_client_RamerNative_getDnsScanProgress(env *C.JNIEnv, cls C.j
 	return returnCStringToJava(env, transport.GetDnsScanProgressJSON())
 }
 
+//export Java_org_ramer_client_RamerNative_stopDnsScan
+func Java_org_ramer_client_RamerNative_stopDnsScan(env *C.JNIEnv, cls C.jclass) {
+	defer func() {
+		_ = recover()
+	}()
+	transport.StopDnsScan()
+}
+
 //export Java_org_ramer_client_RamerNative_pingDnsConfig
 func Java_org_ramer_client_RamerNative_pingDnsConfig(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
 	defer func() {

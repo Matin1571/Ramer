@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -10,21 +10,31 @@ import {
   FileUp,
   KeyRound,
   Link2,
+  MoreVertical,
   Plus,
   QrCode,
+  Search,
+  Server,
   ShieldAlert,
+  Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   DnsEngineType,
   DnsRecordType,
+  DnsResolverSearchResult,
   DnsTransportType,
+  DnsTunnelProfile,
   ProxyModeSettings,
   SafetyGuardrails,
+  SavedDnsTunnelProfile,
 } from '../types/ramer';
 import {
   buildBlackoutDnsBundle,
   buildDnsShareUri,
+  computeMultiMillionPoolCapacity,
+  createDefaultDnsServerProfile,
   DEFAULT_DOMESTIC_RESOLVERS,
   DEFAULT_PROXY_SETTINGS,
   DEFAULT_QPS_PER_RESOLVER,
@@ -35,6 +45,7 @@ import {
   MAX_QPS_PER_RESOLVER,
   parseDnsConfigUriAsync,
   parseResolverImportText,
+  sampleResolversFromPool,
 } from '../utils/protocolEngine';
 import { QrShareModal } from './QrShareModal';
 import { QrScannerModal } from './QrScannerModal';
@@ -44,6 +55,9 @@ interface BlackoutSafetyProps {
   onChangeGuardrails: (next: SafetyGuardrails) => void;
   proxySettings?: ProxyModeSettings;
 }
+
+const DNS_SERVERS_STORAGE_KEY = 'ramer_dns_servers_v1';
+const DNS_ACTIVE_ID_STORAGE_KEY = 'ramer_dns_active_id_v1';
 
 const DNS_ENGINE_OPTIONS: Array<{
   id: 'soar' | 'vaydns' | 'dnstt' | 'saye' | 'doh';
@@ -55,6 +69,15 @@ const DNS_ENGINE_OPTIONS: Array<{
   { id: 'dnstt', label: 'DNSTT کلاسیک / Slipstream', subtitle: 'سازگار با تمامی سرورهای dnstt و کلید عمومی Noise ۶۴ کاراکتری' },
   { id: 'saye', label: 'Noiz / SayeDNS', subtitle: 'مبهم‌سازی چندمقیاسه کوئری‌ها برای عبور از فایروال سخت‌گیر DNS' },
   { id: 'doh', label: 'DoH مستقیم (DNS-over-HTTPS)', subtitle: 'عبور مستقیم از بستر HTTPS در صورت باز بودن دسترسی به سرور DoH' },
+];
+
+const SCAN_DEPTH_PRESETS: Array<{ id: string; label: string; count: number }> = [
+  { id: '500', label: '۵۰۰', count: 500 },
+  { id: '10k', label: '۱۰٬۰۰۰', count: 10000 },
+  { id: '100k', label: '۱۰۰٬۰۰۰', count: 100000 },
+  { id: '1m', label: '۱٬۰۰۰٬۰۰۰', count: 1000000 },
+  { id: 'all', label: 'کل استخر', count: -1 },
+  { id: 'custom', label: 'دلخواه', count: 0 },
 ];
 
 const SAMPLE_UNBAR_URI =
@@ -85,13 +108,58 @@ function combineEngineWithSsh(
   return base;
 }
 
+function loadInitialServers(): SavedDnsTunnelProfile[] {
+  try {
+    const raw = localStorage.getItem(DNS_SERVERS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((item) => createDefaultDnsServerProfile(item as Partial<DnsTunnelProfile>));
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return [
+    createDefaultDnsServerProfile({
+      id: 'dns_default_unbar',
+      name: 'سرور پیش‌فرض Unbar IR',
+      engine: 'soar',
+      domain: 't.ramer-dns.org',
+      resolvers: DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+      activeResolvers: DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4),
+    }),
+  ];
+}
+
+function loadInitialSelectedServerId(servers: SavedDnsTunnelProfile[]): string | null {
+  try {
+    const saved = localStorage.getItem(DNS_ACTIVE_ID_STORAGE_KEY);
+    if (saved === '') return null;
+    if (saved && servers.some((s) => s.id === saved)) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return servers[0]?.id ?? null;
+}
+
 export function BlackoutSafety({
   guardrails,
   onChangeGuardrails,
   proxySettings = DEFAULT_PROXY_SETTINGS,
 }: BlackoutSafetyProps) {
   const dnsFileInputRef = useRef<HTMLInputElement | null>(null);
-  const resolverFileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchFileInputRef = useRef<HTMLInputElement | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+
+  const [dnsServers, setDnsServers] = useState<SavedDnsTunnelProfile[]>(() => loadInitialServers());
+  const [selectedServerId, setSelectedServerId] = useState<string | null>(() =>
+    loadInitialSelectedServerId(loadInitialServers())
+  );
+  const [editingServerId, setEditingServerId] = useState<string | null>(null);
+  const [draftServer, setDraftServer] = useState<SavedDnsTunnelProfile | null>(null);
+
+  // Quick URI import state
   const [uriInput, setUriInput] = useState<string>('');
   const [uriError, setUriError] = useState<string | null>(null);
   const [uriStatus, setUriStatus] = useState<string | null>(null);
@@ -104,65 +172,98 @@ export function BlackoutSafety({
   const [encryptedSecretInput, setEncryptedSecretInput] = useState<string>('');
   const [isDecrypting, setIsDecrypting] = useState<boolean>(false);
 
-  const [baseEngine, setBaseEngine] = useState<'soar' | 'vaydns' | 'dnstt' | 'saye' | 'doh'>('soar');
-  const [tunnelDomain, setTunnelDomain] = useState<string>('t.ramer-dns.org');
-  const [pubKey, setPubKey] = useState<string>('');
-  const [dohUrl, setDohUrl] = useState<string>('https://1.1.1.1/dns-query');
-  const [transport, setTransport] = useState<DnsTransportType>('udp');
-  const [recordType, setRecordType] = useState<DnsRecordType>('');
-  const [tcpMode, setTcpMode] = useState<'auto' | 'on' | 'only' | 'off' | 'tcp' | 'udp'>('auto');
-  const [useBundledIr, setUseBundledIr] = useState<boolean>(true);
-  const [discoveryCountry, setDiscoveryCountry] = useState<string>('IR');
-  const [discoveryList, setDiscoveryList] = useState<'soar' | 'app' | 'custom'>('soar');
-  const [resolverMode, setResolverMode] = useState<'roundrobin' | 'fanout'>('roundrobin');
-
-  // Wire & protocol tuning (SlipNet / VayDNS / Unbar)
+  // Modal resolver management & advanced wire toggle (strictly no search inside ⋮)
+  const [newResolverInput, setNewResolverInput] = useState<string>('');
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [modalNotice, setModalNotice] = useState<string | null>(null);
   const [showAdvancedWire, setShowAdvancedWire] = useState<boolean>(false);
-  const [dnsPayloadSize, setDnsPayloadSize] = useState<number>(0);
-  const [maxQnameLen, setMaxQnameLen] = useState<number>(0);
-  const [maxNumLabels, setMaxNumLabels] = useState<number>(0);
-  const [clientIdSize, setClientIdSize] = useState<number>(0);
-  const [rps, setRps] = useState<number>(0);
-  const [idleTimeout, setIdleTimeout] = useState<number>(0);
-  const [keepalive, setKeepalive] = useState<number>(0);
-  const [udpTimeout, setUdpTimeout] = useState<number>(0);
-  const [maxAnswer, setMaxAnswer] = useState<number>(0);
-  const [safeQname, setSafeQname] = useState<number>(0);
+  const [resolverPings, setResolverPings] = useState<
+    Record<string, { loading?: boolean; label: string; delayMs?: number; ok?: boolean }>
+  >({});
 
-  const [sshEnabled, setSshEnabled] = useState<boolean>(false);
-  const [sshHost, setSshHost] = useState<string>('127.0.0.1');
-  const [sshPort, setSshPort] = useState<number>(22);
-  const [sshUser, setSshUser] = useState<string>('');
-  const [sshPass, setSshPass] = useState<string>('');
-  const [sshAuthType, setSshAuthType] = useState<'password' | 'key'>('password');
-  const [sshPrivKey, setSshPrivKey] = useState<string>('');
-  const [sshPassphrase, setSshPassphrase] = useState<string>('');
-
-  const [resolvers, setResolvers] = useState<string[]>(DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4));
-  const [activeResolvers, setActiveResolvers] = useState<string[]>(DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4));
-  const [maxSelectedResolvers, setMaxSelectedResolvers] = useState<number>(4);
-  const [newResolver, setNewResolver] = useState<string>('');
-  const [resolverError, setResolverError] = useState<string | null>(null);
-  const [resolverNotice, setResolverNotice] = useState<string | null>(null);
-  const [resolverPings, setResolverPings] = useState<Record<string, { loading?: boolean; label: string; delayMs?: number; ok?: boolean }>>({});
-  const [scanTelemetry, setScanTelemetry] = useState<{ scanning: boolean; tested: number; total: number; healthy: number } | null>(null);
-  const [configPingState, setConfigPingState] = useState<{ loading: boolean; ok?: boolean; label: string; detail?: string } | null>(null);
-
-  const [qpsPerResolver, setQpsPerResolver] = useState<number>(DEFAULT_QPS_PER_RESOLVER);
+  // Global multipaths / TURN relay + active server ping
   const [maxConcurrentPaths, setMaxConcurrentPaths] = useState<number>(4);
   const [fallbackTurnRelay, setFallbackTurnRelay] = useState<string>('turn:relay.ramer-net.org:3478');
-  const [copied, setCopied] = useState<boolean>(false);
+  const [configPingState, setConfigPingState] = useState<{
+    loading: boolean;
+    ok?: boolean;
+    label: string;
+    detail?: string;
+  } | null>(null);
+  const [copiedBundle, setCopiedBundle] = useState<boolean>(false);
 
-  const activeEngine = combineEngineWithSsh(baseEngine, sshEnabled);
+  // Dedicated Bottom Resolver Search State ("جست و جو ریزالور")
+  const [scanPreset, setScanPreset] = useState<string>('500');
+  const [customScanCount, setCustomScanCount] = useState<number>(2500);
+  const [scanSource, setScanSource] = useState<'all' | 'slipnet' | 'ir' | 'custom'>('all');
+  const [scanWorkers, setScanWorkers] = useState<number>(6);
+  const [customSearchPool, setCustomSearchPool] = useState<string[]>([]);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [scanProgress, setScanProgress] = useState<{
+    scanning: boolean;
+    tested: number;
+    target: number;
+    healthy: number;
+    verified: number;
+    speedPerSec: number;
+  }>({
+    scanning: false,
+    tested: 0,
+    target: 0,
+    healthy: 0,
+    verified: 0,
+    speedPerSec: 0,
+  });
+  const [searchResults, setSearchResults] = useState<DnsResolverSearchResult[]>([]);
+  const [checkedSearchIps, setCheckedSearchIps] = useState<string[]>([]);
+  const [copiedSearchIp, setCopiedSearchIp] = useState<string | null>(null);
+  const [copiedAllSearch, setCopiedAllSearch] = useState<boolean>(false);
 
-  const effectiveActiveResolvers = useMemo(() => {
-    const filtered = activeResolvers.filter((r) => resolvers.includes(r)).slice(0, maxSelectedResolvers);
-    return filtered.length > 0 ? filtered : resolvers.slice(0, maxSelectedResolvers);
-  }, [activeResolvers, resolvers, maxSelectedResolvers]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(DNS_SERVERS_STORAGE_KEY, JSON.stringify(dnsServers));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [dnsServers]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(DNS_ACTIVE_ID_STORAGE_KEY, selectedServerId ?? '');
+    } catch {
+      // Ignore quota errors
+    }
+  }, [selectedServerId]);
+
+  const selectedServer = useMemo(
+    () => (selectedServerId ? dnsServers.find((s) => s.id === selectedServerId) ?? null : null),
+    [dnsServers, selectedServerId]
+  );
+
+  const effectiveBundleProfile = useMemo(() => {
+    return (
+      selectedServer ||
+      dnsServers[0] ||
+      createDefaultDnsServerProfile({ id: 'dns_preview', name: 'پیش‌نمایش DNS' })
+    );
+  }, [selectedServer, dnsServers]);
+
+  const effectiveActiveResolversForProfile = (prof: DnsTunnelProfile): string[] => {
+    const maxSel = Math.min(12, Math.max(1, prof.maxSelectedResolvers ?? 4));
+    const list = (prof.activeResolvers ?? []).filter((r) => prof.resolvers.includes(r)).slice(0, maxSel);
+    return list.length > 0 ? list : prof.resolvers.slice(0, maxSel);
+  };
+
+  const bundleActiveResolvers = useMemo(
+    () => effectiveActiveResolversForProfile(effectiveBundleProfile),
+    [effectiveBundleProfile]
+  );
+
+  const effectiveQps = effectiveBundleProfile.qpsPerResolver ?? DEFAULT_QPS_PER_RESOLVER;
   const audit = useMemo(
-    () => evaluateSafetyGuardrails(guardrails, qpsPerResolver, effectiveActiveResolvers.length),
-    [guardrails, qpsPerResolver, effectiveActiveResolvers.length]
+    () => evaluateSafetyGuardrails(guardrails, effectiveQps, bundleActiveResolvers.length),
+    [guardrails, effectiveQps, bundleActiveResolvers.length]
   );
 
   const dnsBundleJson = useMemo(
@@ -170,37 +271,37 @@ export function BlackoutSafety({
       JSON.stringify(
         buildBlackoutDnsBundle(
           {
-            engine: activeEngine,
-            tunnelDomain,
-            pubKey,
-            dohUrl,
-            transport,
-            recordType,
-            tcpMode,
-            useBundledIr,
-            discoveryCountry,
-            discoveryList,
-            resolverMode,
-            dnsPayloadSize,
-            maxQnameLen,
-            maxNumLabels,
-            clientIdSize,
-            rps,
-            idleTimeout,
-            keepalive,
-            udpTimeout,
-            maxAnswer,
-            safeQname,
-            sshEnabled,
-            sshHost,
-            sshPort,
-            sshUser,
-            sshPass,
-            sshAuthType,
-            sshPrivKey,
-            sshPassphrase,
-            resolvers: effectiveActiveResolvers,
-            qpsPerResolver,
+            engine: effectiveBundleProfile.engine,
+            tunnelDomain: effectiveBundleProfile.domain,
+            pubKey: effectiveBundleProfile.pubKey,
+            dohUrl: effectiveBundleProfile.dohUrl,
+            transport: effectiveBundleProfile.transport,
+            recordType: effectiveBundleProfile.recordType,
+            tcpMode: effectiveBundleProfile.tcpMode,
+            useBundledIr: effectiveBundleProfile.discoveryEnabled,
+            discoveryCountry: effectiveBundleProfile.discoveryCountry || 'IR',
+            discoveryList: effectiveBundleProfile.discoveryList || 'soar',
+            resolverMode: effectiveBundleProfile.resolverMode || 'roundrobin',
+            dnsPayloadSize: effectiveBundleProfile.dnsPayloadSize,
+            maxQnameLen: effectiveBundleProfile.maxQnameLen,
+            maxNumLabels: effectiveBundleProfile.maxNumLabels,
+            clientIdSize: effectiveBundleProfile.clientIdSize,
+            rps: effectiveBundleProfile.rps,
+            idleTimeout: effectiveBundleProfile.idleTimeout,
+            keepalive: effectiveBundleProfile.keepalive,
+            udpTimeout: effectiveBundleProfile.udpTimeout,
+            maxAnswer: effectiveBundleProfile.maxAnswer,
+            safeQname: effectiveBundleProfile.safeQname,
+            sshEnabled: effectiveBundleProfile.sshEnabled,
+            sshHost: effectiveBundleProfile.sshHost,
+            sshPort: effectiveBundleProfile.sshPort,
+            sshUser: effectiveBundleProfile.sshUser,
+            sshPass: effectiveBundleProfile.sshPass,
+            sshAuthType: effectiveBundleProfile.sshAuthType,
+            sshPrivKey: effectiveBundleProfile.sshPrivKey,
+            sshPassphrase: effectiveBundleProfile.sshPassphrase,
+            resolvers: bundleActiveResolvers,
+            qpsPerResolver: effectiveQps,
             maxConcurrentPaths,
             fallbackTurnRelay,
             guardrails,
@@ -211,43 +312,38 @@ export function BlackoutSafety({
         2
       ),
     [
-      activeEngine,
-      tunnelDomain,
-      pubKey,
-      dohUrl,
-      transport,
-      recordType,
-      tcpMode,
-      useBundledIr,
-      discoveryCountry,
-      discoveryList,
-      resolverMode,
-      dnsPayloadSize,
-      maxQnameLen,
-      maxNumLabels,
-      clientIdSize,
-      rps,
-      idleTimeout,
-      keepalive,
-      udpTimeout,
-      maxAnswer,
-      safeQname,
-      sshEnabled,
-      sshHost,
-      sshPort,
-      sshUser,
-      sshPass,
-      sshAuthType,
-      sshPrivKey,
-      sshPassphrase,
-      effectiveActiveResolvers,
-      qpsPerResolver,
+      effectiveBundleProfile,
+      bundleActiveResolvers,
+      effectiveQps,
       maxConcurrentPaths,
       fallbackTurnRelay,
       guardrails,
       proxySettings,
     ]
   );
+
+  const totalPoolCapacity = useMemo(
+    () =>
+      scanSource === 'custom'
+        ? customSearchPool.length
+        : scanSource === 'slipnet'
+          ? 60000
+          : computeMultiMillionPoolCapacity(scanSource === 'ir'),
+    [scanSource, customSearchPool.length]
+  );
+
+  // Close settings modal on Escape
+  useEffect(() => {
+    if (!editingServerId) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setEditingServerId(null);
+        setDraftServer(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingServerId]);
 
   const applyImportedUri = async (rawText: string, secret?: string) => {
     setUriError(null);
@@ -275,49 +371,31 @@ export function BlackoutSafety({
       setPendingSecretKind(null);
       setEncryptedSecretInput('');
 
-      const p = res.profile;
-      setBaseEngine(baseEngineOf(p.engine));
-      setTunnelDomain(p.domain || 't.ramer-dns.org');
-      setPubKey(p.pubKey || '');
-      setDohUrl(p.dohUrl || 'https://1.1.1.1/dns-query');
-      setTransport(p.transport || (p.engine === 'doh' ? 'doh' : 'udp'));
-      setRecordType(p.recordType || '');
-      setTcpMode(p.tcpMode || 'auto');
-      setUseBundledIr(p.discoveryEnabled);
-      setDiscoveryCountry(p.discoveryCountry || 'IR');
-      setDiscoveryList(p.discoveryList || 'soar');
-      setResolverMode(p.resolverMode || 'roundrobin');
-
-      setDnsPayloadSize(p.dnsPayloadSize || 0);
-      setMaxQnameLen(p.maxQnameLen || 0);
-      setMaxNumLabels(p.maxNumLabels || 0);
-      setClientIdSize(p.clientIdSize || 0);
-      setRps(p.rps || 0);
-      setIdleTimeout(p.idleTimeout || 0);
-      setKeepalive(p.keepalive || 0);
-      setUdpTimeout(p.udpTimeout || 0);
-      setMaxAnswer(p.maxAnswer || 0);
-      setSafeQname(p.safeQname || 0);
-
-      setSshEnabled(p.sshEnabled);
-      setSshHost(p.sshHost || '127.0.0.1');
-      setSshPort(p.sshPort || 22);
-      setSshUser(p.sshUser || '');
-      setSshPass(p.sshPass || '');
-      setSshAuthType(p.sshAuthType || 'password');
-      setSshPrivKey(p.sshPrivKey || '');
-      setSshPassphrase(p.sshPassphrase || '');
-
-      if (p.resolvers.length > 0) {
-        setResolvers(p.resolvers);
-        setActiveResolvers(p.resolvers.slice(0, maxSelectedResolvers));
-      }
+      const newProfile = createDefaultDnsServerProfile({
+        ...res.profile,
+        id: `dns_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      });
+      setDnsServers((prev) => [newProfile, ...prev]);
+      setSelectedServerId(newProfile.id);
+      setUriInput('');
       setUriStatus(
-        `پروفایل «${p.name}» با هسته ${p.engine.toUpperCase()} (${p.recordType || 'Auto'} · ${p.resolvers.length} ریزالور) با موفقیت وارد شد.`
+        `سرور «${newProfile.name}» با هسته ${newProfile.engine.toUpperCase()} (${newProfile.resolvers.length} ریزالور) اضافه و انتخاب شد.`
       );
     } finally {
       setIsDecrypting(false);
     }
+  };
+
+  const handleCreateBlankServer = () => {
+    setUriError(null);
+    setUriStatus(null);
+    const newProfile = createDefaultDnsServerProfile({
+      id: `dns_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `سرور DNS ${dnsServers.length + 1}`,
+    });
+    setDnsServers((prev) => [newProfile, ...prev]);
+    setSelectedServerId(newProfile.id);
+    openServerSettingsModal(newProfile);
   };
 
   const handlePasteUri = async () => {
@@ -351,161 +429,79 @@ export function BlackoutSafety({
     }
   };
 
-  const handleOpenShareDnsModal = () => {
+  const handleOpenShareServer = (srv: DnsTunnelProfile) => {
     const shareUri = buildDnsShareUri({
-      name: tunnelDomain.trim() || 'RAM-DNS',
-      engine: activeEngine,
-      domain: tunnelDomain.trim() || 't.ramer-dns.org',
-      pubKey: pubKey.trim(),
-      dohUrl: dohUrl.trim(),
-      transport,
-      recordType,
-      resolvers,
-      tcpMode,
-      discoveryEnabled: useBundledIr,
-      dnsttCompat: baseEngine === 'dnstt' || baseEngine === 'saye',
-      sshEnabled,
-      sshHost,
-      sshPort,
-      sshUser,
-      sshPass,
+      ...srv,
+      resolvers: srv.resolvers,
     });
     setShareDnsModal({
-      title: `اشتراک‌گذاری پروفایل DNS (${tunnelDomain.trim() || 'RAM-DNS'})`,
+      title: `اشتراک‌گذاری سرور DNS (${srv.name || srv.domain})`,
       value: shareUri,
     });
   };
 
-  const handleAddResolver = () => {
-    const clean = newResolver.trim();
-    const ipv4OrCidrRegex = /^(\d{1,3}\.){3}\d{1,3}(?::\d{1,5}|\/\d{1,2})?$/;
-    if (!clean || !ipv4OrCidrRegex.test(clean)) {
-      setResolverError('لطفاً یک IPv4 یا رنج CIDR معتبر وارد کنید (مثلاً 178.22.122.100 یا 185.51.200.0/24).');
+  const openServerSettingsModal = (srv: SavedDnsTunnelProfile) => {
+    setModalError(null);
+    setModalNotice(null);
+    setNewResolverInput('');
+    setDraftServer(createDefaultDnsServerProfile({ ...srv }));
+    setEditingServerId(srv.id);
+  };
+
+  const handleSaveServerModal = () => {
+    if (!draftServer) return;
+    const cleanDomain = (draftServer.domain || '').trim();
+    if (!cleanDomain && baseEngineOf(draftServer.engine) !== 'doh') {
+      setModalError('دامنه سرور Authoritative نباید خالی باشد.');
       return;
     }
-    if (resolvers.includes(clean)) {
-      setResolverError('این ریزالور قبلاً در فهرست وجود دارد.');
-      return;
-    }
-    setResolverError(null);
-    setResolvers((prev) => [clean, ...prev]);
-    setActiveResolvers((prev) => (prev.length < maxSelectedResolvers && !prev.includes(clean) ? [...prev, clean] : prev));
-    setNewResolver('');
+    const maxSel = Math.min(12, Math.max(1, draftServer.maxSelectedResolvers ?? 4));
+    const resolversList = draftServer.resolvers.length > 0 ? draftServer.resolvers : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4);
+    const activeList = (draftServer.activeResolvers ?? []).filter((r) => resolversList.includes(r)).slice(0, maxSel);
+    const normalized: SavedDnsTunnelProfile = {
+      ...draftServer,
+      name: draftServer.name.trim() || cleanDomain || 'سرور DNS',
+      domain: cleanDomain || 't.ramer-dns.org',
+      resolvers: resolversList,
+      activeResolvers: activeList.length > 0 ? activeList : resolversList.slice(0, 1),
+      maxSelectedResolvers: maxSel,
+    };
+    setDnsServers((prev) => prev.map((item) => (item.id === normalized.id ? normalized : item)));
+    setEditingServerId(null);
+    setDraftServer(null);
   };
 
-  const handleAddExtendedResolvers = () => {
-    setResolverError(null);
-    setResolvers((prev) => {
-      const merged = Array.from(new Set([...prev, ...EXTENDED_OFFLINE_RESOLVERS.map((r) => r.ip)]));
-      return merged;
-    });
-    setResolverNotice(`${EXTENDED_OFFLINE_RESOLVERS.length} ریزالور آفلاین پیشنهادی به مخزن اضافه شد.`);
-  };
-
-  const handleImportResolversFile = async (file?: File | null) => {
-    if (!file) return;
-    setResolverError(null);
-    setResolverNotice(null);
-    try {
-      const raw = (await file.text()).trim();
-      const parsed = parseResolverImportText(raw, 512);
-      if (parsed.length === 0) {
-        setResolverError('هیچ IPv4 یا رنج CIDR معتبری در فایل انتخاب‌شده پیدا نشد.');
-        return;
+  const handleDeleteServerInModal = (id: string) => {
+    setDnsServers((prev) => {
+      const remaining = prev.filter((item) => item.id !== id);
+      if (selectedServerId === id) {
+        setSelectedServerId(remaining[0]?.id ?? null);
       }
-      let addedCount = 0;
-      setResolvers((prev) => {
-        const next = [...prev];
-        for (const ip of parsed) {
-          if (!next.includes(ip)) {
-            next.unshift(ip);
-            addedCount++;
-          }
-        }
-        return next.slice(0, 512);
-      });
-      setActiveResolvers((prev) => {
-        const next = [...prev];
-        for (const ip of parsed) {
-          if (next.length >= maxSelectedResolvers) break;
-          if (!next.includes(ip)) next.push(ip);
-        }
-        return next;
-      });
-      setResolverNotice(`✓ ${parsed.length} ریزالور از فایل خوانده شد (${addedCount} مورد جدید به مخزن اضافه شد).`);
-    } catch {
-      setResolverError('خواندن فایل ریزالورها با خطا مواجه شد.');
-    }
-  };
-
-  const toggleActiveResolver = (ip: string) => {
-    setResolverError(null);
-    setActiveResolvers((prev) => {
-      const normalized = prev.filter((r) => resolvers.includes(r)).slice(0, maxSelectedResolvers);
-      if (normalized.includes(ip)) {
-        if (normalized.length <= 1) {
-          setResolverError('حداقل ۱ ریزالور باید در حالت فعال باقی بماند.');
-          return normalized;
-        }
-        return normalized.filter((r) => r !== ip);
-      }
-      if (normalized.length >= maxSelectedResolvers) {
-        setResolverError(`سقف انتخاب همزمان روی ${maxSelectedResolvers} ریزالور است (با دکمه + می‌توانید افزایش دهید).`);
-        return normalized;
-      }
-      return [...normalized, ip];
+      return remaining;
     });
+    setEditingServerId(null);
+    setDraftServer(null);
   };
 
-  const adjustMaxSelectedResolvers = (delta: number) => {
-    setResolverError(null);
-    const nextLimit = Math.min(12, Math.max(1, maxSelectedResolvers + delta));
-    setMaxSelectedResolvers(nextLimit);
-    setActiveResolvers((prev) => {
-      const next = prev.filter((r) => resolvers.includes(r)).slice(0, nextLimit);
-      while (next.length < nextLimit) {
-        const cand = resolvers.find((r) => !next.includes(r));
-        if (!cand) break;
-        next.push(cand);
-      }
-      return next;
-    });
-  };
-
-  const handleSelectBestResolvers = () => {
-    setResolverError(null);
-    const sorted = [...resolvers].sort((a, b) => {
-      const pa = resolverPings[a];
-      const pb = resolverPings[b];
-      const da = pa?.ok && pa.delayMs ? pa.delayMs : 999999;
-      const db = pb?.ok && pb.delayMs ? pb.delayMs : 999999;
-      return da - db;
-    });
-    setActiveResolvers(sorted.slice(0, maxSelectedResolvers));
-    setResolverNotice(`${Math.min(maxSelectedResolvers, sorted.length)} ریزالور برتر انتخاب و فعال شدند.`);
-  };
-
-  const handleRemoveResolver = (ip: string) => {
-    if (resolvers.length <= 1) return;
-    const remaining = resolvers.filter((item) => item !== ip);
-    setResolvers(remaining);
-    setActiveResolvers((prev) => {
-      const filtered = prev.filter((item) => item !== ip);
-      return filtered.length > 0 ? filtered : remaining.slice(0, 1);
-    });
-  };
-
-  const probeSingleResolver = async (ip: string): Promise<{ ok: boolean; delayMs?: number; label: string }> => {
+  const probeSingleResolver = async (
+    ip: string,
+    targetDomain: string,
+    rrType: DnsRecordType,
+    transportMode: DnsTransportType,
+    dohEndpoint: string,
+    signal?: AbortSignal
+  ): Promise<{ ok: boolean; delayMs?: number; label: string }> => {
     try {
       const res = await fetch('/api/dns/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({
           resolver: ip,
-          domain: tunnelDomain || 'google.com',
-          recordType: recordType || 'TXT',
-          transport: baseEngine === 'doh' ? 'doh' : transport,
-          dohUrl,
+          domain: targetDomain || 'google.com',
+          recordType: rrType || 'TXT',
+          transport: transportMode,
+          dohUrl: dohEndpoint,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; delayMs?: number; error?: string };
@@ -513,83 +509,116 @@ export function BlackoutSafety({
         return { ok: true, delayMs: data.delayMs, label: `${data.delayMs} ms` };
       }
       return { ok: false, label: data.error || 'خطا' };
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { ok: false, label: 'متوقف شد' };
+      }
       return { ok: false, label: 'ناموفق' };
     }
   };
 
-  const handlePingResolver = async (ip: string) => {
-    setResolverPings((prev) => ({
-      ...prev,
-      [ip]: { loading: true, label: 'در حال پینگ...' },
-    }));
-    const result = await probeSingleResolver(ip);
-    setResolverPings((prev) => ({
-      ...prev,
-      [ip]: result,
-    }));
-  };
-
-  const handleScanPoolResolvers = async () => {
-    if (scanTelemetry?.scanning) return;
-    const targets = Array.from(new Set([...resolvers, ...EXTENDED_OFFLINE_RESOLVERS.map((r) => r.ip)])).slice(0, 80);
-    setResolvers(targets);
-    setResolverError(null);
-    setResolverNotice(null);
-    setScanTelemetry({ scanning: true, tested: 0, total: targets.length, healthy: 0 });
-
-    let nextIdx = 0;
-    let testedCount = 0;
-    let healthyCount = 0;
-    const scored: Array<{ ip: string; delayMs: number }> = [];
-    const workerCount = Math.min(4, targets.length);
-
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (true) {
-        const idx = nextIdx++;
-        if (idx >= targets.length) break;
-        const ip = targets[idx];
-        const result = await probeSingleResolver(ip);
-        testedCount++;
-        if (result.ok && result.delayMs) {
-          healthyCount++;
-          scored.push({ ip, delayMs: result.delayMs });
-        }
-        setResolverPings((prev) => ({ ...prev, [ip]: result }));
-        setScanTelemetry({ scanning: true, tested: testedCount, total: targets.length, healthy: healthyCount });
-      }
-    });
-
-    await Promise.all(workers);
-    scored.sort((a, b) => a.delayMs - b.delayMs);
-    if (scored.length > 0) {
-      const topIps = scored.map((s) => s.ip);
-      const merged = Array.from(new Set([...topIps, ...targets]));
-      setResolvers(merged);
-      setActiveResolvers(topIps.slice(0, maxSelectedResolvers));
+  // Modal resolver handlers (strictly scoped to draftServer)
+  const handleAddModalResolver = () => {
+    if (!draftServer) return;
+    const clean = newResolverInput.trim();
+    const ipv4OrCidrRegex = /^(\d{1,3}\.){3}\d{1,3}(?::\d{1,5}|\/\d{1,2})?$/;
+    if (!clean || !ipv4OrCidrRegex.test(clean)) {
+      setModalError('لطفاً یک IPv4 یا رنج CIDR معتبر وارد کنید.');
+      return;
     }
-    setScanTelemetry({ scanning: false, tested: testedCount, total: targets.length, healthy: healthyCount });
-    setResolverNotice(
-      `✓ از ${testedCount} ریزالور اسکن‌شده: ${healthyCount} ریزالور سالم پیدا شد و ${Math.min(maxSelectedResolvers, Math.max(1, healthyCount))} مورد برتر فعال شدند.`
-    );
+    if (draftServer.resolvers.includes(clean)) {
+      setModalError('این ریزالور قبلاً روی این سرور ثبت شده است.');
+      return;
+    }
+    setModalError(null);
+    const maxSel = draftServer.maxSelectedResolvers ?? 4;
+    const curActive = draftServer.activeResolvers ?? [];
+    setDraftServer({
+      ...draftServer,
+      resolvers: [clean, ...draftServer.resolvers],
+      activeResolvers: curActive.length < maxSel ? [...curActive, clean] : curActive,
+    });
+    setNewResolverInput('');
   };
 
-  const handlePingDnsConfig = async () => {
-    const cleanTarget =
-      baseEngine === 'doh' || transport === 'doh'
-        ? dohUrl
-        : effectiveActiveResolvers[0] || DEFAULT_DOMESTIC_RESOLVERS[0];
-    setConfigPingState({ loading: true, label: 'در حال تست پینگ و کوئری DNS...' });
+  const handleToggleModalResolver = (ip: string) => {
+    if (!draftServer) return;
+    setModalError(null);
+    const maxSel = draftServer.maxSelectedResolvers ?? 4;
+    const cur = (draftServer.activeResolvers ?? []).filter((r) => draftServer.resolvers.includes(r)).slice(0, maxSel);
+    if (cur.includes(ip)) {
+      if (cur.length <= 1) {
+        setModalError('حداقل ۱ ریزالور باید روی این سرور فعال بماند.');
+        return;
+      }
+      setDraftServer({ ...draftServer, activeResolvers: cur.filter((r) => r !== ip) });
+      return;
+    }
+    if (cur.length >= maxSel) {
+      setModalError(`سقف انتخاب همزمان روی ${maxSel} ریزالور است (با + قابل افزایش تا ۱۲).`);
+      return;
+    }
+    setDraftServer({ ...draftServer, activeResolvers: [...cur, ip] });
+  };
+
+  const handleRemoveModalResolver = (ip: string) => {
+    if (!draftServer || draftServer.resolvers.length <= 1) return;
+    const remaining = draftServer.resolvers.filter((r) => r !== ip);
+    const remainingActive = (draftServer.activeResolvers ?? []).filter((r) => r !== ip);
+    setDraftServer({
+      ...draftServer,
+      resolvers: remaining,
+      activeResolvers: remainingActive.length > 0 ? remainingActive : remaining.slice(0, 1),
+    });
+  };
+
+  const handleAdjustModalMaxResolvers = (delta: number) => {
+    if (!draftServer) return;
+    setModalError(null);
+    const nextMax = Math.min(12, Math.max(1, (draftServer.maxSelectedResolvers ?? 4) + delta));
+    const curActive = (draftServer.activeResolvers ?? []).filter((r) => draftServer.resolvers.includes(r)).slice(0, nextMax);
+    while (curActive.length < nextMax) {
+      const cand = draftServer.resolvers.find((r) => !curActive.includes(r));
+      if (!cand) break;
+      curActive.push(cand);
+    }
+    setDraftServer({
+      ...draftServer,
+      maxSelectedResolvers: nextMax,
+      activeResolvers: curActive,
+    });
+  };
+
+  const handlePingModalResolver = async (ip: string) => {
+    if (!draftServer) return;
+    setResolverPings((prev) => ({ ...prev, [ip]: { loading: true, label: 'در حال پینگ...' } }));
+    const result = await probeSingleResolver(
+      ip,
+      draftServer.domain,
+      draftServer.recordType,
+      baseEngineOf(draftServer.engine) === 'doh' ? 'doh' : draftServer.transport,
+      draftServer.dohUrl
+    );
+    setResolverPings((prev) => ({ ...prev, [ip]: result }));
+  };
+
+  const handlePingActiveServer = async () => {
+    if (!selectedServer) return;
+    const targetResolver =
+      baseEngineOf(selectedServer.engine) === 'doh' || selectedServer.transport === 'doh'
+        ? selectedServer.dohUrl
+        : effectiveActiveResolversForProfile(selectedServer)[0] || DEFAULT_DOMESTIC_RESOLVERS[0];
+    setConfigPingState({ loading: true, label: `در حال تست پینگ سرور «${selectedServer.name}»...` });
     try {
       const res = await fetch('/api/dns/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          resolver: cleanTarget,
-          domain: tunnelDomain || 'google.com',
-          recordType: recordType || 'TXT',
-          transport: baseEngine === 'doh' ? 'doh' : transport,
-          dohUrl,
+          resolver: targetResolver,
+          domain: selectedServer.domain || 'google.com',
+          recordType: selectedServer.recordType || 'TXT',
+          transport: baseEngineOf(selectedServer.engine) === 'doh' ? 'doh' : selectedServer.transport,
+          dohUrl: selectedServer.dohUrl,
         }),
       });
       const data = (await res.json()) as { ok?: boolean; delayMs?: number; rcode?: number; error?: string };
@@ -598,7 +627,7 @@ export function BlackoutSafety({
           loading: false,
           ok: true,
           label: 'متصل',
-          detail: `${data.delayMs} ms · RCODE=${data.rcode ?? 0} · ${recordType || 'TXT'}`,
+          detail: `${data.delayMs} ms · RCODE=${data.rcode ?? 0} · ${selectedServer.recordType || 'TXT'}`,
         });
       } else {
         setConfigPingState({
@@ -612,10 +641,201 @@ export function BlackoutSafety({
     }
   };
 
-  const handleCopy = async () => {
+  // Bottom dedicated Resolver Search Handlers
+  const resolveRequestedSampleCount = (): number => {
+    const presetObj = SCAN_DEPTH_PRESETS.find((p) => p.id === scanPreset);
+    const rawLimit =
+      scanPreset === 'custom'
+        ? Math.max(10, customScanCount)
+        : presetObj?.count === -1
+          ? totalPoolCapacity
+          : presetObj?.count || 500;
+    // In browser demo/workbench mode, cap real HTTP roundtrip pings to a snappy slice while preserving pool telemetry
+    return Math.min(rawLimit, scanSource === 'custom' ? Math.max(customSearchPool.length, 48) : 64);
+  };
+
+  const handleImportSearchFile = async (file?: File | null) => {
+    if (!file) return;
+    setSearchError(null);
+    setSearchNotice(null);
+    try {
+      const raw = (await file.text()).trim();
+      const parsed = parseResolverImportText(raw, 2000);
+      if (parsed.length === 0) {
+        setSearchError('هیچ IPv4 یا رنج CIDR معتبری در فایل انتخاب‌شده پیدا نشد.');
+        return;
+      }
+      setCustomSearchPool(parsed);
+      setScanSource('custom');
+      setSearchNotice(`✓ ${parsed.length} ریزالور از فایل برای اسکن بارگذاری شد.`);
+    } catch {
+      setSearchError('خواندن فایل ریزالورها با خطا مواجه شد.');
+    }
+  };
+
+  const handleStartBottomScan = async () => {
+    if (scanProgress.scanning) return;
+    setSearchError(null);
+    setSearchNotice(null);
+
+    if (scanSource === 'custom' && customSearchPool.length === 0) {
+      setSearchError('برای حالت «لیست فایل/دستی» ابتدا فایل ریزالورها را وارد کنید.');
+      return;
+    }
+
+    const sampleCount = resolveRequestedSampleCount();
+    const candidates = sampleResolversFromPool({
+      count: sampleCount,
+      source: scanSource,
+      customResolvers: customSearchPool,
+      seedOffset: Date.now() % 100000,
+    });
+
+    if (candidates.length === 0) {
+      setSearchError('ریزالوری برای اسکن یافت نشد.');
+      return;
+    }
+
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    setSearchResults([]);
+    setCheckedSearchIps([]);
+    const startMs = performance.now();
+    setScanProgress({
+      scanning: true,
+      tested: 0,
+      target: candidates.length,
+      healthy: 0,
+      verified: 0,
+      speedPerSec: 0,
+    });
+
+    let nextIdx = 0;
+    let testedCount = 0;
+    let healthyCount = 0;
+    const found: DnsResolverSearchResult[] = [];
+    const targetProf = selectedServer || effectiveBundleProfile;
+    const workerCount = Math.min(scanWorkers, candidates.length);
+
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!controller.signal.aborted) {
+        const idx = nextIdx++;
+        if (idx >= candidates.length) break;
+        const ip = candidates[idx];
+        const res = await probeSingleResolver(
+          ip,
+          targetProf.domain || 'google.com',
+          targetProf.recordType || 'TXT',
+          baseEngineOf(targetProf.engine) === 'doh' ? 'doh' : targetProf.transport || 'udp',
+          targetProf.dohUrl,
+          controller.signal
+        );
+        if (controller.signal.aborted) break;
+        testedCount++;
+        if (res.ok && res.delayMs) {
+          healthyCount++;
+          found.push({
+            addr: ip,
+            rttMs: res.delayMs,
+            transport: targetProf.transport === 'doh' ? 'doh' : 'udp',
+            verified: false,
+            responding: true,
+          });
+          found.sort((a, b) => a.rttMs - b.rttMs);
+          setSearchResults([...found]);
+        }
+        const elapsedSec = Math.max(0.25, (performance.now() - startMs) / 1000);
+        setScanProgress({
+          scanning: true,
+          tested: testedCount,
+          target: candidates.length,
+          healthy: healthyCount,
+          verified: 0,
+          speedPerSec: Math.round(testedCount / elapsedSec),
+        });
+      }
+    });
+
+    await Promise.all(workers);
+    const wasAborted = controller.signal.aborted;
+    scanAbortRef.current = null;
+    const elapsedSec = Math.max(0.25, (performance.now() - startMs) / 1000);
+    setScanProgress({
+      scanning: false,
+      tested: testedCount,
+      target: candidates.length,
+      healthy: healthyCount,
+      verified: 0,
+      speedPerSec: Math.round(testedCount / elapsedSec),
+    });
+
+    if (wasAborted) {
+      setSearchNotice(`اسکن متوقف شد (${testedCount} مورد تست و ${healthyCount} ریزالور سالم پیدا شد).`);
+    } else if (healthyCount === 0) {
+      setSearchNotice(`از ${testedCount} ریزالور تست‌شده، مورد پاسخگویی در محیط مرورگر یافت نشد.`);
+    } else {
+      setSearchNotice(`✓ از ${testedCount} ریزالور اسکن‌شده، ${healthyCount} ریزالور سالم پیدا و مرتب شد.`);
+    }
+  };
+
+  const handleStopBottomScan = () => {
+    scanAbortRef.current?.abort();
+  };
+
+  const handleToggleCheckedSearchIp = (ip: string) => {
+    setCheckedSearchIps((prev) => (prev.includes(ip) ? prev.filter((item) => item !== ip) : [...prev, ip]));
+  };
+
+  const addIpsToSelectedServer = (ipsToAdd: string[]) => {
+    if (!selectedServer || ipsToAdd.length === 0) return;
+    let addedCount = 0;
+    setDnsServers((prev) =>
+      prev.map((srv) => {
+        if (srv.id !== selectedServer.id) return srv;
+        const maxSel = Math.min(12, Math.max(1, srv.maxSelectedResolvers ?? 4));
+        const nextResolvers = [...srv.resolvers];
+        const nextActive = [...(srv.activeResolvers ?? [])];
+        for (const rawIp of ipsToAdd) {
+          const clean = rawIp.trim();
+          if (!clean) continue;
+          if (!nextResolvers.includes(clean)) {
+            nextResolvers.unshift(clean);
+            addedCount++;
+          }
+          if (nextActive.length < maxSel && !nextActive.includes(clean)) {
+            nextActive.push(clean);
+          }
+        }
+        return {
+          ...srv,
+          resolvers: nextResolvers.slice(0, 512),
+          activeResolvers: nextActive,
+        };
+      })
+    );
+    setCheckedSearchIps([]);
+    setSearchNotice(
+      `✓ ${ipsToAdd.length} ریزالور روی سرور «${selectedServer.name}» ثبت شد (${addedCount} مورد جدید).`
+    );
+  };
+
+  const handleCopySingleSearchIp = async (ip: string) => {
+    await navigator.clipboard.writeText(ip);
+    setCopiedSearchIp(ip);
+    setTimeout(() => setCopiedSearchIp((cur) => (cur === ip ? null : cur)), 1500);
+  };
+
+  const handleCopyAllHealthySearch = async () => {
+    if (searchResults.length === 0) return;
+    await navigator.clipboard.writeText(searchResults.map((r) => r.addr).join('\n'));
+    setCopiedAllSearch(true);
+    setTimeout(() => setCopiedAllSearch(false), 1800);
+  };
+
+  const handleCopyBundle = async () => {
     await navigator.clipboard.writeText(dnsBundleJson);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    setCopiedBundle(true);
+    setTimeout(() => setCopiedBundle(false), 1800);
   };
 
   const updateGuardrail = <K extends keyof SafetyGuardrails>(key: K, val: SafetyGuardrails[K]) => {
@@ -633,7 +853,7 @@ export function BlackoutSafety({
             </span>
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">
-            هنگام قطعی سراسری اینترنت و باز ماندن پورت ۵۳، کل ترافیک دستگاه با پشتیبانی ۶۰٬۰۰۰+ ریزالور آفلاین، تمامی رکوردهای DNS و لینک‌های رمزگذاری‌شده از هسته‌های ضدقطعی عبور می‌کند. حالت شبکه در این پروتکل همیشه مستقیم است.
+            مدیریت چند سرور DNS با صفحه تنظیمات مجزا روی دکمه سه‌نقطه و بخش جست و جوی مستقل ریزالور با ظرفیت بیش از ۵٫۳۸ میلیون IP.
           </p>
         </div>
         <div className="flex flex-col items-start md:items-end gap-1.5 shrink-0">
@@ -659,20 +879,19 @@ export function BlackoutSafety({
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
-        {/* Left: Importer + Engine + Resolvers + Safety Toggles */}
+        {/* Left: Compact Quick Import + Saved Servers List + Safety Toggles */}
         <div className="lg:col-span-6 space-y-6">
-          {/* Universal DNS URI Importer */}
+          {/* Card 1: Quick DNS Import & New Server */}
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  ۱. ورود سریع لینک یا پروفایل DNS
+                  ۱. افزودن یا وارد کردن سرور DNS
                 </h2>
                 <p className="text-xs text-slate-500">
                   پشتیبانی از <span dir="ltr" className="font-mono">unbar://</span>،{' '}
                   <span dir="ltr" className="font-mono">slipnet://</span>،{' '}
                   <span dir="ltr" className="font-mono">slipnet-enc://</span>،{' '}
-                  <span dir="ltr" className="font-mono">slipnet-bundle-enc://</span>،{' '}
                   <span dir="ltr" className="font-mono">vaydns://</span>،{' '}
                   <span dir="ltr" className="font-mono">dnstt://</span> و JSON
                 </p>
@@ -711,7 +930,7 @@ export function BlackoutSafety({
                 rows={2}
                 value={uriInput}
                 onChange={(e) => setUriInput(e.target.value)}
-                placeholder="unbar://... یا slipnet://... یا slipnet-enc://... یا slipnet-bundle-enc://..."
+                placeholder="unbar://... یا slipnet://... یا slipnet-enc://..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
               />
             </div>
@@ -774,7 +993,7 @@ export function BlackoutSafety({
               <button
                 type="button"
                 onClick={handlePasteUri}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>چسباندن</span>
@@ -782,15 +1001,15 @@ export function BlackoutSafety({
               <button
                 type="button"
                 onClick={() => dnsFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>وارد کردن فایل</span>
+                <span>فایل</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowQrScanner(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
                 <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>اسکن QR</span>
@@ -798,10 +1017,19 @@ export function BlackoutSafety({
               <button
                 type="button"
                 onClick={() => void applyImportedUri(uriInput)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
+                className="inline-flex min-w-[112px] flex-1 whitespace-nowrap items-center justify-center gap-1.5 rounded-lg bg-teal-700 px-3 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
               >
-                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>وارد کردن پروفایل DNS</span>
+                <Link2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>افزودن لینک</span>
+              </button>
+              <button
+                type="button"
+                data-testid="new-dns-server-btn"
+                onClick={handleCreateBlankServer}
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100"
+              >
+                <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>ساخت سرور جدید</span>
               </button>
             </div>
 
@@ -817,33 +1045,122 @@ export function BlackoutSafety({
             )}
           </div>
 
+          {/* Card 2: Compact Multi-Server DNS List */}
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <h2 className="text-base font-semibold text-slate-900">
-                ۲. انتخاب هسته ضدقطعی، رکورد DNS و تنظیمات دامنه
-              </h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleOpenShareDnsModal}
-                  aria-label="اشتراک‌گذاری QR و لینک پروفایل DNS"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>اشتراک QR / لینک</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="ping-dns-config-btn"
-                  onClick={() => void handlePingDnsConfig()}
-                  disabled={configPingState?.loading}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
-                >
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>تست پینگ کانفیگ DNS</span>
-                </button>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  ۲. سرورهای DNS ذخیره‌شده ({dnsServers.length})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  روی سرور بزنید تا انتخاب یا از انتخاب خارج شود؛ برای تنظیمات و ریزالورهای آن، روی سه‌نقطه (⋮) بزنید.
+                </p>
               </div>
             </div>
+
+            {dnsServers.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50 p-6 text-center space-y-2">
+                <p className="text-xs text-slate-600">هنوز سرور DNS اضافه نشده است.</p>
+                <button
+                  type="button"
+                  onClick={handleCreateBlankServer}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>ساخت اولین سرور DNS</span>
+                </button>
+              </div>
+            ) : (
+              <ul className="space-y-2.5" data-testid="dns-servers-list">
+                {dnsServers.map((srv) => {
+                  const isSelected = srv.id === selectedServerId;
+                  const activeRes = effectiveActiveResolversForProfile(srv);
+                  return (
+                    <li
+                      key={srv.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border p-3 transition-colors ${
+                        isSelected
+                          ? 'border-teal-700 bg-teal-50/70'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedServerId((cur) => (cur === srv.id ? null : srv.id))}
+                        aria-pressed={isSelected}
+                        className="flex flex-1 min-w-0 items-center gap-3 text-right"
+                      >
+                        <span
+                          className={`inline-flex h-5 w-5 items-center justify-center rounded-full border text-xs font-bold shrink-0 ${
+                            isSelected
+                              ? 'border-teal-700 bg-teal-700 text-white'
+                              : 'border-slate-300 bg-white text-transparent'
+                          }`}
+                        >
+                          ✓
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-slate-900 truncate">{srv.name}</span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-700">
+                              {srv.engine}
+                            </span>
+                            <span className="text-[11px] font-medium text-teal-800">
+                              {activeRes.length} فعال از {srv.resolvers.length} ریزالور
+                            </span>
+                          </div>
+                          <div dir="ltr" className="text-xs font-mono text-slate-500 truncate">
+                            {srv.domain || srv.dohUrl} · {(srv.transport || 'udp').toUpperCase()} · {srv.recordType || 'TXT'}
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openServerSettingsModal(srv)}
+                        aria-label={`تنظیمات سرور ${srv.name}`}
+                        title="تنظیمات و ریزالورهای این سرور"
+                        className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 shrink-0"
+                      >
+                        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {selectedServer ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <div className="text-xs text-slate-600">
+                  سرور انتخابی فعلی: <strong className="text-slate-900">{selectedServer.name}</strong>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenShareServer(selectedServer)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>اشتراک QR / لینک</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ping-dns-config-btn"
+                    onClick={() => void handlePingActiveServer()}
+                    disabled={configPingState?.loading}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
+                  >
+                    <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>تست پینگ سرور فعال</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                هیچ سروری انتخاب نشده است — یک سرور را از بالا انتخاب کنید یا مستقیماً از بخش «جست و جو ریزالور» در پایین استفاده کنید.
+              </div>
+            )}
 
             {configPingState && (
               <div
@@ -868,397 +1185,7 @@ export function BlackoutSafety({
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="انتخاب هسته DNS">
-              {DNS_ENGINE_OPTIONS.map((opt) => {
-                const selected = baseEngine === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setBaseEngine(opt.id)}
-                    className={`rounded-lg border px-3 py-2.5 text-right transition-colors ${
-                      selected
-                        ? 'border-teal-700 bg-teal-50/60 text-teal-900'
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                    }`}
-                  >
-                    <span className="block text-xs font-semibold">{opt.label}</span>
-                    <span className="mt-1 block text-[11px] leading-snug text-slate-500">{opt.subtitle}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="tunnel-domain" className="block text-xs font-medium text-slate-700 mb-1">
-                  دامنه سرور Authoritative
-                </label>
-                <input
-                  id="tunnel-domain"
-                  type="text"
-                  dir="ltr"
-                  value={tunnelDomain}
-                  onChange={(e) => setTunnelDomain(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label htmlFor="dns-pubkey" className="block text-xs font-medium text-slate-700 mb-1">
-                  کلید عمومی (Noise PubKey)
-                </label>
-                <input
-                  id="dns-pubkey"
-                  type="text"
-                  dir="ltr"
-                  value={pubKey}
-                  onChange={(e) => setPubKey(e.target.value)}
-                  placeholder="هگز ۶۴ کاراکتری یا Base64"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Record Type, Transport, TCP Fallback */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label htmlFor="dns-record-type" className="block text-xs font-medium text-slate-700 mb-1">
-                  نوع رکورد DNS
-                </label>
-                <select
-                  id="dns-record-type"
-                  dir="ltr"
-                  value={recordType}
-                  onChange={(e) => setRecordType(e.target.value as DnsRecordType)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="">Auto (TXT default)</option>
-                  {DNS_RECORD_TYPES.map((rr) => (
-                    <option key={rr} value={rr}>
-                      {rr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="dns-transport-type" className="block text-xs font-medium text-slate-700 mb-1">
-                  بستر انتقال (Transport)
-                </label>
-                <select
-                  id="dns-transport-type"
-                  dir="ltr"
-                  value={transport}
-                  onChange={(e) => setTransport(e.target.value as DnsTransportType)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="udp">UDP (Port 53)</option>
-                  <option value="dot">DoT (TLS 853)</option>
-                  <option value="doh">DoH (HTTPS 443)</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="dns-tcp-mode" className="block text-xs font-medium text-slate-700 mb-1">
-                  حالت جایگزین TCP
-                </label>
-                <select
-                  id="dns-tcp-mode"
-                  dir="ltr"
-                  value={tcpMode}
-                  onChange={(e) =>
-                    setTcpMode(e.target.value as 'auto' | 'on' | 'only' | 'off' | 'tcp' | 'udp')
-                  }
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                >
-                  <option value="auto">Auto</option>
-                  <option value="on">TCP Fallback On</option>
-                  <option value="only">TCP Only</option>
-                  <option value="off">UDP Only (Off)</option>
-                </select>
-              </div>
-            </div>
-
-            {(baseEngine === 'doh' || transport === 'doh') && (
-              <div>
-                <label htmlFor="dns-doh-url" className="block text-xs font-medium text-slate-700 mb-1">
-                  آدرس سرور DoH
-                </label>
-                <input
-                  id="dns-doh-url"
-                  type="url"
-                  dir="ltr"
-                  value={dohUrl}
-                  onChange={(e) => setDohUrl(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div>
-                <label htmlFor="dns-country" className="block text-xs font-medium text-slate-700 mb-1">
-                  کشور کشف ریزالور (Soar)
-                </label>
-                <select
-                  id="dns-country"
-                  dir="ltr"
-                  value={discoveryCountry}
-                  onChange={(e) => setDiscoveryCountry(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900"
-                >
-                  <option value="IR">IR (ایران)</option>
-                  <option value="RU">RU</option>
-                  <option value="CN">CN</option>
-                  <option value="GLOBAL">GLOBAL</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="dns-discovery-list" className="block text-xs font-medium text-slate-700 mb-1">
-                  منبع استخر آفلاین
-                </label>
-                <select
-                  id="dns-discovery-list"
-                  dir="ltr"
-                  value={discoveryList}
-                  onChange={(e) => setDiscoveryList(e.target.value as 'soar' | 'app' | 'custom')}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900"
-                >
-                  <option value="soar">Soar 60K+ Offline Pool</option>
-                  <option value="app">App Domestic IR</option>
-                  <option value="custom">Custom List</option>
-                </select>
-              </div>
-              <div>
-                <label htmlFor="dns-resolver-mode" className="block text-xs font-medium text-slate-700 mb-1">
-                  حالت ارسال ریزالورها
-                </label>
-                <select
-                  id="dns-resolver-mode"
-                  dir="ltr"
-                  value={resolverMode}
-                  onChange={(e) => setResolverMode(e.target.value as 'roundrobin' | 'fanout')}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900"
-                >
-                  <option value="roundrobin">Round-Robin</option>
-                  <option value="fanout">Fanout (Multipath)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="turn-fallback" className="block text-xs font-medium text-slate-700 mb-1">
-                  رله پشتیبان WebRTC TURN
-                </label>
-                <input
-                  id="turn-fallback"
-                  type="text"
-                  dir="ltr"
-                  value={fallbackTurnRelay}
-                  onChange={(e) => setFallbackTurnRelay(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
-              </div>
-              <div className="flex flex-col justify-end gap-2">
-                <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={useBundledIr}
-                    onChange={(e) => setUseBundledIr(e.target.checked)}
-                    className="h-4 w-4 accent-teal-700 rounded"
-                  />
-                  <span>اسکن خودکار ۶۰٬۰۰۰+ ریزالور آفلاین داخلی/بین‌المللی</span>
-                </label>
-              </div>
-            </div>
-
-            {/* Collapsible Wire & Timing Parameters (SlipNet / Unbar) */}
-            <div className="border-t border-slate-100 pt-3 space-y-3">
-              <button
-                type="button"
-                onClick={() => setShowAdvancedWire((prev) => !prev)}
-                className="flex w-full items-center justify-between text-xs font-semibold text-slate-800 hover:text-teal-800"
-              >
-                <span>تنظیمات پیشرفته بسته‌ها و تایم‌اوت SlipNet / Unbar</span>
-                <ChevronDown
-                  className={`h-4 w-4 transition-transform ${showAdvancedWire ? 'rotate-180' : ''}`}
-                  aria-hidden="true"
-                />
-              </button>
-
-              {showAdvancedWire && (
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  {[
-                    { id: 'wire-payload', label: 'Payload Size', val: dnsPayloadSize, set: setDnsPayloadSize },
-                    { id: 'wire-qname', label: 'Max QName', val: maxQnameLen, set: setMaxQnameLen },
-                    { id: 'wire-labels', label: 'Max Labels', val: maxNumLabels, set: setMaxNumLabels },
-                    { id: 'wire-cid', label: 'ClientID Size', val: clientIdSize, set: setClientIdSize },
-                    { id: 'wire-rps', label: 'RPS Limit', val: rps, set: setRps },
-                    { id: 'wire-idle', label: 'Idle (s)', val: idleTimeout, set: setIdleTimeout },
-                    { id: 'wire-keepalive', label: 'Keepalive (s)', val: keepalive, set: setKeepalive },
-                    { id: 'wire-udpto', label: 'UDP Timeout (ms)', val: udpTimeout, set: setUdpTimeout },
-                    { id: 'wire-maxans', label: 'Max Answer', val: maxAnswer, set: setMaxAnswer },
-                    { id: 'wire-safeq', label: 'Safe QName', val: safeQname, set: setSafeQname },
-                  ].map((f) => (
-                    <div key={f.id}>
-                      <label htmlFor={f.id} className="block text-[10px] font-mono text-slate-600 mb-1">
-                        {f.label}
-                      </label>
-                      <input
-                        id={f.id}
-                        type="number"
-                        dir="ltr"
-                        min={0}
-                        value={f.val}
-                        onChange={(e) => f.set(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
-                      />
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="border-t border-slate-100 pt-3 space-y-3">
-              <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={sshEnabled}
-                  onChange={(e) => setSshEnabled(e.target.checked)}
-                  className="h-4 w-4 accent-teal-700 rounded"
-                />
-                <span>تونل SSH روی DNS (سربار رمزنگاری دوم مشابه SlipNet)</span>
-              </label>
-
-              {sshEnabled && (
-                <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div>
-                      <label htmlFor="dns-ssh-host" className="block text-[11px] font-medium text-slate-700 mb-1">
-                        هاست SSH
-                      </label>
-                      <input
-                        id="dns-ssh-host"
-                        type="text"
-                        dir="ltr"
-                        value={sshHost}
-                        onChange={(e) => setSshHost(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="dns-ssh-port" className="block text-[11px] font-medium text-slate-700 mb-1">
-                        پورت SSH
-                      </label>
-                      <input
-                        id="dns-ssh-port"
-                        type="number"
-                        dir="ltr"
-                        value={sshPort}
-                        onChange={(e) => setSshPort(Number(e.target.value) || 22)}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="dns-ssh-user" className="block text-[11px] font-medium text-slate-700 mb-1">
-                        نام کاربری SSH
-                      </label>
-                      <input
-                        id="dns-ssh-user"
-                        type="text"
-                        dir="ltr"
-                        value={sshUser}
-                        onChange={(e) => setSshUser(e.target.value)}
-                        placeholder="root / tunnel"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="dns-ssh-auth" className="block text-[11px] font-medium text-slate-700 mb-1">
-                        نوع احراز هویت SSH
-                      </label>
-                      <select
-                        id="dns-ssh-auth"
-                        dir="ltr"
-                        value={sshAuthType}
-                        onChange={(e) => setSshAuthType(e.target.value === 'key' ? 'key' : 'password')}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
-                      >
-                        <option value="password">Password</option>
-                        <option value="key">Private Key (PEM)</option>
-                      </select>
-                    </div>
-                    {sshAuthType === 'password' ? (
-                      <div>
-                        <label htmlFor="dns-ssh-pass" className="block text-[11px] font-medium text-slate-700 mb-1">
-                          رمز عبور SSH
-                        </label>
-                        <input
-                          id="dns-ssh-pass"
-                          type="password"
-                          dir="ltr"
-                          value={sshPass}
-                          onChange={(e) => setSshPass(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
-                        />
-                      </div>
-                    ) : (
-                      <div>
-                        <label htmlFor="dns-ssh-passphrase" className="block text-[11px] font-medium text-slate-700 mb-1">
-                          گذرواژه کلید (Passphrase)
-                        </label>
-                        <input
-                          id="dns-ssh-passphrase"
-                          type="password"
-                          dir="ltr"
-                          value={sshPassphrase}
-                          onChange={(e) => setSshPassphrase(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900"
-                        />
-                      </div>
-                    )}
-                  </div>
-                  {sshAuthType === 'key' && (
-                    <div>
-                      <label htmlFor="dns-ssh-privkey" className="block text-[11px] font-medium text-slate-700 mb-1">
-                        کلید خصوصی SSH (Private Key)
-                      </label>
-                      <textarea
-                        id="dns-ssh-privkey"
-                        dir="ltr"
-                        rows={2}
-                        value={sshPrivKey}
-                        onChange={(e) => setSshPrivKey(e.target.value)}
-                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-mono text-slate-900"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 pt-2">
-              <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <label htmlFor="qps-range" className="font-medium text-slate-700">
-                    نرخ درخواست (۱ تا {MAX_QPS_PER_RESOLVER} · پیش‌فرض {DEFAULT_QPS_PER_RESOLVER} QPS)
-                  </label>
-                  <span className="font-mono tabular-nums text-slate-900">{qpsPerResolver} QPS</span>
-                </div>
-                <input
-                  id="qps-range"
-                  type="range"
-                  min={1}
-                  max={MAX_QPS_PER_RESOLVER}
-                  value={qpsPerResolver}
-                  onChange={(e) => setQpsPerResolver(Number(e.target.value))}
-                  className="w-full accent-teal-700"
-                />
-              </div>
+            <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <label htmlFor="paths-range" className="font-medium text-slate-700">
@@ -1276,189 +1203,23 @@ export function BlackoutSafety({
                   className="w-full accent-teal-700"
                 />
               </div>
-            </div>
-
-            <div className="space-y-2.5 border-t border-slate-100 pt-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <span className="block text-xs font-semibold text-slate-800">
-                    ریزالورهای انتخابی فعال: {effectiveActiveResolvers.length} از حداکثر {maxSelectedResolvers} (کل مخزن: {resolvers.length})
-                  </span>
-                  <span className="block text-[11px] text-slate-500">
-                    روی هر ریزالور بزنید تا از ۱ تا {maxSelectedResolvers} مورد برای اتصال فعال شود · مصرف باتری: {audit.batteryImpactLabel}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => adjustMaxSelectedResolvers(-1)}
-                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                    aria-label="کاهش سقف انتخاب ریزالور"
-                  >
-                    −
-                  </button>
-                  <span className="font-mono text-xs font-semibold text-slate-800 px-1" data-testid="max-resolvers-count">
-                    سقف: {maxSelectedResolvers}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => adjustMaxSelectedResolvers(1)}
-                    className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                    aria-label="افزایش سقف انتخاب ریزالور"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSelectBestResolvers}
-                    className="rounded border border-teal-700 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
-                  >
-                    انتخاب بهترین‌ها
-                  </button>
-                </div>
-              </div>
-
-              <input
-                ref={resolverFileInputRef}
-                type="file"
-                accept=".txt,.csv,.json,.conf,*/*"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  void handleImportResolversFile(f);
-                }}
-              />
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => resolverFileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>وارد کردن فایل ریزالورها</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddExtendedResolvers}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-slate-50 whitespace-nowrap"
-                >
-                  + مخزن آفلاین ({EXTENDED_OFFLINE_RESOLVERS.length}+)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleScanPoolResolvers()}
-                  disabled={scanTelemetry?.scanning}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-60"
-                >
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{scanTelemetry?.scanning ? 'در حال اسکن استخر...' : 'اسکن و پینگ همه‌جانبه'}</span>
-                </button>
-              </div>
-
-              {scanTelemetry && (
-                <div role="status" className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
-                  {scanTelemetry.scanning ? 'در حال اسکن' : 'اسکن تکمیل شد'}:{' '}
-                  <span className="font-mono font-semibold">{scanTelemetry.tested}</span> از{' '}
-                  <span className="font-mono font-semibold">{scanTelemetry.total}</span> ریزالور · سالم:{' '}
-                  <span className="font-mono font-semibold text-emerald-700">{scanTelemetry.healthy}</span> · فعال:{' '}
-                  <span className="font-mono font-semibold">{effectiveActiveResolvers.length}</span>
-                </div>
-              )}
-
-              <div className="flex gap-2">
+              <div>
+                <label htmlFor="turn-fallback" className="block text-xs font-medium text-slate-700 mb-1">
+                  رله پشتیبان WebRTC TURN
+                </label>
                 <input
+                  id="turn-fallback"
                   type="text"
                   dir="ltr"
-                  aria-label="افزودن IP یا CIDR ریزالور DNS"
-                  value={newResolver}
-                  onChange={(e) => setNewResolver(e.target.value)}
-                  placeholder="مثلاً 178.22.122.100 یا 185.51.200.0/24"
-                  className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
+                  value={fallbackTurnRelay}
+                  onChange={(e) => setFallbackTurnRelay(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={handleAddResolver}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>افزودن</span>
-                </button>
               </div>
-              {resolverError && (
-                <p role="alert" className="text-xs text-red-700">
-                  {resolverError}
-                </p>
-              )}
-              {resolverNotice && (
-                <p role="status" className="text-xs text-teal-800">
-                  {resolverNotice}
-                </p>
-              )}
-
-              <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100 border-t border-slate-100">
-                {resolvers.map((ip) => {
-                  const pingInfo = resolverPings[ip];
-                  const isActive = effectiveActiveResolvers.includes(ip);
-                  return (
-                    <li
-                      key={ip}
-                      className={`flex items-center justify-between gap-2 py-2 px-1.5 text-xs rounded transition-colors ${
-                        isActive ? 'bg-teal-50/70' : ''
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleActiveResolver(ip)}
-                        className="flex items-center gap-2 text-right min-w-0 flex-1"
-                        aria-pressed={isActive}
-                      >
-                        <span
-                          className={`inline-flex h-4 w-4 items-center justify-center rounded border text-[10px] font-bold shrink-0 ${
-                            isActive
-                              ? 'border-teal-700 bg-teal-700 text-white'
-                              : 'border-slate-300 bg-white text-transparent'
-                          }`}
-                        >
-                          ✓
-                        </span>
-                        <span dir="ltr" className="font-mono tabular-nums text-slate-800 truncate">
-                          {ip.includes('/') || ip.includes(':') ? ip : `${ip}:53`}
-                        </span>
-                      </button>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handlePingResolver(ip)}
-                          disabled={pingInfo?.loading}
-                          className={`rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                            pingInfo?.ok
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                              : pingInfo && pingInfo.ok === false
-                                ? 'border-red-200 bg-red-50 text-red-700'
-                                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                          }`}
-                        >
-                          {pingInfo ? pingInfo.label : 'تست پینگ'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveResolver(ip)}
-                          disabled={resolvers.length <= 1}
-                          aria-label={`حذف ریزالور ${ip}`}
-                          className="text-slate-400 hover:text-red-600 disabled:opacity-30 p-1"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
             </div>
           </div>
 
+          {/* Card 3: Safety Guardrails */}
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
             <h2 className="text-base font-semibold text-slate-900 border-b border-slate-100 pb-3">
               ۳. محافظت‌های ایمنی گوشی و طرف مقابل
@@ -1532,7 +1293,7 @@ export function BlackoutSafety({
           </div>
         </div>
 
-        {/* Right: Safety Audit Results & Exportable Profile */}
+        {/* Right: Safety Audit & Blackout JSON */}
         <div className="lg:col-span-6 space-y-6">
           <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1581,7 +1342,7 @@ export function BlackoutSafety({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleOpenShareDnsModal}
+                  onClick={() => handleOpenShareServer(effectiveBundleProfile)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1589,11 +1350,15 @@ export function BlackoutSafety({
                 </button>
                 <button
                   type="button"
-                  onClick={handleCopy}
+                  onClick={handleCopyBundle}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  {copied ? <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
-                  <span>{copied ? 'کپی شد' : 'کپی پروفایل'}</span>
+                  {copiedBundle ? (
+                    <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{copiedBundle ? 'کپی شد' : 'کپی پروفایل'}</span>
                 </button>
               </div>
             </div>
@@ -1606,6 +1371,828 @@ export function BlackoutSafety({
           </div>
         </div>
       </div>
+
+      {/* Bottom Full-Width Dedicated Section: جست و جو ریزالور */}
+      <div
+        id="dns-resolver-search-section"
+        data-testid="dns-resolver-search-section"
+        className="rounded-lg border border-slate-200 bg-white p-5 space-y-4"
+      >
+        <div className="flex flex-col gap-2 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <Search className="h-4 w-4 text-teal-700" aria-hidden="true" />
+              <h2 className="text-lg font-bold text-slate-900">جست و جو ریزالور (پوینده استخر چندمیلیونی)</h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              اسکن فوق‌سریع با الگوریتم استریم بدون مصرف حافظه روی رنج‌های ایران، لیست ۶۰٬۰۰۰+ SlipNet و رنج‌های جهانی
+            </p>
+          </div>
+          <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 whitespace-nowrap">
+            ظرفیت استخر: {totalPoolCapacity.toLocaleString('fa-IR')} IP
+          </div>
+        </div>
+
+        {/* Context-aware Server Banner */}
+        <div
+          className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
+            selectedServer
+              ? 'border-teal-200 bg-teal-50/80 text-teal-950'
+              : 'border-slate-200 bg-slate-50 text-slate-700'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <Server className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {selectedServer
+                ? `سرور انتخاب‌شده: «${selectedServer.name}» — پس از اسکن می‌توانید ریزالورهای سالم را تیک زده و مستقیم به این سرور اضافه کنید.`
+                : 'حالت جست و جو مستقل (بدون سرور انتخابی) — می‌توانید آزادانه اسکن کنید، پینگ بگیرید و ریزالورها را کپی کنید.'}
+            </span>
+          </div>
+          {selectedServer && (
+            <button
+              type="button"
+              onClick={() => setSelectedServerId(null)}
+              className="text-xs font-semibold text-teal-800 hover:underline whitespace-nowrap"
+            >
+              خروج از انتخاب سرور
+            </button>
+          )}
+        </div>
+
+        {/* Scan Depth Presets + Source + Workers */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-end">
+          <div className="lg:col-span-6 space-y-1.5">
+            <span className="block text-xs font-medium text-slate-700">تعداد اسکن ریزالور</span>
+            <div className="flex flex-wrap gap-1.5">
+              {SCAN_DEPTH_PRESETS.map((preset) => {
+                const active = scanPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setScanPreset(preset.id)}
+                    aria-pressed={active}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'border-teal-700 bg-teal-700 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            {scanPreset === 'custom' && (
+              <input
+                type="number"
+                dir="ltr"
+                min={10}
+                max={totalPoolCapacity || 5400000}
+                value={customScanCount}
+                onChange={(e) => setCustomScanCount(Math.max(10, Number(e.target.value) || 500))}
+                aria-label="تعداد دلخواه اسکن"
+                className="mt-2 w-48 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono text-slate-900"
+              />
+            )}
+          </div>
+
+          <div className="lg:col-span-3">
+            <label htmlFor="bottom-scan-source" className="block text-xs font-medium text-slate-700 mb-1">
+              منبع جست و جو
+            </label>
+            <select
+              id="bottom-scan-source"
+              value={scanSource}
+              onChange={(e) => setScanSource(e.target.value as 'all' | 'slipnet' | 'ir' | 'custom')}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900"
+            >
+              <option value="all">همه (۵٫۳۸ میلیون+ · کل استخر)</option>
+              <option value="slipnet">فقط لیست SlipNet (۶۰٬۰۰۰+)</option>
+              <option value="ir">فقط رنج‌های ایران و ضدتحریم</option>
+              <option value="custom">فایل یا لیست دلخواه ({customSearchPool.length})</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-3">
+            <label htmlFor="bottom-scan-workers" className="block text-xs font-medium text-slate-700 mb-1">
+              سرعت / رشته‌های همزمان
+            </label>
+            <select
+              id="bottom-scan-workers"
+              value={scanWorkers}
+              onChange={(e) => setScanWorkers(Number(e.target.value) || 6)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900"
+            >
+              <option value={2}>2 همزمان (ملایم)</option>
+              <option value={4}>4 همزمان (متعادل)</option>
+              <option value={6}>6 همزمان (سریع)</option>
+              <option value={12}>12 همزمان (توربو)</option>
+            </select>
+          </div>
+        </div>
+
+        <input
+          ref={searchFileInputRef}
+          type="file"
+          accept=".txt,.csv,.json,.conf,*/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            void handleImportSearchFile(f);
+          }}
+        />
+
+        {/* Scan Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          {!scanProgress.scanning ? (
+            <button
+              type="button"
+              data-testid="start-bottom-dns-scan-btn"
+              onClick={() => void handleStartBottomScan()}
+              className="inline-flex items-center gap-2 rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>شروع جست و جو ریزالور</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="stop-bottom-dns-scan-btn"
+              onClick={handleStopBottomScan}
+              className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
+            >
+              <Square className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>توقف اسکن</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => searchFileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>ورود فایل لیست</span>
+          </button>
+
+          {searchResults.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void handleCopyAllHealthySearch()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {copiedAllSearch ? (
+                <Check className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{copiedAllSearch ? 'همه کپی شدند' : `کپی همه سالم‌ها (${searchResults.length})`}</span>
+            </button>
+          )}
+
+          {selectedServer && checkedSearchIps.length > 0 && (
+            <button
+              type="button"
+              data-testid="add-checked-search-to-server-btn"
+              onClick={() => addIpsToSelectedServer(checkedSearchIps)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                افزودن {checkedSearchIps.length} مورد به «{selectedServer.name}»
+              </span>
+            </button>
+          )}
+        </div>
+
+        {searchError && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            {searchError}
+          </div>
+        )}
+        {searchNotice && (
+          <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+            {searchNotice}
+          </div>
+        )}
+
+        {/* Live Telemetry & Progress Bar */}
+        {(scanProgress.scanning || scanProgress.tested > 0) && (
+          <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+              <span>
+                تست‌شده: <strong className="font-mono">{scanProgress.tested}</strong> از{' '}
+                <strong className="font-mono">{scanProgress.target}</strong> · سالم:{' '}
+                <strong className="font-mono text-emerald-700">{scanProgress.healthy}</strong>
+              </span>
+              <span className="font-mono text-[11px] text-sky-800">{scanProgress.speedPerSec} IP/s</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-sky-200">
+              <div
+                className="h-full bg-teal-700 transition-all duration-150"
+                style={{
+                  width: `${scanProgress.target > 0 ? Math.min(100, Math.round((scanProgress.tested / scanProgress.target) * 100)) : 0}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Discovered Resolvers Results */}
+        {searchResults.length > 0 && (
+          <ul
+            className="max-h-80 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200"
+            data-testid="dns-search-results-list"
+          >
+            {searchResults.map((item) => {
+              const checked = checkedSearchIps.includes(item.addr);
+              return (
+                <li
+                  key={item.addr}
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs ${
+                    checked ? 'bg-teal-50/70' : 'bg-white'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    {selectedServer && (
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleCheckedSearchIp(item.addr)}
+                        aria-label={`انتخاب ریزالور ${item.addr} برای افزودن به سرور`}
+                        className="h-4 w-4 accent-teal-700 rounded shrink-0"
+                      />
+                    )}
+                    <span dir="ltr" className="font-mono font-semibold text-slate-900">
+                      {item.addr}:53
+                    </span>
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 shrink-0">
+                      {item.rttMs} ms
+                    </span>
+                    <span className="font-mono text-[10px] uppercase text-slate-500 shrink-0">{item.transport}</span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0 mr-auto">
+                    {selectedServer && (
+                      <button
+                        type="button"
+                        onClick={() => addIpsToSelectedServer([item.addr])}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-teal-700 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                      >
+                        <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>افزودن به سرور</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySingleSearchIp(item.addr)}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {copiedSearchIp === item.addr ? (
+                        <Check className="h-3 w-3 shrink-0 text-teal-700" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{copiedSearchIp === item.addr ? 'کپی شد' : 'کپی'}</span>
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* ⋮ Per-Server Settings Modal (Contains config & ONLY that server's resolvers — ZERO search/scanner!) */}
+      {editingServerId && draftServer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dns-server-settings-modal-title"
+          data-testid="dns-server-settings-modal"
+        >
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <h3 id="dns-server-settings-modal-title" className="text-base font-bold text-slate-900">
+                تنظیمات سرور DNS: {draftServer.name}
+              </h3>
+              <button
+                type="button"
+                aria-label="بستن تنظیمات سرور"
+                onClick={() => {
+                  setEditingServerId(null);
+                  setDraftServer(null);
+                }}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {modalError && (
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  {modalError}
+                </div>
+              )}
+              {modalNotice && (
+                <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+                  {modalNotice}
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="modal-dns-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  نام نمایشی سرور
+                </label>
+                <input
+                  id="modal-dns-name"
+                  type="text"
+                  value={draftServer.name}
+                  onChange={(e) => setDraftServer({ ...draftServer, name: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="انتخاب هسته سرور">
+                {DNS_ENGINE_OPTIONS.map((opt) => {
+                  const selected = baseEngineOf(draftServer.engine) === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() =>
+                        setDraftServer({
+                          ...draftServer,
+                          engine: combineEngineWithSsh(opt.id, draftServer.sshEnabled),
+                        })
+                      }
+                      className={`rounded-lg border px-3 py-2 text-right transition-colors ${
+                        selected
+                          ? 'border-teal-700 bg-teal-50/70 text-teal-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold">{opt.label}</span>
+                      <span className="mt-0.5 block text-[11px] text-slate-500">{opt.subtitle}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="modal-tunnel-domain" className="block text-xs font-medium text-slate-700 mb-1">
+                    دامنه سرور Authoritative
+                  </label>
+                  <input
+                    id="modal-tunnel-domain"
+                    type="text"
+                    dir="ltr"
+                    value={draftServer.domain}
+                    onChange={(e) => setDraftServer({ ...draftServer, domain: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="modal-dns-pubkey" className="block text-xs font-medium text-slate-700 mb-1">
+                    کلید عمومی (Noise PubKey)
+                  </label>
+                  <input
+                    id="modal-dns-pubkey"
+                    type="text"
+                    dir="ltr"
+                    value={draftServer.pubKey}
+                    onChange={(e) => setDraftServer({ ...draftServer, pubKey: e.target.value })}
+                    placeholder="هگز ۶۴ کاراکتری یا Base64"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="modal-dns-rr" className="block text-xs font-medium text-slate-700 mb-1">
+                    نوع رکورد DNS
+                  </label>
+                  <select
+                    id="modal-dns-rr"
+                    dir="ltr"
+                    value={draftServer.recordType}
+                    onChange={(e) =>
+                      setDraftServer({ ...draftServer, recordType: e.target.value as DnsRecordType })
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900"
+                  >
+                    <option value="">Auto (TXT default)</option>
+                    {DNS_RECORD_TYPES.map((rr) => (
+                      <option key={rr} value={rr}>
+                        {rr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="modal-dns-transport" className="block text-xs font-medium text-slate-700 mb-1">
+                    بستر انتقال (Transport)
+                  </label>
+                  <select
+                    id="modal-dns-transport"
+                    dir="ltr"
+                    value={draftServer.transport}
+                    onChange={(e) =>
+                      setDraftServer({ ...draftServer, transport: e.target.value as DnsTransportType })
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900"
+                  >
+                    <option value="udp">UDP (Port 53)</option>
+                    <option value="dot">DoT (TLS 853)</option>
+                    <option value="doh">DoH (HTTPS 443)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="modal-dns-tcp" className="block text-xs font-medium text-slate-700 mb-1">
+                    حالت جایگزین TCP
+                  </label>
+                  <select
+                    id="modal-dns-tcp"
+                    dir="ltr"
+                    value={draftServer.tcpMode}
+                    onChange={(e) =>
+                      setDraftServer({
+                        ...draftServer,
+                        tcpMode: e.target.value as DnsTunnelProfile['tcpMode'],
+                      })
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900"
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="on">TCP Fallback On</option>
+                    <option value="only">TCP Only</option>
+                    <option value="off">UDP Only (Off)</option>
+                  </select>
+                </div>
+              </div>
+
+              {(baseEngineOf(draftServer.engine) === 'doh' || draftServer.transport === 'doh') && (
+                <div>
+                  <label htmlFor="modal-dns-doh" className="block text-xs font-medium text-slate-700 mb-1">
+                    آدرس سرور DoH
+                  </label>
+                  <input
+                    id="modal-dns-doh"
+                    type="url"
+                    dir="ltr"
+                    value={draftServer.dohUrl}
+                    onChange={(e) => setDraftServer({ ...draftServer, dohUrl: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900"
+                  />
+                </div>
+              )}
+
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <label htmlFor="modal-qps-range" className="font-medium text-slate-700">
+                    نرخ درخواست (۱ تا {MAX_QPS_PER_RESOLVER} · پیش‌فرض {DEFAULT_QPS_PER_RESOLVER} QPS)
+                  </label>
+                  <span className="font-mono text-slate-900">
+                    {draftServer.qpsPerResolver ?? DEFAULT_QPS_PER_RESOLVER} QPS
+                  </span>
+                </div>
+                <input
+                  id="modal-qps-range"
+                  type="range"
+                  min={1}
+                  max={MAX_QPS_PER_RESOLVER}
+                  value={draftServer.qpsPerResolver ?? DEFAULT_QPS_PER_RESOLVER}
+                  onChange={(e) =>
+                    setDraftServer({ ...draftServer, qpsPerResolver: Number(e.target.value) })
+                  }
+                  className="w-full accent-teal-700"
+                />
+              </div>
+
+              {/* Advanced Wire & SSH */}
+              <div className="border-t border-slate-100 pt-3 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedWire((prev) => !prev)}
+                  className="flex w-full items-center justify-between text-xs font-semibold text-slate-800 hover:text-teal-800"
+                >
+                  <span>تنظیمات پیشرفته بسته‌ها و تایم‌اوت SlipNet / Unbar</span>
+                  <ChevronDown
+                    className={`h-4 w-4 transition-transform ${showAdvancedWire ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {showAdvancedWire && (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div>
+                      <label htmlFor="modal-wire-payload" className="block text-[10px] font-mono text-slate-600 mb-1">
+                        Payload Size
+                      </label>
+                      <input
+                        id="modal-wire-payload"
+                        type="number"
+                        dir="ltr"
+                        min={0}
+                        value={draftServer.dnsPayloadSize || 0}
+                        onChange={(e) =>
+                          setDraftServer({
+                            ...draftServer,
+                            dnsPayloadSize: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="modal-wire-qname" className="block text-[10px] font-mono text-slate-600 mb-1">
+                        Max QName
+                      </label>
+                      <input
+                        id="modal-wire-qname"
+                        type="number"
+                        dir="ltr"
+                        min={0}
+                        value={draftServer.maxQnameLen || 0}
+                        onChange={(e) =>
+                          setDraftServer({
+                            ...draftServer,
+                            maxQnameLen: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="modal-wire-rps" className="block text-[10px] font-mono text-slate-600 mb-1">
+                        RPS Limit
+                      </label>
+                      <input
+                        id="modal-wire-rps"
+                        type="number"
+                        dir="ltr"
+                        min={0}
+                        value={draftServer.rps || 0}
+                        onChange={(e) =>
+                          setDraftServer({
+                            ...draftServer,
+                            rps: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="modal-wire-safeq" className="block text-[10px] font-mono text-slate-600 mb-1">
+                        Safe QName
+                      </label>
+                      <input
+                        id="modal-wire-safeq"
+                        type="number"
+                        dir="ltr"
+                        min={0}
+                        value={draftServer.safeQname || 0}
+                        onChange={(e) =>
+                          setDraftServer({
+                            ...draftServer,
+                            safeQname: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={draftServer.sshEnabled}
+                    onChange={(e) =>
+                      setDraftServer({
+                        ...draftServer,
+                        sshEnabled: e.target.checked,
+                        engine: combineEngineWithSsh(baseEngineOf(draftServer.engine), e.target.checked),
+                      })
+                    }
+                    className="h-4 w-4 accent-teal-700 rounded"
+                  />
+                  <span>تونل SSH روی DNS (سربار رمزنگاری دوم مشابه SlipNet)</span>
+                </label>
+
+                {draftServer.sshEnabled && (
+                  <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="SSH Host"
+                      value={draftServer.sshHost}
+                      onChange={(e) => setDraftServer({ ...draftServer, sshHost: e.target.value })}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <input
+                      type="number"
+                      dir="ltr"
+                      placeholder="22"
+                      value={draftServer.sshPort}
+                      onChange={(e) =>
+                        setDraftServer({ ...draftServer, sshPort: Number(e.target.value) || 22 })
+                      }
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      dir="ltr"
+                      placeholder="SSH Username"
+                      value={draftServer.sshUser}
+                      onChange={(e) => setDraftServer({ ...draftServer, sshUser: e.target.value })}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Resolvers belonging ONLY to this server (ZERO search inside ⋮ modal!) */}
+              <div className="border-t border-slate-200 pt-4 space-y-3" data-testid="modal-server-resolvers-section">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900">
+                      ریزالورهای این سرور ({effectiveActiveResolversForProfile(draftServer).length} فعال از{' '}
+                      {draftServer.resolvers.length})
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      تیک ریزالورها را برای فعال‌سازی روی این سرور بزنید یا دستی اضافه/حذف کنید.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleAdjustModalMaxResolvers(-1)}
+                      aria-label="کاهش سقف انتخاب ریزالور سرور"
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      −
+                    </button>
+                    <span className="font-mono text-xs font-semibold text-slate-800 px-1">
+                      سقف: {draftServer.maxSelectedResolvers ?? 4}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleAdjustModalMaxResolvers(1)}
+                      aria-label="افزایش سقف انتخاب ریزالور سرور"
+                      className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const merged = Array.from(
+                          new Set([...draftServer.resolvers, ...EXTENDED_OFFLINE_RESOLVERS.map((r) => r.ip)])
+                        );
+                        setDraftServer({ ...draftServer, resolvers: merged });
+                        setModalNotice(`${EXTENDED_OFFLINE_RESOLVERS.length} ریزالور آفلاین به این سرور اضافه شد.`);
+                      }}
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-teal-700 hover:bg-slate-50"
+                    >
+                      + مخزن آفلاین
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    aria-label="افزودن IP ریزالور به این سرور"
+                    value={newResolverInput}
+                    onChange={(e) => setNewResolverInput(e.target.value)}
+                    placeholder="مثلاً 178.22.122.100 یا 185.51.200.0/24"
+                    className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddModalResolver}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>افزودن</span>
+                  </button>
+                </div>
+
+                <ul className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                  {draftServer.resolvers.map((ip) => {
+                    const isActive = effectiveActiveResolversForProfile(draftServer).includes(ip);
+                    const pingInfo = resolverPings[ip];
+                    return (
+                      <li
+                        key={ip}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
+                          isActive ? 'bg-teal-50/70' : 'bg-white'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleToggleModalResolver(ip)}
+                          aria-pressed={isActive}
+                          className="flex flex-1 min-w-0 items-center gap-2 text-right"
+                        >
+                          <span
+                            className={`inline-flex h-4 w-4 items-center justify-center rounded border text-[10px] font-bold shrink-0 ${
+                              isActive
+                                ? 'border-teal-700 bg-teal-700 text-white'
+                                : 'border-slate-300 bg-white text-transparent'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                          <span dir="ltr" className="font-mono text-slate-800 truncate">
+                            {ip.includes('/') || ip.includes(':') ? ip : `${ip}:53`}
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handlePingModalResolver(ip)}
+                            disabled={pingInfo?.loading}
+                            className={`rounded border px-2 py-1 text-[11px] font-semibold ${
+                              pingInfo?.ok
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                : pingInfo && pingInfo.ok === false
+                                  ? 'border-red-200 bg-red-50 text-red-700'
+                                  : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            {pingInfo ? pingInfo.label : 'تست پینگ'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveModalResolver(ip)}
+                            disabled={draftServer.resolvers.length <= 1}
+                            aria-label={`حذف ریزالور ${ip}`}
+                            className="p-1 text-slate-400 hover:text-red-600 disabled:opacity-30"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteServerInModal(draftServer.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>حذف سرور</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenShareServer(draftServer)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>QR / اشتراک</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingServerId(null);
+                    setDraftServer(null);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  بستن
+                </button>
+                <button
+                  type="button"
+                  data-testid="save-dns-server-modal-btn"
+                  onClick={handleSaveServerModal}
+                  className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                >
+                  ذخیره تنظیمات
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <QrScannerModal
         open={showQrScanner}

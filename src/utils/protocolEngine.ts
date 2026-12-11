@@ -10,6 +10,7 @@ import type {
   PsiphonConfig,
   SafetyAuditResult,
   SafetyGuardrails,
+  SavedDnsTunnelProfile,
   SubscriptionStatus,
   ThreatRegime,
   V2raySubscriptionItem,
@@ -51,10 +52,10 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     url: 'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
   },
   {
-    id: 'morpheusadam-iran',
-    title: 'MorpheusAdam (شبکه‌های محدودشده)',
-    subtitle: 'بسته اختصاصی بهینه‌شده برای شبکه‌های محدودشده ایران (iran.txt)',
-    url: 'https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt',
+    id: 'anonymous',
+    title: 'انونیموس (Anonymous)',
+    subtitle: 'تجمیع چندمنبعی پرسرعت و بروزرسانی مداوم کانفیگ‌های فیلترشده (4n0nymou3)',
+    url: 'https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt',
   },
   {
     id: 'mahsanet',
@@ -63,10 +64,10 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     url: 'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
   },
   {
-    id: 'matinghanbari',
-    title: 'متین قنبری (MatinGhanbari)',
-    subtitle: 'کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز',
-    url: 'https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt',
+    id: 'patterniha',
+    title: 'پترنیها (Patterniha)',
+    subtitle: 'مجموعه کانفیگ‌های رایگان و تست‌شده مخزن Patterniha (Free-Configs)',
+    url: 'https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt',
   },
   {
     id: '0xradikal-top100',
@@ -212,6 +213,190 @@ export const EXTENDED_OFFLINE_RESOLVERS = [
   { ip: '64.6.64.6', label: 'Verisign Public DNS' },
   { ip: '80.80.80.80', label: 'Freenom World DNS' },
 ] as const;
+
+export interface DnsCidrBlockSpec {
+  label: string;
+  startIp: number;
+  count: number;
+  isIr: boolean;
+}
+
+function ip4Num(a: number, b: number, c: number, d: number): number {
+  return (((a & 255) << 24) | ((b & 255) << 16) | ((c & 255) << 8) | (d & 255)) >>> 0;
+}
+
+export const MULTI_MILLION_DNS_CIDRS: ReadonlyArray<DnsCidrBlockSpec> = [
+  { label: 'IR-TCI-5.112/13', startIp: ip4Num(5, 112, 0, 0), count: 1 << 19, isIr: true },
+  { label: 'IR-Irancell-5.160/13', startIp: ip4Num(5, 160, 0, 0), count: 1 << 19, isIr: true },
+  { label: 'IR-TCI-2.176/13', startIp: ip4Num(2, 176, 0, 0), count: 1 << 19, isIr: true },
+  { label: 'IR-TCI-151.232/13', startIp: ip4Num(151, 232, 0, 0), count: 1 << 19, isIr: true },
+  { label: 'IR-MCI-188.208/14', startIp: ip4Num(188, 208, 0, 0), count: 1 << 18, isIr: true },
+  { label: 'IR-Rightel-31.56/14', startIp: ip4Num(31, 56, 0, 0), count: 1 << 18, isIr: true },
+  { label: 'IR-Pars-46.224/14', startIp: ip4Num(46, 224, 0, 0), count: 1 << 18, isIr: true },
+  { label: 'IR-MCI-37.254/15', startIp: ip4Num(37, 254, 0, 0), count: 1 << 17, isIr: true },
+  { label: 'IR-TIC-78.38/15', startIp: ip4Num(78, 38, 0, 0), count: 1 << 17, isIr: true },
+  { label: 'IR-Pars-91.98/15', startIp: ip4Num(91, 98, 0, 0), count: 1 << 17, isIr: true },
+  { label: 'IR-Asiatech-94.182/15', startIp: ip4Num(94, 182, 0, 0), count: 1 << 17, isIr: true },
+  { label: 'IR-Shatel-85.15/16', startIp: ip4Num(85, 15, 0, 0), count: 1 << 16, isIr: true },
+  { label: 'IR-Afranet-79.127/16', startIp: ip4Num(79, 127, 0, 0), count: 1 << 16, isIr: true },
+  { label: 'IR-Asiatech-89.165/16', startIp: ip4Num(89, 165, 0, 0), count: 1 << 16, isIr: true },
+  { label: 'IR-Afranet-109.122.192/18', startIp: ip4Num(109, 122, 192, 0), count: 1 << 14, isIr: true },
+  { label: 'IR-DC-176.65.192/18', startIp: ip4Num(176, 65, 192, 0), count: 1 << 14, isIr: true },
+  { label: 'IR-Shecan-178.22.120/21', startIp: ip4Num(178, 22, 120, 0), count: 1 << 11, isIr: true },
+  { label: 'IR-Arvan-185.143.232/22', startIp: ip4Num(185, 143, 232, 0), count: 1 << 10, isIr: true },
+  { label: 'IR-Begzar-185.51.200/22', startIp: ip4Num(185, 51, 200, 0), count: 1 << 10, isIr: true },
+  { label: 'IR-Respina-185.88.152/22', startIp: ip4Num(185, 88, 152, 0), count: 1 << 10, isIr: true },
+  { label: 'IR-Mobinnet-185.105.236/22', startIp: ip4Num(185, 105, 236, 0), count: 1 << 10, isIr: true },
+  { label: 'IR-Anycast-194.36.172/22', startIp: ip4Num(194, 36, 172, 0), count: 1 << 10, isIr: true },
+  { label: 'GL-AWS-34.192/12', startIp: ip4Num(34, 192, 0, 0), count: 1 << 20, isIr: false },
+  { label: 'GL-Cloudflare-104.16/13', startIp: ip4Num(104, 16, 0, 0), count: 1 << 19, isIr: false },
+  { label: 'GL-Cloudflare-172.64/13', startIp: ip4Num(172, 64, 0, 0), count: 1 << 19, isIr: false },
+  { label: 'GL-CloudFront-13.224/14', startIp: ip4Num(13, 224, 0, 0), count: 1 << 18, isIr: false },
+  { label: 'GL-Cloudflare-162.158/15', startIp: ip4Num(162, 158, 0, 0), count: 1 << 17, isIr: false },
+  { label: 'GL-Fastly-151.101/16', startIp: ip4Num(151, 101, 0, 0), count: 1 << 16, isIr: false },
+  { label: 'GL-Fastly-199.232/16', startIp: ip4Num(199, 232, 0, 0), count: 1 << 16, isIr: false },
+  { label: 'GL-Cloudflare-141.101.64/18', startIp: ip4Num(141, 101, 64, 0), count: 1 << 14, isIr: false },
+  { label: 'GL-Cloudflare-188.114.96/20', startIp: ip4Num(188, 114, 96, 0), count: 1 << 12, isIr: false },
+  { label: 'GL-OpenDNS-208.67.220/22', startIp: ip4Num(208, 67, 220, 0), count: 1 << 10, isIr: false },
+  { label: 'GL-NextDNS-45.90.28/22', startIp: ip4Num(45, 90, 28, 0), count: 1 << 10, isIr: false },
+  { label: 'GL-CleanBrowsing-185.228.168/23', startIp: ip4Num(185, 228, 168, 0), count: 1 << 9, isIr: false },
+  { label: 'GL-AdGuard-94.140.14/23', startIp: ip4Num(94, 140, 14, 0), count: 1 << 9, isIr: false },
+  { label: 'GL-Cloudflare-1.1.1/24', startIp: ip4Num(1, 1, 1, 0), count: 1 << 8, isIr: false },
+  { label: 'GL-Cloudflare-1.0.0/24', startIp: ip4Num(1, 0, 0, 0), count: 1 << 8, isIr: false },
+  { label: 'GL-Google-8.8.8/24', startIp: ip4Num(8, 8, 8, 0), count: 1 << 8, isIr: false },
+  { label: 'GL-Google-8.8.4/24', startIp: ip4Num(8, 8, 4, 0), count: 1 << 8, isIr: false },
+  { label: 'GL-Quad9-9.9.9/24', startIp: ip4Num(9, 9, 9, 0), count: 1 << 8, isIr: false },
+  { label: 'GL-Quad9-149.112.112/24', startIp: ip4Num(149, 112, 112, 0), count: 1 << 8, isIr: false },
+];
+
+export function computeMultiMillionPoolCapacity(irOnly = false): number {
+  let cidrSum = 0;
+  for (const blk of MULTI_MILLION_DNS_CIDRS) {
+    if (irOnly && !blk.isIr) continue;
+    cidrSum += blk.count;
+  }
+  const curatedCount = irOnly ? EXTENDED_OFFLINE_RESOLVERS.length : 60000;
+  return cidrSum + curatedCount;
+}
+
+function gcdNum(a: number, b: number): number {
+  let x = a;
+  let y = b;
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+export function sampleResolversFromPool(options: {
+  count: number;
+  source: 'all' | 'slipnet' | 'ir' | 'custom';
+  customResolvers?: string[];
+  seedOffset?: number;
+}): string[] {
+  const limit = Math.max(1, Math.min(2000, Math.round(options.count || 64)));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (ip: string) => {
+    const clean = ip.trim().replace(/:53$/, '');
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  if (options.customResolvers) {
+    for (const r of options.customResolvers) {
+      add(r);
+      if (out.length >= limit) return out;
+    }
+  }
+  if (options.source === 'custom') {
+    return out.slice(0, limit);
+  }
+  for (const r of EXTENDED_OFFLINE_RESOLVERS) {
+    add(r.ip);
+    if (out.length >= limit) return out;
+  }
+  if (options.source === 'slipnet') {
+    return out.slice(0, limit);
+  }
+
+  const blocks = MULTI_MILLION_DNS_CIDRS.filter((b) => options.source !== 'ir' || b.isIr);
+  const blockTotal = blocks.reduce((acc, b) => acc + b.count, 0);
+  if (blockTotal <= 0) return out;
+
+  let stride = Math.max(17, Math.floor(blockTotal * 0.61803398875));
+  if (stride >= blockTotal) stride = Math.max(1, blockTotal - 1);
+  while (gcdNum(stride, blockTotal) !== 1) {
+    stride = stride + 1 >= blockTotal ? 1 : stride + 1;
+  }
+
+  const offset = Math.abs(Math.round(options.seedOffset || 0)) % blockTotal;
+  const maxIters = Math.min(blockTotal, (limit - out.length) * 3 + 32);
+  for (let i = 0; i < maxIters && out.length < limit; i++) {
+    let slot = Number((BigInt(i + offset) * BigInt(stride)) % BigInt(blockTotal));
+    for (const blk of blocks) {
+      if (slot < blk.count) {
+        let ip = (blk.startIp + slot) >>> 0;
+        const lastOct = ip & 0xff;
+        if (lastOct === 0) ip = (ip | 1) >>> 0;
+        else if (lastOct === 255) ip = (ip - 1) >>> 0;
+        const ipStr = `${(ip >>> 24) & 255}.${(ip >>> 16) & 255}.${(ip >>> 8) & 255}.${ip & 255}`;
+        add(ipStr);
+        break;
+      }
+      slot -= blk.count;
+    }
+  }
+  return out;
+}
+
+export function createDefaultDnsServerProfile(
+  partial: Partial<DnsTunnelProfile> = {}
+): SavedDnsTunnelProfile {
+  const seedResolvers =
+    partial.resolvers && partial.resolvers.length > 0
+      ? partial.resolvers
+      : DEFAULT_DOMESTIC_RESOLVERS.slice(0, 4);
+  const maxSel = Math.min(12, Math.max(1, partial.maxSelectedResolvers ?? 4));
+  const seedActive =
+    partial.activeResolvers && partial.activeResolvers.length > 0
+      ? partial.activeResolvers.filter((r) => seedResolvers.includes(r)).slice(0, maxSel)
+      : seedResolvers.slice(0, maxSel);
+  return {
+    id: partial.id || `dns_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: partial.name || 'سرور DNS ضدقطعی',
+    engine: partial.engine || 'soar',
+    domain: partial.domain ?? 't.ramer-dns.org',
+    pubKey: partial.pubKey ?? '',
+    dohUrl: partial.dohUrl ?? 'https://1.1.1.1/dns-query',
+    transport: partial.transport ?? 'udp',
+    recordType: partial.recordType ?? '',
+    resolvers: seedResolvers,
+    activeResolvers: seedActive.length > 0 ? seedActive : seedResolvers.slice(0, 1),
+    maxSelectedResolvers: maxSel,
+    qpsPerResolver: Math.min(
+      MAX_QPS_PER_RESOLVER,
+      Math.max(1, partial.qpsPerResolver ?? DEFAULT_QPS_PER_RESOLVER)
+    ),
+    tcpMode: partial.tcpMode ?? 'auto',
+    discoveryEnabled: partial.discoveryEnabled ?? true,
+    discoveryCountry: partial.discoveryCountry ?? 'IR',
+    discoveryList: partial.discoveryList ?? 'soar',
+    resolverMode: partial.resolverMode ?? 'roundrobin',
+    dnsttCompat: partial.dnsttCompat ?? false,
+    sshEnabled: partial.sshEnabled ?? false,
+    sshHost: partial.sshHost ?? '127.0.0.1',
+    sshPort: partial.sshPort ?? 22,
+    sshUser: partial.sshUser ?? '',
+    sshPass: partial.sshPass ?? '',
+    sshAuthType: partial.sshAuthType ?? 'password',
+    sshPrivKey: partial.sshPrivKey ?? '',
+    sshPassphrase: partial.sshPassphrase ?? '',
+  };
+}
 
 export function parseResolverImportText(raw: string, maxTotal = 512): string[] {
   const normalizedDigits = raw

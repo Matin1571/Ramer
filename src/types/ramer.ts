@@ -273,6 +273,7 @@ export type DnsRecordType = '' | 'TXT' | 'CNAME' | 'A' | 'AAAA' | 'MX' | 'NS' | 
 export type DnsTransportType = 'udp' | 'dot' | 'doh';
 
 export interface DnsTunnelProfile {
+  id?: string;
   name: string;
   engine: DnsEngineType;
   domain: string;
@@ -281,6 +282,9 @@ export interface DnsTunnelProfile {
   transport?: DnsTransportType;
   recordType?: DnsRecordType;
   resolvers: string[];
+  activeResolvers?: string[];
+  maxSelectedResolvers?: number;
+  qpsPerResolver?: number;
   tcpMode: 'auto' | 'on' | 'only' | 'off' | 'tcp' | 'udp';
   discoveryEnabled: boolean;
   discoveryCountry?: string;
@@ -310,6 +314,25 @@ export interface DnsTunnelProfile {
   sshPrivKey?: string;
   sshPassphrase?: string;
   rawUri?: string;
+}
+
+export interface SavedDnsTunnelProfile extends DnsTunnelProfile {
+  id: string;
+  transport: DnsTransportType;
+  recordType: DnsRecordType;
+  activeResolvers: string[];
+  maxSelectedResolvers: number;
+  qpsPerResolver: number;
+}
+
+export interface DnsResolverSearchResult {
+  addr: string;
+  rttMs: number;
+  verified: boolean;
+  transport?: DnsTransportType;
+  responding?: boolean;
+  tcpSupported?: boolean;
+  source?: string;
 }
 
 export interface BlackoutDnsConfig {

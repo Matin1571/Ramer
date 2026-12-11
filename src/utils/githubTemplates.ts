@@ -429,6 +429,14 @@ func Java_${jniPkg}_RamerNative_getDnsScanProgress(env *C.JNIEnv, cls C.jclass) 
 	return returnCStringToJava(env, transport.GetDnsScanProgressJSON())
 }
 
+//export Java_${jniPkg}_RamerNative_stopDnsScan
+func Java_${jniPkg}_RamerNative_stopDnsScan(env *C.JNIEnv, cls C.jclass) {
+	defer func() {
+		_ = recover()
+	}()
+	transport.StopDnsScan()
+}
+
 //export Java_${jniPkg}_RamerNative_pingDnsConfig
 func Java_${jniPkg}_RamerNative_pingDnsConfig(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
 	defer func() {
@@ -5397,6 +5405,9 @@ type ClientProfile struct {
 	DnsPayloadSize      int      \`json:"dns_payload_size"\`
 	DnsDiscoveryList    string   \`json:"dns_discovery_list"\`
 	DnsDiscoveryCustom  string   \`json:"dns_discovery_custom"\`
+	DnsScanLimit        int      \`json:"dns_scan_limit"\`
+	DnsScanWorkers      int      \`json:"dns_scan_workers"\`
+	DnsScanSource       string   \`json:"dns_scan_source"\`
 	DnsSshEnabled       bool     \`json:"dns_ssh_enabled"\`
 	DnsSshHost          string   \`json:"dns_ssh_host"\`
 	DnsSshPort          int      \`json:"dns_ssh_port"\`
@@ -6341,6 +6352,50 @@ func parseCloudflareTraceCountry(body string) string {
 	return ""
 }
 
+func parseCountryIsJson(body string) string {
+	idx := strings.Index(body, "{")
+	if idx < 0 {
+		return ""
+	}
+	var payload struct {
+		Country string \`json:"country"\`
+	}
+	if err := json.Unmarshal([]byte(body[idx:]), &payload); err != nil {
+		return ""
+	}
+	code := strings.ToUpper(strings.TrimSpace(payload.Country))
+	if len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z' && code != "XX" && code != "T1" {
+		return code
+	}
+	return ""
+}
+
+func fetchCountryIsOverConn(rawConn net.Conn) string {
+	if rawConn == nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
+	tConn := tls.Client(rawConn, &tls.Config{
+		ServerName: "api.country.is",
+		MinVersion: tls.VersionTLS12,
+	})
+	if err := tConn.Handshake(); err != nil {
+		_ = tConn.Close()
+		return ""
+	}
+	defer tConn.Close()
+	if _, wErr := io.WriteString(tConn, "GET / HTTP/1.1\\r\\nHost: api.country.is\\r\\nUser-Agent: RAMVPN\\r\\nAccept: application/json\\r\\nConnection: close\\r\\n\\r\\n"); wErr != nil {
+		return ""
+	}
+	buf := make([]byte, 2048)
+	n, _ := io.ReadFull(tConn, buf)
+	if n <= 0 {
+		return ""
+	}
+	return parseCountryIsJson(string(buf[:n]))
+}
+
 func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	if rawConn == nil {
 		return ""
@@ -6371,6 +6426,20 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	return parseCloudflareTraceCountry(string(buf[:n]))
 }
 
+func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) string {
+	if c, err := dialTarget("api.country.is:443"); err == nil {
+		if cc := fetchCountryIsOverConn(c); cc != "" {
+			return cc
+		}
+	}
+	if c, err := dialTarget("1.1.1.1:443"); err == nil {
+		if cc := fetchCloudflareTraceCountry(c); cc != "" {
+			return cc
+		}
+	}
+	return ""
+}
+
 func (e *Engine) triggerCountryProbeAsync() {
 	if !e.running.Load() {
 		return
@@ -6389,50 +6458,48 @@ func (e *Engine) triggerCountryProbeAsync() {
 				switch e.profile.Mode {
 				case "psiphon":
 					if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
-						if c, err := dialViaSocks5(sAddr, "1.1.1.1:443", 4*time.Second); err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							return dialViaSocks5(sAddr, addr, 4*time.Second)
+						})
 					}
 				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
 					sAddr, sUser, sPass := e.activeInternalSocksAddr()
-					if c, err := dialViaSocks5WithAuth(sAddr, "1.1.1.1:443", sUser, sPass, 4*time.Second); err == nil {
-						code = fetchCloudflareTraceCountry(c)
+					if sAddr != "" {
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							return dialViaSocks5WithAuth(sAddr, addr, sUser, sPass, 4*time.Second)
+						})
 					}
 				case "wireguard", "wg", "amneziawg", "awg":
 					if awgSess := e.getAmneziaSess(); awgSess != nil {
-						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-						c, err := awgSess.Dial(ctx, "tcp", "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+							defer cancel()
+							return awgSess.Dial(ctx, "tcp", addr)
+						})
 					}
 				case "aether", "warp":
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
-						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-						c, err := wgN.DialContext(ctx, "tcp", "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+							defer cancel()
+							return wgN.DialContext(ctx, "tcp", addr)
+						})
 					}
 				case "ikev2", "relay", "ikev2-eap":
 					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
-						ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-						c, err := ikSess.tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+							defer cancel()
+							return ikSess.tnet.DialContext(ctx, "tcp", addr)
+						})
 					}
 				default:
 					if isDnsTunnelMode(e.profile.Mode) {
-						ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
-						c, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:443")
-						cancel()
-						if err == nil {
-							code = fetchCloudflareTraceCountry(c)
-						}
+						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+							ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+							defer cancel()
+							return e.dialDnsTunnelTarget(ctx, addr)
+						})
 					}
 				}
 				if code != "" && e.running.Load() {
@@ -24538,9 +24605,199 @@ type dnsResolverProbeItem struct {
 	Responding bool   \`json:"responding"\`
 }
 
+type dnsCidrBlock struct {
+	Label string
+	Start uint32
+	Count uint32
+	IsIR  bool
+}
+
+func ip4Uint32(a, b, c, d byte) uint32 {
+	return uint32(a)<<24 | uint32(b)<<16 | uint32(c)<<8 | uint32(d)
+}
+
+func uint32ToAddr53(v uint32) string {
+	return fmt.Sprintf("%d.%d.%d.%d:53", byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
+}
+
+// multiMillionDnsCidrs represents a compact multi-million IPv4 search space (~5.35M+ IPs)
+// with zero heap allocation, spanning Iranian ISP/transit/anti-sanction blocks and global public resolvers/anycast edges.
+var multiMillionDnsCidrs = []dnsCidrBlock{
+	// Iranian ISPs, Mobile Operators, Datacenters & Anti-Sanction Pools (~3,220,000+ IPs)
+	{Label: "IR-TCI-5.112/13", Start: ip4Uint32(5, 112, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-Irancell-5.160/13", Start: ip4Uint32(5, 160, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-TCI-2.176/13", Start: ip4Uint32(2, 176, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-TCI-151.232/13", Start: ip4Uint32(151, 232, 0, 0), Count: 1 << 19, IsIR: true},
+	{Label: "IR-MCI-188.208/14", Start: ip4Uint32(188, 208, 0, 0), Count: 1 << 18, IsIR: true},
+	{Label: "IR-Rightel-31.56/14", Start: ip4Uint32(31, 56, 0, 0), Count: 1 << 18, IsIR: true},
+	{Label: "IR-Pars-46.224/14", Start: ip4Uint32(46, 224, 0, 0), Count: 1 << 18, IsIR: true},
+	{Label: "IR-MCI-37.254/15", Start: ip4Uint32(37, 254, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-TIC-78.38/15", Start: ip4Uint32(78, 38, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-Pars-91.98/15", Start: ip4Uint32(91, 98, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-Asiatech-94.182/15", Start: ip4Uint32(94, 182, 0, 0), Count: 1 << 17, IsIR: true},
+	{Label: "IR-Shatel-85.15/16", Start: ip4Uint32(85, 15, 0, 0), Count: 1 << 16, IsIR: true},
+	{Label: "IR-Afranet-79.127/16", Start: ip4Uint32(79, 127, 0, 0), Count: 1 << 16, IsIR: true},
+	{Label: "IR-Asiatech-89.165/16", Start: ip4Uint32(89, 165, 0, 0), Count: 1 << 16, IsIR: true},
+	{Label: "IR-Afranet-109.122.192/18", Start: ip4Uint32(109, 122, 192, 0), Count: 1 << 14, IsIR: true},
+	{Label: "IR-DC-176.65.192/18", Start: ip4Uint32(176, 65, 192, 0), Count: 1 << 14, IsIR: true},
+	{Label: "IR-Shecan-178.22.120/21", Start: ip4Uint32(178, 22, 120, 0), Count: 1 << 11, IsIR: true},
+	{Label: "IR-Arvan-185.143.232/22", Start: ip4Uint32(185, 143, 232, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Begzar-185.51.200/22", Start: ip4Uint32(185, 51, 200, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Respina-185.88.152/22", Start: ip4Uint32(185, 88, 152, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Mobinnet-185.105.236/22", Start: ip4Uint32(185, 105, 236, 0), Count: 1 << 10, IsIR: true},
+	{Label: "IR-Anycast-194.36.172/22", Start: ip4Uint32(194, 36, 172, 0), Count: 1 << 10, IsIR: true},
+
+	// Global Anycast, Public DNS & Transit Pools (~2,500,000+ IPs)
+	{Label: "GL-AWS-34.192/12", Start: ip4Uint32(34, 192, 0, 0), Count: 1 << 20, IsIR: false},
+	{Label: "GL-Cloudflare-104.16/13", Start: ip4Uint32(104, 16, 0, 0), Count: 1 << 19, IsIR: false},
+	{Label: "GL-Cloudflare-172.64/13", Start: ip4Uint32(172, 64, 0, 0), Count: 1 << 19, IsIR: false},
+	{Label: "GL-CloudFront-13.224/14", Start: ip4Uint32(13, 224, 0, 0), Count: 1 << 18, IsIR: false},
+	{Label: "GL-Cloudflare-162.158/15", Start: ip4Uint32(162, 158, 0, 0), Count: 1 << 17, IsIR: false},
+	{Label: "GL-Fastly-151.101/16", Start: ip4Uint32(151, 101, 0, 0), Count: 1 << 16, IsIR: false},
+	{Label: "GL-Fastly-199.232/16", Start: ip4Uint32(199, 232, 0, 0), Count: 1 << 16, IsIR: false},
+	{Label: "GL-Cloudflare-141.101.64/18", Start: ip4Uint32(141, 101, 64, 0), Count: 1 << 14, IsIR: false},
+	{Label: "GL-Cloudflare-188.114.96/20", Start: ip4Uint32(188, 114, 96, 0), Count: 1 << 12, IsIR: false},
+	{Label: "GL-OpenDNS-208.67.220/22", Start: ip4Uint32(208, 67, 220, 0), Count: 1 << 10, IsIR: false},
+	{Label: "GL-NextDNS-45.90.28/22", Start: ip4Uint32(45, 90, 28, 0), Count: 1 << 10, IsIR: false},
+	{Label: "GL-CleanBrowsing-185.228.168/23", Start: ip4Uint32(185, 228, 168, 0), Count: 1 << 9, IsIR: false},
+	{Label: "GL-AdGuard-94.140.14/23", Start: ip4Uint32(94, 140, 14, 0), Count: 1 << 9, IsIR: false},
+	{Label: "GL-Cloudflare-1.1.1/24", Start: ip4Uint32(1, 1, 1, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Cloudflare-1.0.0/24", Start: ip4Uint32(1, 0, 0, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Google-8.8.8/24", Start: ip4Uint32(8, 8, 8, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Google-8.8.4/24", Start: ip4Uint32(8, 8, 4, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Quad9-9.9.9/24", Start: ip4Uint32(9, 9, 9, 0), Count: 1 << 8, IsIR: false},
+	{Label: "GL-Quad9-149.112.112/24", Start: ip4Uint32(149, 112, 112, 0), Count: 1 << 8, IsIR: false},
+}
+
+func gcdUint64(a, b uint64) uint64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// computeMultiMillionPoolCapacity returns the total candidate count of the multi-million CIDR pool + embedded curated pools.
+func computeMultiMillionPoolCapacity(irOnly bool) int64 {
+	var cidrSum int64
+	for _, blk := range multiMillionDnsCidrs {
+		if irOnly && !blk.IsIR {
+			continue
+		}
+		cidrSum += int64(blk.Count)
+	}
+	curated := int64(len(bundledIranianResolvers))
+	if !irOnly {
+		curated += int64(len(bundledSlipnetResolvers))
+	}
+	return cidrSum + curated
+}
+
+// buildDnsCidrBlocksForSource returns CIDR blocks matching the requested scan source.
+func buildDnsCidrBlocksForSource(source string) []dnsCidrBlock {
+	if source == "slipnet" || source == "custom" || source == "single" {
+		return nil
+	}
+	irOnly := source == "ir"
+	blocks := make([]dnsCidrBlock, 0, len(multiMillionDnsCidrs))
+	for _, blk := range multiMillionDnsCidrs {
+		if irOnly && !blk.IsIR {
+			continue
+		}
+		blocks = append(blocks, blk)
+	}
+	return blocks
+}
+
+// dnsResolverStream iterates curated seed resolvers first and then uniformly covers multi-million CIDRs via coprime modular stride in O(1) memory.
+type dnsResolverStream struct {
+	seeds      []string
+	blocks     []dnsCidrBlock
+	blockTotal uint64
+	stride     uint64
+	totalCap   int64
+}
+
+func newDnsResolverStream(seeds []string, blocks []dnsCidrBlock) *dnsResolverStream {
+	var blockTotal uint64
+	for _, blk := range blocks {
+		blockTotal += uint64(blk.Count)
+	}
+	var stride uint64 = 1
+	if blockTotal > 3 {
+		// Golden-ratio stride coprime to blockTotal guarantees uniform coverage across subnets with zero duplicates
+		cand := uint64(float64(blockTotal) * 0.61803398875)
+		if cand < 17 {
+			cand = 17
+		}
+		if cand >= blockTotal {
+			cand = blockTotal - 1
+		}
+		for gcdUint64(cand, blockTotal) != 1 {
+			cand++
+			if cand >= blockTotal {
+				cand = 1
+			}
+		}
+		stride = cand
+	}
+	return &dnsResolverStream{
+		seeds:      seeds,
+		blocks:     blocks,
+		blockTotal: blockTotal,
+		stride:     stride,
+		totalCap:   int64(len(seeds)) + int64(blockTotal),
+	}
+}
+
+func (s *dnsResolverStream) at(index int64) string {
+	if index < 0 || index >= s.totalCap {
+		return ""
+	}
+	if index < int64(len(s.seeds)) {
+		return s.seeds[index]
+	}
+	if s.blockTotal == 0 {
+		return ""
+	}
+	rel := uint64(index - int64(len(s.seeds)))
+	// Avoid uint64 multiplication overflow by splitting hi/lo when blockTotal is large
+	slot := mulModUint64(rel, s.stride, s.blockTotal)
+	for _, blk := range s.blocks {
+		cnt := uint64(blk.Count)
+		if slot < cnt {
+			ip := blk.Start + uint32(slot)
+			lastOct := ip & 0xff
+			if lastOct == 0 {
+				ip |= 1
+			} else if lastOct == 255 {
+				ip--
+			}
+			return uint32ToAddr53(ip)
+		}
+		slot -= cnt
+	}
+	return ""
+}
+
+func mulModUint64(a, b, mod uint64) uint64 {
+	if mod == 0 {
+		return 0
+	}
+	var res uint64
+	a %= mod
+	for b > 0 {
+		if b&1 == 1 {
+			res = (res + a) % mod
+		}
+		a = (a << 1) % mod
+		b >>= 1
+	}
+	return res
+}
+
 func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsResolverProbeItem {
 	query := buildDNSQueryPacket("example.com", 1)
-	if mode != "tcp" {
+	if mode != "tcp" && mode != "only" {
 		start := time.Now()
 		c, err := net.DialTimeout("udp", addr, timeout)
 		if err == nil {
@@ -24560,7 +24817,7 @@ func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsR
 			_ = c.Close()
 		}
 	}
-	if mode == "tcp" || mode == "auto" {
+	if mode == "tcp" || mode == "only" || mode == "on" || mode == "auto" {
 		start := time.Now()
 		c, err := net.DialTimeout("tcp", addr, timeout)
 		if err == nil {
@@ -24587,116 +24844,237 @@ func probePlainDnsResolver(addr string, mode string, timeout time.Duration) dnsR
 }
 
 var (
-	dnsScanActive   atomic.Bool
-	dnsScanStage    atomic.Value
-	dnsScanTotal    atomic.Int64
-	dnsScanTested   atomic.Int64
-	dnsScanHealthy  atomic.Int64
-	dnsScanVerified atomic.Int64
+	dnsScanActive       atomic.Bool
+	dnsScanStage        atomic.Value
+	dnsScanTotal        atomic.Int64
+	dnsScanTested       atomic.Int64
+	dnsScanHealthy      atomic.Int64
+	dnsScanVerified     atomic.Int64
+	dnsScanPoolCapacity atomic.Int64
+	dnsScanStartNano    atomic.Int64
+
+	dnsScanCancelMu sync.Mutex
+	dnsScanCancel   context.CancelFunc
+
+	dnsScanResultsMu sync.Mutex
+	dnsScanTopItems  []dnsResolverProbeItem
 )
 
-// GetDnsScanProgressJSON returns real-time progress for an in-flight or completed DNS resolver scan.
+const maxDnsTopStored = 250
+
+func recordDnsTopResultLocked(item dnsResolverProbeItem) {
+	for i := range dnsScanTopItems {
+		if dnsScanTopItems[i].Addr == item.Addr {
+			if item.Verified && !dnsScanTopItems[i].Verified || item.RTTMs < dnsScanTopItems[i].RTTMs {
+				dnsScanTopItems[i] = item
+			}
+			return
+		}
+	}
+	dnsScanTopItems = append(dnsScanTopItems, item)
+	sort.Slice(dnsScanTopItems, func(i, j int) bool {
+		if dnsScanTopItems[i].Verified != dnsScanTopItems[j].Verified {
+			return dnsScanTopItems[i].Verified
+		}
+		return dnsScanTopItems[i].RTTMs < dnsScanTopItems[j].RTTMs
+	})
+	if len(dnsScanTopItems) > maxDnsTopStored {
+		dnsScanTopItems = dnsScanTopItems[:maxDnsTopStored]
+	}
+}
+
+// StopDnsScan cancels an in-flight DNS resolver scan immediately.
+func StopDnsScan() {
+	dnsScanCancelMu.Lock()
+	cancel := dnsScanCancel
+	dnsScanCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// GetDnsScanProgressJSON returns real-time progress and top discovered resolvers for an in-flight or completed DNS resolver scan.
 func GetDnsScanProgressJSON() string {
 	stage, _ := dnsScanStage.Load().(string)
 	if stage == "" {
 		stage = "idle"
 	}
+	tested := dnsScanTested.Load()
+	var speedPerSec int64
+	if startNs := dnsScanStartNano.Load(); startNs > 0 && tested > 0 {
+		elapsedMs := max(int64(250), (time.Now().UnixNano()-startNs)/1e6)
+		speedPerSec = (tested * 1000) / elapsedMs
+	}
+	poolCap := dnsScanPoolCapacity.Load()
+	if poolCap <= 0 {
+		poolCap = computeMultiMillionPoolCapacity(false)
+	}
+	dnsScanResultsMu.Lock()
+	topCopy := append([]dnsResolverProbeItem(nil), dnsScanTopItems...)
+	dnsScanResultsMu.Unlock()
+	if len(topCopy) > 80 {
+		topCopy = topCopy[:80]
+	}
+
 	b, _ := json.Marshal(struct {
-		Active   bool   \`json:"active"\`
-		Stage    string \`json:"stage"\`
-		Total    int64  \`json:"total"\`
-		Tested   int64  \`json:"tested"\`
-		Healthy  int64  \`json:"healthy"\`
-		Verified int64  \`json:"verified"\`
+		Active       bool                   \`json:"active"\`
+		Stage        string                 \`json:"stage"\`
+		Total        int64                  \`json:"total"\`
+		Tested       int64                  \`json:"tested"\`
+		Healthy      int64                  \`json:"healthy"\`
+		Verified     int64                  \`json:"verified"\`
+		PoolCapacity int64                  \`json:"pool_capacity"\`
+		SpeedPerSec  int64                  \`json:"speed_per_sec"\`
+		TopResults   []dnsResolverProbeItem \`json:"top_results,omitempty"\`
 	}{
-		Active:   dnsScanActive.Load(),
-		Stage:    stage,
-		Total:    dnsScanTotal.Load(),
-		Tested:   dnsScanTested.Load(),
-		Healthy:  dnsScanHealthy.Load(),
-		Verified: dnsScanVerified.Load(),
+		Active:       dnsScanActive.Load(),
+		Stage:        stage,
+		Total:        dnsScanTotal.Load(),
+		Tested:       tested,
+		Healthy:      dnsScanHealthy.Load(),
+		Verified:     dnsScanVerified.Load(),
+		PoolCapacity: poolCap,
+		SpeedPerSec:  speedPerSec,
+		TopResults:   topCopy,
 	})
 	return string(b)
 }
 
 func scanDnsResolversStage1(candidates []string, limit int, mode string, timeout time.Duration) []dnsResolverProbeItem {
-	return scanDnsResolversStage1Tracked(candidates, limit, mode, timeout, false)
+	stream := newDnsResolverStream(candidates, nil)
+	return scanDnsResolverStreamTracked(context.Background(), stream, int64(len(candidates)), mode, 36, timeout, false)
 }
 
-func scanDnsResolversStage1Tracked(candidates []string, limit int, mode string, timeout time.Duration, trackProgress bool) []dnsResolverProbeItem {
-	if limit > 0 && len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
-	if len(candidates) == 0 {
+func scanDnsResolverStreamTracked(ctx context.Context, stream *dnsResolverStream, limit int64, mode string, workers int, timeout time.Duration, trackProgress bool) []dnsResolverProbeItem {
+	if stream == nil || stream.totalCap <= 0 {
 		return nil
 	}
+	totalToScan := stream.totalCap
+	if limit > 0 && limit < totalToScan {
+		totalToScan = limit
+	}
+	if workers <= 0 {
+		workers = 64
+	}
+	if workers > 256 {
+		workers = 256
+	}
+	if int64(workers) > totalToScan {
+		workers = int(totalToScan)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	// For massive scans (>= 5000 IPs) in auto mode, avoid double-timeout TCP fallback on every dead IP so scan speed stays > 3000 IPs/s
+	effectiveMode := mode
+	if effectiveMode == "auto" && totalToScan >= 5000 {
+		effectiveMode = "udp"
+	}
+
 	if trackProgress {
-		dnsScanTotal.Store(int64(len(candidates)))
+		dnsScanTotal.Store(totalToScan)
 		dnsScanTested.Store(0)
 		dnsScanHealthy.Store(0)
+		dnsScanStartNano.Store(time.Now().UnixNano())
 	}
-	workers := 36
-	if len(candidates) < workers {
-		workers = len(candidates)
-	}
+
 	var idx atomic.Int64
-	var mu sync.Mutex
-	out := make([]dnsResolverProbeItem, 0, len(candidates))
 	var wg sync.WaitGroup
+	var localMu sync.Mutex
+	var localTop []dnsResolverProbeItem
+
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				i := int(idx.Add(1) - 1)
-				if i >= len(candidates) {
+				if ctx.Err() != nil {
 					return
 				}
-				res := probePlainDnsResolver(candidates[i], mode, timeout)
+				i := idx.Add(1) - 1
+				if i >= totalToScan {
+					return
+				}
+				addr := stream.at(i)
+				if addr == "" {
+					continue
+				}
+				res := probePlainDnsResolver(addr, effectiveMode, timeout)
 				if trackProgress {
 					dnsScanTested.Add(1)
 				}
 				if res.Responding {
 					if trackProgress {
 						dnsScanHealthy.Add(1)
+						dnsScanResultsMu.Lock()
+						recordDnsTopResultLocked(res)
+						dnsScanResultsMu.Unlock()
+					} else {
+						localMu.Lock()
+						localTop = append(localTop, res)
+						localMu.Unlock()
 					}
-					mu.Lock()
-					out = append(out, res)
-					mu.Unlock()
 				}
 			}
 		}()
 	}
 	wg.Wait()
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].RTTMs < out[j].RTTMs
+
+	if trackProgress {
+		dnsScanResultsMu.Lock()
+		out := append([]dnsResolverProbeItem(nil), dnsScanTopItems...)
+		dnsScanResultsMu.Unlock()
+		return out
+	}
+	sort.Slice(localTop, func(i, j int) bool {
+		return localTop[i].RTTMs < localTop[j].RTTMs
 	})
-	return out
+	return localTop
 }
 
-// ScanDnsResolversJSON probes Iranian/custom DNS resolvers for Stage-1 UDP/TCP reachability
+// ScanDnsResolversJSON probes the multi-million CIDR pool + curated DNS resolvers for Stage-1 UDP/TCP reachability
 // and optional Stage-2 authenticated Soar handshake vetting when domain + pubkey are present.
 func ScanDnsResolversJSON(profileJSON string) string {
 	type scanResp struct {
-		Ok          bool                   \`json:"ok"\`
-		TotalTested int                    \`json:"total_tested"\`
-		Stage1Ok    int                    \`json:"stage1_ok"\`
-		VerifiedCnt int                    \`json:"verified_count"\`
-		Resolvers   []dnsResolverProbeItem \`json:"resolvers"\`
-		Error       string                 \`json:"error,omitempty"\`
+		Ok           bool                   \`json:"ok"\`
+		Cancelled    bool                   \`json:"cancelled,omitempty"\`
+		TotalTested  int64                  \`json:"total_tested"\`
+		PoolCapacity int64                  \`json:"pool_capacity"\`
+		Stage1Ok     int64                  \`json:"stage1_ok"\`
+		VerifiedCnt  int                    \`json:"verified_count"\`
+		Resolvers    []dnsResolverProbeItem \`json:"resolvers"\`
+		Error        string                 \`json:"error,omitempty"\`
 	}
 	encode := func(r scanResp) string {
 		b, _ := json.Marshal(r)
 		return string(b)
 	}
+
+	// Cancel any stale scan before starting a fresh one
+	StopDnsScan()
+	ctx, cancel := context.WithCancel(context.Background())
+	dnsScanCancelMu.Lock()
+	dnsScanCancel = cancel
+	dnsScanCancelMu.Unlock()
+
 	dnsScanActive.Store(true)
 	dnsScanStage.Store("preparing")
 	dnsScanTotal.Store(0)
 	dnsScanTested.Store(0)
 	dnsScanHealthy.Store(0)
 	dnsScanVerified.Store(0)
+	dnsScanStartNano.Store(time.Now().UnixNano())
+	dnsScanResultsMu.Lock()
+	dnsScanTopItems = nil
+	dnsScanResultsMu.Unlock()
+
 	defer func() {
 		_ = recover()
+		cancel()
+		dnsScanCancelMu.Lock()
+		dnsScanCancel = nil
+		dnsScanCancelMu.Unlock()
 		dnsScanActive.Store(false)
 		dnsScanStage.Store("done")
 	}()
@@ -24706,49 +25084,94 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		_ = json.Unmarshal([]byte(profileJSON), &prof)
 	}
 
-	pool := make([]string, 0, 1400)
-	seen := make(map[string]struct{}, 1400)
-	discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
-	if (discMode == "custom" || strings.TrimSpace(prof.DnsDiscoveryCustom) != "") && strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
+	source := strings.ToLower(strings.TrimSpace(prof.DnsScanSource))
+	if source == "" {
+		discMode := strings.ToLower(strings.TrimSpace(prof.DnsDiscoveryList))
+		switch discMode {
+		case "custom":
+			source = "custom"
+		case "single":
+			source = "custom"
+		default:
+			source = "all"
+		}
+	}
+
+	totalPoolCap := computeMultiMillionPoolCapacity(source == "ir")
+	if source == "slipnet" {
+		totalPoolCap = int64(len(bundledSlipnetResolvers))
+	}
+	dnsScanPoolCapacity.Store(totalPoolCap)
+
+	// Build curated seeds (custom imports + profile resolvers + bundled lists matching source)
+	seeds := make([]string, 0, 4096)
+	seen := make(map[string]struct{}, 4096)
+	appendSeed := func(addr string) {
+		if addr == "" {
+			return
+		}
+		if _, ok := seen[addr]; ok {
+			return
+		}
+		seen[addr] = struct{}{}
+		seeds = append(seeds, addr)
+	}
+
+	if strings.TrimSpace(prof.DnsDiscoveryCustom) != "" {
 		for _, r := range expandDnsResolverSpecs([]string{prof.DnsDiscoveryCustom}) {
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				pool = append(pool, r)
-			}
+			appendSeed(r)
 		}
 	}
-	for _, r := range expandDnsResolverSpecs(prof.Resolvers) {
-		if _, ok := seen[r]; !ok {
-			seen[r] = struct{}{}
-			pool = append(pool, r)
+	if source != "slipnet" {
+		for _, r := range expandDnsResolverSpecs(prof.Resolvers) {
+			appendSeed(r)
 		}
 	}
-	if discMode != "single" {
+	if source == "all" || source == "ir" {
 		for _, r := range bundledIranianResolvers {
-			if len(pool) >= 750 {
-				break
-			}
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				pool = append(pool, r)
-			}
-		}
-		targetCap := 950
-		if discMode == "app" {
-			targetCap = 1350
-		}
-		for _, r := range bundledSlipnetResolvers {
-			if len(pool) >= targetCap {
-				break
-			}
-			if _, ok := seen[r]; !ok {
-				seen[r] = struct{}{}
-				pool = append(pool, r)
-			}
+			appendSeed(r)
 		}
 	}
-	if len(pool) == 0 {
-		return encode(scanResp{Ok: false, Error: "لیست ریزالور خالی است"})
+	if source == "all" || source == "slipnet" {
+		for _, r := range bundledSlipnetResolvers {
+			appendSeed(r)
+		}
+	}
+	if source == "custom" {
+		totalPoolCap = int64(len(seeds))
+		dnsScanPoolCapacity.Store(totalPoolCap)
+	}
+
+	cidrBlocks := buildDnsCidrBlocksForSource(source)
+	stream := newDnsResolverStream(seeds, cidrBlocks)
+	if stream.totalCap == 0 {
+		return encode(scanResp{Ok: false, PoolCapacity: totalPoolCap, Error: "لیست ریزالور خالی است"})
+	}
+
+	scanLimit := int64(prof.DnsScanLimit)
+	if scanLimit == 0 {
+		scanLimit = 2500
+	} else if scanLimit < 0 {
+		// -1 = Full multi-million pool scan
+		scanLimit = stream.totalCap
+	}
+	if scanLimit > stream.totalCap {
+		scanLimit = stream.totalCap
+	}
+
+	workers := prof.DnsScanWorkers
+	if workers <= 0 {
+		if scanLimit >= 100000 {
+			workers = 192
+		} else if scanLimit >= 10000 {
+			workers = 128
+		} else {
+			workers = 64
+		}
+	}
+	probeTimeout := 1100 * time.Millisecond
+	if scanLimit >= 10000 {
+		probeTimeout = 800 * time.Millisecond
 	}
 
 	tcpMode := strings.ToLower(strings.TrimSpace(prof.DnsTcpMode))
@@ -24756,19 +25179,29 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		tcpMode = "auto"
 	}
 	dnsScanStage.Store("probing")
-	stage1 := scanDnsResolversStage1Tracked(pool, len(pool), tcpMode, 1200*time.Millisecond, true)
+	stage1 := scanDnsResolverStreamTracked(ctx, stream, scanLimit, tcpMode, workers, probeTimeout, true)
+	wasCancelled := ctx.Err() != nil
+	testedTotal := dnsScanTested.Load()
+	healthyTotal := dnsScanHealthy.Load()
+
 	if len(stage1) == 0 {
+		errMsg := "هیچ ریزالور پاسخگویی یافت نشد؛ اتصال شبکه یا محدوده اسکن را بررسی کنید."
+		if wasCancelled {
+			errMsg = "اسکن توسط کاربر متوقف شد."
+		}
 		return encode(scanResp{
-			Ok:          false,
-			TotalTested: len(pool),
-			Error:       "هیچ ریزالور پاسخگویی یافت نشد؛ اتصال شبکه یا لیست را بررسی کنید.",
+			Ok:           false,
+			Cancelled:    wasCancelled,
+			TotalTested:  testedTotal,
+			PoolCapacity: totalPoolCap,
+			Error:        errMsg,
 		})
 	}
 
-	// Stage 2: If Soar zone & pubkey are provided, cryptographically verify top 40 responders
+	// Stage 2: If Soar zone & pubkey are provided (and scan wasn't cancelled), cryptographically verify top 40 responders
 	verifiedMap := make(map[string]int64)
 	zone := strings.TrimSuffix(strings.TrimSpace(prof.DnsDomain), ".")
-	if zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
+	if !wasCancelled && zone != "" && strings.TrimSpace(prof.DnsPubKey) != "" {
 		if keyBytes, _, err := decodeDnsServerPubKey(prof.DnsPubKey); err == nil {
 			engKind := resolveEffectiveDnsEngine(prof)
 			if engKind == "soar" || engKind == "soar_ssh" {
@@ -24789,11 +25222,11 @@ func ScanDnsResolversJSON(profileJSON string) string {
 					MaxInflight: 64,
 				})
 				if vErr == nil {
-					ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-					if conn, dErr := vc.DialContext(ctx, "tcp", "example.com:443"); dErr == nil {
+					vCtx, vCancel := context.WithTimeout(ctx, 6*time.Second)
+					if conn, dErr := vc.DialContext(vCtx, "tcp", "example.com:443"); dErr == nil {
 						_ = conn.Close()
 					}
-					cancel()
+					vCancel()
 					for _, ps := range vc.PathStats() {
 						if ps.Verified && !ps.Suspended {
 							verifiedMap[ps.Resolver] = max(int64(1), ps.RTT.Milliseconds())
@@ -24818,17 +25251,18 @@ func ScanDnsResolversJSON(profileJSON string) string {
 		}
 		return stage1[i].RTTMs < stage1[j].RTTMs
 	})
-	stage1OkCount := len(stage1)
-	if len(stage1) > 120 {
-		stage1 = stage1[:120]
+	if len(stage1) > 150 {
+		stage1 = stage1[:150]
 	}
 
 	return encode(scanResp{
-		Ok:          true,
-		TotalTested: len(pool),
-		Stage1Ok:    stage1OkCount,
-		VerifiedCnt: len(verifiedMap),
-		Resolvers:   stage1,
+		Ok:           true,
+		Cancelled:    wasCancelled,
+		TotalTested:  testedTotal,
+		PoolCapacity: totalPoolCap,
+		Stage1Ok:     healthyTotal,
+		VerifiedCnt:  len(verifiedMap),
+		Resolvers:    stage1,
 	})
 }
 
@@ -27183,9 +27617,10 @@ func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
 func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
 	rawProg := GetDnsScanProgressJSON()
 	var prog struct {
-		Active bool   \`json:"active"\`
-		Stage  string \`json:"stage"\`
-		Total  int64  \`json:"total"\`
+		Active       bool   \`json:"active"\`
+		Stage        string \`json:"stage"\`
+		Total        int64  \`json:"total"\`
+		PoolCapacity int64  \`json:"pool_capacity"\`
 	}
 	if err := json.Unmarshal([]byte(rawProg), &prog); err != nil {
 		t.Fatalf("GetDnsScanProgressJSON invalid json: %v", err)
@@ -27193,6 +27628,29 @@ func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
 	if prog.Stage == "" {
 		t.Fatalf("expected non-empty scan stage in GetDnsScanProgressJSON")
 	}
+	if prog.PoolCapacity < 5_000_000 {
+		t.Fatalf("expected multi-million DNS pool capacity >= 5,000,000, got %d", prog.PoolCapacity)
+	}
+
+	// Verify multi-million CIDR pool capacity & strided stream covers subnets uniquely
+	allCap := computeMultiMillionPoolCapacity(false)
+	irCap := computeMultiMillionPoolCapacity(true)
+	if allCap < 5_000_000 || irCap < 3_000_000 {
+		t.Fatalf("expected >=5M total and >=3M IR DNS capacity, got all=%d ir=%d", allCap, irCap)
+	}
+	stream := newDnsResolverStream([]string{"178.22.122.100:53"}, buildDnsCidrBlocksForSource("all"))
+	seenSample := make(map[string]struct{}, 64)
+	for i := int64(0); i < 64; i++ {
+		addr := stream.at(i)
+		if addr == "" || !strings.HasSuffix(addr, ":53") {
+			t.Fatalf("invalid streamed resolver at %d: %q", i, addr)
+		}
+		if _, dup := seenSample[addr]; dup {
+			t.Fatalf("duplicate streamed resolver %q at index %d", addr, i)
+		}
+		seenSample[addr] = struct{}{}
+	}
+	StopDnsScan()
 
 	sbWg := \`{"outbounds":[{"type":"wireguard","private_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","peer_public_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","server":"1.2.3.4","server_port":51820,"local_address":["10.0.0.2/32"],"mtu":1120}]}\`
 	cfg, err := buildAmneziaConfigFromProfile(ClientProfile{
@@ -32726,17 +33184,14 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:background="@drawable/bg_card_accent"
-                        android:tag="bg_card_accent"
-                        android:padding="10dp"
-                        android:text="کل ترافیک گوشی با استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar) از روی پورت ۵۳/DoT/DoH با هسته‌های Soar، VayDNS، DNSTT، Noiz/SayeDNS، DoH و تونل SSH عبور می‌کند."
-                        android:textColor="#6EE7B7"
-                        android:textSize="11.5sp" />
+                        android:text="مدیریت چندسرور تونل DNS با هسته‌های Soar / Unbar، VayDNS، DNSTT، Noiz/SayeDNS و DoH؛ برای ویرایش تنظیمات و ریزالورهای هر سرور روی «⋮» بزنید."
+                        android:textColor="#94A3B8"
+                        android:textSize="11sp" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
+                        android:layout_marginTop="8dp"
                         android:orientation="horizontal">
 
                         <TextView
@@ -32746,7 +33201,7 @@ dependencies {
                             android:layout_weight="1"
                             android:text="ایمنی: ۶ از ۶"
                             android:textColor="#34D399"
-                            android:textSize="12sp"
+                            android:textSize="11.5sp"
                             android:textStyle="bold" />
 
                         <TextView
@@ -32755,10 +33210,10 @@ dependencies {
                             android:layout_height="wrap_content"
                             android:text="باتری: بهینه"
                             android:textColor="#94A3B8"
-                            android:textSize="12sp" />
+                            android:textSize="11.5sp" />
                     </LinearLayout>
 
-                    <!-- Universal DNS URI Importer (unbar://, slipnet://, slipnet-enc://, slipnet-bundle-enc://, dnstt://, vaydns://, noizdns://, sayedns://, JSON) -->
+                    <!-- Card 1: Quick DNS URI Importer + New Server -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -32768,28 +33223,51 @@ dependencies {
                         android:orientation="vertical"
                         android:padding="10dp">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="ایمپورت لینک DNS (unbar:// · slipnet:// · slipnet-enc:// · slipnet-bundle-enc:// · dnstt:// · vaydns:// · noizdns:// · JSON)"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="افزودن یا ایمپورت سرور DNS"
+                                android:textColor="#E2E8F0"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnNewDnsServer"
+                                android:layout_width="wrap_content"
+                                android:layout_height="30dp"
+                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:minWidth="0dp"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="+ ساخت سرور"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <EditText
                             android:id="@+id/dnsUriInput"
                             android:layout_width="match_parent"
-                            android:layout_height="68dp"
-                            android:layout_marginTop="6dp"
+                            android:layout_height="56dp"
+                            android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input"
                             android:tag="bg_input"
                             android:gravity="top|start"
-                            android:hint="unbar:// · slipnet:// · slipnet-enc:// · slipnet-bundle-enc:// · dnstt:// · vaydns:// · JSON"
-                            android:padding="9dp"
+                            android:hint="unbar:// · slipnet:// · slipnet-enc:// · dnstt:// · vaydns:// · JSON"
+                            android:padding="8dp"
                             android:textColor="#F8FAFC"
                             android:textColorHint="#64748B"
                             android:textDirection="ltr"
-                            android:textSize="11.5sp" />
+                            android:textSize="11sp" />
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -32800,8 +33278,8 @@ dependencies {
                             <Button
                                 android:id="@+id/btnPasteDnsUri"
                                 android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
                                 android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
@@ -32809,58 +33287,36 @@ dependencies {
                                 android:text="جایگذاری"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
-                                android:textSize="11sp"
+                                android:textSize="10.5sp"
                                 android:textStyle="bold" />
 
                             <Button
                                 android:id="@+id/btnImportDnsUri"
                                 android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1.2"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.25"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="تحلیل و ذخیره"
+                                android:text="افزودن به سرورها"
                                 android:textAllCaps="false"
                                 android:textColor="#34D399"
-                                android:textSize="11sp"
+                                android:textSize="10.5sp"
                                 android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnClearDnsForm"
-                                android:layout_width="wrap_content"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:stateListAnimator="@null"
-                                android:text="پاک"
-                                android:textAllCaps="false"
-                                android:textColor="#F87171"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
 
                             <Button
                                 android:id="@+id/btnImportDnsFile"
                                 android:layout_width="0dp"
                                 android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
                                 android:layout_marginEnd="3dp"
-                                android:layout_weight="1"
+                                android:layout_weight="0.9"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="📄 از فایل"
+                                android:text="📄 فایل"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="10.5sp"
@@ -32872,28 +33328,30 @@ dependencies {
                                 android:layout_height="34dp"
                                 android:layout_marginStart="3dp"
                                 android:layout_marginEnd="3dp"
-                                android:layout_weight="1.1"
+                                android:layout_weight="0.8"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="📷 اسکن / QR"
+                                android:text="📷 QR"
                                 android:textAllCaps="false"
                                 android:textColor="#38BDF8"
                                 android:textSize="10.5sp"
                                 android:textStyle="bold" />
 
                             <Button
-                                android:id="@+id/btnShareCurrentDns"
-                                android:layout_width="0dp"
+                                android:id="@+id/btnClearDnsForm"
+                                android:layout_width="wrap_content"
                                 android:layout_height="34dp"
                                 android:layout_marginStart="3dp"
-                                android:layout_weight="1"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
                                 android:stateListAnimator="@null"
-                                android:text="🔗 لینک و QR"
+                                android:text="پاک"
                                 android:textAllCaps="false"
-                                android:textColor="#34D399"
+                                android:textColor="#F87171"
                                 android:textSize="10.5sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
@@ -32906,905 +33364,439 @@ dependencies {
                             android:textColor="#34D399"
                             android:textSize="11sp"
                             android:visibility="gone" />
+                    </LinearLayout>
+
+                    <!-- Card 2: Multi-Server List (tap card to select/deselect, tap ⋮ for full per-server settings and resolvers) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="سرورهای DNS ذخیره‌شده"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnShareCurrentDns"
+                                android:layout_width="wrap_content"
+                                android:layout_height="30dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:stateListAnimator="@null"
+                                android:text="🔗 اشتراک سرور فعال"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsEmptyServersHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="هنوز سرور DNSی ذخیره نشده است؛ از بالا لینک وارد کنید یا «+ ساخت سرور» را بزنید. (بدون انتخاب سرور هم می‌توانید در پایین ریزالور جستجو کنید.)"
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp" />
 
                         <LinearLayout
                             android:id="@+id/savedDnsProfilesContainer"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnPingDnsConfig"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="📡 پینگ سرور فعال"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnApplyDns"
+                                android:layout_width="0dp"
+                                android:layout_height="40dp"
+                                android:layout_weight="1.25"
+                                android:background="@drawable/bg_btn_cta_emerald"
+                                android:stateListAnimator="@null"
+                                android:text="انتخاب برای اتصال"
+                                android:textAllCaps="false"
+                                android:textColor="#042F2E"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsConfigPingStatusText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="5dp"
+                            android:textColor="#34D399"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <!-- Card 3 (Bottom of DNS Section): Professional Multi-Million Resolver Search (Server-aware or Standalone) -->
+                    <LinearLayout
+                        android:id="@+id/dnsResolverSearchSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="🔍 جست و جو ریزالور"
+                                android:textColor="#F8FAFC"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/dnsPoolCapacityBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_pill_badge"
+                                android:tag="bg_pill_badge"
+                                android:paddingStart="8dp"
+                                android:paddingTop="3dp"
+                                android:paddingEnd="8dp"
+                                android:paddingBottom="3dp"
+                                android:text="استخر ۵٬۳۸۰٬۰۰۰+ IP"
+                                android:textColor="#38BDF8"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/dnsSearchServerTargetText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="حالت آزاد: هیچ سروری انتخاب نشده — ریزالورهای سالم را اسکن، کپی یا خروجی بگیرید."
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="تعداد IP برای اسکن:"
+                            android:textColor="#CBD5E1"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanPreset500"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="۵۰۰"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPreset10k"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_active_indigo"
+                                android:stateListAnimator="@null"
+                                android:text="۱۰ هزار"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPreset100k"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="۱۰۰ هزار"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanPreset1m"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="۱ میلیون"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPresetAll"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.15"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="کل استخر (~۵.۳M)"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanPresetCustom"
+                                android:layout_width="0dp"
+                                android:layout_height="32dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="دلخواه"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <EditText
+                            android:id="@+id/dnsScanCustomCountInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:hint="تعداد دلخواه IP برای اسکن (مثلاً 25000 یا 500000)"
+                            android:inputType="number"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="11.5sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnDnsScanSourcePicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.15"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="منبع: استخر کامل"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsScanWorkersPicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="سرعت: ۶۴ رشته"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanDnsResolvers"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1.4"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="🔍 شروع جست و جو"
+                                android:textAllCaps="false"
+                                android:textColor="#38BDF8"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnStopDnsScan"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="0.8"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="■ توقف"
+                                android:textAllCaps="false"
+                                android:textColor="#F87171"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
+
+                            <Button
+                                android:id="@+id/btnImportDnsResolversFile"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="📁 فایل"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnExportDnsScanResults"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_weight="0.85"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="📋 کپی کل"
+                                android:textAllCaps="false"
+                                android:textColor="#34D399"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <ProgressBar
+                            android:id="@+id/dnsScanProgressBar"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="6dp"
+                            android:layout_marginTop="8dp"
+                            android:max="1000"
+                            android:progress="0"
+                            android:progressTint="#38BDF8"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/dnsScanStatusText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:textColor="#94A3B8"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <Button
+                            android:id="@+id/btnAddSelectedSearchToServer"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_btn_tile_active_teal"
+                            android:stateListAnimator="@null"
+                            android:text="➕ افزودن ریزالورهای انتخاب‌شده به سرور فعال"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="11sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/dnsSearchResultsContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:orientation="vertical" />
                     </LinearLayout>
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="موتور تونل DNS"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/dnsEngineSoarBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginEnd="3dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_active_indigo"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="Soar"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineVaydnsBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="VayDNS"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineDnsttBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="DNSTT"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineSayeBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="2dp"
-                            android:layout_marginEnd="2dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="Noiz/Saye"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/dnsEngineDohBtn"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="3dp"
-                            android:layout_weight="0.85"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:paddingStart="2dp"
-                            android:paddingEnd="2dp"
-                            android:stateListAnimator="@null"
-                            android:text="DoH"
-                            android:textAllCaps="false"
-                            android:textColor="#CBD5E1"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <!-- Transport, Record Type (TXT/AAAA/CNAME/A/MX/NS/SRV/NULL/CAA) and TCP Mode Pickers -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnDnsTransportPicker"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginEnd="3dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="بستر: UDP"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnDnsRecordTypePicker"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="3dp"
-                            android:layout_marginEnd="3dp"
-                            android:layout_weight="1.1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="رکورد: خودکار"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnDnsTcpModePicker"
-                            android:layout_width="0dp"
-                            android:layout_height="36dp"
-                            android:layout_marginStart="3dp"
-                            android:layout_weight="1.1"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="TCP: Auto"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="10.5sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <EditText
-                        android:id="@+id/dnsProfileNameInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="نام پروفایل (اختیاری، مثلاً Unbar IR)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textSize="11.5sp" />
-
-                    <EditText
-                        android:id="@+id/tunnelDomainInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="دامنه NS تونل (t.ramer-dns.org)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:text="t.ramer-dns.org"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="12sp" />
-
-                    <EditText
-                        android:id="@+id/dnsPubKeyInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="کلید عمومی سرور (64-hex یا Base64 برای Soar/DNSTT)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="11.5sp" />
-
-                    <EditText
-                        android:id="@+id/dnsDohUrlInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="38dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_input"
-                        android:tag="bg_input"
-                        android:hint="آدرس DoH اختیاری (https://1.1.1.1/dns-query)"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:singleLine="true"
-                        android:text="https://1.1.1.1/dns-query"
-                        android:textColor="#F8FAFC"
-                        android:textColorHint="#64748B"
-                        android:textDirection="ltr"
-                        android:textSize="11.5sp" />
-
-                    <androidx.appcompat.widget.SwitchCompat
-                        android:id="@+id/switchDnsTcpMode"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:checked="true"
-                        android:text="پشتیبان خودکار TCP-DNS روی پورت ۵۳ (مقاوم در برابر فیلتر UDP)"
-                        android:textColor="#E2E8F0"
-                        android:textSize="11.5sp" />
-
-                    <androidx.appcompat.widget.SwitchCompat
-                        android:id="@+id/switchDnsBundledIr"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:checked="true"
-                        android:text="استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar برای قطعی کامل)"
-                        android:textColor="#E2E8F0"
-                        android:textSize="11.5sp" />
-
-                    <Button
-                        android:id="@+id/btnToggleDnsAdvanced"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:stateListAnimator="@null"
-                        android:text="تنظیمات پیشرفته SlipNet / Unbar (کد کشور، Fanout، QName، MTU) ▾"
-                        android:textAllCaps="false"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:id="@+id/dnsAdvancedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_section_glass"
-                        android:tag="bg_section_glass"
-                        android:orientation="vertical"
-                        android:padding="10dp"
-                        android:visibility="gone">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <Button
-                                android:id="@+id/btnDnsCountryPicker"
-                                android:layout_width="0dp"
-                                android:layout_height="34dp"
-                                android:layout_marginEnd="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="کشور: IR"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnDnsResolverModePicker"
-                                android:layout_width="0dp"
-                                android:layout_height="34dp"
-                                android:layout_marginStart="3dp"
-                                android:layout_marginEnd="3dp"
-                                android:layout_weight="1.2"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="توزیع: RoundRobin"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-
-                            <Button
-                                android:id="@+id/btnDnsDiscoveryListPicker"
-                                android:layout_width="0dp"
-                                android:layout_height="34dp"
-                                android:layout_marginStart="3dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_btn_tile_idle"
-                                android:tag="bg_btn_tile_idle"
-                                android:stateListAnimator="@null"
-                                android:text="لیست: Soar"
-                                android:textAllCaps="false"
-                                android:textColor="#E2E8F0"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsMaxQnameInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Max QName (0=auto)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsMaxLabelsInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Max Labels (0=auto)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsClientIdSizeInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="ClientID Size"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsRpsInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="RPS (0=auto)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsIdleTimeoutInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Idle Timeout (s)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsKeepaliveInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Keepalive (s)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsUdpTimeoutInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="UDP Timeout (ms)"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsPayloadSizeInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="MTU / Payload"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsMaxAnswerInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Soar MaxAnswer"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSafeQnameInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="Soar SafeQName"
-                                android:inputType="number"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsSocksUserInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="SOCKS5 User (اختیاری)"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSocksPassInput"
-                                android:layout_width="0dp"
-                                android:layout_height="36dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="SOCKS5 Pass"
-                                android:inputType="textPassword"
-                                android:paddingStart="8dp"
-                                android:paddingEnd="8dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11sp" />
-                        </LinearLayout>
-                    </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnToggleDnsSsh"
-                        android:layout_width="match_parent"
-                        android:layout_height="36dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:stateListAnimator="@null"
-                        android:text="تونل SSH روی DNS (اختیاری) ▾"
-                        android:textAllCaps="false"
-                        android:textColor="#CBD5E1"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:id="@+id/dnsSshBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_section_glass"
-                        android:tag="bg_section_glass"
-                        android:orientation="vertical"
-                        android:padding="10dp"
-                        android:visibility="gone">
-
-                        <androidx.appcompat.widget.SwitchCompat
-                            android:id="@+id/switchDnsSshEnabled"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:checked="false"
-                            android:text="فعال‌سازی لایه SSH روی تونل DNS"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11.5sp" />
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsSshHostInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="2"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="هاست SSH (127.0.0.1)"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:text="127.0.0.1"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSshPortInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="22"
-                                android:inputType="number"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:text="22"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:orientation="horizontal">
-
-                            <EditText
-                                android:id="@+id/dnsSshUserInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginEnd="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="نام کاربری SSH"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-
-                            <EditText
-                                android:id="@+id/dnsSshPassInput"
-                                android:layout_width="0dp"
-                                android:layout_height="38dp"
-                                android:layout_marginStart="4dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="رمز SSH"
-                                android:inputType="textPassword"
-                                android:paddingStart="10dp"
-                                android:paddingEnd="10dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="11.5sp" />
-                        </LinearLayout>
-
-                        <EditText
-                            android:id="@+id/dnsSshPrivKeyInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="52dp"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:gravity="top|start"
-                            android:hint="کلید خصوصی SSH (اختیاری - PEM OpenSSH)"
-                            android:padding="8dp"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="10.5sp" />
-
-                        <EditText
-                            android:id="@+id/dnsSshPassphraseInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="36dp"
-                            android:layout_marginTop="6dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="Passphrase کلید خصوصی SSH (اختیاری)"
-                            android:inputType="textPassword"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="11sp" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/qpsLabelText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="نرخ درخواست روی هر ریزالور: 4 QPS"
-                        android:textColor="#CBD5E1"
-                        android:textSize="12sp" />
-
-                    <SeekBar
-                        android:id="@+id/qpsSeekBar"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="9"
-                        android:progress="3" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnScanDnsResolvers"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1.35"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="🔍 اسکن و شناسایی ریزالورها"
-                            android:textAllCaps="false"
-                            android:textColor="#38BDF8"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <Button
-                            android:id="@+id/btnImportDnsResolversFile"
-                            android:layout_width="0dp"
-                            android:layout_height="38dp"
-                            android:layout_weight="0.85"
-                            android:background="@drawable/bg_btn_tile_idle"
-                            android:tag="bg_btn_tile_idle"
-                            android:stateListAnimator="@null"
-                            android:text="📁 فایل ریزالور"
-                            android:textAllCaps="false"
-                            android:textColor="#E2E8F0"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/dnsScanStatusText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#94A3B8"
-                        android:textSize="11sp"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/dnsActiveResolversSummary"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="فعال: ۴ از حداکثر ۴ ریزالور · برای انتخاب یا تغییر تیک بزنید"
-                        android:textColor="#34D399"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/newResolverInput"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginEnd="6dp"
-                            android:layout_weight="1"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="افزودن IPv4 یا رنج CIDR ریزالور"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12sp" />
-
-                        <Button
-                            android:id="@+id/btnAddResolver"
-                            android:layout_width="wrap_content"
-                            android:layout_height="40dp"
-                            android:background="@drawable/bg_btn_tile_active_teal"
-                            android:paddingStart="14dp"
-                            android:paddingEnd="14dp"
-                            android:stateListAnimator="@null"
-                            android:text="افزودن"
-                            android:textAllCaps="false"
-                            android:textColor="#FFFFFF"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:id="@+id/resolverErrorText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#F87171"
-                        android:textSize="11.5sp"
-                        android:visibility="gone" />
-
-                    <LinearLayout
-                        android:id="@+id/resolversContainer"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:orientation="vertical" />
-
-                    <Button
-                        android:id="@+id/btnPingDnsConfig"
-                        android:layout_width="match_parent"
-                        android:layout_height="40dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:stateListAnimator="@null"
-                        android:text="📡 تست پینگ و اتصال کانفیگ DNS"
-                        android:textAllCaps="false"
-                        android:textColor="#34D399"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/dnsConfigPingStatusText"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="#34D399"
-                        android:textSize="11sp"
-                        android:visibility="gone" />
-
-                    <Button
-                        android:id="@+id/btnApplyDns"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_btn_cta_emerald"
-                        android:stateListAnimator="@null"
-                        android:text="انتخاب تونل کامل DNS برای اتصال"
-                        android:textAllCaps="false"
-                        android:textColor="#042F2E"
-                        android:textSize="13.5sp"
-                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -34746,6 +34738,972 @@ dependencies {
     </FrameLayout>
 </LinearLayout>
 
+    <!-- Dedicated Per-Server DNS Settings Modal (opened via ⋮ on any server; contains server settings + server resolvers ONLY, NO resolver scanner) -->
+    <FrameLayout
+        android:id="@+id/dnsServerSettingsOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#CC050814"
+        android:clickable="true"
+        android:elevation="18dp"
+        android:focusable="true"
+        android:layoutDirection="rtl"
+        android:padding="14dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/dnsServerSettingsDialogCard"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/bg_picker_dialog"
+            android:tag="bg_picker_dialog"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/dnsServerSettingsModalTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="⚙️ تنظیمات سرور DNS"
+                        android:textColor="#F8FAFC"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/dnsServerSettingsModalSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="پیکربندی هسته، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور"
+                        android:textColor="#94A3B8"
+                        android:textSize="10.5sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnCloseDnsServerSettings"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@drawable/bg_btn_tile_idle"
+                    android:tag="bg_btn_tile_idle"
+                    android:minWidth="0dp"
+                    android:padding="0dp"
+                    android:stateListAnimator="@null"
+                    android:text="✕"
+                    android:textColor="#CBD5E1"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <ScrollView
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:fillViewport="true"
+                android:scrollbars="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingBottom="10dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="موتور تونل DNS"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/dnsEngineSoarBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_active_indigo"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="Soar"
+                            android:textAllCaps="false"
+                            android:textColor="#FFFFFF"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineVaydnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="VayDNS"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineDnsttBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="DNSTT"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineSayeBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="2dp"
+                            android:layout_marginEnd="2dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="Noiz/Saye"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/dnsEngineDohBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="0.85"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="2dp"
+                            android:paddingEnd="2dp"
+                            android:stateListAnimator="@null"
+                            android:text="DoH"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnDnsTransportPicker"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="بستر: UDP"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnDnsRecordTypePicker"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_marginEnd="3dp"
+                            android:layout_weight="1.1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="رکورد: خودکار"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnDnsTcpModePicker"
+                            android:layout_width="0dp"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="1.1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="TCP: Auto"
+                            android:textAllCaps="false"
+                            android:textColor="#E2E8F0"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <EditText
+                        android:id="@+id/dnsProfileNameInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="نام سرور (مثلاً Unbar IR)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/tunnelDomainInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="دامنه NS تونل (t.ramer-dns.org)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="t.ramer-dns.org"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="12sp" />
+
+                    <EditText
+                        android:id="@+id/dnsPubKeyInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="کلید عمومی سرور (64-hex یا Base64)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="11.5sp" />
+
+                    <EditText
+                        android:id="@+id/dnsDohUrlInput"
+                        android:layout_width="match_parent"
+                        android:layout_height="38dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:tag="bg_input"
+                        android:hint="آدرس DoH اختیاری (https://1.1.1.1/dns-query)"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:singleLine="true"
+                        android:text="https://1.1.1.1/dns-query"
+                        android:textColor="#F8FAFC"
+                        android:textColorHint="#64748B"
+                        android:textDirection="ltr"
+                        android:textSize="11.5sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchDnsTcpMode"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:checked="true"
+                        android:text="پشتیبان خودکار TCP-DNS روی پورت ۵۳ (مقاوم در برابر فیلتر UDP)"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp" />
+
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchDnsBundledIr"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:checked="true"
+                        android:text="استخر ۶۰,۰۰۰+ ریزالور آفلاین داخلی (SlipNet + Unbar + Soar)"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/qpsLabelText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="نرخ درخواست روی هر ریزالور: 4 QPS"
+                        android:textColor="#CBD5E1"
+                        android:textSize="12sp" />
+
+                    <SeekBar
+                        android:id="@+id/qpsSeekBar"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:max="9"
+                        android:progress="3" />
+
+                    <Button
+                        android:id="@+id/btnToggleDnsAdvanced"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تنظیمات پیشرفته SlipNet / Unbar (کد کشور، Fanout، QName، MTU) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/dnsAdvancedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnDnsCountryPicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="کشور: IR"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsResolverModePicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1.2"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="توزیع: RoundRobin"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsDiscoveryListPicker"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="لیست: Soar"
+                                android:textAllCaps="false"
+                                android:textColor="#E2E8F0"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsMaxQnameInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Max QName (0=auto)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsMaxLabelsInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Max Labels (0=auto)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsClientIdSizeInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="ClientID Size"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsRpsInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="RPS (0=auto)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsIdleTimeoutInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Idle Timeout (s)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsKeepaliveInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Keepalive (s)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsUdpTimeoutInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="UDP Timeout (ms)"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsPayloadSizeInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="MTU / Payload"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsMaxAnswerInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Soar MaxAnswer"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSafeQnameInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="Soar SafeQName"
+                                android:inputType="number"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSocksUserInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="SOCKS5 User (اختیاری)"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSocksPassInput"
+                                android:layout_width="0dp"
+                                android:layout_height="36dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="SOCKS5 Pass"
+                                android:inputType="textPassword"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnToggleDnsSsh"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="تونل SSH روی DNS (اختیاری) ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#CBD5E1"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/dnsSshBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp"
+                        android:visibility="gone">
+
+                        <androidx.appcompat.widget.SwitchCompat
+                            android:id="@+id/switchDnsSshEnabled"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="فعال‌سازی لایه SSH روی تونل DNS"
+                            android:textColor="#E2E8F0"
+                            android:textSize="11.5sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSshHostInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="2"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="هاست SSH (127.0.0.1)"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:text="127.0.0.1"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSshPortInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="22"
+                                android:inputType="number"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:text="22"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/dnsSshUserInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="نام کاربری SSH"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <EditText
+                                android:id="@+id/dnsSshPassInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginStart="4dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="رمز SSH"
+                                android:inputType="textPassword"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+
+                        <EditText
+                            android:id="@+id/dnsSshPrivKeyInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:gravity="top|start"
+                            android:hint="کلید خصوصی SSH (اختیاری - PEM OpenSSH)"
+                            android:padding="8dp"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="10.5sp" />
+
+                        <EditText
+                            android:id="@+id/dnsSshPassphraseInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="36dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:hint="Passphrase کلید خصوصی SSH (اختیاری)"
+                            android:inputType="textPassword"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:singleLine="true"
+                            android:textColor="#F8FAFC"
+                            android:textColorHint="#64748B"
+                            android:textDirection="ltr"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <!-- Per-Server Resolvers ONLY (add/select/delete for this server — NO resolver search/scanner here) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="10dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="ریزالورهای این سرور (افزودن / انتخاب / حذف)"
+                            android:textColor="#F8FAFC"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/dnsActiveResolversSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="فعال: ۴ از حداکثر ۴ ریزالور · برای انتخاب ضربه بزنید"
+                            android:textColor="#34D399"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/newResolverInput"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_marginEnd="6dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="افزودن IPv4 یا رنج CIDR به این سرور"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+
+                            <Button
+                                android:id="@+id/btnAddResolver"
+                                android:layout_width="wrap_content"
+                                android:layout_height="38dp"
+                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:stateListAnimator="@null"
+                                android:text="افزودن"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/resolverErrorText"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:textColor="#F87171"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
+
+                        <LinearLayout
+                            android:id="@+id/resolversContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
+                </LinearLayout>
+            </ScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSaveDnsServerSettings"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1.35"
+                    android:background="@drawable/bg_btn_cta_emerald"
+                    android:stateListAnimator="@null"
+                    android:text="✓ ذخیره تنظیمات سرور"
+                    android:textAllCaps="false"
+                    android:textColor="#042F2E"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnShareDnsModalServer"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="0.85"
+                    android:background="@drawable/bg_btn_tile_idle"
+                    android:tag="bg_btn_tile_idle"
+                    android:stateListAnimator="@null"
+                    android:text="🔗 QR"
+                    android:textAllCaps="false"
+                    android:textColor="#A5B4FC"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDeleteDnsServerInModal"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="0.75"
+                    android:background="@drawable/bg_btn_tile_idle"
+                    android:tag="bg_btn_tile_idle"
+                    android:stateListAnimator="@null"
+                    android:text="حذف"
+                    android:textAllCaps="false"
+                    android:textColor="#F87171"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
     <!-- Auto-Dismiss 5-Second Launch Ad Overlay (Auto-closes at 5s without close button) -->
     <FrameLayout
         android:id="@+id/launchAdOverlay"
@@ -35020,6 +35978,9 @@ object RamerNative {
     external fun getDnsScanProgress(): String
 
     @JvmStatic
+    external fun stopDnsScan()
+
+    @JvmStatic
     external fun pingDnsConfig(profileJson: String): String
 
     @JvmStatic
@@ -35248,7 +36209,10 @@ data class DnsTunnelProfile(
     val sshAuthType: String = "password",
     val sshPrivKey: String = "",
     val sshPassphrase: String = "",
-    val rawUri: String = ""
+    val rawUri: String = "",
+    val activeResolvers: List<String> = emptyList(),
+    val maxSelectedResolvers: Int = 4,
+    val qpsPerResolver: Int = 4
 )
 
 object RamerConfigEngine {
@@ -35490,10 +36454,10 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
         ),
         FreeV2rayRepo(
-            id = "morpheusadam-iran",
-            title = "MorpheusAdam (شبکه‌های محدودشده)",
-            subtitle = "بسته اختصاصی بهینه‌شده برای شبکه‌های محدودشده ایران (iran.txt)",
-            url = "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt"
+            id = "anonymous",
+            title = "انونیموس (Anonymous)",
+            subtitle = "تجمیع چندمنبعی پرسرعت و بروزرسانی مداوم کانفیگ‌های فیلترشده (4n0nymou3)",
+            url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
         ),
         FreeV2rayRepo(
             id = "mahsanet",
@@ -35502,10 +36466,10 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
-            id = "matinghanbari",
-            title = "متین قنبری (MatinGhanbari)",
-            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
-            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
+            id = "patterniha",
+            title = "پترنیها (Patterniha)",
+            subtitle = "مجموعه کانفیگ‌های رایگان و تست‌شده مخزن Patterniha (Free-Configs)",
+            url = "https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -35913,8 +36877,26 @@ object RamerConfigEngine {
         return "$flag $name".trim()
     }
 
+    fun isAnycastCdnIp(ip: String): Boolean {
+        val parts = ip.trim().split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        return (a == 104 && b in 16..31) ||
+            (a == 172 && b in 64..71) ||
+            (a == 162 && (b == 158 || b == 159)) ||
+            (a == 188 && b == 114) ||
+            (a == 141 && b == 101) ||
+            (a == 108 && b == 162) ||
+            (a == 198 && b == 41) ||
+            (a == 197 && b == 234) ||
+            (a == 190 && b == 93) ||
+            (a == 103 && (b == 21 || b == 22 || b == 31))
+    }
+
     fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
-        val combined = "$tag \${rawUri.substringAfter('#', "")}"
+        val fragment = rawUri.substringAfter('#', "")
+        val combined = "$tag $fragment"
         // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
         var i = 0
         while (i < combined.length) {
@@ -35930,7 +36912,7 @@ object RamerConfigEngine {
             }
             i += c1
         }
-        val lower = "$tag $rawUri $host".lowercase(Locale.US)
+        val lower = "$tag $fragment $host".lowercase(Locale.US)
         val keywordMap = listOf(
             "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE",
             "netherlands" to "NL", "holland" to "NL", "amsterdam" to "NL", "rotterdam" to "NL", "هلند" to "NL",
@@ -35962,7 +36944,8 @@ object RamerConfigEngine {
             "norway" to "NO", "oslo" to "NO",
             "denmark" to "DK", "copenhagen" to "DK",
             "czech" to "CZ", "prague" to "CZ",
-            "estonia" to "EE", "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
+            "estonia" to "EE", "tallinn" to "EE", "استونی" to "EE",
+            "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
             "armenia" to "AM", "georgia" to "GE", "azerbaijan" to "AZ", "brazil" to "BR"
         )
         for ((kw, cc) in keywordMap) {
@@ -35973,7 +36956,7 @@ object RamerConfigEngine {
             "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "JP", "SG", "IN", "ID", "AU",
             "AE", "HK", "KR", "BG", "HU", "EE", "UA", "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "GR"
         )
-        val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(tag)
+        val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(combined)
         for (m in isoMatches) {
             val cand = m.groupValues[1].uppercase(Locale.US)
             if (cand in knownIsos) return if (cand == "UK") "GB" else cand
@@ -38418,6 +39401,9 @@ object RamerConfigEngine {
         dnsSshPass: String = "",
         dnsSshPrivKey: String = "",
         dnsSshPassphrase: String = "",
+        dnsScanLimit: Int = 0,
+        dnsScanWorkers: Int = 0,
+        dnsScanSource: String = "",
         connectionMode: String = "vpn",
         localListenIp: String = DEFAULT_PROXY_LISTEN_IP,
         localSocksPort: Int = DEFAULT_PROXY_SOCKS_PORT,
@@ -38614,6 +39600,9 @@ object RamerConfigEngine {
                     if (dnsSshPass.isNotEmpty()) put("dns_ssh_pass", dnsSshPass)
                     if (dnsSshPrivKey.trim().isNotEmpty()) put("dns_ssh_priv_key", dnsSshPrivKey.trim())
                     if (dnsSshPassphrase.isNotEmpty()) put("dns_ssh_passphrase", dnsSshPassphrase)
+                    if (dnsScanLimit != 0) put("dns_scan_limit", dnsScanLimit)
+                    if (dnsScanWorkers > 0) put("dns_scan_workers", dnsScanWorkers)
+                    if (dnsScanSource.trim().isNotEmpty()) put("dns_scan_source", dnsScanSource.trim().lowercase(Locale.US))
                 }
             }
         }.toString(2)
@@ -39664,6 +40653,9 @@ object RamerConfigEngine {
         put("ssh_priv_key", p.sshPrivKey)
         put("ssh_passphrase", p.sshPassphrase)
         put("raw_uri", p.rawUri)
+        put("active_resolvers", JSONArray(p.activeResolvers))
+        put("max_selected_resolvers", p.maxSelectedResolvers.coerceIn(1, 12))
+        put("qps_per_resolver", p.qpsPerResolver.coerceIn(1, 10))
     }
 
     fun dnsProfileFromJson(obj: JSONObject): DnsTunnelProfile? {
@@ -39677,6 +40669,21 @@ object RamerConfigEngine {
                 if (r.isNotEmpty()) resList.add(r)
             }
         }
+        val actArr = obj.optJSONArray("active_resolvers")
+        val actResList = mutableListOf<String>()
+        if (actArr != null) {
+            for (i in 0 until actArr.length()) {
+                val r = actArr.optString(i, "").trim()
+                if (r.isNotEmpty()) actResList.add(r)
+            }
+        }
+        val effResList = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+        val maxSel = obj.optInt("max_selected_resolvers", 4).coerceIn(1, 12)
+        val effActList = if (actResList.isNotEmpty()) {
+            actResList.filter { it in effResList }.take(maxSel).ifEmpty { effResList.take(maxSel) }
+        } else {
+            effResList.take(maxSel)
+        }
         return DnsTunnelProfile(
             id = id,
             name = obj.optString("name", "پروفایل DNS"),
@@ -39685,7 +40692,7 @@ object RamerConfigEngine {
             pubKey = obj.optString("pubkey", ""),
             dohUrl = obj.optString("doh_url", "https://1.1.1.1/dns-query"),
             transport = obj.optString("transport", "udp"),
-            resolvers = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() },
+            resolvers = effResList,
             tcpMode = normalizeDnsTcpMode(obj.optString("tcp_mode", "auto")),
             discoveryEnabled = obj.optBoolean("discovery", true),
             discoveryCountry = obj.optString("discovery_country", "IR"),
@@ -39715,7 +40722,10 @@ object RamerConfigEngine {
             sshAuthType = obj.optString("ssh_auth_type", "password"),
             sshPrivKey = obj.optString("ssh_priv_key", ""),
             sshPassphrase = obj.optString("ssh_passphrase", ""),
-            rawUri = obj.optString("raw_uri", "")
+            rawUri = obj.optString("raw_uri", ""),
+            activeResolvers = effActList,
+            maxSelectedResolvers = maxSel,
+            qpsPerResolver = obj.optInt("qps_per_resolver", 4).coerceIn(1, 10)
         )
     }
 
@@ -39862,6 +40872,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -40037,6 +41048,7 @@ class MainActivity : AppCompatActivity() {
     private var activeFreeRepoServerUri = ""
     private var activeFreeRepoServers = mutableListOf<String>()
     private val freeRepoPingCache = mutableMapOf<String, String>()
+    private val freeRepoCountryCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var activeFreeServerSwitcherRefreshUi: (() -> Unit)? = null
     @Volatile
     private var v2rayDelayBatchId = 0L
@@ -40084,7 +41096,14 @@ class MainActivity : AppCompatActivity() {
     private val freeRepoRowHolders = mutableListOf<FreeRepoRowHolder>()
     private var savedDnsProfiles = mutableListOf<DnsTunnelProfile>()
     private var selectedDnsProfileId = ""
+    private var editingDnsProfileId = ""
     private var isSyncingDnsFields = false
+    private var dnsScanLimitPreset = 10000 // 500 | 10000 | 100000 | 1000000 | -1 (All) | -2 (Custom)
+    private var dnsScanWorkers = 64
+    private var dnsScanSource = "all" // "all" | "slipnet" | "ir" | "custom"
+    private val dnsSearchResults = mutableListOf<JSONObject>()
+    private val selectedSearchResolvers = LinkedHashSet<String>()
+    private val dnsImportedPoolResolvers = mutableListOf<String>()
     private var currentNativeProfileJson = ""
     private var rawProfileVisible = false
     private var splitTunnelMode = "all" // "all" | "include" | "exclude"
@@ -40380,6 +41399,7 @@ class MainActivity : AppCompatActivity() {
     // Tab 1D: Full-Device Blackout-Proof DNS VPN (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
     private lateinit var safetyScoreText: TextView
     private lateinit var batteryImpactText: TextView
+    private lateinit var btnNewDnsServer: Button
     private lateinit var dnsUriInput: EditText
     private lateinit var btnPasteDnsUri: Button
     private lateinit var btnImportDnsUri: Button
@@ -40388,7 +41408,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnImportDnsQr: Button
     private lateinit var btnShareCurrentDns: Button
     private lateinit var dnsUriStatusText: TextView
+    private lateinit var dnsEmptyServersHint: TextView
     private lateinit var savedDnsProfilesContainer: LinearLayout
+    private lateinit var dnsPoolCapacityBadge: TextView
+    private lateinit var dnsSearchServerTargetText: TextView
+    private lateinit var btnScanPreset500: Button
+    private lateinit var btnScanPreset10k: Button
+    private lateinit var btnScanPreset100k: Button
+    private lateinit var btnScanPreset1m: Button
+    private lateinit var btnScanPresetAll: Button
+    private lateinit var btnScanPresetCustom: Button
+    private lateinit var dnsScanCustomCountInput: EditText
+    private lateinit var btnDnsScanSourcePicker: Button
+    private lateinit var btnDnsScanWorkersPicker: Button
+    private lateinit var btnStopDnsScan: Button
+    private lateinit var btnExportDnsScanResults: Button
+    private lateinit var dnsScanProgressBar: ProgressBar
+    private lateinit var btnAddSelectedSearchToServer: Button
+    private lateinit var dnsSearchResultsContainer: LinearLayout
+    private lateinit var dnsServerSettingsOverlay: FrameLayout
+    private lateinit var dnsServerSettingsDialogCard: LinearLayout
+    private lateinit var dnsServerSettingsModalTitle: TextView
+    private lateinit var dnsServerSettingsModalSubtitle: TextView
+    private lateinit var btnCloseDnsServerSettings: Button
+    private lateinit var btnSaveDnsServerSettings: Button
+    private lateinit var btnShareDnsModalServer: Button
+    private lateinit var btnDeleteDnsServerInModal: Button
     private lateinit var dnsEngineSoarBtn: Button
     private lateinit var dnsEngineVaydnsBtn: Button
     private lateinit var dnsEngineDnsttBtn: Button
@@ -40629,6 +41674,10 @@ class MainActivity : AppCompatActivity() {
                                     val ss = secTotal % 60
                                     connectionTimerText.visibility = View.VISIBLE
                                     connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                                    val cleanCc = countryCode.trim().uppercase(Locale.US)
+                                    if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
+                                        freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
+                                    }
                                     updateHeroCountryBadge(countryCode)
                                     statsSubText.text = sanitizeConnectedTransportLabel(transport)
                                     transportChipText.text = "متصل"
@@ -41068,6 +42117,17 @@ class MainActivity : AppCompatActivity() {
             switchMainTab(0)
             switchConfigSubTab(selectedProtocol)
 
+            onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (::dnsServerSettingsOverlay.isInitialized && dnsServerSettingsOverlay.visibility == View.VISIBLE) {
+                        dnsServerSettingsOverlay.visibility = View.GONE
+                        return
+                    }
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            })
+
             if (connectionState != "disconnected") {
                 uiHandler.post(statsTicker)
             }
@@ -41404,6 +42464,7 @@ class MainActivity : AppCompatActivity() {
 
         safetyScoreText = findViewById(R.id.safetyScoreText)
         batteryImpactText = findViewById(R.id.batteryImpactText)
+        btnNewDnsServer = findViewById(R.id.btnNewDnsServer)
         dnsUriInput = findViewById(R.id.dnsUriInput)
         btnPasteDnsUri = findViewById(R.id.btnPasteDnsUri)
         btnImportDnsUri = findViewById(R.id.btnImportDnsUri)
@@ -41412,7 +42473,32 @@ class MainActivity : AppCompatActivity() {
         btnImportDnsQr = findViewById(R.id.btnImportDnsQr)
         btnShareCurrentDns = findViewById(R.id.btnShareCurrentDns)
         dnsUriStatusText = findViewById(R.id.dnsUriStatusText)
+        dnsEmptyServersHint = findViewById(R.id.dnsEmptyServersHint)
         savedDnsProfilesContainer = findViewById(R.id.savedDnsProfilesContainer)
+        dnsPoolCapacityBadge = findViewById(R.id.dnsPoolCapacityBadge)
+        dnsSearchServerTargetText = findViewById(R.id.dnsSearchServerTargetText)
+        btnScanPreset500 = findViewById(R.id.btnScanPreset500)
+        btnScanPreset10k = findViewById(R.id.btnScanPreset10k)
+        btnScanPreset100k = findViewById(R.id.btnScanPreset100k)
+        btnScanPreset1m = findViewById(R.id.btnScanPreset1m)
+        btnScanPresetAll = findViewById(R.id.btnScanPresetAll)
+        btnScanPresetCustom = findViewById(R.id.btnScanPresetCustom)
+        dnsScanCustomCountInput = findViewById(R.id.dnsScanCustomCountInput)
+        btnDnsScanSourcePicker = findViewById(R.id.btnDnsScanSourcePicker)
+        btnDnsScanWorkersPicker = findViewById(R.id.btnDnsScanWorkersPicker)
+        btnStopDnsScan = findViewById(R.id.btnStopDnsScan)
+        btnExportDnsScanResults = findViewById(R.id.btnExportDnsScanResults)
+        dnsScanProgressBar = findViewById(R.id.dnsScanProgressBar)
+        btnAddSelectedSearchToServer = findViewById(R.id.btnAddSelectedSearchToServer)
+        dnsSearchResultsContainer = findViewById(R.id.dnsSearchResultsContainer)
+        dnsServerSettingsOverlay = findViewById(R.id.dnsServerSettingsOverlay)
+        dnsServerSettingsDialogCard = findViewById(R.id.dnsServerSettingsDialogCard)
+        dnsServerSettingsModalTitle = findViewById(R.id.dnsServerSettingsModalTitle)
+        dnsServerSettingsModalSubtitle = findViewById(R.id.dnsServerSettingsModalSubtitle)
+        btnCloseDnsServerSettings = findViewById(R.id.btnCloseDnsServerSettings)
+        btnSaveDnsServerSettings = findViewById(R.id.btnSaveDnsServerSettings)
+        btnShareDnsModalServer = findViewById(R.id.btnShareDnsModalServer)
+        btnDeleteDnsServerInModal = findViewById(R.id.btnDeleteDnsServerInModal)
         dnsEngineSoarBtn = findViewById(R.id.dnsEngineSoarBtn)
         dnsEngineVaydnsBtn = findViewById(R.id.dnsEngineVaydnsBtn)
         dnsEngineDnsttBtn = findViewById(R.id.dnsEngineDnsttBtn)
@@ -43065,8 +44151,70 @@ class MainActivity : AppCompatActivity() {
         // Full-Device Blackout-Proof DNS VPN Section (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
         fun optFieldInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
 
+        fun buildCurrentFormProfile(profileId: String): DnsTunnelProfile {
+            val resClean = resolversList.distinct().ifEmpty { RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS }
+            val actClean = activeResolversList.filter { it in resClean }.take(maxSelectedResolvers)
+                .ifEmpty { resClean.take(maxSelectedResolvers) }
+            val fallbackName = tunnelDomainInput.text.toString().trim().ifEmpty { "سرور DNS" }
+            return DnsTunnelProfile(
+                id = profileId.ifEmpty { "dns_\${System.currentTimeMillis()}" },
+                name = dnsProfileNameInput.text.toString().trim().ifEmpty { fallbackName },
+                engine = dnsEngine,
+                domain = tunnelDomainInput.text.toString().trim(),
+                pubKey = dnsPubKeyInput.text.toString().trim(),
+                dohUrl = dnsDohUrlInput.text.toString().trim(),
+                transport = dnsTransport,
+                resolvers = resClean,
+                activeResolvers = actClean,
+                maxSelectedResolvers = maxSelectedResolvers.coerceIn(1, 12),
+                qpsPerResolver = qpsPerResolver.coerceIn(1, 10),
+                tcpMode = dnsTcpMode,
+                discoveryEnabled = switchDnsBundledIr.isChecked,
+                discoveryCountry = dnsCountry,
+                discoveryList = dnsDiscoveryList,
+                resolverMode = dnsResolverMode,
+                recordType = dnsRecordType,
+                dnsPayloadSize = optFieldInt(dnsPayloadSizeInput),
+                maxQnameLen = optFieldInt(dnsMaxQnameInput),
+                maxNumLabels = optFieldInt(dnsMaxLabelsInput),
+                clientIdSize = optFieldInt(dnsClientIdSizeInput),
+                rps = optFieldInt(dnsRpsInput),
+                idleTimeoutSec = optFieldInt(dnsIdleTimeoutInput),
+                keepaliveSec = optFieldInt(dnsKeepaliveInput),
+                udpTimeoutMs = optFieldInt(dnsUdpTimeoutInput),
+                maxAnswer = optFieldInt(dnsMaxAnswerInput),
+                safeQname = optFieldInt(dnsSafeQnameInput),
+                socksUser = dnsSocksUserInput.text.toString().trim(),
+                socksPass = dnsSocksPassInput.text.toString(),
+                sshEnabled = switchDnsSshEnabled.isChecked,
+                sshHost = dnsSshHostInput.text.toString().trim(),
+                sshPort = dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                sshUser = dnsSshUserInput.text.toString().trim(),
+                sshPass = dnsSshPassInput.text.toString(),
+                sshAuthType = "password",
+                sshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
+                sshPassphrase = dnsSshPassphraseInput.text.toString()
+            )
+        }
+
+        fun syncEditingOrSelectedProfileFromForm() {
+            val targetId = editingDnsProfileId.ifEmpty { selectedDnsProfileId }
+            if (targetId.isEmpty()) return
+            val idx = savedDnsProfiles.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                val existing = savedDnsProfiles[idx]
+                val updated = buildCurrentFormProfile(targetId).copy(
+                    discoveryCustom = existing.discoveryCustom,
+                    rrSpreadCount = existing.rrSpreadCount,
+                    dnsttCompat = existing.dnsttCompat || dnsEngine.removeSuffix("_ssh") in listOf("dnstt", "sayedns")
+                )
+                savedDnsProfiles[idx] = updated
+            }
+        }
+
         fun saveDnsState() {
             if (isSyncingDnsFields) return
+            syncEditingOrSelectedProfileFromForm()
             val arr = JSONArray().apply { resolversList.forEach { put(it) } }
             val activeArr = JSONArray().apply { activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).forEach { put(it) } }
             val profilesArr = JSONArray().apply {
@@ -43358,44 +44506,92 @@ class MainActivity : AppCompatActivity() {
 
         btnImportDnsFile.setOnClickListener { launchFileImportPicker("dns") }
         btnImportDnsQr.setOnClickListener { launchQrImportOptions("dns") }
-        btnShareCurrentDns.setOnClickListener {
-            fun optInt(et: EditText): Int = et.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
-            val curProf = DnsTunnelProfile(
-                id = selectedDnsProfileId.ifEmpty { "dns_cur" },
-                name = dnsProfileNameInput.text.toString().trim().ifEmpty { tunnelDomainInput.text.toString().trim().ifEmpty { "RAM DNS" } },
-                engine = dnsEngine,
-                domain = tunnelDomainInput.text.toString().trim(),
-                pubKey = dnsPubKeyInput.text.toString().trim(),
-                dohUrl = dnsDohUrlInput.text.toString().trim(),
-                transport = dnsTransport,
-                resolvers = resolversList.toList(),
-                tcpMode = dnsTcpMode,
-                discoveryEnabled = switchDnsBundledIr.isChecked,
-                discoveryCountry = dnsCountry,
-                discoveryList = dnsDiscoveryList,
-                resolverMode = dnsResolverMode,
-                recordType = dnsRecordType,
-                dnsPayloadSize = optInt(dnsPayloadSizeInput),
-                maxQnameLen = optInt(dnsMaxQnameInput),
-                maxNumLabels = optInt(dnsMaxLabelsInput),
-                clientIdSize = optInt(dnsClientIdSizeInput),
-                rps = optInt(dnsRpsInput),
-                idleTimeoutSec = optInt(dnsIdleTimeoutInput),
-                keepaliveSec = optInt(dnsKeepaliveInput),
-                udpTimeoutMs = optInt(dnsUdpTimeoutInput),
-                maxAnswer = optInt(dnsMaxAnswerInput),
-                safeQname = optInt(dnsSafeQnameInput),
-                socksUser = dnsSocksUserInput.text.toString().trim(),
-                socksPass = dnsSocksPassInput.text.toString(),
-                sshEnabled = switchDnsSshEnabled.isChecked,
-                sshHost = dnsSshHostInput.text.toString().trim(),
-                sshPort = dnsSshPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
-                sshUser = dnsSshUserInput.text.toString().trim(),
-                sshPass = dnsSshPassInput.text.toString(),
-                sshAuthType = "password",
-                sshPrivKey = dnsSshPrivKeyInput.text.toString().trim(),
-                sshPassphrase = dnsSshPassphraseInput.text.toString()
+        btnNewDnsServer.setOnClickListener {
+            val newId = "dns_\${System.currentTimeMillis()}"
+            val defaultName = "سرور DNS \${toPersianDigits(savedDnsProfiles.size + 1)}"
+            val newProf = DnsTunnelProfile(
+                id = newId,
+                name = defaultName,
+                engine = "soar",
+                domain = "",
+                pubKey = "",
+                dohUrl = "https://1.1.1.1/dns-query",
+                transport = "udp",
+                resolvers = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS,
+                activeResolvers = RamerConfigEngine.DEFAULT_DOMESTIC_RESOLVERS.take(4),
+                maxSelectedResolvers = 4,
+                qpsPerResolver = 4,
+                tcpMode = "auto",
+                discoveryEnabled = true,
+                discoveryCountry = "IR",
+                discoveryList = "soar",
+                resolverMode = "roundrobin"
             )
+            savedDnsProfiles.add(0, newProf)
+            if (savedDnsProfiles.size > 30) savedDnsProfiles.removeAt(savedDnsProfiles.lastIndex)
+            selectedDnsProfileId = newId
+            applyDnsProfileToForm(newProf)
+            saveDnsState()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+            openDnsServerSettingsModal(newProf, isNew = true)
+        }
+
+        dnsServerSettingsOverlay.setOnClickListener { closeDnsServerSettingsModal() }
+        dnsServerSettingsDialogCard.setOnClickListener { /* keep modal open when tapping inside */ }
+        btnCloseDnsServerSettings.setOnClickListener { closeDnsServerSettingsModal() }
+
+        btnSaveDnsServerSettings.setOnClickListener {
+            val targetId = editingDnsProfileId.ifEmpty { selectedDnsProfileId }.ifEmpty { "dns_\${System.currentTimeMillis()}" }
+            val updated = buildCurrentFormProfile(targetId)
+            val idx = savedDnsProfiles.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                val prev = savedDnsProfiles[idx]
+                savedDnsProfiles[idx] = updated.copy(
+                    discoveryCustom = prev.discoveryCustom,
+                    rrSpreadCount = prev.rrSpreadCount,
+                    dnsttCompat = prev.dnsttCompat || dnsEngine.removeSuffix("_ssh") in listOf("dnstt", "sayedns")
+                )
+            } else {
+                savedDnsProfiles.add(0, updated)
+            }
+            selectedDnsProfileId = targetId
+            saveDnsState()
+            closeDnsServerSettingsModal()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+            showInAppBanner("✓ تنظیمات و ریزالورهای سرور «\${updated.name}» ذخیره شد.")
+        }
+
+        btnShareDnsModalServer.setOnClickListener {
+            val targetId = editingDnsProfileId.ifEmpty { selectedDnsProfileId }.ifEmpty { "dns_cur" }
+            val curProf = buildCurrentFormProfile(targetId)
+            val shareUri = RamerConfigEngine.buildDnsShareUri(curProf)
+            showConfigShareDialog("پروفایل تونل DNS (\${curProf.name})", shareUri)
+        }
+
+        btnDeleteDnsServerInModal.setOnClickListener {
+            val targetId = editingDnsProfileId.ifEmpty { selectedDnsProfileId }
+            if (targetId.isNotEmpty()) {
+                val removedName = savedDnsProfiles.firstOrNull { it.id == targetId }?.name ?: "سرور"
+                savedDnsProfiles.removeAll { it.id == targetId }
+                if (selectedDnsProfileId == targetId) {
+                    selectedDnsProfileId = ""
+                }
+                editingDnsProfileId = ""
+                saveDnsState()
+                closeDnsServerSettingsModal()
+                refreshDnsConfigSection()
+                updateProtocolUI()
+                showInAppBanner("سرور «$removedName» حذف شد.")
+            } else {
+                closeDnsServerSettingsModal()
+            }
+        }
+
+        btnShareCurrentDns.setOnClickListener {
+            val activeSaved = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
+            val curProf = activeSaved ?: buildCurrentFormProfile("dns_cur")
             val shareUri = RamerConfigEngine.buildDnsShareUri(curProf)
             showConfigShareDialog("پروفایل تونل DNS (\${curProf.name})", shareUri)
         }
@@ -43404,12 +44600,123 @@ class MainActivity : AppCompatActivity() {
             launchFileImportPicker("dns_resolvers")
         }
 
+        fun resolveScanLimitValue(): Int = when (dnsScanLimitPreset) {
+            -2 -> {
+                val raw = dnsScanCustomCountInput.text.toString().trim().toIntOrNull() ?: 10000
+                raw.coerceIn(1, 5500000)
+            }
+            else -> dnsScanLimitPreset
+        }
+
+        updateBottomScanPresetUI()
+
+        btnScanPreset500.setOnClickListener { dnsScanLimitPreset = 500; updateBottomScanPresetUI() }
+        btnScanPreset10k.setOnClickListener { dnsScanLimitPreset = 10000; updateBottomScanPresetUI() }
+        btnScanPreset100k.setOnClickListener { dnsScanLimitPreset = 100000; updateBottomScanPresetUI() }
+        btnScanPreset1m.setOnClickListener { dnsScanLimitPreset = 1000000; updateBottomScanPresetUI() }
+        btnScanPresetAll.setOnClickListener { dnsScanLimitPreset = -1; updateBottomScanPresetUI() }
+        btnScanPresetCustom.setOnClickListener { dnsScanLimitPreset = -2; updateBottomScanPresetUI() }
+
+        btnDnsScanSourcePicker.setOnClickListener {
+            val opts = listOf(
+                "all" to "استخر کامل چندمیلیونی (ایران + SlipNet + جهانی · ~۵.۳۸M)",
+                "ir" to "فقط رنج‌های ایران و ضدتحریم (~۳.۹M IP)",
+                "slipnet" to "استخر تاییدشده SlipNet + ایران (~۶۲K IP)",
+                "custom" to "فقط لیست فایل ایمپورت‌شده / سفارشی"
+            )
+            showOptionPickerDialog(
+                title = "منبع جستجوی ریزالور",
+                options = opts,
+                selectedKey = dnsScanSource
+            ) { _, chosen ->
+                dnsScanSource = chosen
+                updateBottomScanPresetUI()
+            }
+        }
+
+        btnDnsScanWorkersPicker.setOnClickListener {
+            val opts = listOf(
+                "32" to "۳۲ رشته همزمان (ملایم و کم‌مصرف)",
+                "64" to "۶۴ رشته همزمان (متعادل · پیشنهادی)",
+                "128" to "۱۲۸ رشته همزمان (پرسرعت)",
+                "256" to "۲۵۶ رشته همزمان (توربو برای چندصد هزار تا میلیون IP)"
+            )
+            showOptionPickerDialog(
+                title = "تعداد رشته‌های همزمان جستجو",
+                options = opts,
+                selectedKey = dnsScanWorkers.toString()
+            ) { _, chosen ->
+                dnsScanWorkers = chosen.toIntOrNull()?.coerceIn(8, 256) ?: 64
+                updateBottomScanPresetUI()
+            }
+        }
+
+        btnStopDnsScan.setOnClickListener {
+            btnStopDnsScan.isEnabled = false
+            btnStopDnsScan.text = "در حال توقف..."
+            Thread({
+                try {
+                    RamerNative.stopDnsScan()
+                } catch (_: Throwable) {
+                }
+            }, "ramvpn-dns-scan-stop").start()
+        }
+
+        btnExportDnsScanResults.setOnClickListener {
+            val ips = dnsSearchResults.mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }.distinct()
+            if (ips.isEmpty()) {
+                showInAppBanner("هنوز ریزالوری برای کپی وجود ندارد؛ ابتدا جستجو را اجرا کنید.", isError = true)
+                return@setOnClickListener
+            }
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("DNS Resolvers", ips.joinToString("\\n")))
+            showInAppBanner("✓ \${toPersianDigits(ips.size)} ریزالور یافت‌شده در حافظه کپی شد.")
+        }
+
+        btnAddSelectedSearchToServer.setOnClickListener {
+            val targetIdx = savedDnsProfiles.indexOfFirst { it.id == selectedDnsProfileId }
+            if (targetIdx < 0) {
+                showInAppBanner("هیچ سروری انتخاب نشده است؛ این بخش در حالت آزاد کار می‌کند.", isError = true)
+                return@setOnClickListener
+            }
+            val allFound = dnsSearchResults.mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+            val chosen = if (selectedSearchResolvers.isNotEmpty()) {
+                selectedSearchResolvers.toList()
+            } else {
+                allFound.take(maxSelectedResolvers)
+            }
+            if (chosen.isEmpty()) {
+                showInAppBanner("لطفاً ابتدا چند ریزالور را از نتایج جستجو انتخاب کنید.", isError = true)
+                return@setOnClickListener
+            }
+            val targetProf = savedDnsProfiles[targetIdx]
+            val mergedResolvers = (chosen + targetProf.resolvers).distinct().take(256)
+            val mergedActive = (chosen + targetProf.activeResolvers).filter { it in mergedResolvers }.distinct().take(targetProf.maxSelectedResolvers.coerceIn(1, 12))
+            val updatedProf = targetProf.copy(resolvers = mergedResolvers, activeResolvers = mergedActive)
+            savedDnsProfiles[targetIdx] = updatedProf
+            applyDnsProfileToForm(updatedProf)
+            saveDnsState()
+            selectedSearchResolvers.clear()
+            refreshDnsConfigSection()
+            updateProtocolUI()
+            showInAppBanner("✓ \${toPersianDigits(chosen.size)} ریزالور به سرور «\${updatedProf.name}» اضافه شد.")
+        }
+
         btnScanDnsResolvers.setOnClickListener {
             if (dnsScanInFlight) return@setOnClickListener
+            val scanLimit = resolveScanLimitValue()
             dnsScanInFlight = true
+            selectedSearchResolvers.clear()
+            dnsSearchResults.clear()
+            renderDnsSearchResults()
             btnScanDnsResolvers.isEnabled = false
-            btnScanDnsResolvers.text = "در حال اسکن زنده استخر ریزالورها..."
-            dnsScanStatusText.text = "در حال آماده‌سازی اسکن چندرشته‌ای ریزالورها..."
+            btnScanDnsResolvers.text = "در حال جستجوی زنده..."
+            btnStopDnsScan.visibility = View.VISIBLE
+            btnStopDnsScan.isEnabled = true
+            btnStopDnsScan.text = "■ توقف"
+            dnsScanProgressBar.visibility = View.VISIBLE
+            dnsScanProgressBar.progress = 0
+            dnsScanStatusText.text = "در حال پیمایش استخر چندمیلیونی ریزالورها..."
             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             dnsScanStatusText.visibility = View.VISIBLE
 
@@ -43428,12 +44735,33 @@ class MainActivity : AppCompatActivity() {
                             val tested = pObj.optInt("tested", 0)
                             val healthy = pObj.optInt("healthy", 0)
                             val verified = pObj.optInt("verified", 0)
+                            val speed = pObj.optInt("speed_per_sec", 0)
+                            val poolCap = pObj.optLong("pool_capacity", 0L)
                             val stage = pObj.optString("stage", "probing")
+                            if (poolCap > 0L) {
+                                dnsPoolCapacityBadge.text = "استخر \${toPersianDigits(String.format(Locale.US, "%,d", poolCap))} IP"
+                            }
                             if (total > 0) {
+                                val pct = ((tested.toLong() * 1000L) / total.toLong()).toInt().coerceIn(0, 1000)
+                                dnsScanProgressBar.progress = pct
+                                val pctInt = (pct / 10).coerceIn(0, 100)
+                                val speedTag = if (speed > 0) " · \${toPersianDigits(speed)} IP/s" else ""
                                 dnsScanStatusText.text = if (stage == "verifying") {
-                                    "مرحله ۲/۲: تأیید دامنه روی \${toPersianDigits(healthy)} ریزالور سالم (اسکن \${toPersianDigits(tested)} از \${toPersianDigits(total)}) · تأییدشده: \${toPersianDigits(verified)}"
+                                    "مرحله ۲/۲: تأیید دامنه روی \${toPersianDigits(healthy)} ریزالور سالم (\${toPersianDigits(tested)} از \${toPersianDigits(total)}) · تأییدشده: \${toPersianDigits(verified)}"
                                 } else {
-                                    "در حال اسکن \${toPersianDigits(tested)} از \${toPersianDigits(total)} ریزالور · سالم: \${toPersianDigits(healthy)}\${if (verified > 0) " · تأییدشده: \${toPersianDigits(verified)}" else ""}"
+                                    "\${toPersianDigits(pctInt)}٪ · \${toPersianDigits(tested)} از \${toPersianDigits(total)}$speedTag · سالم: \${toPersianDigits(healthy)}\${if (verified > 0) " · تأیید: \${toPersianDigits(verified)}" else ""}"
+                                }
+                            }
+                            val liveTop = pObj.optJSONArray("top_results")
+                            if (liveTop != null && liveTop.length() > 0) {
+                                val snapshot = mutableListOf<JSONObject>()
+                                for (i in 0 until liveTop.length()) {
+                                    liveTop.optJSONObject(i)?.let { snapshot.add(it) }
+                                }
+                                if (snapshot.isNotEmpty()) {
+                                    dnsSearchResults.clear()
+                                    dnsSearchResults.addAll(snapshot)
+                                    renderDnsSearchResults()
                                 }
                             }
                         } catch (_: Throwable) {
@@ -43444,27 +44772,36 @@ class MainActivity : AppCompatActivity() {
             }
             uiHandler.postDelayed(progressPoller, 250L)
 
+            val activeRes = effectiveActiveResolvers()
+            val customSeedList = (dnsImportedPoolResolvers + resolversList).distinct().take(4000)
+            val customJoin = customSeedList.joinToString("\\n")
+            val activeSaved = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
+            val effDomain = activeSaved?.domain?.ifEmpty { tunnelDomainInput.text.toString().trim() } ?: tunnelDomainInput.text.toString().trim()
             val scanProfile = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = "dns",
                 regime = "direct",
-                endpoint = effectiveActiveResolvers().firstOrNull() ?: "178.22.122.100",
+                endpoint = activeRes.firstOrNull() ?: "178.22.122.100",
                 sni = "cloudflare-dns.com",
-                sharedSecret = tunnelDomainInput.text.toString().trim(),
+                sharedSecret = effDomain,
                 fragmentSize = 5,
                 maxQps = qpsPerResolver,
-                resolvers = resolversList,
+                resolvers = customSeedList,
                 domesticSplit = chkDomesticSplit.isChecked,
                 enforceE2E = true,
                 antiAmp = true,
-                dnsEngine = dnsEngine,
-                dnsDomain = tunnelDomainInput.text.toString().trim(),
-                dnsPubKey = dnsPubKeyInput.text.toString().trim(),
-                dnsTransport = dnsTransport,
-                dnsTcpMode = dnsTcpMode,
-                dnsRecordType = dnsRecordType,
-                dnsCountry = dnsCountry,
+                dnsEngine = activeSaved?.engine ?: dnsEngine,
+                dnsDomain = effDomain,
+                dnsPubKey = activeSaved?.pubKey ?: dnsPubKeyInput.text.toString().trim(),
+                dnsTransport = activeSaved?.transport ?: dnsTransport,
+                dnsTcpMode = activeSaved?.tcpMode ?: dnsTcpMode,
+                dnsRecordType = activeSaved?.recordType ?: dnsRecordType,
+                dnsCountry = activeSaved?.discoveryCountry ?: dnsCountry,
                 dnsDiscoveryList = dnsDiscoveryList,
+                dnsDiscoveryCustom = customJoin,
                 dnsDiscovery = switchDnsBundledIr.isChecked,
+                dnsScanLimit = scanLimit,
+                dnsScanWorkers = dnsScanWorkers,
+                dnsScanSource = dnsScanSource,
                 connectionMode = connectionMode,
                 localListenIp = proxyListenIpValue(),
                 localSocksPort = proxySocksPortValue(),
@@ -43483,17 +44820,25 @@ class MainActivity : AppCompatActivity() {
                     dnsScanInFlight = false
                     uiHandler.removeCallbacks(progressPoller)
                     btnScanDnsResolvers.isEnabled = true
-                    btnScanDnsResolvers.text = "🔍 اسکن و شناسایی ریزالورها"
+                    btnScanDnsResolvers.text = "🔍 شروع جست و جو"
+                    btnStopDnsScan.visibility = View.GONE
+                    btnStopDnsScan.isEnabled = true
+                    btnStopDnsScan.text = "■ توقف"
                     try {
                         val obj = JSONObject(rawResp)
                         val arr = obj.optJSONArray("resolvers")
+                        val poolCap = obj.optLong("pool_capacity", 0L)
+                        if (poolCap > 0L) {
+                            dnsPoolCapacityBadge.text = "استخر \${toPersianDigits(String.format(Locale.US, "%,d", poolCap))} IP"
+                        }
                         if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
-                            val topAddrs = mutableListOf<String>()
-                            for (i in 0 until minOf(100, arr.length())) {
+                            dnsSearchResults.clear()
+                            val seen = HashSet<String>()
+                            for (i in 0 until arr.length()) {
                                 val item = arr.optJSONObject(i) ?: continue
                                 val addr = item.optString("addr", "").trim().substringBefore(":")
-                                if (addr.isNotEmpty() && !topAddrs.contains(addr)) {
-                                    topAddrs.add(addr)
+                                if (addr.isNotEmpty() && seen.add(addr)) {
+                                    dnsSearchResults.add(item)
                                     val rttMs = item.optLong("rtt_ms", 0L)
                                     val verified = item.optBoolean("verified", false)
                                     val tcpSupport = item.optBoolean("tcp_supported", false)
@@ -43505,34 +44850,29 @@ class MainActivity : AppCompatActivity() {
                                     resolverPingCache[addr] = badge
                                 }
                             }
-                            if (topAddrs.isNotEmpty()) {
-                                val customExtras = resolversList.filter { it !in topAddrs }.take(30)
-                                resolversList.clear()
-                                resolversList.addAll(topAddrs)
-                                resolversList.addAll(customExtras)
-                                activeResolversList.clear()
-                                activeResolversList.addAll(topAddrs.take(maxSelectedResolvers))
-                                saveDnsState()
-                                refreshDnsConfigSection()
-                                updateProtocolUI()
-                            }
+                            dnsScanProgressBar.progress = 1000
                             val tested = obj.optInt("total_tested", 0)
-                            val okCnt = obj.optInt("stage1_ok", topAddrs.size)
+                            val okCnt = obj.optInt("stage1_ok", dnsSearchResults.size)
                             val verCnt = obj.optInt("verified_count", 0)
-                            val activeCnt = activeResolversList.size
+                            val stopped = obj.optBoolean("stopped", false)
+                            val stopNote = if (stopped) " (متوقف‌شده توسط کاربر)" else ""
                             dnsScanStatusText.text = if (verCnt > 0) {
-                                "✓ از \${toPersianDigits(tested)} ریزالور: \${toPersianDigits(okCnt)} سالم · \${toPersianDigits(verCnt)} تأییدشده با دامنه · \${toPersianDigits(activeCnt)} ریزالور فعال انتخاب شد."
+                                "✓ از \${toPersianDigits(tested)} IP$stopNote: \${toPersianDigits(okCnt)} ریزالور سالم · \${toPersianDigits(verCnt)} تأییدشده با دامنه"
                             } else {
-                                "✓ از \${toPersianDigits(tested)} ریزالور: \${toPersianDigits(okCnt)} ریزالور سالم پیدا شد و \${toPersianDigits(activeCnt)} تای اول فعال شدند."
+                                "✓ از \${toPersianDigits(tested)} IP$stopNote: \${toPersianDigits(okCnt)} ریزالور سالم پیدا شد."
                             }
                             dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
-                            showInAppBanner("اسکن کامل شد: \${toPersianDigits(okCnt)} ریزالور سالم یافت شد.")
+                            renderDnsSearchResults()
+                            showInAppBanner("جستجو تمام شد: \${toPersianDigits(okCnt)} ریزالور سالم آماده انتخاب یا کپی است.")
                         } else {
+                            dnsScanProgressBar.visibility = View.GONE
                             dnsScanStatusText.text = obj.optString("error", "ریزالور پاسخگویی یافت نشد.")
                             dnsScanStatusText.setTextColor(Color.parseColor("#F87171"))
+                            renderDnsSearchResults()
                         }
                     } catch (_: Throwable) {
-                        dnsScanStatusText.text = "پاسخ اسکنر قابل خواندن نبود."
+                        dnsScanProgressBar.visibility = View.GONE
+                        dnsScanStatusText.text = "پاسخ جستجوگر قابل خواندن نبود."
                         dnsScanStatusText.setTextColor(Color.parseColor("#F87171"))
                     }
                     dnsScanStatusText.visibility = View.VISIBLE
@@ -43545,7 +44885,7 @@ class MainActivity : AppCompatActivity() {
             val domain = tunnelDomainInput.text.toString().trim()
             val effBase = dnsEngine.removeSuffix("_ssh")
             if (effBase != "doh" && domain.isEmpty()) {
-                dnsConfigPingStatusText.text = "ابتدا دامنه NS تونل را وارد کنید."
+                dnsConfigPingStatusText.text = "ابتدا یک سرور DNS انتخاب کنید و دامنه NS را وارد نمایید."
                 dnsConfigPingStatusText.setTextColor(Color.parseColor("#F87171"))
                 dnsConfigPingStatusText.visibility = View.VISIBLE
                 return@setOnClickListener
@@ -43618,7 +44958,7 @@ class MainActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     dnsConfigPingInFlight = false
                     btnPingDnsConfig.isEnabled = true
-                    btnPingDnsConfig.text = "📡 تست پینگ و اتصال کانفیگ DNS"
+                    btnPingDnsConfig.text = "📡 پینگ سرور فعال"
                     try {
                         val obj = JSONObject(rawResp)
                         if (obj.optBoolean("ok", false)) {
@@ -43693,7 +45033,7 @@ class MainActivity : AppCompatActivity() {
             saveDnsState()
             refreshDnsConfigSection()
             updateProtocolUI()
-            showInAppBanner("ریزالور $rawRes اضافه شد.")
+            showInAppBanner("ریزالور $rawRes به این سرور اضافه شد.")
         }
 
         btnApplyDns.setOnClickListener {
@@ -43715,6 +45055,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openDnsServerSettingsModal(prof: DnsTunnelProfile, isNew: Boolean = false) {
+        editingDnsProfileId = prof.id
+        selectedDnsProfileId = prof.id
+        applyDnsProfileToForm(prof)
+        dnsServerSettingsModalTitle.text = if (isNew) {
+            "⚙️ ساخت سرور جدید DNS (\${prof.name})"
+        } else {
+            "⚙️ تنظیمات سرور: \${prof.name}"
+        }
+        dnsServerSettingsModalSubtitle.text = "تغییر موتور، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور"
+        refreshDnsConfigSection()
+        dnsServerSettingsOverlay.visibility = View.VISIBLE
+    }
+
+    private fun closeDnsServerSettingsModal() {
+        editingDnsProfileId = ""
+        if (::dnsServerSettingsOverlay.isInitialized) {
+            dnsServerSettingsOverlay.visibility = View.GONE
+        }
+    }
+
     private fun applyDnsProfileToForm(p: DnsTunnelProfile) {
         isSyncingDnsFields = true
         try {
@@ -43725,6 +45086,10 @@ class MainActivity : AppCompatActivity() {
             dnsCountry = p.discoveryCountry.ifEmpty { "IR" }
             dnsResolverMode = p.resolverMode.ifEmpty { "roundrobin" }
             dnsDiscoveryList = p.discoveryList.ifEmpty { "soar" }
+            maxSelectedResolvers = p.maxSelectedResolvers.coerceIn(1, 12)
+            qpsPerResolver = p.qpsPerResolver.coerceIn(1, 10)
+            qpsSeekBar.progress = qpsPerResolver - 1
+            qpsLabelText.text = "نرخ درخواست روی هر ریزالور: $qpsPerResolver QPS"
             dnsProfileNameInput.setText(p.name)
             tunnelDomainInput.setText(p.domain)
             dnsPubKeyInput.setText(p.pubKey)
@@ -43758,6 +45123,13 @@ class MainActivity : AppCompatActivity() {
             if (p.resolvers.isNotEmpty()) {
                 resolversList.clear()
                 resolversList.addAll(p.resolvers.distinct())
+            }
+            activeResolversList.clear()
+            val profAct = p.activeResolvers.filter { it in resolversList }.take(maxSelectedResolvers)
+            if (profAct.isNotEmpty()) {
+                activeResolversList.addAll(profAct)
+            } else {
+                activeResolversList.addAll(resolversList.take(maxSelectedResolvers))
             }
         } finally {
             isSyncingDnsFields = false
@@ -44145,37 +45517,55 @@ class MainActivity : AppCompatActivity() {
         val clean = rawText.trim().trimStart('\\uFEFF')
         when (target) {
             "dns_resolvers" -> {
-                val parsed = RamerConfigEngine.parseResolverImportText(clean, maxTotal = 512)
+                val parsed = RamerConfigEngine.parseResolverImportText(clean, maxTotal = 4000)
                 if (parsed.isEmpty()) {
                     showInAppBanner("ریزالور معتبری در $sourceLabel پیدا نشد.", isError = true)
                     return
                 }
-                var addedCount = 0
+                var addedPool = 0
                 parsed.asReversed().forEach { r ->
-                    if (r !in resolversList) {
-                        resolversList.add(0, r)
-                        addedCount++
+                    if (r !in dnsImportedPoolResolvers) {
+                        dnsImportedPoolResolvers.add(0, r)
+                        addedPool++
                     }
                 }
-                while (resolversList.size > 512) {
-                    resolversList.removeAt(resolversList.lastIndex)
+                while (dnsImportedPoolResolvers.size > 4000) {
+                    dnsImportedPoolResolvers.removeAt(dnsImportedPoolResolvers.lastIndex)
                 }
-                parsed.forEach { r ->
-                    if (activeResolversList.size < maxSelectedResolvers && r !in activeResolversList) {
-                        activeResolversList.add(r)
+                dnsSearchResults.clear()
+                parsed.take(250).forEach { addr ->
+                    dnsSearchResults.add(
+                        JSONObject()
+                            .put("addr", addr)
+                            .put("rtt_ms", 0L)
+                            .put("verified", false)
+                            .put("tcp_supported", false)
+                    )
+                }
+                dnsScanSource = "custom"
+                btnDnsScanSourcePicker.text = "منبع: فایل / لیست سفارشی"
+                val hasActiveSrv = selectedDnsProfileId.isNotEmpty() && savedDnsProfiles.any { it.id == selectedDnsProfileId }
+                if (hasActiveSrv) {
+                    val srvIdx = savedDnsProfiles.indexOfFirst { it.id == selectedDnsProfileId }
+                    if (srvIdx >= 0) {
+                        val srv = savedDnsProfiles[srvIdx]
+                        val merged = (parsed.take(128) + srv.resolvers).distinct().take(256)
+                        val mergedAct = srv.activeResolvers.ifEmpty { merged.take(srv.maxSelectedResolvers) }
+                        savedDnsProfiles[srvIdx] = srv.copy(resolvers = merged, activeResolvers = mergedAct)
+                        resolversList.clear()
+                        resolversList.addAll(merged)
+                        activeResolversList.clear()
+                        activeResolversList.addAll(mergedAct)
+                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                            .putString(KEY_DNS_RESOLVERS_LIST, JSONArray().apply { resolversList.forEach { put(it) } }.toString())
+                            .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, JSONArray().apply { activeResolversList.forEach { put(it) } }.toString())
+                            .putString(KEY_SAVED_DNS_PROFILES, JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }.toString())
+                            .apply()
                     }
                 }
-                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
-                    putString(KEY_DNS_RESOLVERS_LIST, JSONArray().apply { resolversList.forEach { put(it) } }.toString())
-                    putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, JSONArray().apply { activeResolversList.forEach { put(it) } }.toString())
-                }.apply()
                 refreshDnsConfigSection()
                 updateProtocolUI()
-                val summary = if (addedCount > 0) {
-                    "✓ \${toPersianDigits(addedCount)} ریزالور جدید از $sourceLabel اضافه شد (مجموع: \${toPersianDigits(resolversList.size)})."
-                } else {
-                    "تمام \${toPersianDigits(parsed.size)} ریزالور فایل از قبل در لیست وجود داشت."
-                }
+                val summary = "✓ \${toPersianDigits(parsed.size)} ریزالور از $sourceLabel در لیست جستجو بارگذاری شد\${if (hasActiveSrv) " و به سرور فعال پیوست." else " (حالت آزاد — می‌توانید اسکن یا کپی کنید)."}"
                 dnsScanStatusText.text = summary
                 dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                 dnsScanStatusText.visibility = View.VISIBLE
@@ -46214,77 +47604,92 @@ class MainActivity : AppCompatActivity() {
             else -> "لیست: Soar"
         }
 
+        dnsEmptyServersHint.visibility = if (savedDnsProfiles.isEmpty()) View.VISIBLE else View.GONE
         savedDnsProfilesContainer.removeAllViews()
+        val dDens = resources.displayMetrics.density
         savedDnsProfiles.forEach { prof ->
             val selected = prof.id == selectedDnsProfileId
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(10, 8, 10, 8)
+                setPadding((10 * dDens).toInt(), (8 * dDens).toInt(), (10 * dDens).toInt(), (8 * dDens).toInt())
                 setBackgroundResource(if (selected) R.drawable.bg_card_accent else idleTileBgRes())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 8 }
+                ).apply { topMargin = (8 * dDens).toInt() }
                 setOnClickListener {
-                    selectedDnsProfileId = prof.id
-                    applyDnsProfileToForm(prof)
+                    if (selectedDnsProfileId == prof.id) {
+                        selectedDnsProfileId = ""
+                    } else {
+                        selectedDnsProfileId = prof.id
+                        applyDnsProfileToForm(prof)
+                    }
+                    val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
+                        .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
+                        .apply()
                     refreshDnsConfigSection()
                     updateProtocolUI()
                 }
             }
-            val label = TextView(this).apply {
-                val rrTag = if (prof.recordType.isNotEmpty()) "·\${prof.recordType}" else ""
-                text = "\${if (selected) "✓ " else ""}\${prof.name} · \${prof.engine.uppercase(Locale.US)}$rrTag (\${prof.domain.ifEmpty { "DoH" }})"
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(if (selected) "#6EE7B7" else idleTileTextHex()))
+            val labelCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val qrBtn = Button(this).apply {
-                text = "QR"
-                textSize = 10f
+            val rrTag = if (prof.recordType.isNotEmpty()) " · \${prof.recordType}" else ""
+            val activeCntForRow = if (prof.activeResolvers.isNotEmpty()) prof.activeResolvers.size else minOf(prof.resolvers.size, prof.maxSelectedResolvers)
+            val titleTv = TextView(this).apply {
+                text = "\${if (selected) "✓ " else ""}\${prof.name} · \${prof.engine.uppercase(Locale.US)}$rrTag"
+                textSize = 12f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(Color.parseColor(if (selected) "#6EE7B7" else idleTileTextHex()))
+            }
+            val subTv = TextView(this).apply {
+                text = "\${prof.domain.ifEmpty { prof.dohUrl.ifEmpty { "DoH / بدون دامنه" } }} · \${toPersianDigits(activeCntForRow)} فعال از \${toPersianDigits(prof.resolvers.size)} ریزالور"
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(Color.parseColor(if (selected) "#A7F3D0" else (if (isDayTheme) "#475569" else "#94A3B8")))
+            }
+            labelCol.addView(titleTv)
+            labelCol.addView(subTv)
+            val menuBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 16f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
                 isAllCaps = false
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
-                setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
-                val d = resources.displayMetrics.density
+                setTextColor(Color.parseColor(if (selected) "#FFFFFF" else idleTileTextHex()))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                setPadding((10 * dDens).toInt(), 0, (10 * dDens).toInt(), 0)
                 layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    (36 * dDens).toInt(),
+                    (34 * dDens).toInt()
+                ).apply { marginStart = (6 * dDens).toInt() }
                 setOnClickListener {
-                    showConfigShareDialog(prof.name, RamerConfigEngine.buildDnsShareUri(prof))
+                    openDnsServerSettingsModal(prof)
                 }
             }
-            val delBtn = Button(this).apply {
-                text = "حذف"
-                textSize = 10.5f
-                stateListAnimator = null
-                backgroundTintList = null
-                setBackgroundResource(idleTileBgRes())
-                setTextColor(Color.parseColor("#EF4444"))
-                setOnClickListener {
-                    savedDnsProfiles.removeAll { it.id == prof.id }
-                    if (selectedDnsProfileId == prof.id) selectedDnsProfileId = ""
-                    val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-                        .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
-                        .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
-                        .apply()
-                    refreshDnsConfigSection()
-                }
-            }
-            row.addView(label)
-            row.addView(qrBtn)
-            row.addView(delBtn)
+            row.addView(labelCol)
+            row.addView(menuBtn)
             savedDnsProfilesContainer.addView(row)
         }
+
+        val activeTargetProf = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
+        dnsSearchServerTargetText.text = if (activeTargetProf != null) {
+            "سرور انتخاب‌شده: «\${activeTargetProf.name}» — ریزالورهای یافت‌شده را تیک بزنید تا به این سرور اضافه شوند."
+        } else {
+            "حالت آزاد: هیچ سروری انتخاب نشده — ریزالورها بدون نیاز به سرور جستجو، بررسی و کپی می‌شوند."
+        }
+        dnsSearchServerTargetText.setTextColor(Color.parseColor(if (activeTargetProf != null) (if (isDayTheme) "#047857" else "#6EE7B7") else (if (isDayTheme) "#475569" else "#94A3B8")))
+        renderDnsSearchResults()
 
         if (activeResolversList.isEmpty() && resolversList.isNotEmpty()) {
             activeResolversList.addAll(resolversList.take(maxSelectedResolvers))
@@ -46331,10 +47736,21 @@ class MainActivity : AppCompatActivity() {
         fun persistActiveResolversPrefs() {
             val allArr = JSONArray().apply { resolversList.forEach { put(it) } }
             val actArr = JSONArray().apply { activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers).forEach { put(it) } }
+            val targetId = editingDnsProfileId.ifEmpty { selectedDnsProfileId }
+            val idx = savedDnsProfiles.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                savedDnsProfiles[idx] = savedDnsProfiles[idx].copy(
+                    resolvers = resolversList.toList(),
+                    activeResolvers = activeResolversList.filter { it in resolversList }.take(maxSelectedResolvers),
+                    maxSelectedResolvers = maxSelectedResolvers
+                )
+            }
+            val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putString(KEY_DNS_RESOLVERS_LIST, allArr.toString())
                 .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, actArr.toString())
                 .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
+                .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
                 .apply()
         }
         val btnDecLimit = Button(this).apply {
@@ -46614,6 +48030,133 @@ class MainActivity : AppCompatActivity() {
         )
         safetyScoreText.text = "ایمنی: \${audit.passedCount} از \${audit.totalChecks}"
         batteryImpactText.text = "باتری: \${audit.batteryImpactLabel}"
+    }
+
+    private fun updateBottomScanPresetUI() {
+        if (!::btnScanPreset500.isInitialized) return
+        val presetButtons = listOf(
+            500 to btnScanPreset500,
+            10000 to btnScanPreset10k,
+            100000 to btnScanPreset100k,
+            1000000 to btnScanPreset1m,
+            -1 to btnScanPresetAll,
+            -2 to btnScanPresetCustom
+        )
+        presetButtons.forEach { (key, btn) ->
+            val active = dnsScanLimitPreset == key
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_indigo else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else if (key == -1) (if (isDayTheme) "#0369A1" else "#38BDF8") else idleTileTextHex()
+            )
+        }
+        dnsScanCustomCountInput.visibility = if (dnsScanLimitPreset == -2) View.VISIBLE else View.GONE
+        btnDnsScanSourcePicker.text = when (dnsScanSource) {
+            "slipnet" -> "منبع: SlipNet (~۶۰K)"
+            "ir" -> "منبع: رنج‌های ایران (~۳.۹M)"
+            "custom" -> "منبع: فایل / لیست سفارشی"
+            else -> "منبع: استخر کامل (~۵.۳M)"
+        }
+        btnDnsScanWorkersPicker.text = "سرعت: \${toPersianDigits(dnsScanWorkers)} رشته"
+    }
+
+    private fun renderDnsSearchResults() {
+        if (!::dnsSearchResultsContainer.isInitialized) return
+        dnsSearchResultsContainer.removeAllViews()
+        val hasSelectedServer = selectedDnsProfileId.isNotEmpty() && savedDnsProfiles.any { it.id == selectedDnsProfileId }
+        if (hasSelectedServer && dnsSearchResults.isNotEmpty()) {
+            btnAddSelectedSearchToServer.visibility = View.VISIBLE
+            val cnt = selectedSearchResolvers.size
+            val targetName = savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }?.name ?: "سرور فعال"
+            btnAddSelectedSearchToServer.text = if (cnt > 0) {
+                "➕ افزودن \${toPersianDigits(cnt)} ریزالور انتخاب‌شده به «$targetName»"
+            } else {
+                "➕ افزودن برترین‌ها به «$targetName» (یا چند مورد را تیک بزنید)"
+            }
+        } else {
+            btnAddSelectedSearchToServer.visibility = View.GONE
+        }
+
+        if (dnsSearchResults.isEmpty()) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val ipColor = if (isDayTheme) "#0F172A" else "#E2E8F0"
+        val subColor = if (isDayTheme) "#475569" else "#94A3B8"
+        val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+
+        dnsSearchResults.take(120).forEach { item ->
+            val addr = item.optString("addr", "").trim().substringBefore(":")
+            if (addr.isEmpty()) return@forEach
+            val rttMs = item.optLong("rtt_ms", 0L)
+            val verified = item.optBoolean("verified", false)
+            val tcpSupport = item.optBoolean("tcp_supported", false)
+            val checked = addr in selectedSearchResolvers
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(if (hasSelectedServer && checked) rowBgSelected else rowBgNormal)
+                setPadding(dp(8), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            }
+            val statusBadge = buildString {
+                if (verified) append("✓ تأیید ")
+                if (rttMs > 0L) append("\${rttMs} ms") else append("آماده")
+                if (tcpSupport) append(" · TCP")
+            }
+            val tv = TextView(this).apply {
+                val prefix = if (hasSelectedServer) (if (checked) "☑ " else "☐ ") else "• "
+                text = "$prefix$addr:53  ·  $statusBadge"
+                textSize = 11f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(
+                    if (hasSelectedServer && checked) (if (isDayTheme) "#047857" else "#6EE7B7")
+                    else if (verified) (if (isDayTheme) "#059669" else "#34D399")
+                    else ipColor
+                ))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val actionBtn = Button(this).apply {
+                text = if (hasSelectedServer) (if (checked) "انتخاب‌شده" else "انتخاب") else "کپی"
+                textSize = 10f
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (hasSelectedServer && checked) "#10B981" else (if (isDayTheme) "#0369A1" else "#38BDF8")))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(8), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28))
+            }
+            val onRowTap = View.OnClickListener {
+                if (hasSelectedServer) {
+                    if (addr in selectedSearchResolvers) selectedSearchResolvers.remove(addr) else selectedSearchResolvers.add(addr)
+                    renderDnsSearchResults()
+                } else {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("DNS Resolver", addr))
+                    showInAppBanner("ریزالور $addr کپی شد.")
+                }
+            }
+            row.setOnClickListener(onRowTap)
+            actionBtn.setOnClickListener(onRowTap)
+            row.addView(tv)
+            row.addView(actionBtn)
+            dnsSearchResultsContainer.addView(row)
+        }
+        if (dnsSearchResults.size > 120) {
+            val moreTv = TextView(this).apply {
+                text = "+ \${toPersianDigits(dnsSearchResults.size - 120)} ریزالور سالم دیگر (برای همه روی «کپی کل» بزنید)"
+                textSize = 10.5f
+                setTextColor(Color.parseColor(subColor))
+                setPadding(dp(6), dp(6), dp(6), dp(2))
+            }
+            dnsSearchResultsContainer.addView(moreTv)
+        }
     }
 
     // Strict protocol-isolated connection entry point
@@ -48070,6 +49613,8 @@ class MainActivity : AppCompatActivity() {
         }
         connectAttemptId++
         activeFreeRepoServerUri = targetUri
+        lastCountryCode = ""
+        updateHeroCountryBadge("")
         saveFreeRepoLastUri(repo.id, targetUri)
         if (targetUri !in activeFreeRepoServers) {
             activeFreeRepoServers.add(targetUri)
@@ -48217,11 +49762,16 @@ class MainActivity : AppCompatActivity() {
             servers.forEachIndexed { idx, uri ->
                 val isCurrent = uri == activeFreeRepoServerUri
                 val parsedFree = cachedParseProxyUri(uri)
-                val countryCode = RamerConfigEngine.extractCountryCodeFromUriOrTag(
-                    uri,
-                    parsedFree?.tag ?: "",
-                    parsedFree?.host ?: ""
-                )
+                val cachedCc = freeRepoCountryCache[uri]
+                val countryCode = if (!cachedCc.isNullOrEmpty() && cachedCc.length == 2) {
+                    cachedCc
+                } else {
+                    RamerConfigEngine.extractCountryCodeFromUriOrTag(
+                        uri,
+                        parsedFree?.tag ?: "",
+                        parsedFree?.host ?: ""
+                    )
+                }
                 val itemBg = when {
                     isCurrent && isDayTheme -> R.drawable.bg_picker_item_active_day
                     isCurrent -> R.drawable.bg_picker_item_active
@@ -48403,6 +49953,74 @@ class MainActivity : AppCompatActivity() {
             if (!isFinishing && !isDestroyed && dialog.isShowing) {
                 renderServerRows()
             }
+        }
+        // Resolve true GeoIP country codes for servers so fake #tag flags never disagree with actual exit IP
+        val initialServers = activeFreeRepoServers.take(targetPoolSize)
+        val countryLookupNeeded = initialServers.filter { u ->
+            val cur = freeRepoCountryCache[u]
+            cur.isNullOrEmpty()
+        }
+        if (countryLookupNeeded.isNotEmpty()) {
+            val modalBatch = freeRepoModalBatchId
+            Thread({
+                try {
+                    val ipToUris = mutableMapOf<String, MutableList<String>>()
+                    for (u in countryLookupNeeded) {
+                        if (isFinishing || isDestroyed || !dialog.isShowing) return@Thread
+                        val host = cachedParseProxyUri(u)?.host?.trim().orEmpty()
+                        if (host.isEmpty()) continue
+                        val resolvedIp = try {
+                            java.net.InetAddress.getByName(host).hostAddress?.trim().orEmpty()
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        if (resolvedIp.isNotEmpty() && resolvedIp.contains('.') && !RamerConfigEngine.isAnycastCdnIp(resolvedIp)) {
+                            ipToUris.getOrPut(resolvedIp) { mutableListOf() }.add(u)
+                        }
+                    }
+                    if (ipToUris.isNotEmpty() && !isFinishing && !isDestroyed) {
+                        val ips = ipToUris.keys.take(25).toList()
+                        val reqArr = JSONArray().apply { ips.forEach { put(it) } }
+                        val conn = (URL("http://ip-api.com/batch?fields=query,status,countryCode").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            doOutput = true
+                            connectTimeout = 3500
+                            readTimeout = 4000
+                            setRequestProperty("Content-Type", "application/json")
+                        }
+                        conn.outputStream.use { it.write(reqArr.toString().toByteArray(Charsets.UTF_8)) }
+                        if (conn.responseCode in 200..299) {
+                            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val arr = JSONArray(body)
+                            var updated = false
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                if (item.optString("status") == "success") {
+                                    val q = item.optString("query").trim()
+                                    val cc = item.optString("countryCode").trim().uppercase(Locale.US)
+                                    if (cc.length == 2 && cc != "XX" && cc != "T1") {
+                                        ipToUris[q]?.forEach { targetU ->
+                                            if (freeRepoCountryCache[targetU] != cc) {
+                                                freeRepoCountryCache[targetU] = cc
+                                                updated = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (updated) {
+                                runOnUiThread {
+                                    if (!isFinishing && !isDestroyed && dialog.isShowing && freeRepoModalBatchId >= modalBatch) {
+                                        activeFreeServerSwitcherRefreshUi?.invoke()
+                                    }
+                                }
+                            }
+                        }
+                        conn.disconnect()
+                    }
+                } catch (_: Throwable) {
+                }
+            }, "ramvpn-free-geoip-batch").start()
         }
         dialog.setOnDismissListener {
             freeRepoModalBatchId++
@@ -49632,7 +51250,7 @@ class MainActivity : AppCompatActivity() {
             "bg_card", "bg_card_indigo", "bg_card_accent", "bg_section_glass",
             "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
             "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
-            "bg_nav_idle", "bg_header_glass", "bg_bottom_dock"
+            "bg_nav_idle", "bg_header_glass", "bg_bottom_dock", "bg_picker_dialog"
         )
         val stateToKey = HashMap<android.graphics.drawable.Drawable.ConstantState, String>()
         val mapped = listOf(
@@ -49650,7 +51268,8 @@ class MainActivity : AppCompatActivity() {
             R.drawable.bg_error_box to "bg_error_box",
             R.drawable.bg_nav_idle to "bg_nav_idle",
             R.drawable.bg_header_glass to "bg_header_glass",
-            R.drawable.bg_bottom_dock to "bg_bottom_dock"
+            R.drawable.bg_bottom_dock to "bg_bottom_dock",
+            R.drawable.bg_picker_dialog to "bg_picker_dialog"
         )
         mapped.forEach { (resId, key) ->
             ContextCompat.getDrawable(this, resId)?.constantState?.let { st ->
@@ -49730,7 +51349,8 @@ class MainActivity : AppCompatActivity() {
             "bg_error_box" to (if (isDay) R.drawable.bg_error_box_day else R.drawable.bg_error_box),
             "bg_nav_idle" to (if (isDay) R.drawable.bg_nav_idle_day else R.drawable.bg_nav_idle),
             "bg_header_glass" to (if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass),
-            "bg_bottom_dock" to (if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
+            "bg_bottom_dock" to (if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock),
+            "bg_picker_dialog" to (if (isDay) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
         )
 
         val nightToDayColor = mapOf(
@@ -49822,6 +51442,8 @@ class MainActivity : AppCompatActivity() {
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
+                    btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
+                    btnCloseDnsServerSettings, btnShareDnsModalServer, btnDeleteDnsServerInModal,
                     btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnToggleDnsAdvanced,
                     btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnPingDnsConfig,
                     btnCopyProxyEndpoints, btnSelectSplitApps, btnToggleRawProfile, btnCopyRawProfile, btnDismissError
@@ -49830,19 +51452,19 @@ class MainActivity : AppCompatActivity() {
                     v.backgroundTintList = null
                     v.setBackgroundResource(idleTileBgRes())
                     when (v) {
-                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub -> {
+                        btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub, btnStopDnsScan, btnDeleteDnsServerInModal -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#334155" else "#94A3B8"))
                         }
-                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig -> {
+                        btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
                         btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
@@ -49886,6 +51508,7 @@ class MainActivity : AppCompatActivity() {
         renderV2raySubscriptionsUI()
         renderSavedIkev2List()
         refreshDnsConfigSection()
+        updateBottomScanPresetUI()
         renderHeroState()
         scheduleBottomDockBlurUpdate()
     }

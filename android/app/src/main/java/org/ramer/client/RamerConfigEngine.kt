@@ -219,7 +219,10 @@ data class DnsTunnelProfile(
     val sshAuthType: String = "password",
     val sshPrivKey: String = "",
     val sshPassphrase: String = "",
-    val rawUri: String = ""
+    val rawUri: String = "",
+    val activeResolvers: List<String> = emptyList(),
+    val maxSelectedResolvers: Int = 4,
+    val qpsPerResolver: Int = 4
 )
 
 object RamerConfigEngine {
@@ -461,10 +464,10 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
         ),
         FreeV2rayRepo(
-            id = "morpheusadam-iran",
-            title = "MorpheusAdam (شبکه‌های محدودشده)",
-            subtitle = "بسته اختصاصی بهینه‌شده برای شبکه‌های محدودشده ایران (iran.txt)",
-            url = "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt"
+            id = "anonymous",
+            title = "انونیموس (Anonymous)",
+            subtitle = "تجمیع چندمنبعی پرسرعت و بروزرسانی مداوم کانفیگ‌های فیلترشده (4n0nymou3)",
+            url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
         ),
         FreeV2rayRepo(
             id = "mahsanet",
@@ -473,10 +476,10 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
-            id = "matinghanbari",
-            title = "متین قنبری (MatinGhanbari)",
-            subtitle = "کانفیگ‌های فیلترشده VLESS با اولویت Reality و WS تمیز",
-            url = "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main/subscriptions/filtered/subs/vless.txt"
+            id = "patterniha",
+            title = "پترنیها (Patterniha)",
+            subtitle = "مجموعه کانفیگ‌های رایگان و تست‌شده مخزن Patterniha (Free-Configs)",
+            url = "https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -884,8 +887,26 @@ object RamerConfigEngine {
         return "$flag $name".trim()
     }
 
+    fun isAnycastCdnIp(ip: String): Boolean {
+        val parts = ip.trim().split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        return (a == 104 && b in 16..31) ||
+            (a == 172 && b in 64..71) ||
+            (a == 162 && (b == 158 || b == 159)) ||
+            (a == 188 && b == 114) ||
+            (a == 141 && b == 101) ||
+            (a == 108 && b == 162) ||
+            (a == 198 && b == 41) ||
+            (a == 197 && b == 234) ||
+            (a == 190 && b == 93) ||
+            (a == 103 && (b == 21 || b == 22 || b == 31))
+    }
+
     fun extractCountryCodeFromUriOrTag(rawUri: String, tag: String = "", host: String = ""): String {
-        val combined = "$tag ${rawUri.substringAfter('#', "")}"
+        val fragment = rawUri.substringAfter('#', "")
+        val combined = "$tag $fragment"
         // 1. Regional indicator flag emoji pairs (e.g. 🇩🇪 -> DE)
         var i = 0
         while (i < combined.length) {
@@ -901,7 +922,7 @@ object RamerConfigEngine {
             }
             i += c1
         }
-        val lower = "$tag $rawUri $host".lowercase(Locale.US)
+        val lower = "$tag $fragment $host".lowercase(Locale.US)
         val keywordMap = listOf(
             "germany" to "DE", "frankfurt" to "DE", "berlin" to "DE", "munich" to "DE", "nuremberg" to "DE", "falkenstein" to "DE", "hetzner" to "DE", "آلمان" to "DE",
             "netherlands" to "NL", "holland" to "NL", "amsterdam" to "NL", "rotterdam" to "NL", "هلند" to "NL",
@@ -933,7 +954,8 @@ object RamerConfigEngine {
             "norway" to "NO", "oslo" to "NO",
             "denmark" to "DK", "copenhagen" to "DK",
             "czech" to "CZ", "prague" to "CZ",
-            "estonia" to "EE", "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
+            "estonia" to "EE", "tallinn" to "EE", "استونی" to "EE",
+            "lithuania" to "LT", "kazakhstan" to "KZ", "bahrain" to "BH", "kuwait" to "KW",
             "armenia" to "AM", "georgia" to "GE", "azerbaijan" to "AZ", "brazil" to "BR"
         )
         for ((kw, cc) in keywordMap) {
@@ -944,7 +966,7 @@ object RamerConfigEngine {
             "BE", "ES", "IT", "IE", "PL", "CZ", "RO", "RS", "LT", "JP", "SG", "IN", "ID", "AU",
             "AE", "HK", "KR", "BG", "HU", "EE", "UA", "IR", "KZ", "BH", "KW", "AM", "GE", "AZ", "BR", "GR"
         )
-        val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(tag)
+        val isoMatches = Regex("""(?:^|[^a-zA-Z])([A-Za-z]{2})(?:$|[^a-zA-Z])""").findAll(combined)
         for (m in isoMatches) {
             val cand = m.groupValues[1].uppercase(Locale.US)
             if (cand in knownIsos) return if (cand == "UK") "GB" else cand
@@ -3389,6 +3411,9 @@ object RamerConfigEngine {
         dnsSshPass: String = "",
         dnsSshPrivKey: String = "",
         dnsSshPassphrase: String = "",
+        dnsScanLimit: Int = 0,
+        dnsScanWorkers: Int = 0,
+        dnsScanSource: String = "",
         connectionMode: String = "vpn",
         localListenIp: String = DEFAULT_PROXY_LISTEN_IP,
         localSocksPort: Int = DEFAULT_PROXY_SOCKS_PORT,
@@ -3585,6 +3610,9 @@ object RamerConfigEngine {
                     if (dnsSshPass.isNotEmpty()) put("dns_ssh_pass", dnsSshPass)
                     if (dnsSshPrivKey.trim().isNotEmpty()) put("dns_ssh_priv_key", dnsSshPrivKey.trim())
                     if (dnsSshPassphrase.isNotEmpty()) put("dns_ssh_passphrase", dnsSshPassphrase)
+                    if (dnsScanLimit != 0) put("dns_scan_limit", dnsScanLimit)
+                    if (dnsScanWorkers > 0) put("dns_scan_workers", dnsScanWorkers)
+                    if (dnsScanSource.trim().isNotEmpty()) put("dns_scan_source", dnsScanSource.trim().lowercase(Locale.US))
                 }
             }
         }.toString(2)
@@ -4635,6 +4663,9 @@ object RamerConfigEngine {
         put("ssh_priv_key", p.sshPrivKey)
         put("ssh_passphrase", p.sshPassphrase)
         put("raw_uri", p.rawUri)
+        put("active_resolvers", JSONArray(p.activeResolvers))
+        put("max_selected_resolvers", p.maxSelectedResolvers.coerceIn(1, 12))
+        put("qps_per_resolver", p.qpsPerResolver.coerceIn(1, 10))
     }
 
     fun dnsProfileFromJson(obj: JSONObject): DnsTunnelProfile? {
@@ -4648,6 +4679,21 @@ object RamerConfigEngine {
                 if (r.isNotEmpty()) resList.add(r)
             }
         }
+        val actArr = obj.optJSONArray("active_resolvers")
+        val actResList = mutableListOf<String>()
+        if (actArr != null) {
+            for (i in 0 until actArr.length()) {
+                val r = actArr.optString(i, "").trim()
+                if (r.isNotEmpty()) actResList.add(r)
+            }
+        }
+        val effResList = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() }
+        val maxSel = obj.optInt("max_selected_resolvers", 4).coerceIn(1, 12)
+        val effActList = if (actResList.isNotEmpty()) {
+            actResList.filter { it in effResList }.take(maxSel).ifEmpty { effResList.take(maxSel) }
+        } else {
+            effResList.take(maxSel)
+        }
         return DnsTunnelProfile(
             id = id,
             name = obj.optString("name", "پروفایل DNS"),
@@ -4656,7 +4702,7 @@ object RamerConfigEngine {
             pubKey = obj.optString("pubkey", ""),
             dohUrl = obj.optString("doh_url", "https://1.1.1.1/dns-query"),
             transport = obj.optString("transport", "udp"),
-            resolvers = resList.ifEmpty { DEFAULT_DOMESTIC_RESOLVERS.toList() },
+            resolvers = effResList,
             tcpMode = normalizeDnsTcpMode(obj.optString("tcp_mode", "auto")),
             discoveryEnabled = obj.optBoolean("discovery", true),
             discoveryCountry = obj.optString("discovery_country", "IR"),
@@ -4686,7 +4732,10 @@ object RamerConfigEngine {
             sshAuthType = obj.optString("ssh_auth_type", "password"),
             sshPrivKey = obj.optString("ssh_priv_key", ""),
             sshPassphrase = obj.optString("ssh_passphrase", ""),
-            rawUri = obj.optString("raw_uri", "")
+            rawUri = obj.optString("raw_uri", ""),
+            activeResolvers = effActList,
+            maxSelectedResolvers = maxSel,
+            qpsPerResolver = obj.optInt("qps_per_resolver", 4).coerceIn(1, 10)
         )
     }
 
