@@ -42,8 +42,14 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
   {
     id: 'homayoun',
     title: 'Homayoun (همایون · پیشنهادی)',
-    subtitle: 'مخزن پیشنهادی · کانفیگ‌های بروز و پرسرعت گیت‌هاب از HomayounConfigs',
+    subtitle: 'مخزن پیشنهادی · تا ۲۵ سرور سالم و بروز گیت‌هاب از HomayounConfigs',
     url: 'https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt',
+  },
+  {
+    id: 'anonymous',
+    title: 'انونیموس (Anonymous · پیشنهادی)',
+    subtitle: 'مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور (4n0nymou3)',
+    url: 'https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt',
   },
   {
     id: 'ebrasha-public',
@@ -52,22 +58,16 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     url: 'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
   },
   {
-    id: 'anonymous',
-    title: 'انونیموس (Anonymous)',
-    subtitle: 'تجمیع چندمنبعی پرسرعت و بروزرسانی مداوم کانفیگ‌های فیلترشده (4n0nymou3)',
-    url: 'https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt',
-  },
-  {
     id: 'mahsanet',
     title: 'مهسانت (MahsaFreeConfig)',
     subtitle: 'اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا',
     url: 'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
   },
   {
-    id: 'patterniha',
-    title: 'پترنیها (Patterniha)',
-    subtitle: 'مجموعه کانفیگ‌های رایگان و تست‌شده مخزن Patterniha (Free-Configs)',
-    url: 'https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt',
+    id: 'xsparvin',
+    title: 'xsparvin (اسپاروین)',
+    subtitle: 'مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور (xsparvin-config)',
+    url: 'https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt',
   },
   {
     id: '0xradikal-top100',
@@ -88,6 +88,103 @@ export const FREE_V2RAY_REPOS: FreeV2rayRepo[] = [
     url: 'https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt',
   },
 ];
+
+export const RECOMMENDED_FREE_REPO_IDS = new Set(['homayoun', 'anonymous']);
+
+export function isRecommendedFreeRepoId(repoId: string): boolean {
+  return RECOMMENDED_FREE_REPO_IDS.has(repoId);
+}
+
+export function getFreeRepoTargetPoolSize(repoId: string): number {
+  return repoId === 'homayoun' || repoId === 'anonymous' || repoId === 'xsparvin' ? 25 : 10;
+}
+
+export function parsePingDelayMs(label?: string): number | null {
+  if (!label) return null;
+  const trimmed = label.trim();
+  if (!trimmed || trimmed === '...') return null;
+  const m = trimmed.match(/(\d{1,6})\s*ms/i);
+  if (!m) return null;
+  const val = Number(m[1]);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+export function isFailedPingLabel(label?: string): boolean {
+  if (!label) return false;
+  const trimmed = label.trim();
+  if (!trimmed || trimmed === '...') return false;
+  if (parsePingDelayMs(trimmed) !== null) return false;
+  return /خطا|تایم|نامعتبر|بسته|ناقص|error|fail|timeout|invalid/i.test(trimmed);
+}
+
+export function sortItemsByPing<T>(
+  items: readonly T[],
+  getLabel: (item: T) => string | undefined
+): T[] {
+  return items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const la = getLabel(a.item);
+      const lb = getLabel(b.item);
+      const da = parsePingDelayMs(la);
+      const db = parsePingDelayMs(lb);
+      if (da !== null && db !== null) return da !== db ? da - db : a.idx - b.idx;
+      if (da !== null) return -1;
+      if (db !== null) return 1;
+      const fa = isFailedPingLabel(la);
+      const fb = isFailedPingLabel(lb);
+      if (fa !== fb) return fa ? 1 : -1;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
+export function removeFailedItems<T>(
+  items: readonly T[],
+  getLabel: (item: T) => string | undefined
+): T[] {
+  return items.filter((item) => !isFailedPingLabel(getLabel(item)));
+}
+
+export function dedupeByKey<T>(
+  items: readonly T[],
+  getKey: (item: T) => string
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    const key = getKey(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function customizeDnsSearchResults(
+  results: readonly import('../types/ramer').DnsResolverSearchResult[],
+  action: 'sort-rtt' | 'sort-verified-rtt' | 'remove-slow' | 'remove-unverified' | 'dedupe'
+): import('../types/ramer').DnsResolverSearchResult[] {
+  const deduped = dedupeByKey(results, (r) => r.addr.trim().split(':')[0].toLowerCase());
+  switch (action) {
+    case 'dedupe':
+      return deduped;
+    case 'sort-rtt':
+      return [...deduped].sort((a, b) => (a.rttMs || 99999) - (b.rttMs || 99999));
+    case 'sort-verified-rtt':
+      return [...deduped].sort((a, b) => {
+        if (a.verified !== b.verified) return a.verified ? -1 : 1;
+        return (a.rttMs || 99999) - (b.rttMs || 99999);
+      });
+    case 'remove-slow':
+      return deduped.filter((r) => r.responding !== false && r.rttMs > 0 && r.rttMs <= 500);
+    case 'remove-unverified':
+      return deduped.filter((r) => r.verified);
+    default:
+      return deduped;
+  }
+}
 
 export const CLEAN_WARP_ENDPOINTS = [
   { ip: '162.159.199.186', port: 443, family: 'IPv4', label: 'Cloudflare Clean MASQUE 199.186' },

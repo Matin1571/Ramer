@@ -29,21 +29,27 @@ import {
   buildIkev2ShareUri,
   buildLegacyIkev2EapProfile,
   buildProxyUriFromParsed,
+  dedupeByKey,
   DEFAULT_PROXY_SETTINGS,
   extractMultipleProxyUris,
   FREE_V2RAY_REPOS,
   FREE_V2RAY_WARNING_TEXT,
+  isRecommendedFreeRepoId,
   normalizeRegimeForProtocol,
   parseIkev2ShareUri,
+  parsePingDelayMs,
   parseProxyUri,
   parseV2raySubscriptionPayload,
   regimeTitleForProtocol,
   REGIME_PROFILES,
+  removeFailedItems,
+  sortItemsByPing,
   validateLegacyServerInput,
 } from '../utils/protocolEngine';
 import { SubscriptionQuotaCard } from './SubscriptionQuotaCard';
 import { QrShareModal } from './QrShareModal';
 import { QrScannerModal } from './QrScannerModal';
+import { ConfigMoreMenu } from './ConfigMoreMenu';
 
 interface ProtocolHardenerProps {
   regime: ThreatRegime;
@@ -1281,18 +1287,115 @@ export function ProtocolHardener({
                       تنها کانفیگ‌های لینک تکی و JSON که دستی اضافه شده‌اند (جدا از اشتراک‌ها)
                     </p>
                   </div>
-                  {manualConfigs.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handlePingGroupNodes(manualConfigs)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
-                    >
-                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>
-                        {pingProgress ? `تست پینگ (${pingProgress.done}/${pingProgress.total})` : 'تست پینگ'}
-                      </span>
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {manualConfigs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handlePingGroupNodes(manualConfigs)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                      >
+                        <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {pingProgress ? `تست پینگ (${pingProgress.done}/${pingProgress.total})` : 'تست پینگ'}
+                        </span>
+                      </button>
+                    )}
+                    <ConfigMoreMenu
+                      ariaLabel="شخصی‌سازی کانفیگ‌های دستی V2Ray"
+                      title="شخصی‌سازی لیست دستی"
+                      testId="v2ray-manual-more-menu"
+                      items={[
+                        {
+                          id: 'manual-ping-all',
+                          label: 'تست پینگ همه سرورها',
+                          disabled: manualConfigs.length === 0,
+                          onSelect: () => void handlePingGroupNodes(manualConfigs),
+                        },
+                        {
+                          id: 'manual-sort-ping',
+                          label: 'مرتب‌سازی بر اساس بهترین پینگ',
+                          disabled: manualConfigs.length < 2,
+                          onSelect: () => {
+                            setManualConfigs((prev) => sortItemsByPing(prev, (u) => nodePingResults[u]));
+                            setManualNotice('✓ سرورهای دستی بر اساس کمترین پینگ مرتب شدند.');
+                          },
+                        },
+                        {
+                          id: 'manual-select-fastest',
+                          label: 'انتخاب و فعال‌سازی سریع‌ترین نود',
+                          disabled: manualConfigs.length === 0,
+                          onSelect: () => {
+                            const sorted = sortItemsByPing(manualConfigs, (u) => nodePingResults[u]);
+                            const fastest = sorted[0];
+                            if (fastest) {
+                              handleSelectSubscriptionNode(fastest);
+                              setManualNotice('✓ سریع‌ترین نود موجود انتخاب شد.');
+                            }
+                          },
+                        },
+                        {
+                          id: 'manual-remove-failed',
+                          label: 'حذف سرورهای ناموفق / تایم‌اوت',
+                          danger: true,
+                          disabled: manualConfigs.length === 0,
+                          onSelect: () => {
+                            const before = manualConfigs.length;
+                            const filtered = removeFailedItems(manualConfigs, (u) => nodePingResults[u]);
+                            setManualConfigs(filtered);
+                            if (selectedNodeUri && !filtered.includes(selectedNodeUri)) {
+                              setSelectedNodeUri(filtered[0] ?? null);
+                            }
+                            setManualNotice(`✓ ${before - filtered.length} سرور ناموفق حذف شد.`);
+                          },
+                        },
+                        {
+                          id: 'manual-dedupe',
+                          label: 'حذف کانفیگ‌های تکراری',
+                          disabled: manualConfigs.length < 2,
+                          onSelect: () => {
+                            const before = manualConfigs.length;
+                            const deduped = dedupeByKey(manualConfigs, (u) => u.trim());
+                            setManualConfigs(deduped);
+                            setManualNotice(`✓ ${before - deduped.length} مورد تکراری حذف شد.`);
+                          },
+                        },
+                        {
+                          id: 'manual-sort-alpha',
+                          label: 'مرتب‌سازی الفبایی بر اساس نام',
+                          disabled: manualConfigs.length < 2,
+                          onSelect: () => {
+                            setManualConfigs((prev) =>
+                              [...prev].sort((a, b) =>
+                                summarizeUriLine(a, 0).tag.localeCompare(summarizeUriLine(b, 0).tag, 'fa')
+                              )
+                            );
+                            setManualNotice('✓ لیست بر اساس نام سرور مرتب شد.');
+                          },
+                        },
+                        {
+                          id: 'manual-copy-healthy',
+                          label: 'کپی لینک سرورهای سالم',
+                          disabled: manualConfigs.length === 0,
+                          onSelect: () => {
+                            const healthy = removeFailedItems(manualConfigs, (u) => nodePingResults[u]);
+                            void navigator.clipboard.writeText(healthy.join('\n'));
+                            setManualNotice(`✓ ${healthy.length} کانفیگ سالم کپی شد.`);
+                          },
+                        },
+                        {
+                          id: 'manual-clear-all',
+                          label: 'پاک‌سازی کامل لیست دستی',
+                          danger: true,
+                          disabled: manualConfigs.length === 0,
+                          onSelect: () => {
+                            setManualConfigs([]);
+                            setSelectedNodeUri(null);
+                            setManualNotice('لیست کانفیگ‌های دستی پاک شد.');
+                          },
+                        },
+                      ]}
+                    />
+                  </div>
                 </div>
 
                 {manualConfigs.length === 0 ? (
@@ -1368,19 +1471,66 @@ export function ProtocolHardener({
               </div>
             ) : effectiveV2rayGroup === 'free' ? (
               <div className="space-y-3" data-testid="free-repos-panel">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    مخازن رایگان گیت‌هاب (Free)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    هیچ‌کدام از سرورهای مخازن نمایش داده نمی‌شوند؛ فقط مخزن را انتخاب کنید تا در صفحه اتصال اپلیکیشن، ابتدا آخرین سرور سالم تست و در صورت نیاز بهترین جایگزین انتخاب شود.
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      مخازن رایگان گیت‌هاب (Free)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      هیچ‌کدام از سرورهای مخازن نمایش داده نمی‌شوند؛ برای «همایون»، «انونیموس» و «xsparvin» تا ۲۵ سرور سالم انتخاب و ذخیره می‌شود.
+                    </p>
+                  </div>
+                  <ConfigMoreMenu
+                    ariaLabel="شخصی‌سازی مخازن رایگان"
+                    title="انتخاب سریع مخازن Free"
+                    testId="v2ray-free-more-menu"
+                    items={[
+                      {
+                        id: 'free-pick-homayoun',
+                        label: 'انتخاب مخزن اول (همایون · پیشنهادی)',
+                        description: 'تست و کش تا ۲۵ سرور سالم',
+                        onSelect: () => {
+                          const repo = FREE_V2RAY_REPOS.find((r) => r.id === 'homayoun');
+                          if (repo) handleSelectFreeRepo(repo.id, repo.title);
+                        },
+                      },
+                      {
+                        id: 'free-pick-anonymous',
+                        label: 'انتخاب مخزن دوم (انونیموس · پیشنهادی)',
+                        description: 'تست و کش تا ۲۵ سرور سالم',
+                        onSelect: () => {
+                          const repo = FREE_V2RAY_REPOS.find((r) => r.id === 'anonymous');
+                          if (repo) handleSelectFreeRepo(repo.id, repo.title);
+                        },
+                      },
+                      {
+                        id: 'free-pick-xsparvin',
+                        label: 'انتخاب مخزن xsparvin (اسپاروین)',
+                        description: 'تست و کش تا ۲۵ سرور سالم',
+                        onSelect: () => {
+                          const repo = FREE_V2RAY_REPOS.find((r) => r.id === 'xsparvin');
+                          if (repo) handleSelectFreeRepo(repo.id, repo.title);
+                        },
+                      },
+                      {
+                        id: 'free-clear-selection',
+                        label: 'لغو انتخاب مخزن رایگان',
+                        danger: true,
+                        disabled: !selectedFreeRepoId,
+                        onSelect: () => {
+                          setSelectedFreeRepoId(null);
+                          setFreeRepoNotice('انتخاب مخزن رایگان لغو شد.');
+                        },
+                      },
+                    ]}
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {FREE_V2RAY_REPOS.map((repo) => {
                     const isSelected = selectedFreeRepoId === repo.id;
-                    const isRecommended = repo.id === 'homayoun';
+                    const isRecommended = isRecommendedFreeRepoId(repo.id);
+                    const isTopHomayoun = repo.id === 'homayoun';
                     return (
                       <button
                         key={repo.id}
@@ -1403,7 +1553,11 @@ export function ProtocolHardener({
                                 isSelected ? 'bg-teal-700' : 'bg-emerald-600'
                               }`}
                             >
-                              {isSelected ? '✓ انتخاب‌شده · ★ پیشنهادی' : '★ پیشنهادی ویژه'}
+                              {isSelected
+                                ? '✓ انتخاب‌شده · ★ پیشنهادی'
+                                : isTopHomayoun
+                                  ? '★ پیشنهادی ویژه'
+                                  : '★ پیشنهادی'}
                             </span>
                           ) : (
                             <span
@@ -1451,16 +1605,90 @@ export function ProtocolHardener({
                         ({activeSubscription.uris.length} نود)
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handlePingGroupNodes(activeSubscription.uris)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
-                    >
-                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>
-                        {pingProgress ? `تست پینگ (${pingProgress.done}/${pingProgress.total})` : 'تست پینگ'}
-                      </span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handlePingGroupNodes(activeSubscription.uris)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-teal-700 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+                      >
+                        <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {pingProgress ? `تست پینگ (${pingProgress.done}/${pingProgress.total})` : 'تست پینگ'}
+                        </span>
+                      </button>
+                      <ConfigMoreMenu
+                        ariaLabel={`شخصی‌سازی سرورهای اشتراک ${activeSubscription.title}`}
+                        title="شخصی‌سازی نودهای اشتراک"
+                        testId="v2ray-sub-more-menu"
+                        items={[
+                          {
+                            id: 'sub-ping-all',
+                            label: 'تست پینگ همه نودها',
+                            disabled: activeSubscription.uris.length === 0,
+                            onSelect: () => void handlePingGroupNodes(activeSubscription.uris),
+                          },
+                          {
+                            id: 'sub-sort-ping',
+                            label: 'مرتب‌سازی بر اساس بهترین پینگ',
+                            disabled: activeSubscription.uris.length < 2,
+                            onSelect: () => {
+                              const sorted = sortItemsByPing(activeSubscription.uris, (u) => nodePingResults[u]);
+                              onSaveSubscription({ ...activeSubscription, uris: sorted });
+                              setSubNotice('✓ نودهای اشتراک بر اساس بهترین پینگ مرتب شدند.');
+                            },
+                          },
+                          {
+                            id: 'sub-select-fastest',
+                            label: 'انتخاب سریع‌ترین نود',
+                            disabled: activeSubscription.uris.length === 0,
+                            onSelect: () => {
+                              const sorted = sortItemsByPing(activeSubscription.uris, (u) => nodePingResults[u]);
+                              if (sorted[0]) {
+                                handleSelectSubscriptionNode(sorted[0]);
+                                setSubNotice('✓ سریع‌ترین نود اشتراک انتخاب شد.');
+                              }
+                            },
+                          },
+                          {
+                            id: 'sub-remove-failed',
+                            label: 'حذف سرورهای ناموفق / تایم‌اوت',
+                            danger: true,
+                            disabled: activeSubscription.uris.length === 0,
+                            onSelect: () => {
+                              const before = activeSubscription.uris.length;
+                              const filtered = removeFailedItems(activeSubscription.uris, (u) => nodePingResults[u]);
+                              if (filtered.length > 0) {
+                                onSaveSubscription({ ...activeSubscription, uris: filtered });
+                                setSubNotice(`✓ ${before - filtered.length} سرور ناموفق از این اشتراک حذف شد.`);
+                              } else {
+                                setSubNotice('همه نودها ناموفق بودند یا هنوز تستی انجام نشده است.');
+                              }
+                            },
+                          },
+                          {
+                            id: 'sub-dedupe',
+                            label: 'حذف نودهای تکراری',
+                            disabled: activeSubscription.uris.length < 2,
+                            onSelect: () => {
+                              const before = activeSubscription.uris.length;
+                              const deduped = dedupeByKey(activeSubscription.uris, (u) => u.trim());
+                              onSaveSubscription({ ...activeSubscription, uris: deduped });
+                              setSubNotice(`✓ ${before - deduped.length} نود تکراری حذف شد.`);
+                            },
+                          },
+                          {
+                            id: 'sub-copy-healthy',
+                            label: 'کپی لیست سرورهای سالم',
+                            disabled: activeSubscription.uris.length === 0,
+                            onSelect: () => {
+                              const healthy = removeFailedItems(activeSubscription.uris, (u) => nodePingResults[u]);
+                              void navigator.clipboard.writeText(healthy.join('\n'));
+                              setSubNotice(`✓ ${healthy.length} نود سالم کپی شد.`);
+                            },
+                          },
+                        ]}
+                      />
+                    </div>
                   </div>
 
                   <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
@@ -2338,16 +2566,80 @@ export function ProtocolHardener({
                   <h2 className="text-base font-semibold text-slate-900">سرورهای ذخیره‌شده IKEv2 ({savedIkev2Servers.length})</h2>
                   <p className="text-xs text-slate-500">امکان ذخیره چند سرور و تست پینگ واقعی (Real Delay) در اپلیکیشن اندروید</p>
                 </div>
-                {savedIkev2Servers.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleMarkRealDelayStatus()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <Activity className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
-                    <span>وضعیت Real Delay همه</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {savedIkev2Servers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleMarkRealDelayStatus()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Activity className="h-3.5 w-3.5 text-teal-700" aria-hidden="true" />
+                      <span>وضعیت Real Delay همه</span>
+                    </button>
+                  )}
+                  <ConfigMoreMenu
+                    ariaLabel="شخصی‌سازی سرورهای IKEv2"
+                    title="شخصی‌سازی سرورهای IKEv2"
+                    testId="ikev2-list-more-menu"
+                    items={[
+                      {
+                        id: 'ikev2-sort-ping',
+                        label: 'مرتب‌سازی بر اساس پینگ',
+                        disabled: savedIkev2Servers.length < 2,
+                        onSelect: () => {
+                          setSavedIkev2Servers((prev) =>
+                            [...prev].sort((a, b) => {
+                              const da = parsePingDelayMs(a.delayLabel) ?? 999999;
+                              const db = parsePingDelayMs(b.delayLabel) ?? 999999;
+                              return da - db;
+                            })
+                          );
+                        },
+                      },
+                      {
+                        id: 'ikev2-sort-name',
+                        label: 'مرتب‌سازی بر اساس نام سرور',
+                        disabled: savedIkev2Servers.length < 2,
+                        onSelect: () => {
+                          setSavedIkev2Servers((prev) =>
+                            [...prev].sort((a, b) => a.name.localeCompare(b.name, 'fa'))
+                          );
+                        },
+                      },
+                      {
+                        id: 'ikev2-remove-failed',
+                        label: 'حذف سرورهای ناموفق / ناقص',
+                        danger: true,
+                        disabled: savedIkev2Servers.length === 0,
+                        onSelect: () => {
+                          setSavedIkev2Servers((prev) =>
+                            removeFailedItems(prev, (s) => s.delayLabel)
+                          );
+                        },
+                      },
+                      {
+                        id: 'ikev2-dedupe',
+                        label: 'حذف سرورهای تکراری',
+                        disabled: savedIkev2Servers.length < 2,
+                        onSelect: () => {
+                          setSavedIkev2Servers((prev) =>
+                            dedupeByKey(prev, (s) => `${s.host}:${s.port}:${s.username}`)
+                          );
+                        },
+                      },
+                      {
+                        id: 'ikev2-clear-all',
+                        label: 'پاک‌سازی همه سرورهای ذخیره‌شده',
+                        danger: true,
+                        disabled: savedIkev2Servers.length === 0,
+                        onSelect: () => {
+                          setSavedIkev2Servers([]);
+                          setSelectedIkev2Id(null);
+                        },
+                      },
+                    ]}
+                  />
+                </div>
               </div>
 
               {savedIkev2Servers.length === 0 ? (

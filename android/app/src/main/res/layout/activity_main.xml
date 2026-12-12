@@ -2144,13 +2144,38 @@
                         android:orientation="vertical"
                         android:padding="12dp">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="کانفیگ‌های دستی (Manual) · ضربه = انتخاب"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="کانفیگ‌های دستی (Manual) · ضربه = انتخاب"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnV2rayManualMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -2209,20 +2234,45 @@
                         android:padding="12dp"
                         android:visibility="gone">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="مخازن رایگان گیت‌هاب (Free) · انتخاب مخزن"
-                            android:textColor="#F8FAFC"
-                            android:textSize="12.5sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="مخازن رایگان گیت‌هاب (Free) · انتخاب مخزن"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnV2rayFreeMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <TextView
                             android:id="@+id/v2rayFreeInfoText"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="لیست سرورها مخفی است؛ یکی از مخازن زیر را انتخاب کنید و در بخش «اتصال» متصل شوید تا بهترین سرور خودکار انتخاب و ذخیره شود."
+                            android:text="لیست سرورها مخفی است؛ مخازن پیشنهادی (همایون و انونیموس) و xsparvin تا ۲۵ سرور سالم کشف و ذخیره می‌کنند. مخزن دلخواه را انتخاب و در بخش «اتصال» متصل شوید."
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
 
@@ -2410,15 +2460,40 @@
                                 android:textStyle="bold" />
                         </LinearLayout>
 
-                        <TextView
-                            android:id="@+id/v2raySubNodesLabel"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
-                            android:text="سرورهای اشتراک (ضربه = انتخاب):"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/v2raySubNodesLabel"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="سرورهای اشتراک (ضربه = انتخاب):"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnV2raySubMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="28dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:id="@+id/v2raySubNodesContainer"
@@ -2441,13 +2516,38 @@
                     android:padding="16dp"
                     android:visibility="gone">
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="مدیریت Aether کلودفلر و آی‌پی سریع"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14.5sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="مدیریت Aether کلودفلر و آی‌پی سریع"
+                            android:textColor="#F8FAFC"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnWarpConfigMenu"
+                            android:layout_width="34dp"
+                            android:layout_height="30dp"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:minWidth="0dp"
+                            android:paddingStart="0dp"
+                            android:paddingEnd="0dp"
+                            android:stateListAnimator="@null"
+                            android:text="⋮"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <!-- Saved Working IP Box -->
                     <LinearLayout
@@ -2797,13 +2897,38 @@
                     android:padding="16dp"
                     android:visibility="gone">
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="سایفون هوشمند چندحالته (Psiphon)"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14.5sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="سایفون هوشمند چندحالته (Psiphon)"
+                            android:textColor="#F8FAFC"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnPsiphonConfigMenu"
+                            android:layout_width="34dp"
+                            android:layout_height="30dp"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:minWidth="0dp"
+                            android:paddingStart="0dp"
+                            android:paddingEnd="0dp"
+                            android:stateListAnimator="@null"
+                            android:text="⋮"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <TextView
                         android:layout_width="match_parent"
@@ -3756,6 +3881,23 @@
                                 android:textColor="#38BDF8"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnIkev2ListMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <TextView
@@ -4021,6 +4163,23 @@
                                 android:textColor="#34D399"
                                 android:textSize="10sp"
                                 android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsServersListMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <TextView
@@ -4123,6 +4282,23 @@
                                 android:text="استخر ۵٬۳۸۰٬۰۰۰+ IP"
                                 android:textColor="#38BDF8"
                                 android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsSearchMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 

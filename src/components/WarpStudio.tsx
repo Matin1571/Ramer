@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, KeyRound, ShieldCheck } from 'lucide-react';
+import { ConfigMoreMenu } from './ConfigMoreMenu';
 import type {
   AetherProto,
   AetherTransport,
@@ -65,6 +66,7 @@ export function WarpStudio({
   const [paddingMin, setPaddingMin] = useState<number>(64);
   const [paddingMax, setPaddingMax] = useState<number>(256);
   const [copied, setCopied] = useState<boolean>(false);
+  const [warpNotice, setWarpNotice] = useState<string | null>(null);
 
   const warpRegimes = allowedRegimesForProtocol('aether');
   const effectiveRegime = normalizeRegimeForProtocol('aether', regime);
@@ -194,14 +196,101 @@ export function WarpStudio({
         </div>
       )}
 
+      {warpNotice && (
+        <div role="status" className="rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-medium text-teal-900">
+          {warpNotice}
+        </div>
+      )}
+
       {/* Main Split Grid: Configuration Controls + Generated Profile */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-5">
-          <div className="space-y-1 border-b border-slate-100 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات ضدفیلتر Aether &amp; MASQUE</h2>
-            <p className="text-xs text-slate-500">
-              انتخاب ۶ پروتکل زیرلایه و بستر HTTP/2 یا HTTP/3 روی آی‌پی‌های تمیز کلودفلر.
-            </p>
+          <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-slate-900">۲. تنظیمات ضدفیلتر Aether &amp; MASQUE</h2>
+              <p className="text-xs text-slate-500">
+                انتخاب ۶ پروتکل زیرلایه و بستر HTTP/2 یا HTTP/3 روی آی‌پی‌های تمیز کلودفلر.
+              </p>
+            </div>
+            <ConfigMoreMenu
+              ariaLabel="شخصی‌سازی تنظیمات Aether"
+              title="شخصی‌سازی Aether"
+              testId="aether-more-menu-btn"
+              items={[
+                {
+                  id: 'aether-antidpi',
+                  label: 'حداکثر استتار ضد DPI',
+                  description: 'MASQUE H2 + Split کریپتو + اسکن عمیق و چرخش SNI',
+                  onSelect: () => {
+                    setAetherProto('masque');
+                    setAetherTransport('h2');
+                    setEnableCryptoSplit(true);
+                    setEnableH2Fallback(true);
+                    setDeepScan(true);
+                    setPaddingMin(96);
+                    setPaddingMax(384);
+                    setMasqueSni(MASQUE_WHITELIST_SNIS[0] || 'chatgpt.com');
+                    setWarpNotice('✓ حالت حداکثر استتار ضد DPI روی Aether اعمال شد.');
+                  },
+                },
+                {
+                  id: 'aether-fast-auto',
+                  label: 'حالت سرعت هوشمند (Auto)',
+                  description: 'پروتکل خودکار + انتقال خودکار + Split مسیرهای داخلی',
+                  onSelect: () => {
+                    onChangeRegime('auto');
+                    setAetherProto('auto');
+                    setAetherTransport('auto');
+                    setDomesticSplitTunnel(true);
+                    setEnableCryptoSplit(true);
+                    setDeepScan(false);
+                    setWarpNotice('✓ حالت سرعت هوشمند (Auto) فعال شد.');
+                  },
+                },
+                {
+                  id: 'aether-clear-custom',
+                  label: 'پاک کردن IP و SNI سفارشی',
+                  description: 'بازگشت نقطه پایانی و SNI به انتخاب خودکار کلودفلر',
+                  onSelect: () => {
+                    setEndpointIp('');
+                    setEndpointPort(443);
+                    setMasqueSni('');
+                    setPreferIpv6(false);
+                    setWarpNotice('IP و SNI سفارشی پاک شدند (حالت خودکار فعال است).');
+                  },
+                },
+                {
+                  id: 'aether-copy-json',
+                  label: 'کپی پروفایل JSON فعلی',
+                  disabled: !warpConfigJson,
+                  onSelect: () => {
+                    void handleCopy();
+                    setWarpNotice('پروفایل JSON در کلیپ‌بورد کپی شد.');
+                  },
+                },
+                {
+                  id: 'aether-reset',
+                  label: 'بازگردانی به تنظیمات پیش‌فرض',
+                  danger: true,
+                  onSelect: () => {
+                    onChangeRegime('auto');
+                    setAetherProto('auto');
+                    setAetherTransport('auto');
+                    setEndpointIp('');
+                    setEndpointPort(443);
+                    setMasqueSni('');
+                    setPreferIpv6(false);
+                    setEnableCryptoSplit(true);
+                    setEnableH2Fallback(true);
+                    setDomesticSplitTunnel(true);
+                    setDeepScan(false);
+                    setPaddingMin(64);
+                    setPaddingMax(256);
+                    setWarpNotice('تنظیمات Aether به مقادیر پیش‌فرض بازگردانی شد.');
+                  },
+                },
+              ]}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

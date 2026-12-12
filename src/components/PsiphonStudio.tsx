@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, Globe } from 'lucide-react';
+import { ConfigMoreMenu } from './ConfigMoreMenu';
 import type {
   ProxyModeSettings,
   PsiphonCdnProto,
@@ -143,6 +144,7 @@ export function PsiphonStudio({
     viaAether: true,
   });
   const [copied, setCopied] = useState(false);
+  const [psiphonNotice, setPsiphonNotice] = useState<string | null>(null);
 
   const psiphonRegimes = allowedRegimesForProtocol('psiphon');
   const effectiveRegime = normalizeRegimeForProtocol('psiphon', regime);
@@ -218,11 +220,112 @@ export function PsiphonStudio({
         </div>
       </div>
 
+      {psiphonNotice && (
+        <div role="status" className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-medium text-indigo-900">
+          {psiphonNotice}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
         <div className="lg:col-span-6 rounded-lg border border-slate-200 bg-white p-5 space-y-5">
-          <h2 className="text-base font-semibold text-slate-900 border-b border-slate-100 pb-3">
-            ۲. انتخاب حالت تونل Psiphon
-          </h2>
+          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <h2 className="text-base font-semibold text-slate-900">
+              ۲. انتخاب حالت تونل Psiphon
+            </h2>
+            <ConfigMoreMenu
+              ariaLabel="شخصی‌سازی تنظیمات سایفون"
+              title="شخصی‌سازی Psiphon"
+              testId="psiphon-more-menu-btn"
+              items={[
+                {
+                  id: 'psiphon-auto',
+                  label: 'حالت خودکار سریع (Auto)',
+                  description: 'سریع‌ترین کشور + استراتژی ضدافت پیش‌فرض',
+                  onSelect: () => {
+                    onChangeRegime('auto');
+                    setConfig((prev) => ({
+                      ...prev,
+                      tunnelMode: 'auto',
+                      region: 'auto',
+                      beastMode: true,
+                    }));
+                    setPsiphonNotice('✓ حالت خودکار سریع (Auto) برای سایفون فعال شد.');
+                  },
+                },
+                {
+                  id: 'psiphon-turbo',
+                  label: 'حالت توربو ضدافت (Multi-CDN)',
+                  description: '۴ تونل همزمان + چرخش لبه Fastly و Akamai',
+                  onSelect: () => {
+                    setConfig((prev) => ({
+                      ...prev,
+                      tunnelMode: 'turbo-steady',
+                      turboStrategy: 'multi-cdn',
+                      beastMode: true,
+                    }));
+                    setPsiphonNotice('✓ حالت توربو ضدافت Multi-CDN فعال شد.');
+                  },
+                },
+                {
+                  id: 'psiphon-cdn',
+                  label: 'شیر و خورشید (Fastly + pypi.org)',
+                  description: 'Fronting ضدقطعی روی SNI ایمن pypi.org',
+                  onSelect: () => {
+                    setConfig((prev) => ({
+                      ...prev,
+                      tunnelMode: 'cdn-fronting',
+                      cdnProvider: 'fastly-pypi',
+                      cdnHost: 'pypi.org',
+                      deepScan: true,
+                    }));
+                    setPsiphonNotice('✓ حالت شیر و خورشید (Fastly pypi.org) فعال شد.');
+                  },
+                },
+                {
+                  id: 'psiphon-clear-edges',
+                  label: 'پاک کردن IPهای لبه سفارشی',
+                  onSelect: () => {
+                    setConfig((prev) => ({ ...prev, cdnEdgeIps: '' }));
+                    setPsiphonNotice('آی‌پی‌های لبه سفارشی پاک شدند.');
+                  },
+                },
+                {
+                  id: 'psiphon-copy',
+                  label: 'کپی پروفایل JSON فعلی',
+                  onSelect: () => {
+                    void handleCopy();
+                    setPsiphonNotice('پروفایل JSON سایفون کپی شد.');
+                  },
+                },
+                {
+                  id: 'psiphon-reset',
+                  label: 'بازگردانی تنظیمات پیش‌فرض',
+                  danger: true,
+                  onSelect: () => {
+                    onChangeRegime('auto');
+                    setConfig({
+                      tunnelMode: 'auto',
+                      turboStrategy: 'auto',
+                      directProto: 'auto',
+                      region: 'auto',
+                      cdnProvider: 'auto',
+                      cdnProto: 'auto',
+                      cdnHost: 'pypi.org',
+                      cdnEdgeIps: '',
+                      sshEndpoint: '',
+                      sshUser: '',
+                      sshPass: '',
+                      domesticSplitTunnel: true,
+                      beastMode: true,
+                      deepScan: false,
+                      viaAether: true,
+                    });
+                    setPsiphonNotice('تنظیمات سایفون به حالت پیش‌فرض بازگشت.');
+                  },
+                },
+              ]}
+            />
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {TUNNEL_MODES.map((m) => {

@@ -35,6 +35,8 @@ import {
   buildDnsShareUri,
   computeMultiMillionPoolCapacity,
   createDefaultDnsServerProfile,
+  customizeDnsSearchResults,
+  dedupeByKey,
   DEFAULT_DOMESTIC_RESOLVERS,
   DEFAULT_PROXY_SETTINGS,
   DEFAULT_QPS_PER_RESOLVER,
@@ -49,6 +51,7 @@ import {
 } from '../utils/protocolEngine';
 import { QrShareModal } from './QrShareModal';
 import { QrScannerModal } from './QrScannerModal';
+import { ConfigMoreMenu } from './ConfigMoreMenu';
 
 interface BlackoutSafetyProps {
   guardrails: SafetyGuardrails;
@@ -1056,6 +1059,68 @@ export function BlackoutSafety({
                   روی سرور بزنید تا انتخاب یا از انتخاب خارج شود؛ برای تنظیمات و ریزالورهای آن، روی سه‌نقطه (⋮) بزنید.
                 </p>
               </div>
+              <ConfigMoreMenu
+                ariaLabel="شخصی‌سازی لیست سرورهای DNS"
+                title="شخصی‌سازی سرورهای DNS"
+                testId="dns-servers-list-more-menu"
+                items={[
+                  {
+                    id: 'dns-srv-sort-res',
+                    label: 'مرتب‌سازی بر اساس تعداد ریزالور',
+                    disabled: dnsServers.length < 2,
+                    onSelect: () => {
+                      setDnsServers((prev) => [...prev].sort((a, b) => b.resolvers.length - a.resolvers.length));
+                      setUriStatus('✓ سرورهای DNS بر اساس تعداد ریزالور مرتب شدند.');
+                    },
+                  },
+                  {
+                    id: 'dns-srv-sort-alpha',
+                    label: 'مرتب‌سازی الفبایی بر اساس نام',
+                    disabled: dnsServers.length < 2,
+                    onSelect: () => {
+                      setDnsServers((prev) => [...prev].sort((a, b) => a.name.localeCompare(b.name, 'fa')));
+                      setUriStatus('✓ سرورهای DNS بر اساس نام مرتب شدند.');
+                    },
+                  },
+                  {
+                    id: 'dns-srv-dedupe',
+                    label: 'حذف سرورهای تکراری (دامنه یکسان)',
+                    disabled: dnsServers.length < 2,
+                    onSelect: () => {
+                      const before = dnsServers.length;
+                      const deduped = dedupeByKey(
+                        dnsServers,
+                        (s) => `${baseEngineOf(s.engine)}|${s.domain.trim().toLowerCase()}|${s.dohUrl.trim().toLowerCase()}`
+                      );
+                      setDnsServers(deduped);
+                      setUriStatus(`✓ ${before - deduped.length} سرور تکراری حذف شد.`);
+                    },
+                  },
+                  {
+                    id: 'dns-srv-clean-active-res',
+                    label: 'حذف ریزالورهای ناموفق/تکراری سرور فعال',
+                    disabled: !selectedServer,
+                    onSelect: () => {
+                      if (!selectedServer) return;
+                      const clean = dedupeByKey(selectedServer.resolvers, (r) => r.trim()).filter((ip) => {
+                        const ping = resolverPings[ip];
+                        return !ping || ping.loading || ping.ok;
+                      });
+                      const finalList = clean.length > 0 ? clean : selectedServer.resolvers.slice(0, 1);
+                      setDnsServers((prev) =>
+                        prev.map((s) => (s.id === selectedServer.id ? { ...s, resolvers: finalList } : s))
+                      );
+                      setUriStatus(`✓ لیست ریزالورهای سرور «${selectedServer.name}» پاکسازی شد (${finalList.length} مورد).`);
+                    },
+                  },
+                  {
+                    id: 'dns-srv-ping-active',
+                    label: 'تست پینگ سرور انتخاب‌شده',
+                    disabled: !selectedServer,
+                    onSelect: () => void handlePingActiveServer(),
+                  },
+                ]}
+              />
             </div>
 
             {dnsServers.length === 0 ? (
@@ -1388,8 +1453,95 @@ export function BlackoutSafety({
               اسکن فوق‌سریع با الگوریتم استریم بدون مصرف حافظه روی رنج‌های ایران، لیست ۶۰٬۰۰۰+ SlipNet و رنج‌های جهانی
             </p>
           </div>
-          <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 whitespace-nowrap">
-            ظرفیت استخر: {totalPoolCapacity.toLocaleString('fa-IR')} IP
+          <div className="flex items-center gap-2 self-start sm:self-center">
+            <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 whitespace-nowrap">
+              ظرفیت استخر: {totalPoolCapacity.toLocaleString('fa-IR')} IP
+            </div>
+            <ConfigMoreMenu
+              ariaLabel="شخصی‌سازی نتایج جست و جو ریزالور"
+              title="شخصی‌سازی نتایج ریزالور"
+              testId="dns-search-more-menu"
+              items={[
+                {
+                  id: 'search-sort-rtt',
+                  label: 'مرتب‌سازی بر اساس کمترین پینگ',
+                  disabled: searchResults.length < 2,
+                  onSelect: () => {
+                    setSearchResults((prev) => customizeDnsSearchResults(prev, 'sort-rtt'));
+                    setSearchNotice('✓ نتایج جست و جو بر اساس کمترین پینگ مرتب شدند.');
+                  },
+                },
+                {
+                  id: 'search-sort-verified',
+                  label: 'تأییدشده‌ها اول + کمترین پینگ',
+                  disabled: searchResults.length < 2,
+                  onSelect: () => {
+                    setSearchResults((prev) => customizeDnsSearchResults(prev, 'sort-verified-rtt'));
+                    setSearchNotice('✓ ریزالورهای تأییدشده با کمترین پینگ در صدر قرار گرفتند.');
+                  },
+                },
+                {
+                  id: 'search-remove-slow',
+                  label: 'حذف ریزالورهای کند (>500ms) و ناموفق',
+                  danger: true,
+                  disabled: searchResults.length === 0,
+                  onSelect: () => {
+                    const before = searchResults.length;
+                    const next = customizeDnsSearchResults(searchResults, 'remove-slow');
+                    setSearchResults(next);
+                    setCheckedSearchIps((cur) => cur.filter((ip) => next.some((r) => r.addr === ip)));
+                    setSearchNotice(`✓ ${before - next.length} ریزالور کند یا ناموفق حذف شد.`);
+                  },
+                },
+                {
+                  id: 'search-dedupe',
+                  label: 'حذف آی‌پی‌های تکراری',
+                  disabled: searchResults.length < 2,
+                  onSelect: () => {
+                    const before = searchResults.length;
+                    const next = customizeDnsSearchResults(searchResults, 'dedupe');
+                    setSearchResults(next);
+                    setSearchNotice(`✓ ${before - next.length} آی‌پی تکراری حذف شد.`);
+                  },
+                },
+                {
+                  id: 'search-select-top5',
+                  label: 'انتخاب ۵ ریزالور سریع‌ترین برای سرور',
+                  disabled: !selectedServer || searchResults.length === 0,
+                  onSelect: () => {
+                    const sorted = customizeDnsSearchResults(searchResults, 'sort-rtt');
+                    const topIps = sorted.slice(0, 5).map((r) => r.addr);
+                    setCheckedSearchIps(topIps);
+                    setSearchNotice(`✓ ${topIps.length} ریزالور سریع‌ترین انتخاب شدند.`);
+                  },
+                },
+                {
+                  id: 'search-clear-selection',
+                  label: 'لغو انتخاب همه چک‌باکس‌ها',
+                  disabled: checkedSearchIps.length === 0,
+                  onSelect: () => {
+                    setCheckedSearchIps([]);
+                  },
+                },
+                {
+                  id: 'search-copy-all',
+                  label: 'کپی کل ریزالورهای سالم',
+                  disabled: searchResults.length === 0,
+                  onSelect: () => void handleCopyAllHealthySearch(),
+                },
+                {
+                  id: 'search-clear-results',
+                  label: 'پاک کردن نتایج جست و جو',
+                  danger: true,
+                  disabled: searchResults.length === 0,
+                  onSelect: () => {
+                    setSearchResults([]);
+                    setCheckedSearchIps([]);
+                    setSearchNotice('نتایج جست و جو پاک شدند.');
+                  },
+                },
+              ]}
+            />
           </div>
         </div>
 

@@ -31529,13 +31529,38 @@ dependencies {
                         android:orientation="vertical"
                         android:padding="12dp">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="کانفیگ‌های دستی (Manual) · ضربه = انتخاب"
-                            android:textColor="#CBD5E1"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="کانفیگ‌های دستی (Manual) · ضربه = انتخاب"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnV2rayManualMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -31594,20 +31619,45 @@ dependencies {
                         android:padding="12dp"
                         android:visibility="gone">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="مخازن رایگان گیت‌هاب (Free) · انتخاب مخزن"
-                            android:textColor="#F8FAFC"
-                            android:textSize="12.5sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="مخازن رایگان گیت‌هاب (Free) · انتخاب مخزن"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnV2rayFreeMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <TextView
                             android:id="@+id/v2rayFreeInfoText"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="لیست سرورها مخفی است؛ یکی از مخازن زیر را انتخاب کنید و در بخش «اتصال» متصل شوید تا بهترین سرور خودکار انتخاب و ذخیره شود."
+                            android:text="لیست سرورها مخفی است؛ مخازن پیشنهادی (همایون و انونیموس) و xsparvin تا ۲۵ سرور سالم کشف و ذخیره می‌کنند. مخزن دلخواه را انتخاب و در بخش «اتصال» متصل شوید."
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
 
@@ -31795,15 +31845,40 @@ dependencies {
                                 android:textStyle="bold" />
                         </LinearLayout>
 
-                        <TextView
-                            android:id="@+id/v2raySubNodesLabel"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
-                            android:text="سرورهای اشتراک (ضربه = انتخاب):"
-                            android:textColor="#CBD5E1"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/v2raySubNodesLabel"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="سرورهای اشتراک (ضربه = انتخاب):"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnV2raySubMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="28dp"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:id="@+id/v2raySubNodesContainer"
@@ -31826,13 +31901,38 @@ dependencies {
                     android:padding="16dp"
                     android:visibility="gone">
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="مدیریت Aether کلودفلر و آی‌پی سریع"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14.5sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="مدیریت Aether کلودفلر و آی‌پی سریع"
+                            android:textColor="#F8FAFC"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnWarpConfigMenu"
+                            android:layout_width="34dp"
+                            android:layout_height="30dp"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:minWidth="0dp"
+                            android:paddingStart="0dp"
+                            android:paddingEnd="0dp"
+                            android:stateListAnimator="@null"
+                            android:text="⋮"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <!-- Saved Working IP Box -->
                     <LinearLayout
@@ -32182,13 +32282,38 @@ dependencies {
                     android:padding="16dp"
                     android:visibility="gone">
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="سایفون هوشمند چندحالته (Psiphon)"
-                        android:textColor="#F8FAFC"
-                        android:textSize="14.5sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="سایفون هوشمند چندحالته (Psiphon)"
+                            android:textColor="#F8FAFC"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnPsiphonConfigMenu"
+                            android:layout_width="34dp"
+                            android:layout_height="30dp"
+                            android:layout_marginStart="6dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:minWidth="0dp"
+                            android:paddingStart="0dp"
+                            android:paddingEnd="0dp"
+                            android:stateListAnimator="@null"
+                            android:text="⋮"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <TextView
                         android:layout_width="match_parent"
@@ -33141,6 +33266,23 @@ dependencies {
                                 android:textColor="#38BDF8"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnIkev2ListMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <TextView
@@ -33406,6 +33548,23 @@ dependencies {
                                 android:textColor="#34D399"
                                 android:textSize="10sp"
                                 android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsServersListMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
                         </LinearLayout>
 
                         <TextView
@@ -33508,6 +33667,23 @@ dependencies {
                                 android:text="استخر ۵٬۳۸۰٬۰۰۰+ IP"
                                 android:textColor="#38BDF8"
                                 android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnDnsSearchMenu"
+                                android:layout_width="34dp"
+                                android:layout_height="30dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:stateListAnimator="@null"
+                                android:text="⋮"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="15sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
 
@@ -36444,8 +36620,14 @@ object RamerConfigEngine {
         FreeV2rayRepo(
             id = "homayoun",
             title = "Homayoun (همایون · پیشنهادی)",
-            subtitle = "مخزن پیشنهادی · کانفیگ‌های بروز و پرسرعت گیت‌هاب از HomayounConfigs",
+            subtitle = "مخزن پیشنهادی · تا ۲۵ سرور سالم و بروز گیت‌هاب از HomayounConfigs",
             url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
+            id = "anonymous",
+            title = "انونیموس (Anonymous · پیشنهادی)",
+            subtitle = "مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور (4n0nymou3)",
+            url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
         ),
         FreeV2rayRepo(
             id = "ebrasha-public",
@@ -36454,22 +36636,16 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
         ),
         FreeV2rayRepo(
-            id = "anonymous",
-            title = "انونیموس (Anonymous)",
-            subtitle = "تجمیع چندمنبعی پرسرعت و بروزرسانی مداوم کانفیگ‌های فیلترشده (4n0nymou3)",
-            url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
-        ),
-        FreeV2rayRepo(
             id = "mahsanet",
             title = "مهسانت (MahsaFreeConfig)",
             subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
-            id = "patterniha",
-            title = "پترنیها (Patterniha)",
-            subtitle = "مجموعه کانفیگ‌های رایگان و تست‌شده مخزن Patterniha (Free-Configs)",
-            url = "https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt"
+            id = "xsparvin",
+            title = "xsparvin (اسپاروین)",
+            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور (xsparvin-config)",
+            url = "https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
@@ -41328,6 +41504,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnApplyV2ray: Button
     private lateinit var btnSelectFastestV2ray: Button
     private lateinit var btnTestAllV2rayDelay: Button
+    private lateinit var btnV2rayManualMenu: Button
+    private lateinit var btnV2rayFreeMenu: Button
+    private lateinit var btnV2raySubMenu: Button
     private lateinit var savedConfigsContainer: LinearLayout
 
     // Tab 1B: Aether (MASQUE + WireGuard)
@@ -41349,6 +41528,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherMasqueSniInput: EditText
     private lateinit var warpCredsInfoText: TextView
     private lateinit var btnApplyWarp: Button
+    private lateinit var btnWarpConfigMenu: Button
 
     // Tab 1P: Psiphon
     private lateinit var psiphonModeAutoBtn: Button
@@ -41379,6 +41559,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonScanStatusText: TextView
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
+    private lateinit var btnPsiphonConfigMenu: Button
 
     // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnLoadSampleLegacy: Button
@@ -41394,6 +41575,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearIkev2Inputs: Button
     private lateinit var btnApplyLegacy: Button
     private lateinit var btnTestAllIkev2Delay: Button
+    private lateinit var btnIkev2ListMenu: Button
     private lateinit var savedIkev2ServersContainer: LinearLayout
 
     // Tab 1D: Full-Device Blackout-Proof DNS VPN (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
@@ -41407,10 +41589,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnImportDnsFile: Button
     private lateinit var btnImportDnsQr: Button
     private lateinit var btnShareCurrentDns: Button
+    private lateinit var btnDnsServersListMenu: Button
     private lateinit var dnsUriStatusText: TextView
     private lateinit var dnsEmptyServersHint: TextView
     private lateinit var savedDnsProfilesContainer: LinearLayout
     private lateinit var dnsPoolCapacityBadge: TextView
+    private lateinit var btnDnsSearchMenu: Button
     private lateinit var dnsSearchServerTargetText: TextView
     private lateinit var btnScanPreset500: Button
     private lateinit var btnScanPreset10k: Button
@@ -42397,6 +42581,9 @@ class MainActivity : AppCompatActivity() {
         btnApplyV2ray = findViewById(R.id.btnApplyV2ray)
         btnSelectFastestV2ray = findViewById(R.id.btnSelectFastestV2ray)
         btnTestAllV2rayDelay = findViewById(R.id.btnTestAllV2rayDelay)
+        btnV2rayManualMenu = findViewById(R.id.btnV2rayManualMenu)
+        btnV2rayFreeMenu = findViewById(R.id.btnV2rayFreeMenu)
+        btnV2raySubMenu = findViewById(R.id.btnV2raySubMenu)
         savedConfigsContainer = findViewById(R.id.savedConfigsContainer)
 
         savedWarpBox = findViewById(R.id.savedWarpBox)
@@ -42417,6 +42604,7 @@ class MainActivity : AppCompatActivity() {
         aetherMasqueSniInput = findViewById(R.id.aetherMasqueSniInput)
         warpCredsInfoText = findViewById(R.id.warpCredsInfoText)
         btnApplyWarp = findViewById(R.id.btnApplyWarp)
+        btnWarpConfigMenu = findViewById(R.id.btnWarpConfigMenu)
 
         psiphonModeAutoBtn = findViewById(R.id.psiphonModeAutoBtn)
         psiphonModeTurboBtn = findViewById(R.id.psiphonModeTurboBtn)
@@ -42446,6 +42634,7 @@ class MainActivity : AppCompatActivity() {
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
         psiphonSummaryText = findViewById(R.id.psiphonSummaryText)
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
+        btnPsiphonConfigMenu = findViewById(R.id.btnPsiphonConfigMenu)
 
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
         switchIkev2AutoCa = findViewById(R.id.switchIkev2AutoCa)
@@ -42460,6 +42649,7 @@ class MainActivity : AppCompatActivity() {
         btnClearIkev2Inputs = findViewById(R.id.btnClearIkev2Inputs)
         btnApplyLegacy = findViewById(R.id.btnApplyLegacy)
         btnTestAllIkev2Delay = findViewById(R.id.btnTestAllIkev2Delay)
+        btnIkev2ListMenu = findViewById(R.id.btnIkev2ListMenu)
         savedIkev2ServersContainer = findViewById(R.id.savedIkev2ServersContainer)
 
         safetyScoreText = findViewById(R.id.safetyScoreText)
@@ -42472,10 +42662,12 @@ class MainActivity : AppCompatActivity() {
         btnImportDnsFile = findViewById(R.id.btnImportDnsFile)
         btnImportDnsQr = findViewById(R.id.btnImportDnsQr)
         btnShareCurrentDns = findViewById(R.id.btnShareCurrentDns)
+        btnDnsServersListMenu = findViewById(R.id.btnDnsServersListMenu)
         dnsUriStatusText = findViewById(R.id.dnsUriStatusText)
         dnsEmptyServersHint = findViewById(R.id.dnsEmptyServersHint)
         savedDnsProfilesContainer = findViewById(R.id.savedDnsProfilesContainer)
         dnsPoolCapacityBadge = findViewById(R.id.dnsPoolCapacityBadge)
+        btnDnsSearchMenu = findViewById(R.id.btnDnsSearchMenu)
         dnsSearchServerTargetText = findViewById(R.id.dnsSearchServerTargetText)
         btnScanPreset500 = findViewById(R.id.btnScanPreset500)
         btnScanPreset10k = findViewById(R.id.btnScanPreset10k)
@@ -43613,6 +43805,221 @@ class MainActivity : AppCompatActivity() {
             showInAppBanner("تست پینگ \${savedV2rayUris.size} نود با صف هوشمند ۳تایی شروع شد.")
         }
 
+        btnV2rayManualMenu.setOnClickListener {
+            val opts = listOf(
+                "sort-ping" to "⚡ مرتب‌سازی بر اساس بهترین پینگ",
+                "remove-failed" to "🧹 حذف سرورهای ناموفق (خطا / Timeout)",
+                "select-fastest" to "🏆 انتخاب خودکار سریع‌ترین سرور",
+                "dedupe" to "✨ حذف سرورهای تکراری",
+                "sort-name" to "🔤 مرتب‌سازی بر اساس نام",
+                "copy-healthy" to "📋 کپی سرورهای سالم",
+                "clear-all" to "🗑 پاک‌سازی کل لیست دستی"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی سرورهای دستی V2Ray",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "sort-ping" -> {
+                        if (savedV2rayUris.isEmpty()) {
+                            showInAppBanner("لیست کانفیگ‌های دستی خالی است.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        savedV2rayUris.sortBy { u -> parseDelayMsValue(v2rayDelayCache[u]) ?: Long.MAX_VALUE }
+                        saveV2rayUrisToPrefs()
+                        renderSavedV2rayList()
+                        showInAppBanner("✓ لیست دستی بر اساس بهترین پینگ مرتب شد.")
+                    }
+                    "remove-failed" -> {
+                        val before = savedV2rayUris.size
+                        val failedLabels = setOf("خطا", "نامعتبر", "ناقص")
+                        savedV2rayUris.removeAll { u -> v2rayDelayCache[u] in failedLabels }
+                        val removed = before - savedV2rayUris.size
+                        saveV2rayUrisToPrefs()
+                        renderV2raySubscriptionsUI()
+                        renderSavedV2rayList()
+                        updateProtocolUI()
+                        if (removed > 0) {
+                            showInAppBanner("✓ \${toPersianDigits(removed)} سرور ناموفق حذف شد.")
+                        } else {
+                            showInAppBanner("سرور ناموفقی یافت نشد (ابتدا «تست پینگ» را اجرا کنید).")
+                        }
+                    }
+                    "select-fastest" -> selectFastestV2rayNode(manualOnly = true)
+                    "dedupe" -> {
+                        val before = savedV2rayUris.size
+                        val unique = savedV2rayUris.distinct()
+                        savedV2rayUris.clear()
+                        savedV2rayUris.addAll(unique)
+                        saveV2rayUrisToPrefs()
+                        renderV2raySubscriptionsUI()
+                        renderSavedV2rayList()
+                        showInAppBanner("✓ \${toPersianDigits(before - savedV2rayUris.size)} مورد تکراری حذف شد.")
+                    }
+                    "sort-name" -> {
+                        savedV2rayUris.sortBy { u -> (cachedParseProxyUri(u)?.tag ?: u).lowercase(Locale.US) }
+                        saveV2rayUrisToPrefs()
+                        renderSavedV2rayList()
+                        showInAppBanner("✓ لیست دستی بر اساس نام مرتب شد.")
+                    }
+                    "copy-healthy" -> {
+                        val healthy = savedV2rayUris.filter { u -> parseDelayMsValue(v2rayDelayCache[u]) != null }
+                        val toCopy = healthy.ifEmpty { savedV2rayUris.toList() }
+                        if (toCopy.isEmpty()) {
+                            showInAppBanner("سروری برای کپی وجود ندارد.", isError = true)
+                        } else {
+                            copyToClipboard("V2Ray Healthy Servers", toCopy.joinToString("\\n"))
+                        }
+                    }
+                    "clear-all" -> {
+                        savedV2rayUris.clear()
+                        proxyUriInput.setText("")
+                        updateV2rayParsedBanner("")
+                        saveV2rayUrisToPrefs()
+                        renderV2raySubscriptionsUI()
+                        renderSavedV2rayList()
+                        updateProtocolUI()
+                        showInAppBanner("کل لیست دستی V2Ray پاک شد.")
+                    }
+                }
+            }
+        }
+
+        btnV2rayFreeMenu.setOnClickListener {
+            val opts = listOf(
+                "pick-homayoun" to "★ انتخاب سریع مخزن همایون (تا ۲۵ سرور)",
+                "pick-anonymous" to "★ انتخاب سریع مخزن انونیموس (تا ۲۵ سرور)",
+                "pick-xsparvin" to "⚡ انتخاب سریع مخزن xsparvin (تا ۲۵ سرور)",
+                "clear-active-cache" to "🔄 پاک‌سازی حافظه مخزن انتخاب‌شده",
+                "clear-all-caches" to "🧹 تازه‌سازی استخر همه مخازن رایگان"
+            )
+            showOptionPickerDialog(
+                title = "مدیریت مخازن رایگان (Free)",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "pick-homayoun", "pick-anonymous", "pick-xsparvin" -> {
+                        val targetId = key.removePrefix("pick-")
+                        val repoTitle = RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == targetId }?.title ?: targetId
+                        confirmApplyWhileConnected(
+                            detail = "برای تغییر مخزن فعال به «$repoTitle»، اتصال فعلی باید دوباره برقرار شود.",
+                            onConfirmApply = {
+                                activeFreeRepoId = targetId
+                                selectedProtocol = "v2ray"
+                                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                                saveSelectionPrefs()
+                                refreshFreeRepoSelectionHoldersOnly()
+                                refreshV2raySelectionHoldersOnly()
+                                updateProtocolUI()
+                                updateRegimeUI()
+                                showInAppBanner("✓ مخزن «$repoTitle» انتخاب شد.")
+                            }
+                        )
+                    }
+                    "clear-active-cache" -> {
+                        if (activeFreeRepoId.isEmpty()) {
+                            showInAppBanner("ابتدا یک مخزن رایگان را انتخاب کنید.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        clearFreeRepoLastUri(activeFreeRepoId)
+                        saveFreeRepoServerPool(activeFreeRepoId, emptyList())
+                        activeFreeRepoServers.clear()
+                        renderFreeV2rayRepos()
+                        updateProtocolUI()
+                        showInAppBanner("✓ حافظه مخزن فعلی پاک شد؛ در اتصال بعدی اسکن ۲۵ سروری انجام می‌شود.")
+                    }
+                    "clear-all-caches" -> {
+                        RamerConfigEngine.FREE_V2RAY_REPOS.forEach { r ->
+                            clearFreeRepoLastUri(r.id)
+                            saveFreeRepoServerPool(r.id, emptyList())
+                        }
+                        activeFreeRepoServers.clear()
+                        renderFreeV2rayRepos()
+                        updateProtocolUI()
+                        showInAppBanner("✓ استخر و حافظه تمام مخازن رایگان بازنشانی شد.")
+                    }
+                }
+            }
+        }
+
+        btnV2raySubMenu.setOnClickListener {
+            val activeSub = savedV2raySubscriptions.firstOrNull { it.id == activeV2raySubId }
+                ?: savedV2raySubscriptions.firstOrNull()
+            if (activeSub == null) {
+                showInAppBanner("ابتدا یک اشتراک اضافه کنید.", isError = true)
+                return@setOnClickListener
+            }
+            val opts = listOf(
+                "sort-ping" to "⚡ مرتب‌سازی نودها بر اساس بهترین پینگ",
+                "remove-failed" to "🧹 حذف نودهای ناموفق اشتراک",
+                "select-fastest" to "🏆 انتخاب سریع‌ترین نود اشتراک",
+                "dedupe" to "✨ حذف نودهای تکراری",
+                "sort-name" to "🔤 مرتب‌سازی نودها بر اساس نام",
+                "copy-healthy" to "📋 کپی نودهای سالم اشتراک"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی اشتراک «\${activeSub.title}»",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                val idx = savedV2raySubscriptions.indexOfFirst { it.id == activeSub.id }
+                if (idx < 0) return@showOptionPickerDialog
+                val cur = savedV2raySubscriptions[idx]
+                when (key) {
+                    "sort-ping" -> {
+                        val sorted = cur.uris.sortedBy { u -> parseDelayMsValue(v2rayDelayCache[u]) ?: Long.MAX_VALUE }
+                        savedV2raySubscriptions[idx] = cur.copy(uris = sorted)
+                        saveV2raySubscriptionsToPrefs()
+                        renderV2raySubscriptionsUI()
+                        showInAppBanner("✓ نودهای اشتراک بر اساس بهترین پینگ مرتب شدند.")
+                    }
+                    "remove-failed" -> {
+                        val failedLabels = setOf("خطا", "نامعتبر", "ناقص")
+                        val filtered = cur.uris.filterNot { u -> v2rayDelayCache[u] in failedLabels }
+                        val removed = cur.uris.size - filtered.size
+                        savedV2raySubscriptions[idx] = cur.copy(uris = filtered)
+                        saveV2raySubscriptionsToPrefs()
+                        renderV2raySubscriptionsUI()
+                        if (removed > 0) {
+                            showInAppBanner("✓ \${toPersianDigits(removed)} نود ناموفق از اشتراک حذف شد.")
+                        } else {
+                            showInAppBanner("نود ناموفقی یافت نشد (ابتدا «تست پینگ» را بزنید).")
+                        }
+                    }
+                    "select-fastest" -> selectFastestV2rayNode(subOnly = true)
+                    "dedupe" -> {
+                        val unique = cur.uris.distinct()
+                        val removed = cur.uris.size - unique.size
+                        savedV2raySubscriptions[idx] = cur.copy(uris = unique)
+                        saveV2raySubscriptionsToPrefs()
+                        renderV2raySubscriptionsUI()
+                        showInAppBanner("✓ \${toPersianDigits(removed)} نود تکراری حذف شد.")
+                    }
+                    "sort-name" -> {
+                        val sorted = cur.uris.sortedBy { u -> (cachedParseProxyUri(u)?.tag ?: u).lowercase(Locale.US) }
+                        savedV2raySubscriptions[idx] = cur.copy(uris = sorted)
+                        saveV2raySubscriptionsToPrefs()
+                        renderV2raySubscriptionsUI()
+                        showInAppBanner("✓ نودهای اشتراک بر اساس نام مرتب شدند.")
+                    }
+                    "copy-healthy" -> {
+                        val healthy = cur.uris.filter { u -> parseDelayMsValue(v2rayDelayCache[u]) != null }
+                        val toCopy = healthy.ifEmpty { cur.uris }
+                        if (toCopy.isEmpty()) {
+                            showInAppBanner("نودی برای کپی وجود ندارد.", isError = true)
+                        } else {
+                            copyToClipboard("Subscription Healthy Nodes", toCopy.joinToString("\\n"))
+                        }
+                    }
+                }
+            }
+        }
+
         // Aether Config Manager (Custom Modal Picker replacing native Spinner)
         aetherProtoPickerBtn.setOnClickListener {
             showOptionPickerDialog(
@@ -43782,6 +44189,124 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             )
+        }
+
+        btnWarpConfigMenu.setOnClickListener {
+            val opts = listOf(
+                "preset-antidpi" to "🛡 حداکثر استتار ضد DPI (MASQUE H2 + Deep Scan)",
+                "preset-auto" to "⚡ حالت سرعت هوشمند (Auto Smart)",
+                "clear-endpoint" to "🧹 پاک کردن IP و SNI سفارشی",
+                "copy-json" to "📋 کپی پروفایل JSON تنظیمات Aether",
+                "reset-defaults" to "🔄 بازگردانی تنظیمات پیش‌فرض Aether"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی و ابزارهای Aether",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "preset-antidpi" -> {
+                        aetherProto = "masque"
+                        aetherTransport = "h2"
+                        suppressSettingChangePrompt = true
+                        switchWarpDeepScan.isChecked = true
+                        chkWarpJunk.isChecked = true
+                        suppressSettingChangePrompt = false
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                        updateProtocolUI()
+                        showInAppBanner("✓ حالت ضد DPI (MASQUE HTTP/2 + Deep Scan) اعمال شد.")
+                    }
+                    "preset-auto" -> {
+                        aetherProto = "auto"
+                        aetherTransport = "auto"
+                        suppressSettingChangePrompt = true
+                        switchWarpDeepScan.isChecked = false
+                        suppressSettingChangePrompt = false
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                        updateProtocolUI()
+                        showInAppBanner("✓ حالت خودکار هوشمند Aether فعال شد.")
+                    }
+                    "clear-endpoint" -> {
+                        savedWarpEndpoint = ""
+                        isSyncingProxyFields = true
+                        try {
+                            warpIpInput.setText("")
+                            warpPortInput.setText("")
+                            aetherMasqueSniInput.setText("")
+                        } finally {
+                            isSyncingProxyFields = false
+                        }
+                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                        updateSavedWarpBanner()
+                        updateProtocolUI()
+                        showInAppBanner("✓ IP، پورت و SNI سفارشی پاک شدند (رنج خودکار کلودفلر).")
+                    }
+                    "copy-json" -> {
+                        val manualIp = warpIpInput.text.toString().trim()
+                        val manualPort = warpPortInput.text.toString().trim()
+                        val ep = if (manualIp.isNotEmpty() && manualPort.isNotEmpty()) "$manualIp:$manualPort" else manualIp
+                        val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
+                            mode = "aether",
+                            regime = currentRegime,
+                            endpoint = ep,
+                            sni = "www.cloudflare.com",
+                            sharedSecret = warpCreds?.privateKey ?: "",
+                            fragmentSize = 5,
+                            maxQps = qpsPerResolver,
+                            resolvers = effectiveActiveResolvers(),
+                            domesticSplit = chkDomesticSplit.isChecked,
+                            enforceE2E = true,
+                            antiAmp = true,
+                            connectTimeoutSec = connectTimeoutSec,
+                            warpCreds = warpCreds,
+                            savedWarpEndpoint = ep,
+                            warpJunkCount = if (chkWarpJunk.isChecked) 6 else 0,
+                            warpDeepScan = switchWarpDeepScan.isChecked,
+                            aetherProto = aetherProto,
+                            aetherTransport = aetherTransport,
+                            killSwitch = chkKillSwitch.isChecked,
+                            adBlocker = chkAdBlocker.isChecked,
+                            splitTunnelMode = splitTunnelMode,
+                            splitTunnelPackages = splitTunnelPackages.toList(),
+                            connectionMode = connectionMode,
+                            localListenIp = proxyListenIpValue(),
+                            localSocksPort = proxySocksPortValue(),
+                            localHttpPort = proxyHttpPortValue(),
+                            proxyAuthUser = proxyAuthUserValue(),
+                            proxyAuthPass = proxyAuthPassValue(),
+                            masqueSni = aetherMasqueSniValue()
+                        )
+                        copyToClipboard("Aether Config JSON", jsonStr)
+                    }
+                    "reset-defaults" -> {
+                        aetherProto = "auto"
+                        aetherTransport = "auto"
+                        savedWarpEndpoint = ""
+                        isSyncingProxyFields = true
+                        try {
+                            warpIpInput.setText("")
+                            warpPortInput.setText("")
+                            aetherMasqueSniInput.setText("")
+                        } finally {
+                            isSyncingProxyFields = false
+                        }
+                        suppressSettingChangePrompt = true
+                        switchWarpDeepScan.isChecked = false
+                        suppressSettingChangePrompt = false
+                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                        updateSavedWarpBanner()
+                        updateProtocolUI()
+                        showInAppBanner("✓ تنظیمات Aether به حالت پیش‌فرض بازگردانی شد.")
+                    }
+                }
+            }
         }
 
         // Psiphon Config Manager
@@ -44050,6 +44575,126 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        btnPsiphonConfigMenu.setOnClickListener {
+            val opts = listOf(
+                "preset-auto" to "⚡ حالت هوشمند خودکار (Auto)",
+                "preset-turbo" to "🚀 حالت توربو ضدافت (Turbo + Beast Mode)",
+                "preset-shirkhorshid" to "☀️ حالت شیر و خورشید (Fastly + pypi.org)",
+                "clear-edge" to "🧹 پاک کردن IP لبه و SNI سفارشی",
+                "copy-json" to "📋 کپی پروفایل JSON تنظیمات Psiphon",
+                "reset-defaults" to "🔄 بازگردانی پیش‌فرض‌های Psiphon"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی و ابزارهای Psiphon",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "preset-auto" -> {
+                        psiphonMode = "auto"
+                        psiphonRegion = "auto"
+                        suppressSettingChangePrompt = true
+                        switchPsiphonViaAether.isChecked = false
+                        suppressSettingChangePrompt = false
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                        showInAppBanner("✓ حالت خودکار هوشمند Psiphon فعال شد.")
+                    }
+                    "preset-turbo" -> {
+                        psiphonMode = "turbo-steady"
+                        suppressSettingChangePrompt = true
+                        switchPsiphonBeastMode.isChecked = true
+                        switchPsiphonDeepScan.isChecked = true
+                        suppressSettingChangePrompt = false
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                        showInAppBanner("✓ حالت توربو ضدافت + Beast Mode فعال شد.")
+                    }
+                    "preset-shirkhorshid" -> {
+                        psiphonMode = "cdn-fronting"
+                        psiphonCdnProvider = "fastly"
+                        psiphonCdnHostInput.setText("pypi.org")
+                        suppressSettingChangePrompt = true
+                        switchPsiphonDeepScan.isChecked = true
+                        suppressSettingChangePrompt = false
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                        showInAppBanner("✓ پروفایل CDN شیر و خورشید (Fastly + pypi.org) اعمال شد.")
+                    }
+                    "clear-edge" -> {
+                        psiphonCdnEdgeIpInput.setText("")
+                        psiphonScanStatusText.text = ""
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        showInAppBanner("✓ IP لبه سفارشی Psiphon پاک شد.")
+                    }
+                    "copy-json" -> {
+                        val effProvider = psiphonCdnProvider.ifEmpty { "auto" }
+                        val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty {
+                            RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
+                        }
+                        val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
+                            mode = "psiphon",
+                            regime = currentRegime,
+                            endpoint = "",
+                            sni = cdnHost,
+                            sharedSecret = "ramer-psiphon-session",
+                            fragmentSize = if (currentRegime == "standard") 0 else 5,
+                            maxQps = qpsPerResolver,
+                            resolvers = effectiveActiveResolvers(),
+                            domesticSplit = chkDomesticSplit.isChecked,
+                            enforceE2E = true,
+                            antiAmp = true,
+                            connectTimeoutSec = connectTimeoutSec,
+                            psiphonMode = psiphonMode,
+                            psiphonDirectProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto,
+                            psiphonCdnProto = psiphonCdnProto,
+                            psiphonRegion = psiphonRegion,
+                            psiphonCdnProvider = effProvider,
+                            psiphonCdnHost = cdnHost,
+                            psiphonCdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim(),
+                            psiphonBeastMode = switchPsiphonBeastMode.isChecked,
+                            psiphonDeepScan = switchPsiphonDeepScan.isChecked,
+                            psiphonViaAether = switchPsiphonViaAether.isChecked,
+                            killSwitch = chkKillSwitch.isChecked,
+                            adBlocker = chkAdBlocker.isChecked,
+                            splitTunnelMode = splitTunnelMode,
+                            splitTunnelPackages = splitTunnelPackages.toList(),
+                            connectionMode = connectionMode,
+                            localListenIp = proxyListenIpValue(),
+                            localSocksPort = proxySocksPortValue(),
+                            localHttpPort = proxyHttpPortValue(),
+                            proxyAuthUser = proxyAuthUserValue(),
+                            proxyAuthPass = proxyAuthPassValue(),
+                            masqueSni = aetherMasqueSniValue()
+                        )
+                        copyToClipboard("Psiphon Config JSON", jsonStr)
+                    }
+                    "reset-defaults" -> {
+                        psiphonMode = "auto"
+                        psiphonRegion = "auto"
+                        psiphonCdnProvider = "auto"
+                        psiphonCdnHostInput.setText("")
+                        psiphonCdnEdgeIpInput.setText("")
+                        psiphonScanStatusText.text = ""
+                        suppressSettingChangePrompt = true
+                        switchPsiphonViaAether.isChecked = false
+                        switchPsiphonBeastMode.isChecked = true
+                        switchPsiphonDeepScan.isChecked = false
+                        suppressSettingChangePrompt = false
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                        showInAppBanner("✓ تنظیمات Psiphon به پیش‌فرض بازگردانی شد.")
+                    }
+                }
+            }
+        }
+
         // IKEv2 EAP-MSCHAPv2 Manager (strongSwan Go Engine + Multi-Server + Real Delay + Auto CA)
         switchIkev2AutoCa.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
@@ -44146,6 +44791,117 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             )
+        }
+
+        btnIkev2ListMenu.setOnClickListener {
+            val opts = listOf(
+                "sort-ping" to "⚡ مرتب‌سازی سرورها بر اساس بهترین پینگ",
+                "remove-failed" to "🧹 حذف سرورهای ناموفق (خطا / ناقص)",
+                "select-fastest" to "🏆 انتخاب خودکار سریع‌ترین سرور IKEv2",
+                "dedupe" to "✨ حذف سرورهای تکراری",
+                "sort-name" to "🔤 مرتب‌سازی بر اساس نام",
+                "clear-all" to "🗑 پاک‌سازی کل سرورهای IKEv2"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی لیست سرورهای IKEv2",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "sort-ping" -> {
+                        if (savedIkev2Servers.isEmpty()) {
+                            showInAppBanner("لیست سرورهای IKEv2 خالی است.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        savedIkev2Servers.sortBy { item ->
+                            val id = item.optString("id", item.optString("host"))
+                            parseDelayMsValue(ikev2DelayCache[id]) ?: Long.MAX_VALUE
+                        }
+                        saveIkev2ServersToPrefs()
+                        renderSavedIkev2List()
+                        showInAppBanner("✓ سرورهای IKEv2 بر اساس بهترین پینگ مرتب شدند.")
+                    }
+                    "remove-failed" -> {
+                        val before = savedIkev2Servers.size
+                        val failedLabels = setOf("خطا", "نامعتبر", "ناقص")
+                        savedIkev2Servers.removeAll { item ->
+                            val id = item.optString("id", item.optString("host"))
+                            ikev2DelayCache[id] in failedLabels
+                        }
+                        val removed = before - savedIkev2Servers.size
+                        if (savedIkev2Servers.none { it.optString("id") == selectedIkev2Id }) {
+                            selectedIkev2Id = savedIkev2Servers.firstOrNull()?.optString("id", "") ?: ""
+                        }
+                        saveIkev2ServersToPrefs()
+                        renderSavedIkev2List()
+                        updateProtocolUI()
+                        if (removed > 0) {
+                            showInAppBanner("✓ \${toPersianDigits(removed)} سرور ناموفق IKEv2 حذف شد.")
+                        } else {
+                            showInAppBanner("سرور ناموفقی یافت نشد (ابتدا «تست پینگ همه» را بزنید).")
+                        }
+                    }
+                    "select-fastest" -> {
+                        val best = savedIkev2Servers.mapNotNull { item ->
+                            val id = item.optString("id", item.optString("host"))
+                            parseDelayMsValue(ikev2DelayCache[id])?.let { ms -> item to ms }
+                        }.minByOrNull { it.second }
+                        if (best == null) {
+                            showInAppBanner("ابتدا روی «تست پینگ همه» بزنید تا سرعت سرورها سنجیده شود.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        val item = best.first
+                        val id = item.optString("id", item.optString("host"))
+                        val name = item.optString("name", "").ifEmpty { item.optString("host") }
+                        selectedIkev2Id = id
+                        ikev2ServerNameInput.setText(name)
+                        legacyHostInput.setText(item.optString("host", ""))
+                        legacyPortInput.setText(item.optInt("port", 4500).toString())
+                        ikev2ServerIdentityInput.setText(item.optString("server_identity", ""))
+                        legacyUserInput.setText(item.optString("user", ""))
+                        legacyPskInput.setText(item.optString("pass", ""))
+                        suppressSettingChangePrompt = true
+                        switchIkev2AutoCa.isChecked = item.optBoolean("auto_ca", true)
+                        suppressSettingChangePrompt = false
+                        saveLegacyInputs()
+                        saveIkev2ServersToPrefs()
+                        renderSavedIkev2List()
+                        updateProtocolUI()
+                        showInAppBanner("✓ سریع‌ترین سرور IKEv2 انتخاب شد ($name · \${best.second} ms).")
+                    }
+                    "dedupe" -> {
+                        val seen = HashSet<String>()
+                        val before = savedIkev2Servers.size
+                        val unique = savedIkev2Servers.filter { item ->
+                            val k = "\${item.optString("host")}:\${item.optInt("port", 4500)}:\${item.optString("user")}"
+                            seen.add(k)
+                        }
+                        savedIkev2Servers.clear()
+                        savedIkev2Servers.addAll(unique)
+                        saveIkev2ServersToPrefs()
+                        renderSavedIkev2List()
+                        showInAppBanner("✓ \${toPersianDigits(before - savedIkev2Servers.size)} سرور تکراری حذف شد.")
+                    }
+                    "sort-name" -> {
+                        savedIkev2Servers.sortBy { item ->
+                            item.optString("name", "").ifEmpty { item.optString("host", "") }.lowercase(Locale.US)
+                        }
+                        saveIkev2ServersToPrefs()
+                        renderSavedIkev2List()
+                        showInAppBanner("✓ سرورهای IKEv2 بر اساس نام مرتب شدند.")
+                    }
+                    "clear-all" -> {
+                        savedIkev2Servers.clear()
+                        ikev2DelayCache.clear()
+                        selectedIkev2Id = ""
+                        saveIkev2ServersToPrefs()
+                        renderSavedIkev2List()
+                        updateProtocolUI()
+                        showInAppBanner("کل لیست سرورهای IKEv2 پاک شد.")
+                    }
+                }
+            }
         }
 
         // Full-Device Blackout-Proof DNS VPN Section (Unbar/Soar + SlipNet/VayDNS/DNSTT/SayeDNS/DoH + SSH)
@@ -45052,6 +45808,193 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             )
+        }
+
+        btnDnsServersListMenu.setOnClickListener {
+            val opts = listOf(
+                "sort-name" to "🔤 مرتب‌سازی سرورها بر اساس نام",
+                "sort-resolvers" to "⚡ مرتب‌سازی بر اساس بیشترین ریزالور",
+                "dedupe" to "✨ حذف سرورهای تکراری",
+                "export-all" to "📋 کپی لینک تمام سرورهای DNS",
+                "clear-all" to "🗑 پاک‌سازی کل لیست سرورهای DNS"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی سرورهای DNS ذخیره‌شده",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "sort-name" -> {
+                        if (savedDnsProfiles.isEmpty()) {
+                            showInAppBanner("لیست سرورهای DNS خالی است.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        savedDnsProfiles.sortBy { it.name.lowercase(Locale.US) }
+                        saveDnsState()
+                        refreshDnsConfigSection()
+                        showInAppBanner("✓ سرورهای DNS بر اساس نام مرتب شدند.")
+                    }
+                    "sort-resolvers" -> {
+                        if (savedDnsProfiles.isEmpty()) {
+                            showInAppBanner("لیست سرورهای DNS خالی است.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        savedDnsProfiles.sortWith(
+                            compareByDescending<DnsTunnelProfile> { it.activeResolvers.size }
+                                .thenByDescending { it.resolvers.size }
+                        )
+                        saveDnsState()
+                        refreshDnsConfigSection()
+                        showInAppBanner("✓ سرورهای DNS بر اساس بیشترین ریزالور مرتب شدند.")
+                    }
+                    "dedupe" -> {
+                        val before = savedDnsProfiles.size
+                        val seen = HashSet<String>()
+                        val unique = savedDnsProfiles.filter { p ->
+                            val k = "\${p.domain.lowercase(Locale.US)}|\${p.engine.lowercase(Locale.US)}|\${p.pubKey}"
+                            seen.add(k)
+                        }
+                        savedDnsProfiles.clear()
+                        savedDnsProfiles.addAll(unique)
+                        saveDnsState()
+                        refreshDnsConfigSection()
+                        showInAppBanner("✓ \${toPersianDigits(before - savedDnsProfiles.size)} سرور تکراری حذف شد.")
+                    }
+                    "export-all" -> {
+                        if (savedDnsProfiles.isEmpty()) {
+                            showInAppBanner("سروری برای خروجی گرفتن وجود ندارد.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        val uris = savedDnsProfiles.joinToString("\\n") { p -> RamerConfigEngine.buildDnsShareUri(p) }
+                        copyToClipboard("DNS Tunnel Profiles", uris)
+                    }
+                    "clear-all" -> {
+                        savedDnsProfiles.clear()
+                        selectedDnsProfileId = ""
+                        saveDnsState()
+                        refreshDnsConfigSection()
+                        updateProtocolUI()
+                        showInAppBanner("کل لیست سرورهای DNS پاک شد.")
+                    }
+                }
+            }
+        }
+
+        btnDnsSearchMenu.setOnClickListener {
+            val opts = listOf(
+                "sort-rtt" to "⚡ مرتب‌سازی بر اساس کمترین پینگ (RTT)",
+                "sort-verified-rtt" to "✓ اولویت ریزالورهای تأییدشده + کمترین پینگ",
+                "remove-slow" to "🧹 حذف ریزالورهای کند / ناموفق (> ۵۰۰ms)",
+                "dedupe" to "✨ حذف IPهای تکراری",
+                "select-top" to "🏆 انتخاب خودکار سریع‌ترین ریزالورها (تا سقف سرور)",
+                "clear-selection" to "↺ لغو انتخاب چک‌باکس‌ها",
+                "copy-all" to "📋 کپی تمام ریزالورهای سالم",
+                "clear-results" to "🗑 پاک کردن لیست نتایج جستجو"
+            )
+            showOptionPickerDialog(
+                title = "شخصی‌سازی نتایج جستجوی ریزالور",
+                options = opts,
+                selectedKey = "",
+                searchable = false
+            ) { _, key ->
+                when (key) {
+                    "sort-rtt" -> {
+                        if (dnsSearchResults.isEmpty()) {
+                            showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        dnsSearchResults.sortBy { item ->
+                            val rtt = item.optLong("rtt_ms", 0L)
+                            if (rtt > 0L) rtt else Long.MAX_VALUE
+                        }
+                        renderDnsSearchResults()
+                        showInAppBanner("✓ نتایج بر اساس کمترین پینگ مرتب شدند.")
+                    }
+                    "sort-verified-rtt" -> {
+                        if (dnsSearchResults.isEmpty()) {
+                            showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        dnsSearchResults.sortWith(
+                            compareByDescending<JSONObject> { it.optBoolean("verified", false) }
+                                .thenBy {
+                                    val rtt = it.optLong("rtt_ms", 0L)
+                                    if (rtt > 0L) rtt else Long.MAX_VALUE
+                                }
+                        )
+                        renderDnsSearchResults()
+                        showInAppBanner("✓ نتایج با اولویت تأیید دامنه و کمترین پینگ مرتب شدند.")
+                    }
+                    "remove-slow" -> {
+                        val before = dnsSearchResults.size
+                        dnsSearchResults.removeAll { item ->
+                            val rtt = item.optLong("rtt_ms", 0L)
+                            rtt <= 0L || rtt > 500L
+                        }
+                        val removed = before - dnsSearchResults.size
+                        renderDnsSearchResults()
+                        showInAppBanner("✓ \${toPersianDigits(removed)} ریزالور کند یا ناموفق حذف شد.")
+                    }
+                    "dedupe" -> {
+                        val before = dnsSearchResults.size
+                        val seen = HashSet<String>()
+                        val unique = dnsSearchResults.filter { item ->
+                            val addr = item.optString("addr", "").trim().substringBefore(":")
+                            addr.isNotEmpty() && seen.add(addr)
+                        }
+                        dnsSearchResults.clear()
+                        dnsSearchResults.addAll(unique)
+                        renderDnsSearchResults()
+                        showInAppBanner("✓ \${toPersianDigits(before - dnsSearchResults.size)} ریزالور تکراری حذف شد.")
+                    }
+                    "select-top" -> {
+                        if (dnsSearchResults.isEmpty()) {
+                            showInAppBanner("نتیجه‌ای برای انتخاب وجود ندارد.", isError = true)
+                            return@showOptionPickerDialog
+                        }
+                        selectedSearchResolvers.clear()
+                        val limit = maxSelectedResolvers.coerceIn(1, 12)
+                        dnsSearchResults
+                            .sortedWith(
+                                compareByDescending<JSONObject> { it.optBoolean("verified", false) }
+                                    .thenBy {
+                                        val rtt = it.optLong("rtt_ms", 0L)
+                                        if (rtt > 0L) rtt else Long.MAX_VALUE
+                                    }
+                            )
+                            .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                            .distinct()
+                            .take(limit)
+                            .forEach { selectedSearchResolvers.add(it) }
+                        renderDnsSearchResults()
+                        showInAppBanner("✓ \${toPersianDigits(selectedSearchResolvers.size)} ریزالور سریع انتخاب شد.")
+                    }
+                    "clear-selection" -> {
+                        selectedSearchResolvers.clear()
+                        renderDnsSearchResults()
+                        showInAppBanner("انتخاب ریزالورها لغو شد.")
+                    }
+                    "copy-all" -> {
+                        val ips = dnsSearchResults
+                            .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                            .distinct()
+                        if (ips.isEmpty()) {
+                            showInAppBanner("ریزالوری برای کپی وجود ندارد.", isError = true)
+                        } else {
+                            copyToClipboard("DNS Resolvers", ips.joinToString("\\n"))
+                        }
+                    }
+                    "clear-results" -> {
+                        dnsSearchResults.clear()
+                        selectedSearchResolvers.clear()
+                        dnsScanProgressBar.visibility = View.GONE
+                        dnsScanStatusText.visibility = View.GONE
+                        renderDnsSearchResults()
+                        showInAppBanner("لیست نتایج جستجوی ریزالور پاک شد.")
+                    }
+                }
+            }
         }
     }
 
@@ -46158,11 +47101,17 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         freeRepoRowHolders.forEach { h ->
             val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == h.repoId
-            val isRecommended = h.repoId == "homayoun"
+            val isRecommended = h.repoId == "homayoun" || h.repoId == "anonymous"
             h.card.setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
             h.titleTv.text = "\${if (isSelected) "✓ " else ""}\${h.title}"
             if (isRecommended) {
-                h.badgeTv.text = if (isSelected) "✓ انتخاب‌شده · ★ پیشنهادی" else "★ پیشنهادی ویژه"
+                h.badgeTv.text = if (isSelected) {
+                    "✓ انتخاب‌شده · ★ پیشنهادی"
+                } else if (h.repoId == "homayoun") {
+                    "★ پیشنهادی ویژه"
+                } else {
+                    "★ پیشنهادی"
+                }
                 h.badgeTv.textSize = 11.5f
                 h.badgeTv.setBackgroundResource(if (isSelected) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal)
                 h.badgeTv.setTextColor(Color.WHITE)
@@ -46689,8 +47638,10 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun freeRepoTargetPoolSize(repoId: String): Int =
-        if (repoId == "homayoun") 20 else 10
+    private fun freeRepoTargetPoolSize(repoId: String): Int = when (repoId) {
+        "homayoun", "anonymous", "xsparvin" -> 25
+        else -> 10
+    }
 
     private data class FreeDelayProbe(
         val ok: Boolean,
@@ -46836,7 +47787,10 @@ class MainActivity : AppCompatActivity() {
                     var stableAdded = 0
                     val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
-                        val scanLimit = if (snapshotRepo.id == "homayoun") 180 else 120
+                        val scanLimit = when (snapshotRepo.id) {
+                            "homayoun", "anonymous", "xsparvin" -> 240
+                            else -> 120
+                        }
                         val candidates = fetched.uris
                             .filter { it !in existingSet }
                             .shuffled()
@@ -46934,7 +47888,7 @@ class MainActivity : AppCompatActivity() {
         RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
             val isSelected = selectedProtocol == "v2ray" && activeFreeRepoId == repo.id
             val hasRemembered = getFreeRepoLastUri(repo.id).isNotEmpty()
-            val isRecommended = repo.id == "homayoun"
+            val isRecommended = repo.id == "homayoun" || repo.id == "anonymous"
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 isClickable = true
@@ -46980,7 +47934,13 @@ class MainActivity : AppCompatActivity() {
             }
             val badgeTv = TextView(this).apply {
                 if (isRecommended) {
-                    text = if (isSelected) "✓ انتخاب‌شده · ★ پیشنهادی" else "★ پیشنهادی ویژه"
+                    text = if (isSelected) {
+                        "✓ انتخاب‌شده · ★ پیشنهادی"
+                    } else if (repo.id == "homayoun") {
+                        "★ پیشنهادی ویژه"
+                    } else {
+                        "★ پیشنهادی"
+                    }
                     textSize = 11.5f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
                     setBackgroundResource(if (isSelected) R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal)
@@ -48671,7 +49631,10 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
 
-                val candidateLimit = if (repo.id == "homayoun") 160 else 120
+                val candidateLimit = when (repo.id) {
+                    "homayoun", "anonymous", "xsparvin" -> 200
+                    else -> 120
+                }
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
@@ -51442,6 +52405,7 @@ class MainActivity : AppCompatActivity() {
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnImportV2rayFile, btnImportV2rayQr, btnShareActiveV2ray,
                     btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub, btnImportV2raySubFile, btnImportV2raySubQr,
+                    btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
@@ -51459,7 +52423,7 @@ class MainActivity : AppCompatActivity() {
                         btnClearV2rayUri, btnClearSavedWarpIp, btnClearIkev2Inputs, btnClearDnsForm, btnDismissError, btnDeleteActiveV2raySub, btnStopDnsScan, btnDeleteDnsServerInModal -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#DC2626" else "#F87171"))
                         }
-                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub -> {
+                        btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
                         btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer -> {

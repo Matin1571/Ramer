@@ -15,7 +15,9 @@ import {
   computeMultiMillionPoolCapacity,
   computeSubscriptionMetrics,
   createDefaultDnsServerProfile,
+  customizeDnsSearchResults,
   decodeSubscriptionHeaderTitle,
+  dedupeByKey,
   DEFAULT_PROXY_SETTINGS,
   DEFAULT_QPS_PER_RESOLVER,
   defaultSniForPsiphonCdnProvider,
@@ -27,6 +29,9 @@ import {
   formatBytesCompact,
   FREE_V2RAY_REPOS,
   FREE_V2RAY_WARNING_TEXT,
+  getFreeRepoTargetPoolSize,
+  isFailedPingLabel,
+  isRecommendedFreeRepoId,
   isValidVlessEncryption,
   MASQUE_WHITELIST_SNIS,
   MAX_QPS_PER_RESOLVER,
@@ -35,11 +40,14 @@ import {
   parseDnsConfigUri,
   parseDnsConfigUriAsync,
   parseIkev2ShareUri,
+  parsePingDelayMs,
   parseProxyUri,
   parseResolverImportText,
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
+  removeFailedItems,
   sampleResolversFromPool,
+  sortItemsByPing,
   TELEGRAM_CHANNEL_URL,
   TRON_DONATE_ADDRESS,
   validateLegacyServerInput,
@@ -1226,34 +1234,38 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   assert.match(transportGo.content, /unwrapCustomXrayConfigMap/);
   assert.match(transportTestGo.content, /TestCustomJsonXrayConfigNormalization/);
 
-  // 5. Verify Free GitHub V2Ray repos (8 repos: Homayoun -> EbraSha -> انونیموس [3rd] -> مهسانت -> پترنیها -> others)
+  // 5. Verify Free GitHub V2Ray repos (8 repos: Homayoun -> انونیموس [2nd · پیشنهادی] -> EbraSha -> مهسانت -> xsparvin -> others)
   assert.equal(FREE_V2RAY_REPOS.length, 8);
   assert.deepEqual(
     FREE_V2RAY_REPOS.map((r) => r.id),
     [
       'homayoun',
-      'ebrasha-public',
       'anonymous',
+      'ebrasha-public',
       'mahsanet',
-      'patterniha',
+      'xsparvin',
       '0xradikal-top100',
       '0xradikal-all',
       'barry-far',
     ]
   );
-  assert.equal(FREE_V2RAY_REPOS[2].id, 'anonymous');
-  assert.match(FREE_V2RAY_REPOS[2].title, /انونیموس/);
+  assert.equal(FREE_V2RAY_REPOS[1].id, 'anonymous');
+  assert.match(FREE_V2RAY_REPOS[1].title, /انونیموس/);
+  assert.match(FREE_V2RAY_REPOS[1].title, /پیشنهادی/);
   assert.match(FREE_V2RAY_REPOS[0].title, /Homayoun.*پیشنهادی/);
+  assert.equal(FREE_V2RAY_REPOS[4].id, 'xsparvin');
   assert.equal(
-    FREE_V2RAY_REPOS.some((r) => r.id === 'morpheusadam-iran' || r.id === 'matinghanbari'),
+    FREE_V2RAY_REPOS.some(
+      (r) => r.id === 'morpheusadam-iran' || r.id === 'matinghanbari' || r.id === 'patterniha'
+    ),
     false
   );
   const expectedNewFreeUrls = [
     'https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt',
-    'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
     'https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt',
+    'https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt',
     'https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt',
-    'https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt',
+    'https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt',
     'https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt',
     'https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt',
@@ -1261,7 +1273,7 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
   for (const url of expectedNewFreeUrls) {
     assert.ok(FREE_V2RAY_REPOS.some((r) => r.url === url), `Missing expected Free repo URL: ${url}`);
   }
-  assert.doesNotMatch(ramerConfigKt.content, /morpheusadam|MatinGhanbari/);
+  assert.doesNotMatch(ramerConfigKt.content, /morpheusadam|MatinGhanbari|patterniha/);
   for (const repo of FREE_V2RAY_REPOS) {
     assert.ok(ramerConfigKt.content.includes(repo.url), `Missing Free repo URL in Kotlin: ${repo.url}`);
   }
@@ -1633,7 +1645,7 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
   assert.match(mainActivityKt.content, /val nextIdx = AtomicInteger\(0\)/);
   assert.match(mainActivityKt.content, /val workerCount = minOf\(3, queue\.size\)/);
   assert.match(mainActivityKt.content, /fun freeRepoTargetPoolSize/);
-  assert.match(mainActivityKt.content, /if \(repoId == "homayoun"\) 20 else 10/);
+  assert.match(mainActivityKt.content, /"homayoun", "anonymous", "xsparvin" -> 25/);
   assert.match(mainActivityKt.content, /\.take\(targetPoolSize\)/);
   assert.match(mainActivityKt.content, /val speedPool = Executors\.newFixedThreadPool\(4\)/);
 });
@@ -2125,7 +2137,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
 
   const pickerCalls = [...mainKt.matchAll(/showOptionPickerDialog\(([\s\S]*?)\)\s*\{([^->\n]+)->/g)];
-  assert.equal(pickerCalls.length, 16);
+  assert.equal(pickerCalls.length, 24);
   for (const call of pickerCalls) {
     assert.ok(
       call[2].includes(','),
@@ -2526,8 +2538,84 @@ test('DNS multi-server architecture, 5.38M+ pool streaming, 3-dot modal without 
   assert.match(mainKt, /fun toPersianDigits\(raw: String\)/);
 });
 
+test('Recommended 25-server Free repos, list customization helpers, and 8 Android 3-dot section menus pass parity & XML checks', () => {
+  // 1. Recommended Free repo IDs & 25-server pool targets
+  assert.equal(isRecommendedFreeRepoId('homayoun'), true);
+  assert.equal(isRecommendedFreeRepoId('anonymous'), true);
+  assert.equal(isRecommendedFreeRepoId('xsparvin'), false);
+  assert.equal(getFreeRepoTargetPoolSize('homayoun'), 25);
+  assert.equal(getFreeRepoTargetPoolSize('anonymous'), 25);
+  assert.equal(getFreeRepoTargetPoolSize('xsparvin'), 25);
+  assert.equal(getFreeRepoTargetPoolSize('ebrasha-public'), 10);
 
+  // 2. Pure ping parsing, failure detection, sorting, filtering, and dedupe helpers
+  assert.equal(parsePingDelayMs('142 ms'), 142);
+  assert.equal(parsePingDelayMs('✓ 85ms (TCP)'), 85);
+  assert.equal(parsePingDelayMs('خطا'), null);
+  assert.equal(isFailedPingLabel('خطا'), true);
+  assert.equal(isFailedPingLabel('Timeout'), true);
+  assert.equal(isFailedPingLabel('۹۰ ms'), false);
+  assert.equal(isFailedPingLabel('90 ms'), false);
 
+  const sampleUris = ['u_fail', 'u_slow', 'u_fast', 'u_fast'];
+  const pingMap: Record<string, string | undefined> = {
+    u_fail: 'خطا',
+    u_slow: '320 ms',
+    u_fast: '65 ms',
+  };
+  const deduped = dedupeByKey(sampleUris, (u) => u);
+  assert.deepEqual(deduped, ['u_fail', 'u_slow', 'u_fast']);
+  const cleaned = removeFailedItems(deduped, (u) => pingMap[u]);
+  assert.deepEqual(cleaned, ['u_slow', 'u_fast']);
+  const sorted = sortItemsByPing(cleaned, (u) => pingMap[u]);
+  assert.deepEqual(sorted, ['u_fast', 'u_slow']);
 
+  // 3. Resolver Search customization helper
+  const mockSearch = [
+    { addr: '1.1.1.1', rttMs: 620, verified: false },
+    { addr: '178.22.122.100', rttMs: 95, verified: true },
+    { addr: '185.51.200.2:53', rttMs: 42, verified: false },
+    { addr: '185.51.200.2', rttMs: 110, verified: true },
+  ];
+  assert.deepEqual(
+    customizeDnsSearchResults(mockSearch, 'sort-rtt').map((r) => r.addr),
+    ['185.51.200.2:53', '178.22.122.100', '1.1.1.1']
+  );
+  assert.deepEqual(
+    customizeDnsSearchResults(mockSearch, 'sort-verified-rtt').map((r) => r.addr),
+    ['178.22.122.100', '185.51.200.2:53', '1.1.1.1']
+  );
+  assert.equal(customizeDnsSearchResults(mockSearch, 'remove-slow').length, 2);
+  assert.equal(customizeDnsSearchResults(mockSearch, 'dedupe').length, 3);
 
+  // 4. Android XML + Kotlin checks for all 8 customization menus, theme safety, and zero unescaped &
+  const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+
+  const unescapedAmp = layoutXml.match(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g);
+  assert.equal(unescapedAmp, null, `Found unescaped ampersand in XML: ${unescapedAmp}`);
+
+  const menuIds = [
+    'btnV2rayManualMenu',
+    'btnV2rayFreeMenu',
+    'btnV2raySubMenu',
+    'btnWarpConfigMenu',
+    'btnPsiphonConfigMenu',
+    'btnIkev2ListMenu',
+    'btnDnsServersListMenu',
+    'btnDnsSearchMenu',
+  ];
+  for (const id of menuIds) {
+    assert.match(layoutXml, new RegExp(`android:id="@\\+id/${id}"`), `Missing XML ID: ${id}`);
+    assert.match(mainKt, new RegExp(`R\\.id\\.${id}`), `Missing findViewById for ${id}`);
+    assert.match(mainKt, new RegExp(`${id}\\.setOnClickListener`), `Missing click handler for ${id}`);
+  }
+  assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 25/);
+  assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 240/);
+  assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 200/);
+  assert.match(mainKt, /h\.repoId == "homayoun" \|\| h\.repoId == "anonymous"/);
+  assert.match(mainKt, /repo\.id == "homayoun" \|\| repo\.id == "anonymous"/);
+  assert.doesNotMatch(cfgKt, /patterniha/);
+});
 

@@ -454,8 +454,14 @@ object RamerConfigEngine {
         FreeV2rayRepo(
             id = "homayoun",
             title = "Homayoun (همایون · پیشنهادی)",
-            subtitle = "مخزن پیشنهادی · کانفیگ‌های بروز و پرسرعت گیت‌هاب از HomayounConfigs",
+            subtitle = "مخزن پیشنهادی · تا ۲۵ سرور سالم و بروز گیت‌هاب از HomayounConfigs",
             url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
+        ),
+        FreeV2rayRepo(
+            id = "anonymous",
+            title = "انونیموس (Anonymous · پیشنهادی)",
+            subtitle = "مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور (4n0nymou3)",
+            url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
         ),
         FreeV2rayRepo(
             id = "ebrasha-public",
@@ -464,22 +470,16 @@ object RamerConfigEngine {
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
         ),
         FreeV2rayRepo(
-            id = "anonymous",
-            title = "انونیموس (Anonymous)",
-            subtitle = "تجمیع چندمنبعی پرسرعت و بروزرسانی مداوم کانفیگ‌های فیلترشده (4n0nymou3)",
-            url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
-        ),
-        FreeV2rayRepo(
             id = "mahsanet",
             title = "مهسانت (MahsaFreeConfig)",
             subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
-            id = "patterniha",
-            title = "پترنیها (Patterniha)",
-            subtitle = "مجموعه کانفیگ‌های رایگان و تست‌شده مخزن Patterniha (Free-Configs)",
-            url = "https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs.txt"
+            id = "xsparvin",
+            title = "xsparvin (اسپاروین)",
+            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور (xsparvin-config)",
+            url = "https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
