@@ -164,7 +164,7 @@ export function dedupeByKey<T>(
 
 export function customizeDnsSearchResults(
   results: readonly import('../types/ramer').DnsResolverSearchResult[],
-  action: 'sort-rtt' | 'sort-verified-rtt' | 'remove-slow' | 'remove-unverified' | 'dedupe'
+  action: 'sort-rtt' | 'sort-verified-rtt' | 'remove-slow' | 'remove-fast250' | 'remove-unverified' | 'dedupe'
 ): import('../types/ramer').DnsResolverSearchResult[] {
   const deduped = dedupeByKey(results, (r) => r.addr.trim().split(':')[0].toLowerCase());
   switch (action) {
@@ -177,6 +177,8 @@ export function customizeDnsSearchResults(
         if (a.verified !== b.verified) return a.verified ? -1 : 1;
         return (a.rttMs || 99999) - (b.rttMs || 99999);
       });
+    case 'remove-fast250':
+      return deduped.filter((r) => r.responding !== false && r.rttMs > 0 && r.rttMs <= 250);
     case 'remove-slow':
       return deduped.filter((r) => r.responding !== false && r.rttMs > 0 && r.rttMs <= 500);
     case 'remove-unverified':
@@ -184,6 +186,38 @@ export function customizeDnsSearchResults(
     default:
       return deduped;
   }
+}
+
+export function removeSearchResolverByAddr(
+  results: readonly import('../types/ramer').DnsResolverSearchResult[],
+  addrToRemove: string
+): import('../types/ramer').DnsResolverSearchResult[] {
+  const target = addrToRemove.trim().split(':')[0].toLowerCase();
+  return results.filter((r) => r.addr.trim().split(':')[0].toLowerCase() !== target);
+}
+
+export function updateSearchResolverProbeResult(
+  results: readonly import('../types/ramer').DnsResolverSearchResult[],
+  addr: string,
+  probe: { ok: boolean; rttMs?: number; verified?: boolean }
+): import('../types/ramer').DnsResolverSearchResult[] {
+  const target = addr.trim().split(':')[0].toLowerCase();
+  return results.map((r) => {
+    if (r.addr.trim().split(':')[0].toLowerCase() !== target) return r;
+    if (probe.ok) {
+      return {
+        ...r,
+        rttMs: probe.rttMs && probe.rttMs > 0 ? probe.rttMs : r.rttMs,
+        verified: probe.verified ?? true,
+        responding: true,
+      };
+    }
+    return {
+      ...r,
+      verified: false,
+      responding: false,
+    };
+  });
 }
 
 export const CLEAN_WARP_ENDPOINTS = [

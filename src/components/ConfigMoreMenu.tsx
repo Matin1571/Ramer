@@ -36,7 +36,7 @@ export function ConfigMoreMenu({
       if (next && rootRef.current && typeof window !== 'undefined') {
         const rect = rootRef.current.getBoundingClientRect();
         const menuWidth = 240;
-        const menuMaxHeight = 320;
+        const menuMaxHeight = Math.min(320, Math.max(120, items.length * 46 + 44));
         const spaceRight = window.innerWidth - rect.left;
         const spaceLeft = rect.right;
         setAlignRightEdge(spaceRight < menuWidth + 12 && spaceLeft >= spaceRight);
@@ -71,7 +71,7 @@ export function ConfigMoreMenu({
   }, [open]);
 
   return (
-    <div ref={rootRef} className="relative inline-block shrink-0">
+    <div ref={rootRef} className={`relative inline-block shrink-0 ${open ? 'z-50' : ''}`}>
       <button
         type="button"
         data-testid={testId}
@@ -94,7 +94,7 @@ export function ConfigMoreMenu({
           aria-label={ariaLabel}
           className={`absolute ${alignRightEdge ? 'right-0' : 'left-0'} ${
             openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-          } z-40 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg text-right`}
+          } z-50 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg text-right`}
         >
           <div className="px-2.5 py-1.5 text-[11px] font-bold text-slate-500 border-b border-slate-100 mb-1">
             {title}

@@ -46,10 +46,12 @@ import {
   parseSubscriptionUserinfo,
   parseV2raySubscriptionPayload,
   removeFailedItems,
+  removeSearchResolverByAddr,
   sampleResolversFromPool,
   sortItemsByPing,
   TELEGRAM_CHANNEL_URL,
   TRON_DONATE_ADDRESS,
+  updateSearchResolverProbeResult,
   validateLegacyServerInput,
   X_CHANNEL_URL,
 } from './protocolEngine';
@@ -2137,7 +2139,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
 
   const pickerCalls = [...mainKt.matchAll(/showOptionPickerDialog\(([\s\S]*?)\)\s*\{([^->\n]+)->/g)];
-  assert.equal(pickerCalls.length, 24);
+  assert.equal(pickerCalls.length, 25);
   for (const call of pickerCalls) {
     assert.ok(
       call[2].includes(','),
@@ -2586,9 +2588,23 @@ test('Recommended 25-server Free repos, list customization helpers, and 8 Androi
     ['178.22.122.100', '185.51.200.2:53', '1.1.1.1']
   );
   assert.equal(customizeDnsSearchResults(mockSearch, 'remove-slow').length, 2);
+  assert.equal(customizeDnsSearchResults(mockSearch, 'remove-fast250').length, 2);
   assert.equal(customizeDnsSearchResults(mockSearch, 'dedupe').length, 3);
 
-  // 4. Android XML + Kotlin checks for all 8 customization menus, theme safety, and zero unescaped &
+  const afterRemoval = removeSearchResolverByAddr(mockSearch, '178.22.122.100:53');
+  assert.equal(afterRemoval.length, 3);
+  assert.ok(!afterRemoval.some((r) => r.addr === '178.22.122.100'));
+
+  const probedOk = updateSearchResolverProbeResult(mockSearch, '1.1.1.1', { ok: true, rttMs: 135, verified: true });
+  assert.equal(probedOk.find((r) => r.addr === '1.1.1.1')?.rttMs, 135);
+  assert.equal(probedOk.find((r) => r.addr === '1.1.1.1')?.verified, true);
+  assert.equal(probedOk.find((r) => r.addr === '1.1.1.1')?.responding, true);
+
+  const probedFail = updateSearchResolverProbeResult(probedOk, '185.51.200.2:53', { ok: false });
+  assert.equal(probedFail.find((r) => r.addr === '185.51.200.2:53')?.verified, false);
+  assert.equal(probedFail.find((r) => r.addr === '185.51.200.2:53')?.responding, false);
+
+  // 4. Android XML + Kotlin checks for all 8 customization menus, per-resolver 3-dot menu, server probing, theme safety, and zero unescaped &
   const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
   const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
   const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
@@ -2611,6 +2627,9 @@ test('Recommended 25-server Free repos, list customization helpers, and 8 Androi
     assert.match(mainKt, new RegExp(`R\\.id\\.${id}`), `Missing findViewById for ${id}`);
     assert.match(mainKt, new RegExp(`${id}\\.setOnClickListener`), `Missing click handler for ${id}`);
   }
+  assert.match(mainKt, /fun openDnsSearchCustomizationDialog\(/);
+  assert.match(mainKt, /fun openSingleSearchResolverMenu\(/);
+  assert.match(mainKt, /fun testAllSearchResolversOnServer\(/);
   assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 25/);
   assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 240/);
   assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 200/);

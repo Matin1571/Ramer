@@ -47,7 +47,9 @@ import {
   MAX_QPS_PER_RESOLVER,
   parseDnsConfigUriAsync,
   parseResolverImportText,
+  removeSearchResolverByAddr,
   sampleResolversFromPool,
+  updateSearchResolverProbeResult,
 } from '../utils/protocolEngine';
 import { QrShareModal } from './QrShareModal';
 import { QrScannerModal } from './QrScannerModal';
@@ -222,6 +224,9 @@ export function BlackoutSafety({
   const [checkedSearchIps, setCheckedSearchIps] = useState<string[]>([]);
   const [copiedSearchIp, setCopiedSearchIp] = useState<string | null>(null);
   const [copiedAllSearch, setCopiedAllSearch] = useState<boolean>(false);
+  const [testingSearchIp, setTestingSearchIp] = useState<string | null>(null);
+  const [testingAllOnServer, setTestingAllOnServer] = useState<boolean>(false);
+  const [showAllSearchResults, setShowAllSearchResults] = useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -834,6 +839,204 @@ export function BlackoutSafety({
     setCopiedAllSearch(true);
     setTimeout(() => setCopiedAllSearch(false), 1800);
   };
+
+  const handleTestSingleSearchOnServer = async (ip: string) => {
+    const targetProf = selectedServer || effectiveBundleProfile;
+    setTestingSearchIp(ip);
+    setSearchNotice(`در حال تست ریزالور ${ip} روی سرور «${targetProf.name}» (${targetProf.domain || 'google.com'})...`);
+    try {
+      const result = await probeSingleResolver(
+        ip,
+        targetProf.domain || 'google.com',
+        targetProf.recordType || 'TXT',
+        baseEngineOf(targetProf.engine) === 'doh' ? 'doh' : targetProf.transport || 'udp',
+        targetProf.dohUrl
+      );
+      setSearchResults((prev) =>
+        updateSearchResolverProbeResult(prev, ip, {
+          ok: result.ok,
+          rttMs: result.delayMs,
+          verified: result.ok,
+        })
+      );
+      if (result.ok) {
+        setSearchNotice(`✓ ریزالور ${ip} روی سرور «${targetProf.name}» تأیید شد (${result.delayMs} ms).`);
+      } else {
+        setSearchNotice(`✕ ریزالور ${ip} روی سرور «${targetProf.name}» پاسخ نداد (${result.label}).`);
+      }
+    } finally {
+      setTestingSearchIp((cur) => (cur === ip ? null : cur));
+    }
+  };
+
+  const handleTestAllSearchOnServer = async () => {
+    if (searchResults.length === 0 || testingAllOnServer) return;
+    const targetProf = selectedServer || effectiveBundleProfile;
+    const slice = searchResults.slice(0, 24);
+    setTestingAllOnServer(true);
+    setSearchNotice(`در حال تست ${slice.length} ریزالور یافت‌شده روی سرور «${targetProf.name}»...`);
+    let okCount = 0;
+    let idx = 0;
+    try {
+      const workers = Array.from({ length: Math.min(4, slice.length) }, async () => {
+        while (idx < slice.length) {
+          const item = slice[idx++];
+          const res = await probeSingleResolver(
+            item.addr,
+            targetProf.domain || 'google.com',
+            targetProf.recordType || 'TXT',
+            baseEngineOf(targetProf.engine) === 'doh' ? 'doh' : targetProf.transport || 'udp',
+            targetProf.dohUrl
+          );
+          if (res.ok) okCount++;
+          setSearchResults((prev) =>
+            updateSearchResolverProbeResult(prev, item.addr, {
+              ok: res.ok,
+              rttMs: res.delayMs,
+              verified: res.ok,
+            })
+          );
+        }
+      });
+      await Promise.all(workers);
+      setSearchNotice(`✓ تست روی سرور «${targetProf.name}» تمام شد: ${okCount} از ${slice.length} ریزالور تأیید شدند.`);
+    } finally {
+      setTestingAllOnServer(false);
+    }
+  };
+
+  const handleRemoveSingleSearchResult = (ip: string) => {
+    setSearchResults((prev) => removeSearchResolverByAddr(prev, ip));
+    setCheckedSearchIps((prev) => prev.filter((item) => item !== ip));
+    setSearchNotice(`ریزالور ${ip} از لیست نتایج حذف شد.`);
+  };
+
+  const handleCreateServerWithSearchIp = (ip: string) => {
+    const clean = ip.trim();
+    if (!clean) return;
+    const created = createDefaultDnsServerProfile({
+      id: `dns_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `سرور با ${clean}`,
+      resolvers: [clean],
+      activeResolvers: [clean],
+      maxSelectedResolvers: 4,
+    });
+    setDnsServers((prev) => [created, ...prev]);
+    setSelectedServerId(created.id);
+    setSearchNotice(`✓ سرور جدید «${created.name}» با ریزالور ${clean} ساخته و انتخاب شد.`);
+  };
+
+  const buildSearchMenuItems = () => [
+    {
+      id: 'search-test-on-server',
+      label: testingAllOnServer ? 'در حال تست روی سرور...' : `تست همه نتایج روی سرور (${effectiveBundleProfile.name})`,
+      disabled: searchResults.length === 0 || testingAllOnServer,
+      onSelect: () => void handleTestAllSearchOnServer(),
+    },
+    {
+      id: 'search-sort-rtt',
+      label: 'مرتب‌سازی بر اساس کمترین پینگ',
+      disabled: searchResults.length < 2,
+      onSelect: () => {
+        setSearchResults((prev) => customizeDnsSearchResults(prev, 'sort-rtt'));
+        setSearchNotice('✓ نتایج جست و جو بر اساس کمترین پینگ مرتب شدند.');
+      },
+    },
+    {
+      id: 'search-sort-verified',
+      label: 'تأییدشده‌ها اول + کمترین پینگ',
+      disabled: searchResults.length < 2,
+      onSelect: () => {
+        setSearchResults((prev) => customizeDnsSearchResults(prev, 'sort-verified-rtt'));
+        setSearchNotice('✓ ریزالورهای تأییدشده با کمترین پینگ در صدر قرار گرفتند.');
+      },
+    },
+    {
+      id: 'search-keep-verified',
+      label: 'فقط تأییدشده‌های سرور بمانند',
+      disabled: searchResults.length === 0,
+      onSelect: () => {
+        const before = searchResults.length;
+        const next = customizeDnsSearchResults(searchResults, 'remove-unverified');
+        setSearchResults(next);
+        setCheckedSearchIps((cur) => cur.filter((ip) => next.some((r) => r.addr === ip)));
+        setSearchNotice(`✓ ${before - next.length} ریزالور تأییدنشده حذف شد (${next.length} مورد باقی ماند).`);
+      },
+    },
+    {
+      id: 'search-remove-fast250',
+      label: 'حذف ریزالورهای کند (>250ms)',
+      danger: true,
+      disabled: searchResults.length === 0,
+      onSelect: () => {
+        const before = searchResults.length;
+        const next = customizeDnsSearchResults(searchResults, 'remove-fast250');
+        setSearchResults(next);
+        setCheckedSearchIps((cur) => cur.filter((ip) => next.some((r) => r.addr === ip)));
+        setSearchNotice(`✓ ${before - next.length} ریزالور بالای ۲۵۰ میلی‌ثانیه حذف شد.`);
+      },
+    },
+    {
+      id: 'search-remove-slow',
+      label: 'حذف ریزالورهای کند (>500ms) و ناموفق',
+      danger: true,
+      disabled: searchResults.length === 0,
+      onSelect: () => {
+        const before = searchResults.length;
+        const next = customizeDnsSearchResults(searchResults, 'remove-slow');
+        setSearchResults(next);
+        setCheckedSearchIps((cur) => cur.filter((ip) => next.some((r) => r.addr === ip)));
+        setSearchNotice(`✓ ${before - next.length} ریزالور کند یا ناموفق حذف شد.`);
+      },
+    },
+    {
+      id: 'search-dedupe',
+      label: 'حذف آی‌پی‌های تکراری',
+      disabled: searchResults.length < 2,
+      onSelect: () => {
+        const before = searchResults.length;
+        const next = customizeDnsSearchResults(searchResults, 'dedupe');
+        setSearchResults(next);
+        setSearchNotice(`✓ ${before - next.length} آی‌پی تکراری حذف شد.`);
+      },
+    },
+    {
+      id: 'search-select-top5',
+      label: 'انتخاب ۵ ریزالور سریع‌ترین برای سرور',
+      disabled: !selectedServer || searchResults.length === 0,
+      onSelect: () => {
+        const sorted = customizeDnsSearchResults(searchResults, 'sort-rtt');
+        const topIps = sorted.slice(0, 5).map((r) => r.addr);
+        setCheckedSearchIps(topIps);
+        setSearchNotice(`✓ ${topIps.length} ریزالور سریع‌ترین انتخاب شدند.`);
+      },
+    },
+    {
+      id: 'search-clear-selection',
+      label: 'لغو انتخاب همه چک‌باکس‌ها',
+      disabled: checkedSearchIps.length === 0,
+      onSelect: () => {
+        setCheckedSearchIps([]);
+      },
+    },
+    {
+      id: 'search-copy-all',
+      label: 'کپی کل ریزالورهای سالم',
+      disabled: searchResults.length === 0,
+      onSelect: () => void handleCopyAllHealthySearch(),
+    },
+    {
+      id: 'search-clear-results',
+      label: 'پاک کردن نتایج جست و جو',
+      danger: true,
+      disabled: searchResults.length === 0,
+      onSelect: () => {
+        setSearchResults([]);
+        setCheckedSearchIps([]);
+        setSearchNotice('نتایج جست و جو پاک شدند.');
+      },
+    },
+  ];
 
   const handleCopyBundle = async () => {
     await navigator.clipboard.writeText(dnsBundleJson);
@@ -1461,86 +1664,7 @@ export function BlackoutSafety({
               ariaLabel="شخصی‌سازی نتایج جست و جو ریزالور"
               title="شخصی‌سازی نتایج ریزالور"
               testId="dns-search-more-menu"
-              items={[
-                {
-                  id: 'search-sort-rtt',
-                  label: 'مرتب‌سازی بر اساس کمترین پینگ',
-                  disabled: searchResults.length < 2,
-                  onSelect: () => {
-                    setSearchResults((prev) => customizeDnsSearchResults(prev, 'sort-rtt'));
-                    setSearchNotice('✓ نتایج جست و جو بر اساس کمترین پینگ مرتب شدند.');
-                  },
-                },
-                {
-                  id: 'search-sort-verified',
-                  label: 'تأییدشده‌ها اول + کمترین پینگ',
-                  disabled: searchResults.length < 2,
-                  onSelect: () => {
-                    setSearchResults((prev) => customizeDnsSearchResults(prev, 'sort-verified-rtt'));
-                    setSearchNotice('✓ ریزالورهای تأییدشده با کمترین پینگ در صدر قرار گرفتند.');
-                  },
-                },
-                {
-                  id: 'search-remove-slow',
-                  label: 'حذف ریزالورهای کند (>500ms) و ناموفق',
-                  danger: true,
-                  disabled: searchResults.length === 0,
-                  onSelect: () => {
-                    const before = searchResults.length;
-                    const next = customizeDnsSearchResults(searchResults, 'remove-slow');
-                    setSearchResults(next);
-                    setCheckedSearchIps((cur) => cur.filter((ip) => next.some((r) => r.addr === ip)));
-                    setSearchNotice(`✓ ${before - next.length} ریزالور کند یا ناموفق حذف شد.`);
-                  },
-                },
-                {
-                  id: 'search-dedupe',
-                  label: 'حذف آی‌پی‌های تکراری',
-                  disabled: searchResults.length < 2,
-                  onSelect: () => {
-                    const before = searchResults.length;
-                    const next = customizeDnsSearchResults(searchResults, 'dedupe');
-                    setSearchResults(next);
-                    setSearchNotice(`✓ ${before - next.length} آی‌پی تکراری حذف شد.`);
-                  },
-                },
-                {
-                  id: 'search-select-top5',
-                  label: 'انتخاب ۵ ریزالور سریع‌ترین برای سرور',
-                  disabled: !selectedServer || searchResults.length === 0,
-                  onSelect: () => {
-                    const sorted = customizeDnsSearchResults(searchResults, 'sort-rtt');
-                    const topIps = sorted.slice(0, 5).map((r) => r.addr);
-                    setCheckedSearchIps(topIps);
-                    setSearchNotice(`✓ ${topIps.length} ریزالور سریع‌ترین انتخاب شدند.`);
-                  },
-                },
-                {
-                  id: 'search-clear-selection',
-                  label: 'لغو انتخاب همه چک‌باکس‌ها',
-                  disabled: checkedSearchIps.length === 0,
-                  onSelect: () => {
-                    setCheckedSearchIps([]);
-                  },
-                },
-                {
-                  id: 'search-copy-all',
-                  label: 'کپی کل ریزالورهای سالم',
-                  disabled: searchResults.length === 0,
-                  onSelect: () => void handleCopyAllHealthySearch(),
-                },
-                {
-                  id: 'search-clear-results',
-                  label: 'پاک کردن نتایج جست و جو',
-                  danger: true,
-                  disabled: searchResults.length === 0,
-                  onSelect: () => {
-                    setSearchResults([]);
-                    setCheckedSearchIps([]);
-                    setSearchNotice('نتایج جست و جو پاک شدند.');
-                  },
-                },
-              ]}
+              items={buildSearchMenuItems()}
             />
           </div>
         </div>
@@ -1755,66 +1879,164 @@ export function BlackoutSafety({
 
         {/* Discovered Resolvers Results */}
         {searchResults.length > 0 && (
-          <ul
-            className="max-h-80 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200"
-            data-testid="dns-search-results-list"
-          >
-            {searchResults.map((item) => {
-              const checked = checkedSearchIps.includes(item.addr);
-              return (
-                <li
-                  key={item.addr}
-                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs ${
-                    checked ? 'bg-teal-50/70' : 'bg-white'
-                  }`}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="text-xs font-semibold text-slate-800">
+                نتایج یافت‌شده ({searchResults.length} ریزالور
+                {searchResults.some((r) => r.verified)
+                  ? ` · ${searchResults.filter((r) => r.verified).length} تأییدشده`
+                  : ''}
+                )
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={testingAllOnServer}
+                  onClick={() => void handleTestAllSearchOnServer()}
+                  className="inline-flex items-center gap-1 rounded-md border border-teal-700 bg-white px-2.5 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-50 disabled:opacity-50"
                 >
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    {selectedServer && (
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => handleToggleCheckedSearchIp(item.addr)}
-                        aria-label={`انتخاب ریزالور ${item.addr} برای افزودن به سرور`}
-                        className="h-4 w-4 accent-teal-700 rounded shrink-0"
-                      />
-                    )}
-                    <span dir="ltr" className="font-mono font-semibold text-slate-900">
-                      {item.addr}:53
-                    </span>
-                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 shrink-0">
-                      {item.rttMs} ms
-                    </span>
-                    <span className="font-mono text-[10px] uppercase text-slate-500 shrink-0">{item.transport}</span>
-                  </div>
+                  <Activity className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{testingAllOnServer ? 'در حال تست...' : 'تست روی سرور'}</span>
+                </button>
+                <ConfigMoreMenu
+                  ariaLabel="شخصی‌سازی نتایج یافت‌شده"
+                  title="شخصی‌سازی ریزالورهای یافت‌شده"
+                  testId="dns-search-results-bar-menu"
+                  items={buildSearchMenuItems()}
+                />
+              </div>
+            </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0 mr-auto">
-                    {selectedServer && (
+            <ul
+              className="overflow-visible divide-y divide-slate-100 rounded-lg border border-slate-200"
+              data-testid="dns-search-results-list"
+            >
+              {(showAllSearchResults ? searchResults : searchResults.slice(0, 25)).map((item) => {
+                const checked = checkedSearchIps.includes(item.addr);
+                const isTestingThis = testingSearchIp === item.addr;
+                const activeTargetName = (selectedServer || effectiveBundleProfile).name;
+                return (
+                  <li
+                    key={item.addr}
+                    className={`relative focus-within:z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs ${
+                      checked ? 'bg-teal-50/70' : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      {selectedServer && (
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleCheckedSearchIp(item.addr)}
+                          aria-label={`انتخاب ریزالور ${item.addr} برای افزودن به سرور`}
+                          className="h-4 w-4 accent-teal-700 rounded shrink-0"
+                        />
+                      )}
+                      <span dir="ltr" className="font-mono font-semibold text-slate-900">
+                        {item.addr}:53
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold shrink-0 ${
+                          item.responding === false
+                            ? 'bg-red-100 text-red-700'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {item.responding === false ? 'ناموفق' : `${item.rttMs} ms`}
+                      </span>
+                      {item.verified && (
+                        <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 shrink-0">
+                          ✓ تأیید سرور
+                        </span>
+                      )}
+                      <span className="font-mono text-[10px] uppercase text-slate-500 shrink-0">{item.transport}</span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 mr-auto">
+                      {selectedServer && (
+                        <button
+                          type="button"
+                          onClick={() => addIpsToSelectedServer([item.addr])}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-teal-700 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                        >
+                          <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>افزودن به سرور</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => addIpsToSelectedServer([item.addr])}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-teal-700 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                        onClick={() => void handleCopySingleSearchIp(item.addr)}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                       >
-                        <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        <span>افزودن به سرور</span>
+                        {copiedSearchIp === item.addr ? (
+                          <Check className="h-3 w-3 shrink-0 text-teal-700" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        )}
+                        <span>{copiedSearchIp === item.addr ? 'کپی شد' : 'کپی'}</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleCopySingleSearchIp(item.addr)}
-                      className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      {copiedSearchIp === item.addr ? (
-                        <Check className="h-3 w-3 shrink-0 text-teal-700" aria-hidden="true" />
-                      ) : (
-                        <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      )}
-                      <span>{copiedSearchIp === item.addr ? 'کپی شد' : 'کپی'}</span>
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                      <ConfigMoreMenu
+                        ariaLabel={`شخصی‌سازی ریزالور ${item.addr}`}
+                        title={`ریزالور ${item.addr}`}
+                        testId={`dns-search-item-menu-${item.addr}`}
+                        items={[
+                          {
+                            id: `item-test-${item.addr}`,
+                            label: isTestingThis ? 'در حال تست...' : `تست روی سرور (${activeTargetName})`,
+                            disabled: isTestingThis,
+                            onSelect: () => void handleTestSingleSearchOnServer(item.addr),
+                          },
+                          {
+                            id: `item-add-${item.addr}`,
+                            label: selectedServer
+                              ? `افزودن به سرور (${selectedServer.name})`
+                              : 'افزودن به سرور پیش‌فرض',
+                            onSelect: () => {
+                              if (selectedServer) {
+                                addIpsToSelectedServer([item.addr]);
+                              } else if (dnsServers[0]) {
+                                setSelectedServerId(dnsServers[0].id);
+                                setSearchNotice(`ابتدا سرور «${dnsServers[0].name}» انتخاب شد؛ دوباره افزودن را بزنید.`);
+                              }
+                            },
+                          },
+                          {
+                            id: `item-new-srv-${item.addr}`,
+                            label: 'ساخت سرور جدید DNS با این ریزالور',
+                            onSelect: () => handleCreateServerWithSearchIp(item.addr),
+                          },
+                          {
+                            id: `item-copy-${item.addr}`,
+                            label: 'کپی آی‌پی ریزالور',
+                            onSelect: () => void handleCopySingleSearchIp(item.addr),
+                          },
+                          {
+                            id: `item-remove-${item.addr}`,
+                            label: 'حذف از نتایج جست و جو',
+                            danger: true,
+                            onSelect: () => handleRemoveSingleSearchResult(item.addr),
+                          },
+                        ]}
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {searchResults.length > 25 && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAllSearchResults((prev) => !prev)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {showAllSearchResults
+                    ? 'نمایش ۲۵ نتیجه برتر'
+                    : `نمایش همه ${searchResults.length} ریزالور یافت‌شده`}
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
 

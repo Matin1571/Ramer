@@ -4894,119 +4894,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnDnsSearchMenu.setOnClickListener {
-            val opts = listOf(
-                "sort-rtt" to "⚡ مرتب‌سازی بر اساس کمترین پینگ (RTT)",
-                "sort-verified-rtt" to "✓ اولویت ریزالورهای تأییدشده + کمترین پینگ",
-                "remove-slow" to "🧹 حذف ریزالورهای کند / ناموفق (> ۵۰۰ms)",
-                "dedupe" to "✨ حذف IPهای تکراری",
-                "select-top" to "🏆 انتخاب خودکار سریع‌ترین ریزالورها (تا سقف سرور)",
-                "clear-selection" to "↺ لغو انتخاب چک‌باکس‌ها",
-                "copy-all" to "📋 کپی تمام ریزالورهای سالم",
-                "clear-results" to "🗑 پاک کردن لیست نتایج جستجو"
-            )
-            showOptionPickerDialog(
-                title = "شخصی‌سازی نتایج جستجوی ریزالور",
-                options = opts,
-                selectedKey = "",
-                searchable = false
-            ) { _, key ->
-                when (key) {
-                    "sort-rtt" -> {
-                        if (dnsSearchResults.isEmpty()) {
-                            showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
-                            return@showOptionPickerDialog
-                        }
-                        dnsSearchResults.sortBy { item ->
-                            val rtt = item.optLong("rtt_ms", 0L)
-                            if (rtt > 0L) rtt else Long.MAX_VALUE
-                        }
-                        renderDnsSearchResults()
-                        showInAppBanner("✓ نتایج بر اساس کمترین پینگ مرتب شدند.")
-                    }
-                    "sort-verified-rtt" -> {
-                        if (dnsSearchResults.isEmpty()) {
-                            showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
-                            return@showOptionPickerDialog
-                        }
-                        dnsSearchResults.sortWith(
-                            compareByDescending<JSONObject> { it.optBoolean("verified", false) }
-                                .thenBy {
-                                    val rtt = it.optLong("rtt_ms", 0L)
-                                    if (rtt > 0L) rtt else Long.MAX_VALUE
-                                }
-                        )
-                        renderDnsSearchResults()
-                        showInAppBanner("✓ نتایج با اولویت تأیید دامنه و کمترین پینگ مرتب شدند.")
-                    }
-                    "remove-slow" -> {
-                        val before = dnsSearchResults.size
-                        dnsSearchResults.removeAll { item ->
-                            val rtt = item.optLong("rtt_ms", 0L)
-                            rtt <= 0L || rtt > 500L
-                        }
-                        val removed = before - dnsSearchResults.size
-                        renderDnsSearchResults()
-                        showInAppBanner("✓ ${toPersianDigits(removed)} ریزالور کند یا ناموفق حذف شد.")
-                    }
-                    "dedupe" -> {
-                        val before = dnsSearchResults.size
-                        val seen = HashSet<String>()
-                        val unique = dnsSearchResults.filter { item ->
-                            val addr = item.optString("addr", "").trim().substringBefore(":")
-                            addr.isNotEmpty() && seen.add(addr)
-                        }
-                        dnsSearchResults.clear()
-                        dnsSearchResults.addAll(unique)
-                        renderDnsSearchResults()
-                        showInAppBanner("✓ ${toPersianDigits(before - dnsSearchResults.size)} ریزالور تکراری حذف شد.")
-                    }
-                    "select-top" -> {
-                        if (dnsSearchResults.isEmpty()) {
-                            showInAppBanner("نتیجه‌ای برای انتخاب وجود ندارد.", isError = true)
-                            return@showOptionPickerDialog
-                        }
-                        selectedSearchResolvers.clear()
-                        val limit = maxSelectedResolvers.coerceIn(1, 12)
-                        dnsSearchResults
-                            .sortedWith(
-                                compareByDescending<JSONObject> { it.optBoolean("verified", false) }
-                                    .thenBy {
-                                        val rtt = it.optLong("rtt_ms", 0L)
-                                        if (rtt > 0L) rtt else Long.MAX_VALUE
-                                    }
-                            )
-                            .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-                            .distinct()
-                            .take(limit)
-                            .forEach { selectedSearchResolvers.add(it) }
-                        renderDnsSearchResults()
-                        showInAppBanner("✓ ${toPersianDigits(selectedSearchResolvers.size)} ریزالور سریع انتخاب شد.")
-                    }
-                    "clear-selection" -> {
-                        selectedSearchResolvers.clear()
-                        renderDnsSearchResults()
-                        showInAppBanner("انتخاب ریزالورها لغو شد.")
-                    }
-                    "copy-all" -> {
-                        val ips = dnsSearchResults
-                            .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
-                            .distinct()
-                        if (ips.isEmpty()) {
-                            showInAppBanner("ریزالوری برای کپی وجود ندارد.", isError = true)
-                        } else {
-                            copyToClipboard("DNS Resolvers", ips.joinToString("\n"))
-                        }
-                    }
-                    "clear-results" -> {
-                        dnsSearchResults.clear()
-                        selectedSearchResolvers.clear()
-                        dnsScanProgressBar.visibility = View.GONE
-                        dnsScanStatusText.visibility = View.GONE
-                        renderDnsSearchResults()
-                        showInAppBanner("لیست نتایج جستجوی ریزالور پاک شد.")
-                    }
-                }
-            }
+            openDnsSearchCustomizationDialog()
         }
     }
 
@@ -8036,6 +7924,517 @@ class MainActivity : AppCompatActivity() {
         btnDnsScanWorkersPicker.text = "سرعت: ${toPersianDigits(dnsScanWorkers)} رشته"
     }
 
+    private fun activeSearchTargetProfile(): DnsTunnelProfile {
+        return savedDnsProfiles.firstOrNull { it.id == selectedDnsProfileId }
+            ?: savedDnsProfiles.firstOrNull()
+            ?: DnsTunnelProfile(
+                id = "dns_active_tmp",
+                name = tunnelDomainInput.text.toString().trim().ifEmpty { "سرور DNS" },
+                engine = dnsEngine,
+                domain = tunnelDomainInput.text.toString().trim(),
+                pubKey = dnsPubKeyInput.text.toString().trim(),
+                dohUrl = dnsDohUrlInput.text.toString().trim(),
+                transport = dnsTransport,
+                tcpMode = dnsTcpMode,
+                recordType = dnsRecordType,
+                discoveryEnabled = switchDnsBundledIr.isChecked,
+                discoveryCountry = dnsCountry,
+                discoveryList = dnsDiscoveryList,
+                maxSelectedResolvers = maxSelectedResolvers.coerceIn(1, 12),
+                qpsPerResolver = qpsPerResolver.coerceIn(1, 10)
+            )
+    }
+
+    private fun persistSavedDnsProfilesOnly() {
+        val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
+        val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
+        val actArr = JSONArray().apply { activeResolversList.forEach { put(it) } }
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
+            .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
+            .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
+            .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, actArr.toString())
+            .apply()
+    }
+
+    private fun addSearchResolversToTargetServer(chosenIps: List<String>) {
+        val cleanChosen = chosenIps.map { it.trim().substringBefore(":") }.filter { it.isNotEmpty() }.distinct()
+        if (cleanChosen.isEmpty()) {
+            showInAppBanner("ریزالوری برای افزودن انتخاب نشده است.", isError = true)
+            return
+        }
+        var targetIdx = savedDnsProfiles.indexOfFirst { it.id == selectedDnsProfileId }
+        if (targetIdx < 0 && savedDnsProfiles.isNotEmpty()) {
+            targetIdx = 0
+            selectedDnsProfileId = savedDnsProfiles[0].id
+        }
+        if (targetIdx < 0) {
+            showInAppBanner("ابتدا یک سرور DNS بسازید یا از لیست بسازید.", isError = true)
+            return
+        }
+        val targetProf = savedDnsProfiles[targetIdx]
+        val mergedResolvers = (cleanChosen + targetProf.resolvers).distinct().take(256)
+        val mergedActive = (cleanChosen + targetProf.activeResolvers)
+            .filter { it in mergedResolvers }
+            .distinct()
+            .take(targetProf.maxSelectedResolvers.coerceIn(1, 12))
+        val updatedProf = targetProf.copy(resolvers = mergedResolvers, activeResolvers = mergedActive)
+        savedDnsProfiles[targetIdx] = updatedProf
+        selectedDnsProfileId = updatedProf.id
+        applyDnsProfileToForm(updatedProf)
+        persistSavedDnsProfilesOnly()
+        refreshDnsConfigSection()
+        updateProtocolUI()
+        showInAppBanner("✓ ${toPersianDigits(cleanChosen.size)} ریزالور به سرور «${updatedProf.name}» اضافه شد.")
+    }
+
+    private fun buildServerPingProfileForIp(targetProf: DnsTunnelProfile, ip: String): String {
+        val effBase = targetProf.engine.removeSuffix("_ssh")
+        return RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "dns",
+            regime = "direct",
+            endpoint = ip,
+            sni = "cloudflare-dns.com",
+            sharedSecret = targetProf.domain,
+            fragmentSize = 5,
+            maxQps = targetProf.qpsPerResolver.coerceIn(1, 10),
+            resolvers = listOf(ip),
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            dnsEngine = targetProf.engine,
+            dnsDomain = targetProf.domain,
+            dnsPubKey = targetProf.pubKey,
+            dnsDoHUrl = targetProf.dohUrl,
+            dnsTransport = if (effBase == "doh") "doh" else targetProf.transport,
+            dnsTcpMode = targetProf.tcpMode,
+            dnsRecordType = targetProf.recordType,
+            dnsPayloadSize = targetProf.dnsPayloadSize,
+            maxQnameLen = targetProf.maxQnameLen,
+            maxNumLabels = targetProf.maxNumLabels,
+            clientIdSize = targetProf.clientIdSize,
+            rps = targetProf.rps,
+            idleTimeoutSec = targetProf.idleTimeoutSec,
+            keepaliveSec = targetProf.keepaliveSec,
+            udpTimeoutMs = targetProf.udpTimeoutMs,
+            maxAnswer = targetProf.maxAnswer,
+            safeQname = targetProf.safeQname,
+            dnsCountry = targetProf.discoveryCountry,
+            dnsDiscoveryList = targetProf.discoveryList,
+            dnsResolverMode = targetProf.resolverMode,
+            dnsDnsttCompat = effBase == "dnstt" || effBase == "sayedns",
+            dnsDiscovery = false,
+            dnsSocksUser = targetProf.socksUser,
+            dnsSocksPass = targetProf.socksPass,
+            dnsSshEnabled = targetProf.sshEnabled && effBase != "doh",
+            dnsSshHost = targetProf.sshHost,
+            dnsSshPort = targetProf.sshPort,
+            dnsSshUser = targetProf.sshUser,
+            dnsSshPass = targetProf.sshPass,
+            dnsSshPrivKey = targetProf.sshPrivKey,
+            dnsSshPassphrase = targetProf.sshPassphrase,
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue()
+        )
+    }
+
+    private fun testSingleSearchResolverOnServer(item: JSONObject) {
+        val addr = item.optString("addr", "").trim().substringBefore(":")
+        if (addr.isEmpty()) return
+        val targetProf = activeSearchTargetProfile()
+        val effBase = targetProf.engine.removeSuffix("_ssh")
+        if (effBase != "doh" && targetProf.domain.trim().isEmpty()) {
+            showInAppBanner("برای تست روی سرور ابتدا دامنه NS سرور را مشخص کنید.", isError = true)
+            return
+        }
+        showInAppBanner("در حال تست $addr روی سرور «${targetProf.name}»...")
+        val pingProfile = buildServerPingProfileForIp(targetProf, addr)
+        Thread({
+            val rawResp = try {
+                RamerNative.pingDnsConfig(pingProfile)
+            } catch (t: Throwable) {
+                JSONObject().put("ok", false).put("error", t.message ?: "خطای بومی").toString()
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                try {
+                    val obj = JSONObject(rawResp)
+                    val ok = obj.optBoolean("ok", false)
+                    val rtt = obj.optLong("delay_ms", 0L)
+                    if (ok) {
+                        item.put("verified", true)
+                        item.put("server_failed", false)
+                        if (rtt > 0L) item.put("rtt_ms", rtt)
+                        resolverPingCache[addr] = "✓ ${if (rtt > 0L) rtt else item.optLong("rtt_ms", 1L)} ms"
+                        showInAppBanner("✓ ریزالور $addr روی «${targetProf.name}» پاسخ داد (${rtt} ms).")
+                    } else {
+                        item.put("verified", false)
+                        item.put("server_failed", true)
+                        resolverPingCache[addr] = "ناموفق"
+                        showInAppBanner("✕ $addr روی سرور «${targetProf.name}» ناموفق بود: ${obj.optString("error", "تایم‌اوت")}", isError = true)
+                    }
+                } catch (_: Throwable) {
+                    item.put("server_failed", true)
+                    showInAppBanner("پاسخ تست سرور قابل خواندن نبود.", isError = true)
+                }
+                renderDnsSearchResults()
+            }
+        }, "ramvpn-dns-search-item-server-test").start()
+    }
+
+    private fun testSingleSearchResolverDirectPing(item: JSONObject) {
+        val addr = item.optString("addr", "").trim().substringBefore(":")
+        if (addr.isEmpty()) return
+        val targetProf = activeSearchTargetProfile()
+        showInAppBanner("در حال تست پینگ مستقیم $addr ...")
+        val singleProf = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "dns",
+            regime = "direct",
+            endpoint = addr,
+            sni = "cloudflare-dns.com",
+            sharedSecret = targetProf.domain,
+            fragmentSize = 5,
+            maxQps = qpsPerResolver,
+            resolvers = listOf(addr),
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            dnsEngine = targetProf.engine,
+            dnsDomain = targetProf.domain,
+            dnsPubKey = targetProf.pubKey,
+            dnsTransport = targetProf.transport,
+            dnsTcpMode = targetProf.tcpMode,
+            dnsRecordType = targetProf.recordType,
+            dnsDiscoveryList = "single",
+            dnsDiscovery = false
+        )
+        Thread({
+            val rawResp = try {
+                RamerNative.scanDnsResolvers(singleProf)
+            } catch (_: Throwable) {
+                ""
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                try {
+                    val obj = JSONObject(rawResp)
+                    val arr = obj.optJSONArray("resolvers")
+                    if (obj.optBoolean("ok", false) && arr != null && arr.length() > 0) {
+                        val first = arr.optJSONObject(0)
+                        val rttMs = first?.optLong("rtt_ms", 0L) ?: 0L
+                        val verified = first?.optBoolean("verified", false) ?: false
+                        val tcpSup = first?.optBoolean("tcp_supported", false) ?: false
+                        if (rttMs > 0L) item.put("rtt_ms", rttMs)
+                        item.put("verified", verified)
+                        item.put("tcp_supported", tcpSup)
+                        item.put("server_failed", false)
+                        resolverPingCache[addr] = if (verified) "✓ ${rttMs} ms" else "${rttMs} ms"
+                        showInAppBanner("✓ پینگ $addr: ${rttMs} ms${if (verified) " (تأیید دامنه)" else ""}")
+                    } else {
+                        item.put("verified", false)
+                        item.put("server_failed", true)
+                        resolverPingCache[addr] = "ناموفق"
+                        showInAppBanner("✕ پینگ مستقیم $addr پاسخ نداد.", isError = true)
+                    }
+                } catch (_: Throwable) {
+                    showInAppBanner("خطا در خواندن نتیجه پینگ.", isError = true)
+                }
+                renderDnsSearchResults()
+            }
+        }, "ramvpn-dns-search-direct-ping").start()
+    }
+
+    private fun testAllSearchResolversOnServer() {
+        if (dnsSearchResults.isEmpty()) {
+            showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
+            return
+        }
+        val targetProf = activeSearchTargetProfile()
+        val effBase = targetProf.engine.removeSuffix("_ssh")
+        if (effBase != "doh" && targetProf.domain.trim().isEmpty()) {
+            showInAppBanner("برای تست روی سرور ابتدا دامنه NS سرور را وارد کنید.", isError = true)
+            return
+        }
+        val slice = dnsSearchResults.take(24)
+        dnsScanStatusText.text = "در حال تست ${toPersianDigits(slice.size)} ریزالور روی سرور «${targetProf.name}»..."
+        dnsScanStatusText.setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+        dnsScanStatusText.visibility = View.VISIBLE
+        showInAppBanner("شروع تست ${toPersianDigits(slice.size)} ریزالور روی سرور «${targetProf.name}»...")
+
+        Thread({
+            var okCnt = 0
+            slice.forEach { item ->
+                if (isFinishing || isDestroyed) return@Thread
+                val addr = item.optString("addr", "").trim().substringBefore(":")
+                if (addr.isEmpty()) return@forEach
+                val pingProfile = buildServerPingProfileForIp(targetProf, addr)
+                val rawResp = try {
+                    RamerNative.pingDnsConfig(pingProfile)
+                } catch (_: Throwable) {
+                    ""
+                }
+                try {
+                    val obj = JSONObject(rawResp)
+                    val ok = obj.optBoolean("ok", false)
+                    val rtt = obj.optLong("delay_ms", 0L)
+                    if (ok) {
+                        okCnt++
+                        item.put("verified", true)
+                        item.put("server_failed", false)
+                        if (rtt > 0L) item.put("rtt_ms", rtt)
+                        resolverPingCache[addr] = "✓ ${if (rtt > 0L) rtt else item.optLong("rtt_ms", 1L)} ms"
+                    } else {
+                        item.put("verified", false)
+                        item.put("server_failed", true)
+                        resolverPingCache[addr] = "ناموفق"
+                    }
+                } catch (_: Throwable) {
+                    item.put("server_failed", true)
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        renderDnsSearchResults()
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val msg = "✓ تست سرور «${targetProf.name}» پایان یافت: ${toPersianDigits(okCnt)} از ${toPersianDigits(slice.size)} ریزالور تأیید شدند."
+                dnsScanStatusText.text = msg
+                dnsScanStatusText.setTextColor(Color.parseColor(if (okCnt > 0) (if (isDayTheme) "#059669" else "#34D399") else "#F87171"))
+                renderDnsSearchResults()
+                showInAppBanner(msg, isError = okCnt == 0)
+            }
+        }, "ramvpn-dns-batch-server-test").start()
+    }
+
+    private fun openSingleSearchResolverMenu(item: JSONObject) {
+        val addr = item.optString("addr", "").trim().substringBefore(":")
+        if (addr.isEmpty()) return
+        val targetProf = activeSearchTargetProfile()
+        val opts = listOf(
+            "test-server" to "📡 تست این ریزالور روی سرور (${targetProf.name})",
+            "ping-direct" to "⚡ تست پینگ مستقیم DNS",
+            "add-server" to "➕ افزودن به سرور فعال (${targetProf.name})",
+            "new-server" to "🆕 ساخت سرور جدید DNS با این ریزالور",
+            "copy" to "📋 کپی IP ریزالور ($addr)",
+            "remove" to "🗑 حذف این ریزالور از نتایج"
+        )
+        showOptionPickerDialog(
+            title = "تنظیمات و تست ریزالور $addr",
+            options = opts,
+            selectedKey = "",
+            searchable = false
+        ) { _, key ->
+            when (key) {
+                "test-server" -> testSingleSearchResolverOnServer(item)
+                "ping-direct" -> testSingleSearchResolverDirectPing(item)
+                "add-server" -> addSearchResolversToTargetServer(listOf(addr))
+                "new-server" -> {
+                    val created = DnsTunnelProfile(
+                        id = "dns_${System.currentTimeMillis()}",
+                        name = "سرور با $addr",
+                        engine = targetProf.engine,
+                        domain = targetProf.domain,
+                        pubKey = targetProf.pubKey,
+                        dohUrl = targetProf.dohUrl,
+                        transport = targetProf.transport,
+                        resolvers = listOf(addr),
+                        activeResolvers = listOf(addr),
+                        maxSelectedResolvers = maxSelectedResolvers.coerceIn(1, 12),
+                        qpsPerResolver = qpsPerResolver.coerceIn(1, 10),
+                        tcpMode = targetProf.tcpMode,
+                        recordType = targetProf.recordType,
+                        discoveryEnabled = targetProf.discoveryEnabled,
+                        discoveryCountry = targetProf.discoveryCountry,
+                        discoveryList = targetProf.discoveryList,
+                        resolverMode = targetProf.resolverMode
+                    )
+                    savedDnsProfiles.add(0, created)
+                    selectedDnsProfileId = created.id
+                    applyDnsProfileToForm(created)
+                    persistSavedDnsProfilesOnly()
+                    refreshDnsConfigSection()
+                    updateProtocolUI()
+                    showInAppBanner("✓ سرور جدید «${created.name}» با ریزالور $addr ساخته و انتخاب شد.")
+                }
+                "copy" -> copyToClipboard("DNS Resolver", addr)
+                "remove" -> {
+                    dnsSearchResults.removeAll { it.optString("addr", "").trim().substringBefore(":") == addr }
+                    selectedSearchResolvers.remove(addr)
+                    renderDnsSearchResults()
+                    showInAppBanner("ریزالور $addr از لیست نتایج حذف شد.")
+                }
+            }
+        }
+    }
+
+    private fun openDnsSearchCustomizationDialog() {
+        val targetProf = activeSearchTargetProfile()
+        val opts = listOf(
+            "test-on-server" to "📡 تست همه نتایج روی سرور (${targetProf.name})",
+            "keep-verified" to "✅ فقط تأییدشده‌های سرور بمانند",
+            "sort-rtt" to "⚡ مرتب‌سازی بر اساس کمترین پینگ (RTT)",
+            "sort-verified-rtt" to "✓ اولویت ریزالورهای تأییدشده + کمترین پینگ",
+            "remove-250" to "🧹 حذف ریزالورهای کند (> ۲۵۰ms)",
+            "remove-slow" to "🧹 حذف ریزالورهای کند / ناموفق (> ۵۰۰ms)",
+            "dedupe" to "✨ حذف IPهای تکراری",
+            "select-top" to "🏆 انتخاب خودکار سریع‌ترین ریزالورها (تا سقف سرور)",
+            "add-selected" to "➕ افزودن انتخاب‌شده‌ها به سرور (${targetProf.name})",
+            "clear-selection" to "↺ لغو انتخاب چک‌باکس‌ها",
+            "copy-all" to "📋 کپی تمام ریزالورهای سالم",
+            "clear-results" to "🗑 پاک کردن لیست نتایج جستجو"
+        )
+        showOptionPickerDialog(
+            title = "شخصی‌سازی نتایج جستجوی ریزالور",
+            options = opts,
+            selectedKey = "",
+            searchable = false
+        ) { _, key ->
+            when (key) {
+                "test-on-server" -> testAllSearchResolversOnServer()
+                "keep-verified" -> {
+                    if (dnsSearchResults.isEmpty()) {
+                        showInAppBanner("نتیجه‌ای برای فیلتر وجود ندارد.", isError = true)
+                        return@showOptionPickerDialog
+                    }
+                    val before = dnsSearchResults.size
+                    dnsSearchResults.removeAll { !it.optBoolean("verified", false) || it.optBoolean("server_failed", false) }
+                    val validSet = dnsSearchResults.map { it.optString("addr", "").trim().substringBefore(":") }.toSet()
+                    selectedSearchResolvers.retainAll(validSet)
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ ${toPersianDigits(before - dnsSearchResults.size)} ریزالور تأییدنشده حذف شد (${toPersianDigits(dnsSearchResults.size)} باقی ماند).")
+                }
+                "sort-rtt" -> {
+                    if (dnsSearchResults.isEmpty()) {
+                        showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
+                        return@showOptionPickerDialog
+                    }
+                    dnsSearchResults.sortWith(
+                        compareBy<JSONObject> { it.optBoolean("server_failed", false) }
+                            .thenBy {
+                                val rtt = it.optLong("rtt_ms", 0L)
+                                if (rtt > 0L) rtt else Long.MAX_VALUE
+                            }
+                    )
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ نتایج بر اساس کمترین پینگ مرتب شدند.")
+                }
+                "sort-verified-rtt" -> {
+                    if (dnsSearchResults.isEmpty()) {
+                        showInAppBanner("ابتدا جستجوی ریزالور را اجرا کنید.", isError = true)
+                        return@showOptionPickerDialog
+                    }
+                    dnsSearchResults.sortWith(
+                        compareByDescending<JSONObject> { it.optBoolean("verified", false) }
+                            .thenBy { it.optBoolean("server_failed", false) }
+                            .thenBy {
+                                val rtt = it.optLong("rtt_ms", 0L)
+                                if (rtt > 0L) rtt else Long.MAX_VALUE
+                            }
+                    )
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ نتایج با اولویت تأیید دامنه و کمترین پینگ مرتب شدند.")
+                }
+                "remove-250" -> {
+                    val before = dnsSearchResults.size
+                    dnsSearchResults.removeAll { item ->
+                        val rtt = item.optLong("rtt_ms", 0L)
+                        item.optBoolean("server_failed", false) || rtt <= 0L || rtt > 250L
+                    }
+                    val validSet = dnsSearchResults.map { it.optString("addr", "").trim().substringBefore(":") }.toSet()
+                    selectedSearchResolvers.retainAll(validSet)
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ ${toPersianDigits(before - dnsSearchResults.size)} ریزالور کندتر از ۲۵۰ms حذف شد.")
+                }
+                "remove-slow" -> {
+                    val before = dnsSearchResults.size
+                    dnsSearchResults.removeAll { item ->
+                        val rtt = item.optLong("rtt_ms", 0L)
+                        item.optBoolean("server_failed", false) || rtt <= 0L || rtt > 500L
+                    }
+                    val validSet = dnsSearchResults.map { it.optString("addr", "").trim().substringBefore(":") }.toSet()
+                    selectedSearchResolvers.retainAll(validSet)
+                    val removed = before - dnsSearchResults.size
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ ${toPersianDigits(removed)} ریزالور کند یا ناموفق حذف شد.")
+                }
+                "dedupe" -> {
+                    val before = dnsSearchResults.size
+                    val seen = HashSet<String>()
+                    val unique = dnsSearchResults.filter { item ->
+                        val addr = item.optString("addr", "").trim().substringBefore(":")
+                        addr.isNotEmpty() && seen.add(addr)
+                    }
+                    dnsSearchResults.clear()
+                    dnsSearchResults.addAll(unique)
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ ${toPersianDigits(before - dnsSearchResults.size)} ریزالور تکراری حذف شد.")
+                }
+                "select-top" -> {
+                    if (dnsSearchResults.isEmpty()) {
+                        showInAppBanner("نتیجه‌ای برای انتخاب وجود ندارد.", isError = true)
+                        return@showOptionPickerDialog
+                    }
+                    selectedSearchResolvers.clear()
+                    val limit = maxSelectedResolvers.coerceIn(1, 12)
+                    dnsSearchResults
+                        .sortedWith(
+                            compareByDescending<JSONObject> { it.optBoolean("verified", false) }
+                                .thenBy { it.optBoolean("server_failed", false) }
+                                .thenBy {
+                                    val rtt = it.optLong("rtt_ms", 0L)
+                                    if (rtt > 0L) rtt else Long.MAX_VALUE
+                                }
+                        )
+                        .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                        .distinct()
+                        .take(limit)
+                        .forEach { selectedSearchResolvers.add(it) }
+                    renderDnsSearchResults()
+                    showInAppBanner("✓ ${toPersianDigits(selectedSearchResolvers.size)} ریزالور سریع انتخاب شد.")
+                }
+                "add-selected" -> {
+                    val chosen = if (selectedSearchResolvers.isNotEmpty()) {
+                        selectedSearchResolvers.toList()
+                    } else {
+                        dnsSearchResults
+                            .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                            .take(maxSelectedResolvers.coerceIn(1, 12))
+                    }
+                    addSearchResolversToTargetServer(chosen)
+                }
+                "clear-selection" -> {
+                    selectedSearchResolvers.clear()
+                    renderDnsSearchResults()
+                    showInAppBanner("انتخاب ریزالورها لغو شد.")
+                }
+                "copy-all" -> {
+                    val ips = dnsSearchResults
+                        .mapNotNull { it.optString("addr", "").trim().substringBefore(":").takeIf(String::isNotEmpty) }
+                        .distinct()
+                    if (ips.isEmpty()) {
+                        showInAppBanner("ریزالوری برای کپی وجود ندارد.", isError = true)
+                    } else {
+                        copyToClipboard("DNS Resolvers", ips.joinToString("\n"))
+                    }
+                }
+                "clear-results" -> {
+                    dnsSearchResults.clear()
+                    selectedSearchResolvers.clear()
+                    dnsScanProgressBar.visibility = View.GONE
+                    dnsScanStatusText.visibility = View.GONE
+                    renderDnsSearchResults()
+                    showInAppBanner("لیست نتایج جستجوی ریزالور پاک شد.")
+                }
+            }
+        }
+    }
+
     private fun renderDnsSearchResults() {
         if (!::dnsSearchResultsContainer.isInitialized) return
         dnsSearchResultsContainer.removeAllViews()
@@ -8061,11 +8460,72 @@ class MainActivity : AppCompatActivity() {
         val rowBgNormal = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
 
+        val verCount = dnsSearchResults.count { it.optBoolean("verified", false) }
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+        }
+        val headerTitleTv = TextView(this).apply {
+            val verNote = if (verCount > 0) " · ${toPersianDigits(verCount)} تأییدشده" else ""
+            text = "نتایج یافت‌شده (${toPersianDigits(dnsSearchResults.size)} ریزالور$verNote)"
+            textSize = 11f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(ipColor))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnHeaderTestAll = Button(this).apply {
+            text = "تست روی سرور"
+            textSize = 10f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#047857" else "#34D399"))
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(30)
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener { testAllSearchResolversOnServer() }
+        }
+        val btnHeaderMenu = Button(this).apply {
+            text = "⋮"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(30))
+            setOnClickListener { openDnsSearchCustomizationDialog() }
+        }
+        headerRow.addView(headerTitleTv)
+        headerRow.addView(btnHeaderTestAll)
+        headerRow.addView(btnHeaderMenu)
+        dnsSearchResultsContainer.addView(headerRow)
+
         dnsSearchResults.take(120).forEach { item ->
             val addr = item.optString("addr", "").trim().substringBefore(":")
             if (addr.isEmpty()) return@forEach
             val rttMs = item.optLong("rtt_ms", 0L)
             val verified = item.optBoolean("verified", false)
+            val serverFailed = item.optBoolean("server_failed", false)
             val tcpSupport = item.optBoolean("tcp_supported", false)
             val checked = addr in selectedSearchResolvers
             val row = LinearLayout(this).apply {
@@ -8079,9 +8539,13 @@ class MainActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(4) }
             }
             val statusBadge = buildString {
-                if (verified) append("✓ تأیید ")
-                if (rttMs > 0L) append("${rttMs} ms") else append("آماده")
-                if (tcpSupport) append(" · TCP")
+                if (serverFailed) {
+                    append("✕ ناموفق سرور")
+                } else {
+                    if (verified) append("✓ تأیید ")
+                    if (rttMs > 0L) append("${rttMs} ms") else append("آماده")
+                    if (tcpSupport) append(" · TCP")
+                }
             }
             val tv = TextView(this).apply {
                 val prefix = if (hasSelectedServer) (if (checked) "☑ " else "☐ ") else "• "
@@ -8089,7 +8553,8 @@ class MainActivity : AppCompatActivity() {
                 textSize = 11f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.parseColor(
-                    if (hasSelectedServer && checked) (if (isDayTheme) "#047857" else "#6EE7B7")
+                    if (serverFailed) "#EF4444"
+                    else if (hasSelectedServer && checked) (if (isDayTheme) "#047857" else "#6EE7B7")
                     else if (verified) (if (isDayTheme) "#059669" else "#34D399")
                     else ipColor
                 ))
@@ -8106,7 +8571,25 @@ class MainActivity : AppCompatActivity() {
                 minWidth = 0
                 minimumWidth = 0
                 setPadding(dp(8), 0, dp(8), 0)
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(28))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(28)
+                ).apply { marginEnd = dp(4) }
+            }
+            val itemMenuBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                isAllCaps = false
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(idleTileTextHex()))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(6), 0, dp(6), 0)
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(28))
+                setOnClickListener { openSingleSearchResolverMenu(item) }
             }
             val onRowTap = View.OnClickListener {
                 if (hasSelectedServer) {
@@ -8122,11 +8605,12 @@ class MainActivity : AppCompatActivity() {
             actionBtn.setOnClickListener(onRowTap)
             row.addView(tv)
             row.addView(actionBtn)
+            row.addView(itemMenuBtn)
             dnsSearchResultsContainer.addView(row)
         }
         if (dnsSearchResults.size > 120) {
             val moreTv = TextView(this).apply {
-                text = "+ ${toPersianDigits(dnsSearchResults.size - 120)} ریزالور سالم دیگر (برای همه روی «کپی کل» بزنید)"
+                text = "+ ${toPersianDigits(dnsSearchResults.size - 120)} ریزالور سالم دیگر (برای همه روی «کپی کل» یا ⋮ بزنید)"
                 textSize = 10.5f
                 setTextColor(Color.parseColor(subColor))
                 setPadding(dp(6), dp(6), dp(6), dp(2))
