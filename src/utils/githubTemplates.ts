@@ -93,8 +93,10 @@ jobs:
           keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null
           rm -rf app/build/outputs/apk/debug
           gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
-            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="
-            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log
+            echo "=== KOTLIN COMPILER ERRORS ==="
+            grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
+            echo "=== GRADLE BUILD TAIL ==="
+            tail -n 60 /tmp/gradle-build.log
             exit 1
           }
 
@@ -188,7 +190,7 @@ jobs:
           echo "name=${safeName} $RELEASE_TAG (Android APK)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Version to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
@@ -50252,15 +50254,15 @@ class MainActivity : AppCompatActivity() {
             dnsTcpMode = targetProf.tcpMode,
             dnsRecordType = targetProf.recordType,
             dnsPayloadSize = targetProf.dnsPayloadSize,
-            maxQnameLen = targetProf.maxQnameLen,
-            maxNumLabels = targetProf.maxNumLabels,
-            clientIdSize = targetProf.clientIdSize,
-            rps = targetProf.rps,
-            idleTimeoutSec = targetProf.idleTimeoutSec,
-            keepaliveSec = targetProf.keepaliveSec,
-            udpTimeoutMs = targetProf.udpTimeoutMs,
-            maxAnswer = targetProf.maxAnswer,
-            safeQname = targetProf.safeQname,
+            dnsMaxQname = targetProf.maxQnameLen,
+            dnsMaxLabels = targetProf.maxNumLabels,
+            dnsClientIdSize = targetProf.clientIdSize,
+            dnsRps = targetProf.rps,
+            dnsIdleTimeoutSec = targetProf.idleTimeoutSec,
+            dnsKeepaliveSec = targetProf.keepaliveSec,
+            dnsUdpTimeoutMs = targetProf.udpTimeoutMs,
+            dnsMaxAnswer = targetProf.maxAnswer,
+            dnsSafeQname = targetProf.safeQname,
             dnsCountry = targetProf.discoveryCountry,
             dnsDiscoveryList = targetProf.discoveryList,
             dnsResolverMode = targetProf.resolverMode,

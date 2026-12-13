@@ -75,8 +75,10 @@ jobs:
           keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null
           rm -rf app/build/outputs/apk/debug
           gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
-            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="
-            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log
+            echo "=== KOTLIN COMPILER ERRORS ==="
+            grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
+            echo "=== GRADLE BUILD TAIL ==="
+            tail -n 60 /tmp/gradle-build.log
             exit 1
           }
 
@@ -170,7 +172,7 @@ jobs:
           echo "name=Ramer $RELEASE_TAG (Android APK)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Version to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}

@@ -2713,11 +2713,24 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
   assert.match(webCss, /@keyframes ramerPanelEnter/);
   assert.match(webCss, /@media \(prefers-reduced-motion: reduce\)/);
 
-  // 4. GitHub Actions auto-publishing every APK build to Releases with Release Notes
+  // 4. GitHub Actions auto-publishing every APK build to Releases with Release Notes + error surfacing
   assert.match(wfYml, /contents:\s*write/);
-  assert.match(wfYml, /softprops\/action-gh-release@v2/);
+  assert.match(wfYml, /softprops\/action-gh-release@v3/);
   assert.match(wfYml, /RELEASE_NOTES\.md/);
   assert.match(wfYml, /v\$\{APP_VERSION\}-b\$\{GITHUB_RUN_NUMBER\}/);
+  assert.match(wfYml, /Cannot find a parameter/);
+
+  // 5. Verify buildServerPingProfileForIp uses RamerConfigEngine.buildNativeTunnelProfile DNS parameter names
+  assert.match(mainKt, /dnsMaxQname = targetProf\.maxQnameLen/);
+  assert.match(mainKt, /dnsMaxLabels = targetProf\.maxNumLabels/);
+  assert.match(mainKt, /dnsClientIdSize = targetProf\.clientIdSize/);
+  assert.match(mainKt, /dnsRps = targetProf\.rps/);
+  assert.match(mainKt, /dnsIdleTimeoutSec = targetProf\.idleTimeoutSec/);
+  assert.match(mainKt, /dnsKeepaliveSec = targetProf\.keepaliveSec/);
+  assert.match(mainKt, /dnsUdpTimeoutMs = targetProf\.udpTimeoutMs/);
+  assert.match(mainKt, /dnsMaxAnswer = targetProf\.maxAnswer/);
+  assert.match(mainKt, /dnsSafeQname = targetProf\.safeQname/);
+  assert.doesNotMatch(mainKt, /maxQnameLen = targetProf\.maxQnameLen/);
 });
 
 
