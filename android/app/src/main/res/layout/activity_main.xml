@@ -2277,6 +2277,36 @@
                             android:textSize="11sp" />
 
                         <LinearLayout
+                            android:id="@+id/cardFreeHighSecurityRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
+                            android:orientation="vertical"
+                            android:padding="10dp">
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchFreeHighSecurity"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="false"
+                                android:text="امنیت بالا روی مخازن رایگان (WARP-in-WARP آلمان)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtFreeHighSecurityHint"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="ترافیک پس از اتصال به سرور مخزن، به صورت خودکار وارد لایه دولایه WARP-in-WARP (لوکیشن آلمان) می‌شود تا امنیت و حریم خصوصی کامل حفظ شود."
+                                android:textColor="#94A3B8"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
                             android:id="@+id/v2rayFreeReposContainer"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"

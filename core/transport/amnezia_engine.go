@@ -1034,6 +1034,20 @@ func (e *Engine) getAmneziaSess() *amneziaWireguardSession {
 	return e.awgSess
 }
 
+func (e *Engine) connectAmneziaWireguardInternal(deadline time.Time) (*amneziaWireguardSession, error) {
+	cfg, err := buildAmneziaConfigFromProfile(e.profile)
+	if err != nil {
+		return nil, err
+	}
+	timeout := time.Until(deadline)
+	if timeout < 12*time.Second {
+		timeout = 18 * time.Second
+	}
+	ctx, cancel := e.contextWithStopTimeout(timeout)
+	defer cancel()
+	return startAmneziaSessionFromConfig(ctx, cfg)
+}
+
 func (e *Engine) startAmneziaWireguardSession() {
 	defer func() { _ = recover() }()
 	cfg, err := buildAmneziaConfigFromProfile(e.profile)
@@ -1052,10 +1066,7 @@ func (e *Engine) startAmneziaWireguardSession() {
 	if timeout < 12*time.Second {
 		timeout = 18 * time.Second
 	}
-	ctx, cancel := e.contextWithStopTimeout(timeout)
-	defer cancel()
-
-	sess, sErr := startAmneziaSessionFromConfig(ctx, cfg)
+	sess, sErr := e.connectAmneziaWireguardInternal(time.Now().Add(timeout))
 	if sErr != nil {
 		if e.running.Load() && !e.stopping.Load() {
 			e.markFailed("خطای اتصال WireGuard/AmneziaWG: "+sErr.Error(), "خطای اتصال WireGuard")

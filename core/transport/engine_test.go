@@ -2222,5 +2222,30 @@ func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
 	}
 }
 
+func TestThermalIdleBackoffAndProxyViaWarpProfile(t *testing.T) {
+	if d := tunPumpIdleSleep(0); d != 150*time.Microsecond {
+		t.Fatalf("expected 150us backoff at idleSpins=0, got %v", d)
+	}
+	if d := tunPumpIdleSleep(10); d != 600*time.Microsecond {
+		t.Fatalf("expected 600us backoff at idleSpins=10, got %v", d)
+	}
+	if d := tunPumpIdleSleep(40); d != 2*time.Millisecond {
+		t.Fatalf("expected 2ms backoff at idleSpins=40, got %v", d)
+	}
+	if d := tunPumpIdleSleep(150); d != 6*time.Millisecond {
+		t.Fatalf("expected 6ms thermal sleep at idleSpins=150, got %v", d)
+	}
 
-
+	raw := `{"mode":"vless","proxy_via_warp_in_warp":true,"warp_location_hint":"DE","ad_blocker":true}`
+	var prof ClientProfile
+	if err := json.Unmarshal([]byte(raw), &prof); err != nil {
+		t.Fatalf("unmarshal ProxyViaWarpInWarp failed: %v", err)
+	}
+	if !prof.ProxyViaWarpInWarp || prof.WarpLocationHint != "DE" || prof.Mode != "vless" {
+		t.Fatalf("unexpected ClientProfile fields: %+v", prof)
+	}
+	reEncoded, err := json.Marshal(prof)
+	if err != nil || !strings.Contains(string(reEncoded), `"proxy_via_warp_in_warp":true`) {
+		t.Fatalf("expected proxy_via_warp_in_warp in marshaled JSON, got %s (%v)", string(reEncoded), err)
+	}
+}

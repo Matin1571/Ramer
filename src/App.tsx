@@ -298,7 +298,7 @@ export default function App() {
         {sourceNotice && (
           <div
             role="status"
-            className="flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-medium text-teal-900"
+            className="ramer-card-reveal flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-medium text-teal-900"
           >
             <span>{sourceNotice}</span>
             <button
@@ -362,7 +362,7 @@ export default function App() {
           {proxySettings.connectionMode === 'proxy' && (
             <div
               data-testid="proxy-mode-settings-panel"
-              className="grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-5"
+              className="ramer-card-reveal grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-5"
             >
               <div>
                 <label htmlFor="proxy-listen-ip" className="block text-[11px] font-medium text-slate-700 mb-1">
@@ -444,86 +444,88 @@ export default function App() {
           )}
         </section>
 
-        {activeTab === 'warp' && activeSubscription && (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-              <span className="font-semibold text-slate-800">وضعیت اشتراک فعال V2Ray</span>
-              {v2raySubscriptions.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {v2raySubscriptions.map((sub) => (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => setActiveV2raySubId(sub.id)}
-                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        sub.id === activeSubscription.id
-                          ? 'border-teal-600 bg-teal-50 text-teal-800'
-                          : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {sub.title}
-                    </button>
-                  ))}
-                </div>
-              )}
+        <div key={activeTab} className="ramer-panel-enter space-y-6">
+          {activeTab === 'warp' && activeSubscription && (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="font-semibold text-slate-800">وضعیت اشتراک فعال V2Ray</span>
+                {v2raySubscriptions.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {v2raySubscriptions.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => setActiveV2raySubId(sub.id)}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                          sub.id === activeSubscription.id
+                            ? 'border-teal-600 bg-teal-50 text-teal-800'
+                            : 'border-slate-200 bg-white text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {sub.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <SubscriptionQuotaCard
+                subscription={activeSubscription}
+                variant="home"
+                isRefreshing={refreshingSubId === activeSubscription.id}
+                onRefresh={handleRefreshSubscription}
+                onOpenConfigs={() => setActiveTab('hardener')}
+              />
             </div>
-            <SubscriptionQuotaCard
-              subscription={activeSubscription}
-              variant="home"
-              isRefreshing={refreshingSubId === activeSubscription.id}
-              onRefresh={handleRefreshSubscription}
-              onOpenConfigs={() => setActiveTab('hardener')}
+          )}
+
+          {activeTab === 'warp' && (
+            <WarpStudio
+              regime={regime}
+              onChangeRegime={setRegime}
+              credentials={credentials}
+              onGenerateCredentials={handleGenerateWarp}
+              isGenerating={isGeneratingWarp}
+              generationError={warpError}
+              proxySettings={proxySettings}
             />
-          </div>
-        )}
+          )}
 
-        {activeTab === 'warp' && (
-          <WarpStudio
-            regime={regime}
-            onChangeRegime={setRegime}
-            credentials={credentials}
-            onGenerateCredentials={handleGenerateWarp}
-            isGenerating={isGeneratingWarp}
-            generationError={warpError}
-            proxySettings={proxySettings}
-          />
-        )}
+          {activeTab === 'psiphon' && (
+            <PsiphonStudio regime={regime} onChangeRegime={setRegime} proxySettings={proxySettings} />
+          )}
 
-        {activeTab === 'psiphon' && (
-          <PsiphonStudio regime={regime} onChangeRegime={setRegime} proxySettings={proxySettings} />
-        )}
+          {activeTab === 'hardener' && (
+            <ProtocolHardener
+              regime={regime}
+              onChangeRegime={setRegime}
+              proxySettings={proxySettings}
+              subscriptions={v2raySubscriptions}
+              activeSubscriptionId={activeSubscription?.id ?? null}
+              refreshingSubId={refreshingSubId}
+              onSaveSubscription={handleSaveSubscription}
+              onSelectSubscription={setActiveV2raySubId}
+              onRefreshSubscription={handleRefreshSubscription}
+              onDeleteSubscription={handleDeleteSubscription}
+            />
+          )}
 
-        {activeTab === 'hardener' && (
-          <ProtocolHardener
-            regime={regime}
-            onChangeRegime={setRegime}
-            proxySettings={proxySettings}
-            subscriptions={v2raySubscriptions}
-            activeSubscriptionId={activeSubscription?.id ?? null}
-            refreshingSubId={refreshingSubId}
-            onSaveSubscription={handleSaveSubscription}
-            onSelectSubscription={setActiveV2raySubId}
-            onRefreshSubscription={handleRefreshSubscription}
-            onDeleteSubscription={handleDeleteSubscription}
-          />
-        )}
+          {activeTab === 'blackout' && (
+            <BlackoutSafety
+              guardrails={guardrails}
+              onChangeGuardrails={setGuardrails}
+              proxySettings={proxySettings}
+            />
+          )}
 
-        {activeTab === 'blackout' && (
-          <BlackoutSafety
-            guardrails={guardrails}
-            onChangeGuardrails={setGuardrails}
-            proxySettings={proxySettings}
-          />
-        )}
-
-        {activeTab === 'github' && (
-          <GithubBuilder
-            buildConfig={buildConfig}
-            onChangeBuildConfig={setBuildConfig}
-            onExportSourceForGit={handleExportSourceForGit}
-            isExportingSource={isExportingSource}
-          />
-        )}
+          {activeTab === 'github' && (
+            <GithubBuilder
+              buildConfig={buildConfig}
+              onChangeBuildConfig={setBuildConfig}
+              onExportSourceForGit={handleExportSourceForGit}
+              isExportingSource={isExportingSource}
+            />
+          )}
+        </div>
       </main>
 
       <footer className="border-t border-slate-200 bg-white">

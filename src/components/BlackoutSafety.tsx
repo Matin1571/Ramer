@@ -2043,13 +2043,13 @@ export function BlackoutSafety({
       {/* ⋮ Per-Server Settings Modal (Contains config & ONLY that server's resolvers — ZERO search/scanner!) */}
       {editingServerId && draftServer && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          className="ramer-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="dns-server-settings-modal-title"
           data-testid="dns-server-settings-modal"
         >
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl">
+          <div className="ramer-modal-enter flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
               <h3 id="dns-server-settings-modal-title" className="text-base font-bold text-slate-900">
                 تنظیمات سرور DNS: {draftServer.name}

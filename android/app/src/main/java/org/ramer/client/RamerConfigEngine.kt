@@ -3421,7 +3421,9 @@ object RamerConfigEngine {
         proxyAuthUser: String = "",
         proxyAuthPass: String = "",
         parsedWireguard: ParsedProxy? = null,
-        masqueSni: String = ""
+        masqueSni: String = "",
+        proxyViaWarpInWarp: Boolean = false,
+        warpLocationHint: String = "DE"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -3551,6 +3553,11 @@ object RamerConfigEngine {
                     put("proxy_network", proxyNetwork)
                     put("proxy_path", proxyPath)
                     put("proxy_security", proxySecurity)
+                    if (proxyViaWarpInWarp) {
+                        put("proxy_via_warp_in_warp", true)
+                        put("warp_location_hint", warpLocationHint.trim().ifEmpty { "DE" })
+                        appendAetherOptions()
+                    }
                     if (parsedWireguard != null && (parsedWireguard.scheme == "wireguard" || parsedWireguard.scheme == "amneziawg")) {
                         put("wg_private_key", parsedWireguard.idOrPassword)
                         put("wg_peer_public_key", parsedWireguard.peerPublicKey)

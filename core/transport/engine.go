@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,11 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
+
+func init() {
+	debug.SetMemoryLimit(96 << 20)
+	debug.SetGCPercent(65)
+}
 
 // ClientProfile represents a parsed RAM VPN JSON configuration exported from Android.
 type ClientProfile struct {
@@ -94,6 +100,8 @@ type ClientProfile struct {
 	Ikev2ViaAether      *bool    `json:"ikev2_via_aether"`
 	Ikev2AutoCA         *bool    `json:"ikev2_auto_ca"`
 	Ikev2CaHashesHex    string   `json:"ikev2_ca_hashes_hex"`
+	ProxyViaWarpInWarp  bool     `json:"proxy_via_warp_in_warp"`
+	WarpLocationHint    string   `json:"warp_location_hint"`
 	KillSwitch          bool     `json:"kill_switch"`
 	AdBlocker           bool     `json:"ad_blocker"`
 	BypassIran          *bool    `json:"bypass_iran"`
@@ -465,6 +473,19 @@ func writeNonBlockWithRetry(f *os.File, data []byte) {
 	}
 }
 
+func tunPumpIdleSleep(idleSpins int) time.Duration {
+	switch {
+	case idleSpins < 8:
+		return 150 * time.Microsecond
+	case idleSpins < 24:
+		return 600 * time.Microsecond
+	case idleSpins < 64:
+		return 2 * time.Millisecond
+	default:
+		return 6 * time.Millisecond
+	}
+}
+
 // ensurePersistentTunRouter starts tun2socks AT MOST ONCE per process over an AF_UNIX SOCK_DGRAM
 // socketpair and routes all TCP/UDP SOCKS5 streams dynamically via activeSocksTarget.
 // Never calling engine.Stop()/Start() a second time prevents gVisor/tun2socks v2.6.0 teardown
@@ -530,18 +551,22 @@ func ensurePersistentTunRouter() error {
 		go func() {
 			defer func() { _ = recover() }()
 			buf := make([]byte, 65536)
+			idleSpins := 0
 			for {
 				n, rErr := clientFile.Read(buf)
 				if n > 0 {
+					idleSpins = 0
 					if tf := activeTunFile.Load(); tf != nil {
 						writeNonBlockWithRetry(tf, buf[:n])
 					}
 				}
 				if rErr != nil {
 					if errors.Is(rErr, os.ErrDeadlineExceeded) || errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
-						time.Sleep(150 * time.Microsecond)
+						idleSpins++
+						time.Sleep(tunPumpIdleSleep(idleSpins))
 						continue
 					}
+					idleSpins = 0
 					time.Sleep(5 * time.Millisecond)
 				}
 			}
@@ -578,9 +603,10 @@ type Engine struct {
 	mu                 sync.Mutex
 	listener           net.Listener
 	httpListener       net.Listener
-	internalListener   net.Listener
-	internalSocksAddr  string
-	xrayServer         *xraycore.Instance
+	internalListener    net.Listener
+	internalSocksAddr   string
+	freeBridgeSocksAddr string
+	xrayServer          *xraycore.Instance
 	httpClient         *http.Client
 	warpMu             sync.Mutex
 	wgDevice           *device.Device
@@ -865,7 +891,93 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
 	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
-	if isXrayMode {
+	bindPublicListeners := func() error {
+		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
+		if lErr != nil {
+			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
+			if lErr != nil {
+				return lErr
+			}
+			prof.LocalSocksAddr = ln.Addr().String()
+			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
+		}
+		eng.listener = ln
+		requireSocksAuth := strings.TrimSpace(prof.ProxyAuthUser) != ""
+		go eng.serveSocksLoopOn(ln, requireSocksAuth)
+
+		if requireSocksAuth {
+			if intLn, intErr := net.Listen("tcp", "127.0.0.1:0"); intErr == nil {
+				eng.internalListener = intLn
+				eng.internalSocksAddr = intLn.Addr().String()
+				go eng.serveSocksLoopOn(intLn, false)
+			}
+		}
+
+		if httpAddr := strings.TrimSpace(prof.LocalHttpAddr); httpAddr != "" {
+			if hLn, hErr := net.Listen("tcp", httpAddr); hErr == nil {
+				eng.httpListener = hLn
+				go eng.serveHttpProxyLoop(hLn)
+			}
+		}
+		return nil
+	}
+
+	if isXrayMode && prof.ProxyViaWarpInWarp {
+		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
+			clearActiveOnErr()
+			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
+			eng.closeSessionTunFile()
+			return errors.New("empty xray config json")
+		}
+		if lErr := bindPublicListeners(); lErr != nil {
+			clearActiveOnErr()
+			eng.running.Store(false)
+			eng.closeSessionTunFile()
+			return fmt.Errorf("socks listener failed: %w", lErr)
+		}
+		bridgeAp, brErr := allocateFreeLoopbackAddrPort()
+		if brErr != nil {
+			clearActiveOnErr()
+			eng.Stop()
+			return fmt.Errorf("free bridge port alloc failed: %w", brErr)
+		}
+		eng.freeBridgeSocksAddr = bridgeAp.String()
+		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+			prof.XrayConfigJSON,
+			"127.0.0.1",
+			int(bridgeAp.Port()),
+			"",
+			"",
+			"",
+			0,
+			prof.AdBlocker,
+			prof.hasDomesticBypassEnabled(),
+		)
+		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
+		if loadErr != nil {
+			clearActiveOnErr()
+			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی V2Ray")
+			eng.Stop()
+			return fmt.Errorf("xray config error: %w", loadErr)
+		}
+		xsrv, newErr := xraycore.New(xcfg)
+		if newErr != nil {
+			clearActiveOnErr()
+			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
+			eng.Stop()
+			return fmt.Errorf("xray init error: %w", newErr)
+		}
+		if startErr := xsrv.Start(); startErr != nil {
+			_ = xsrv.Close()
+			clearActiveOnErr()
+			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
+			eng.Stop()
+			return fmt.Errorf("xray start error: %w", startErr)
+		}
+		eng.xrayServer = xsrv
+		eng.activeTransport.Store("امنیت بالا (۱/۲): در حال اتصال به سرور رایگان V2Ray...")
+		go eng.startXrayWithWarpInWarpSession()
+	} else if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			clearActiveOnErr()
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
@@ -923,35 +1035,11 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.activeTransport.Store("در حال برقراری ارتباط واقعی با سرور V2Ray...")
 		go eng.verifyXrayConnectivity()
 	} else {
-		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
-		if lErr != nil {
-			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
-			if lErr != nil {
-				clearActiveOnErr()
-				eng.running.Store(false)
-				eng.closeSessionTunFile()
-				return fmt.Errorf("socks listener failed: %w", lErr)
-			}
-			prof.LocalSocksAddr = ln.Addr().String()
-			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
-		}
-		eng.listener = ln
-		requireSocksAuth := strings.TrimSpace(prof.ProxyAuthUser) != ""
-		go eng.serveSocksLoopOn(ln, requireSocksAuth)
-
-		if requireSocksAuth {
-			if intLn, intErr := net.Listen("tcp", "127.0.0.1:0"); intErr == nil {
-				eng.internalListener = intLn
-				eng.internalSocksAddr = intLn.Addr().String()
-				go eng.serveSocksLoopOn(intLn, false)
-			}
-		}
-
-		if httpAddr := strings.TrimSpace(prof.LocalHttpAddr); httpAddr != "" {
-			if hLn, hErr := net.Listen("tcp", httpAddr); hErr == nil {
-				eng.httpListener = hLn
-				go eng.serveHttpProxyLoop(hLn)
-			}
+		if lErr := bindPublicListeners(); lErr != nil {
+			clearActiveOnErr()
+			eng.running.Store(false)
+			eng.closeSessionTunFile()
+			return fmt.Errorf("socks listener failed: %w", lErr)
 		}
 
 		switch {
@@ -963,6 +1051,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startIkev2Session()
 		case isDnsTunnelMode(prof.Mode):
 			go eng.startDnsTunnelSession()
+		case isWireguardEngineMode(prof.Mode) && prof.ProxyViaWarpInWarp:
+			go eng.startWireguardWithWarpInWarpSession()
 		case isWireguardEngineMode(prof.Mode):
 			go eng.startAmneziaWireguardSession()
 		default:
@@ -1020,9 +1110,11 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			defer func() { _ = recover() }()
 			defer close(done)
 			buf := make([]byte, 65536)
+			idleSpins := 0
 			for {
 				n, rErr := tf.Read(buf)
 				if n > 0 && tunBridgeClient != nil {
+					idleSpins = 0
 					writeNonBlockWithRetry(tunBridgeClient, buf[:n])
 				}
 				if rErr != nil {
@@ -1030,7 +1122,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 						if !eng.running.Load() || eng.stopping.Load() {
 							return
 						}
-						time.Sleep(150 * time.Microsecond)
+						idleSpins++
+						time.Sleep(tunPumpIdleSleep(idleSpins))
 						continue
 					}
 					return
@@ -1171,29 +1264,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 					return
 				}
 				var code string
-				switch e.profile.Mode {
-				case "psiphon":
-					if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							return dialViaSocks5(sAddr, addr, 4*time.Second)
-						})
-					}
-				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
-					sAddr, sUser, sPass := e.activeInternalSocksAddr()
-					if sAddr != "" {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							return dialViaSocks5WithAuth(sAddr, addr, sUser, sPass, 4*time.Second)
-						})
-					}
-				case "wireguard", "wg", "amneziawg", "awg":
-					if awgSess := e.getAmneziaSess(); awgSess != nil {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-							defer cancel()
-							return awgSess.Dial(ctx, "tcp", addr)
-						})
-					}
-				case "aether", "warp":
+				if e.profile.ProxyViaWarpInWarp {
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
 						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
 							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
@@ -1201,21 +1272,53 @@ func (e *Engine) triggerCountryProbeAsync() {
 							return wgN.DialContext(ctx, "tcp", addr)
 						})
 					}
+				} else {
+					switch e.profile.Mode {
+					case "psiphon":
+						if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								return dialViaSocks5(sAddr, addr, 4*time.Second)
+							})
+						}
+					case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
+						sAddr, sUser, sPass := e.activeInternalSocksAddr()
+						if sAddr != "" {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								return dialViaSocks5WithAuth(sAddr, addr, sUser, sPass, 4*time.Second)
+							})
+						}
+					case "wireguard", "wg", "amneziawg", "awg":
+						if awgSess := e.getAmneziaSess(); awgSess != nil {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+								defer cancel()
+								return awgSess.Dial(ctx, "tcp", addr)
+							})
+						}
+					case "aether", "warp":
+						if wgN := e.getActiveMciWgNet(); wgN != nil {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+								defer cancel()
+								return wgN.DialContext(ctx, "tcp", addr)
+							})
+						}
 				case "ikev2", "relay", "ikev2-eap":
-					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-							defer cancel()
-							return ikSess.tnet.DialContext(ctx, "tcp", addr)
-						})
-					}
+						if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+								defer cancel()
+								return ikSess.tnet.DialContext(ctx, "tcp", addr)
+							})
+						}
 				default:
-					if isDnsTunnelMode(e.profile.Mode) {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
-							defer cancel()
-							return e.dialDnsTunnelTarget(ctx, addr)
-						})
+						if isDnsTunnelMode(e.profile.Mode) {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+								defer cancel()
+								return e.dialDnsTunnelTarget(ctx, addr)
+							})
+						}
 					}
 				}
 				if code != "" && e.running.Load() {
@@ -5927,7 +6030,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		cpBuf := make([]byte, 64*1024)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		cpBuf := *bp
 		for {
 			n, rErr := c.Read(cpBuf)
 			if n > 0 {
@@ -5950,7 +6055,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		cpBuf := make([]byte, 64*1024)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		cpBuf := *bp
 		for {
 			n, rErr := dst.Read(cpBuf)
 			if n > 0 {
@@ -7015,7 +7122,7 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 	}
 
 	switch {
-	case isAetherMode(e.profile.Mode):
+	case isAetherMode(e.profile.Mode) || (!e.isChildUpstream && e.profile.ProxyViaWarpInWarp):
 		e.handleMciWarpStream(clientConn, targetAddr)
 		return
 
@@ -7259,11 +7366,16 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if port == 53 && isAetherMode(e.profile.Mode) {
+	useWarpInWarp := isAetherMode(e.profile.Mode) || (!e.isChildUpstream && e.profile.ProxyViaWarpInWarp)
+
+	if port == 53 && useWarpInWarp {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
 			out := append(append([]byte(nil), hdr...), resp...)
 			_, _ = udpConn.WriteToUDP(out, clientAddr)
+			return
+		}
+		if e.profile.ProxyViaWarpInWarp {
 			return
 		}
 	}
@@ -7286,7 +7398,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		return
 	}
 
-	if isWireguardEngineMode(e.profile.Mode) {
+	if isWireguardEngineMode(e.profile.Mode) && !e.profile.ProxyViaWarpInWarp {
 		e.handleAmneziaWgUDP(udpConn, clientAddr, hdr, payload, host, port)
 		return
 	}
@@ -7303,7 +7415,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	}
 
 	// Prevent QUIC UDP:443 leaks when running pure TCP MASQUE without UDP WireGuard leg
-	if isAetherMode(e.profile.Mode) && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
+	if useWarpInWarp && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
 		return
 	}
 
@@ -7311,7 +7423,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	if curNet == nil {
 		curNet = e.getWgNet()
 	}
-	if isAetherMode(e.profile.Mode) && e.warpReady.Load() && curNet != nil {
+	if useWarpInWarp && e.warpReady.Load() && curNet != nil {
 		ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
@@ -7330,7 +7442,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if e.profile.KillSwitch {
+	if e.profile.KillSwitch || e.profile.ProxyViaWarpInWarp {
 		return
 	}
 

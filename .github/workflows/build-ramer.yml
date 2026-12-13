@@ -5,6 +5,9 @@ on:
     branches: [ '**' ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android-apk:
     name: Build Android APK
@@ -12,6 +15,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 15
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5
@@ -130,3 +135,49 @@ jobs:
           name: Ramer-Android-Debug.apk
           path: Ramer-Android-Debug.apk
           archive: false
+
+      - name: Prepare Release Tag & Release Notes
+        id: release_meta
+        run: |
+          set -euo pipefail
+          APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
+          APP_VERSION="${APP_VERSION:-1.1.1}"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            RELEASE_TAG="v${APP_VERSION}-b${GITHUB_RUN_NUMBER}"
+          fi
+          APK_SHA=$(awk '{print $1}' ramer-android.sha256 || echo "unavailable")
+          APK_SIZE=$(du -h "Ramer-Android-Debug.apk" | awk '{print $1}')
+          SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
+          {
+            echo "## Ramer ${RELEASE_TAG} — Android APK"
+            echo ""
+            echo "- **Build:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` on \`${GITHUB_REF_NAME:-main}\`)"
+            echo "- **APK File:** \`Ramer-Android-Debug.apk\` (${APK_SIZE})"
+            echo "- **SHA-256:** \`${APK_SHA}\`"
+            echo ""
+            echo "### Highlights"
+            echo "- On-device AES-256-GCM encrypted preferences backed by Android Keystore (\`RamerSecurePrefs\`)"
+            echo "- Free repositories High-Security layer (**WARP-in-WARP Germany**) toggle + 10s shield confirmation"
+            echo "- Thermal & battery protection with Go GC/memory limits, adaptive EAGAIN backoff, and Android PowerManager scaling"
+            echo "- Smooth GPU-composited animations across tabs, dialogs, and connect/disconnect transitions"
+            echo ""
+            echo "### Recent Commits"
+            git log -n 8 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
+          } > RELEASE_NOTES.md
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG (Android APK)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Version to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          name: ${{ steps.release_meta.outputs.name }}
+          body_path: RELEASE_NOTES.md
+          make_latest: true
+          files: |
+            Ramer-Android-Debug.apk
+            ramer-android.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -116,11 +116,11 @@ export function QrScannerModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="qr-scanner-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+      className="ramer-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-4"
+        className="ramer-modal-enter w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">

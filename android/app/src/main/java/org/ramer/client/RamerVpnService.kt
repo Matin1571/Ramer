@@ -41,7 +41,6 @@ class RamerVpnService : VpnService() {
         const val EXTRA_ERROR = "error"
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
-        private const val PREFS_NAME = "ramvpn_prefs_v5"
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
@@ -74,7 +73,7 @@ class RamerVpnService : VpnService() {
             if (mem > 0L) return mem
             if (!isServiceRunning) return 0L
             return try {
-                val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val saved = RamerSecurePrefs.open(context)
                     .getLong(KEY_CONNECTED_SINCE_MS, 0L)
                 if (saved > 0L) connectedSinceEpochMs = saved
                 saved
@@ -86,7 +85,7 @@ class RamerVpnService : VpnService() {
         private fun persistConnectedSinceMs(context: Context, epochMs: Long) {
             connectedSinceEpochMs = epochMs
             try {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                RamerSecurePrefs.open(context)
                     .edit()
                     .putLong(KEY_CONNECTED_SINCE_MS, epochMs)
                     .apply()

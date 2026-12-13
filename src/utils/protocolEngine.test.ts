@@ -645,7 +645,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 176);
+  assert.equal(files.length, 177);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -1902,7 +1902,8 @@ test('templates & disk enforce fast 20-worker multi-CDN Homayoun selection, dire
 
   // 2. 20-worker ExecutorCompletionService scanning + parallel 8-finalist high-throughput scoring
   assert.match(mainActivityKt, /ExecutorCompletionService/);
-  assert.match(mainActivityKt, /Executors\.newFixedThreadPool\(20\)/);
+  assert.match(mainActivityKt, /Executors\.newFixedThreadPool\((?:20|probePoolWorkers)\)/);
+  assert.match(mainActivityKt, /probePoolWorkers = if \(isDeviceWarmOrSaver\(\)\) 10 else 20/);
   assert.match(mainActivityKt, /Executors\.newFixedThreadPool\(4\)/);
   assert.match(mainActivityKt, /speedKBps \* 12_000L/);
   assert.match(mainActivityKt, /remRes\.speedKBps >= 350L/);
@@ -2637,4 +2638,86 @@ test('Recommended 25-server Free repos, list customization helpers, and 8 Androi
   assert.match(mainKt, /repo\.id == "homayoun" \|\| repo\.id == "anonymous"/);
   assert.doesNotMatch(cfgKt, /patterniha/);
 });
+
+test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal guard, animations, GitHub Releases workflow, and full template parity', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.1',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+
+  const parityPaths = [
+    '.github/workflows/build-ramer.yml',
+    'core/transport/aether_engine.go',
+    'core/transport/engine.go',
+    'core/transport/amnezia_engine.go',
+    'core/transport/engine_test.go',
+    'core/transport/dns_tunnel_engine.go',
+    'android/app/src/main/res/layout/activity_main.xml',
+    'android/app/src/main/java/org/ramer/client/RamerSecurePrefs.kt',
+    'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
+    'android/app/src/main/java/org/ramer/client/MainActivity.kt',
+    'android/app/src/main/java/org/ramer/client/RamerVpnService.kt',
+  ];
+
+  for (const relPath of parityPaths) {
+    const entry = files.find((f) => f.path === relPath);
+    assert.ok(entry, `Missing template entry: ${relPath}`);
+    assert.equal(entry.content, fs.readFileSync(relPath, 'utf8'), `Disk-vs-template mismatch for ${relPath}`);
+  }
+
+  const securePrefsKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerSecurePrefs.kt', 'utf8');
+  const vpnServiceKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
+  const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const wfYml = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
+  const webHardener = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
+  const webCss = fs.readFileSync('src/index.css', 'utf8');
+
+  // 1. On-device AES-256-GCM encrypted prefs (zero direct getSharedPreferences in UI/service)
+  assert.match(securePrefsKt, /AES\/GCM\/NoPadding/);
+  assert.match(securePrefsKt, /AndroidKeyStore/);
+  assert.match(securePrefsKt, /deleteSharedPreferences\(LEGACY_PREFS_NAME\)/);
+  assert.doesNotMatch(mainKt, /\.getSharedPreferences\(/);
+  assert.doesNotMatch(vpnServiceKt, /\.getSharedPreferences\(/);
+  assert.match(mainKt, /RamerSecurePrefs\.open\(this\)/);
+  assert.match(vpnServiceKt, /RamerSecurePrefs\.open\(context\)/);
+
+  // 2. Free High-Security WARP-in-WARP (Germany) on Android + Go + Web
+  assert.match(layoutXml, /android:id="@\+id\/switchFreeHighSecurity"/);
+  assert.match(mainKt, /fun showFreeHighSecurityInfoDialog/);
+  assert.match(mainKt, /isFreeRepoConnection: Boolean = false/);
+  assert.match(cfgKt, /proxyViaWarpInWarp: Boolean = false/);
+  assert.match(cfgKt, /put\("proxy_via_warp_in_warp", true\)/);
+  assert.match(cfgKt, /put\("warp_location_hint", warpLocationHint\.trim\(\)\.ifEmpty \{ "DE" \}\)/);
+  assert.match(engineGo, /ProxyViaWarpInWarp\s+bool\s+`json:"proxy_via_warp_in_warp"`/);
+  assert.match(engineGo, /useWarpInWarp := isAetherMode\(e\.profile\.Mode\) \|\| \(!e\.isChildUpstream && e\.profile\.ProxyViaWarpInWarp\)/);
+  assert.match(aetherGo, /xraycore "github\.com\/xtls\/xray-core\/core"/);
+  assert.match(aetherGo, /func \(e \*Engine\) startProxyViaWarpInWarpSession\(/);
+  assert.match(webHardener, /data-testid="free-high-security-toggle"/);
+  assert.match(webHardener, /data-testid="btn-free-high-security"/);
+  assert.match(webHardener, /data-testid="free-german-layer-modal"/);
+
+  // 3. Thermal & battery protection + GPU animations
+  assert.match(engineGo, /debug\.SetMemoryLimit\(96 << 20\)/);
+  assert.match(engineGo, /func tunPumpIdleSleep\(/);
+  assert.match(mainKt, /fun isDeviceWarmOrSaver\(\): Boolean/);
+  assert.match(mainKt, /fun animateDialogCardEntrance\(/);
+  assert.match(webCss, /@keyframes ramerPanelEnter/);
+  assert.match(webCss, /@media \(prefers-reduced-motion: reduce\)/);
+
+  // 4. GitHub Actions auto-publishing every APK build to Releases with Release Notes
+  assert.match(wfYml, /contents:\s*write/);
+  assert.match(wfYml, /softprops\/action-gh-release@v2/);
+  assert.match(wfYml, /RELEASE_NOTES\.md/);
+  assert.match(wfYml, /v\$\{APP_VERSION\}-b\$\{GITHUB_RUN_NUMBER\}/);
+});
+
 

@@ -16,146 +16,190 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
     .map((seg) => seg.replace(/_/g, '_1'))
     .join('_');
 
-  const workflowLines = [
-    `name: Build ${safeName} Android APK`,
-    ``,
-    `on:`,
-    `  push:`,
-    `    branches: [ '**' ]`,
-    `  workflow_dispatch:`,
-    ``,
-    `jobs:`,
-  ];
+  const workflowYaml = `name: Build ${safeName} Android APK
 
-  if (cfg.includeAndroidApk) {
-    workflowLines.push(
-      `  build-android-apk:`,
-      `    name: Build Android APK`,
-      `    runs-on: ubuntu-latest`,
-      `    steps:`,
-      `      - name: Checkout repository`,
-      `        uses: actions/checkout@v4`,
-      ``,
-      `      - name: Set up Go 1.26`,
-      `        uses: actions/setup-go@v5`,
-      `        with:`,
-      `          go-version: '1.26.x'`,
-      `          cache: false`,
-      ``,
-      `      - name: Set up Java 17`,
-      `        uses: actions/setup-java@v5`,
-      `        with:`,
-      `          distribution: 'temurin'`,
-      `          java-version: '17'`,
-      ``,
-      `      - name: Resolve & Verify Go Core Dependencies`,
-      `        working-directory: core`,
-      `        run: |`,
-      `          go mod tidy`,
-      `          go mod download`,
-      `          go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport`,
-      ``,
-      `      - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)`,
-      `        working-directory: core`,
-      `        run: |`,
-      `          set -euo pipefail`,
-      `          NDK_DIR="\${ANDROID_NDK_LATEST_HOME:-\${ANDROID_NDK_HOME:-}}"`,
-      `          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then`,
-      `            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)`,
-      `          fi`,
-      `          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then`,
-      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true`,
-      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"`,
-      `            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"`,
-      `          fi`,
-      `          echo "Using Android NDK: $NDK_DIR"`,
-      `          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"`,
-      `          CLANG="$TOOLCHAIN/aarch64-linux-android24-clang"`,
-      `          ls -l "$CLANG"`,
-      `          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a`,
-      `          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CLANG" \\`,
-      `            CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\`,
-      `            go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\`,
-      `            -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\`,
-      `            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .`,
-      `          "$TOOLCHAIN/llvm-objdump" -p ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so | grep LOAD || true`,
-      `          rm -f ../android/app/src/main/jniLibs/arm64-v8a/*.h`,
-      ``,
-      `      - name: Set up Gradle`,
-      `        uses: gradle/actions/setup-gradle@v4`,
-      `        with:`,
-      `          gradle-version: '8.9'`,
-      ``,
-      `      - name: Verify Keystore & Build Android Debug APK`,
-      `        working-directory: android`,
-      `        run: |`,
-      `          set -o pipefail`,
-      `          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null`,
-      `          rm -rf app/build/outputs/apk/debug`,
-      `          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {`,
-      `            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="`,
-      `            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log`,
-      `            exit 1`,
-      `          }`,
-      ``,
-      `      - name: Verify & Export Signed Flat Android APK`,
-      `        run: |`,
-      `          set -euo pipefail`,
-      `          find android/app/build/outputs/apk -maxdepth 4 -type f -name '*.apk' -ls || true`,
-      `          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)`,
-      `          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then`,
-      `            echo "ERROR: No signed debug APK produced under android/app/build/outputs/apk/debug"`,
-      `            exit 1`,
-      `          fi`,
-      `          echo "Selected APK_SRC=$APK_SRC"`,
-      `          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr | head -n 1 || true)`,
-      `          if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then`,
-      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true`,
-      `            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"`,
-      `            BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"`,
-      `          fi`,
-      `          echo "Using Android build-tools: $BUILD_TOOLS"`,
-      `          rm -f "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"`,
-      `          cp -f "$APK_SRC" "${safeName}-Android-Debug.apk"`,
-      `          "$BUILD_TOOLS/zipalign" -c -v 4 "${safeName}-Android-Debug.apk"`,
-      `          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"`,
-      `          if [ -x "$BUILD_TOOLS/aapt2" ]; then`,
-      `            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" >/tmp/aapt2-badging.txt`,
-      `            head -n 25 /tmp/aapt2-badging.txt`,
-      `          fi`,
-      `          python3 -c '`,
-      `          import struct, zipfile`,
-      `          apk_path = "${safeName}-Android-Debug.apk"`,
-      `          with open(apk_path, "rb") as fp:`,
-      `              apk_bytes = fp.read()`,
-      `          with zipfile.ZipFile(apk_path, "r") as zf:`,
-      `              bad = zf.testzip()`,
-      `              assert bad is None, f"Corrupt zip entry: {bad}"`,
-      `              so = [i for i in zf.infolist() if i.filename.endswith(".so")]`,
-      `              assert so, "Missing native .so in APK"`,
-      `              for i in so:`,
-      `                  print(f"Verified native .so: {i.filename} (compress={i.compress_type}, size={i.file_size}, compressed={i.compress_size})")`,
-      `              arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)`,
-      `              assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"`,
-      `              sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])`,
-      `              assert sig == b"PK\\x03\\x04", "Bad LFH sig for resources.arsc"`,
-      `              arsc_off = arsc.header_offset + 30 + fn_len + ex_len`,
-      `              assert arsc_off % 4 == 0, f"resources.arsc offset {arsc_off} is not 4-byte aligned"`,
-      `              names = set(zf.namelist())`,
-      `              assert "AndroidManifest.xml" in names, "Missing AndroidManifest.xml"`,
-      `              assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "Missing classes.dex"`,
-      `          '`,
-      `          sha256sum "${safeName}-Android-Debug.apk" | tee ramer-android.sha256`,
-      ``,
-      `      - name: Upload Android APK Artifact`,
-      `        uses: actions/upload-artifact@v7`,
-      `        with:`,
-      `          name: ${safeName}-Android-Debug.apk`,
-      `          path: ${safeName}-Android-Debug.apk`,
-      `          archive: false`,
-      ``
-    );
-  }
+on:
+  push:
+    branches: [ '**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 15
+
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Resolve & Verify Go Core Dependencies
+        working-directory: core
+        run: |
+          go mod tidy
+          go mod download
+          go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport
+
+      - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)
+        working-directory: core
+        run: |
+          set -euo pipefail
+          NDK_DIR="\${ANDROID_NDK_LATEST_HOME:-\${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_DIR="$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          echo "Using Android NDK: $NDK_DIR"
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CLANG="$TOOLCHAIN/aarch64-linux-android24-clang"
+          ls -l "$CLANG"
+          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
+          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CLANG" \\
+            CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+            go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
+            -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
+            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .
+          "$TOOLCHAIN/llvm-objdump" -p ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so | grep LOAD || true
+          rm -f ../android/app/src/main/jniLibs/arm64-v8a/*.h
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Verify Keystore & Build Android Debug APK
+        working-directory: android
+        run: |
+          set -o pipefail
+          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null
+          rm -rf app/build/outputs/apk/debug
+          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
+            echo "=== KOTLIN / GRADLE ERROR DETAILS ==="
+            grep -nE "^e:|Compilation error|FAILURE:|Execution failed|Unresolved reference|Type mismatch" -A 3 /tmp/gradle-build.log | tail -n 45 || tail -n 50 /tmp/gradle-build.log
+            exit 1
+          }
+
+      - name: Verify & Export Signed Flat Android APK
+        run: |
+          set -euo pipefail
+          find android/app/build/outputs/apk -maxdepth 4 -type f -name '*.apk' -ls || true
+          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "ERROR: No signed debug APK produced under android/app/build/outputs/apk/debug"
+            exit 1
+          fi
+          echo "Selected APK_SRC=$APK_SRC"
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr | head -n 1 || true)
+          if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+            BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          fi
+          echo "Using Android build-tools: $BUILD_TOOLS"
+          rm -f "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"
+          cp -f "$APK_SRC" "${safeName}-Android-Debug.apk"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "${safeName}-Android-Debug.apk"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"
+          if [ -x "$BUILD_TOOLS/aapt2" ]; then
+            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" >/tmp/aapt2-badging.txt
+            head -n 25 /tmp/aapt2-badging.txt
+          fi
+          python3 -c '
+          import struct, zipfile
+          apk_path = "${safeName}-Android-Debug.apk"
+          with open(apk_path, "rb") as fp:
+              apk_bytes = fp.read()
+          with zipfile.ZipFile(apk_path, "r") as zf:
+              bad = zf.testzip()
+              assert bad is None, f"Corrupt zip entry: {bad}"
+              so = [i for i in zf.infolist() if i.filename.endswith(".so")]
+              assert so, "Missing native .so in APK"
+              for i in so:
+                  print(f"Verified native .so: {i.filename} (compress={i.compress_type}, size={i.file_size}, compressed={i.compress_size})")
+              arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
+              assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"
+              sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])
+              assert sig == b"PK\\x03\\x04", "Bad LFH sig for resources.arsc"
+              arsc_off = arsc.header_offset + 30 + fn_len + ex_len
+              assert arsc_off % 4 == 0, f"resources.arsc offset {arsc_off} is not 4-byte aligned"
+              names = set(zf.namelist())
+              assert "AndroidManifest.xml" in names, "Missing AndroidManifest.xml"
+              assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "Missing classes.dex"
+          '
+          sha256sum "${safeName}-Android-Debug.apk" | tee ramer-android.sha256
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${safeName}-Android-Debug.apk
+          path: ${safeName}-Android-Debug.apk
+          archive: false
+
+      - name: Prepare Release Tag & Release Notes
+        id: release_meta
+        run: |
+          set -euo pipefail
+          APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
+          APP_VERSION="\${APP_VERSION:-1.1.1}"
+          if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
+            RELEASE_TAG="$GITHUB_REF_NAME"
+          else
+            RELEASE_TAG="v\${APP_VERSION}-b\${GITHUB_RUN_NUMBER}"
+          fi
+          APK_SHA=$(awk '{print $1}' ramer-android.sha256 || echo "unavailable")
+          APK_SIZE=$(du -h "${safeName}-Android-Debug.apk" | awk '{print $1}')
+          SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
+          {
+            echo "## ${safeName} \${RELEASE_TAG} — Android APK"
+            echo ""
+            echo "- **Build:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` on \\\`\${GITHUB_REF_NAME:-main}\\\`)"
+            echo "- **APK File:** \\\`${safeName}-Android-Debug.apk\\\` (\${APK_SIZE})"
+            echo "- **SHA-256:** \\\`\${APK_SHA}\\\`"
+            echo ""
+            echo "### Highlights"
+            echo "- On-device AES-256-GCM encrypted preferences backed by Android Keystore (\\\`RamerSecurePrefs\\\`)"
+            echo "- Free repositories High-Security layer (**WARP-in-WARP Germany**) toggle + 10s shield confirmation"
+            echo "- Thermal & battery protection with Go GC/memory limits, adaptive EAGAIN backoff, and Android PowerManager scaling"
+            echo "- Smooth GPU-composited animations across tabs, dialogs, and connect/disconnect transitions"
+            echo ""
+            echo "### Recent Commits"
+            git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
+          } > RELEASE_NOTES.md
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "name=${safeName} $RELEASE_TAG (Android APK)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Version to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: \${{ steps.release_meta.outputs.tag }}
+          name: \${{ steps.release_meta.outputs.name }}
+          body_path: RELEASE_NOTES.md
+          make_latest: true
+          files: |
+            ${safeName}-Android-Debug.apk
+            ramer-android.sha256
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+`;
 
   const goMod = `module github.com/ramer-net/ramer-core
 
@@ -509,6 +553,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	xraycore "github.com/xtls/xray-core/core"
 	"golang.org/x/net/http2"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -964,6 +1009,14 @@ func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecut
 }
 
 func newCleanCloudflareHTTPClient(fragSize int, sniHosts ...string) *http.Client {
+	return newCleanCloudflareHTTPClientWithDialer(fragSize, nil, sniHosts...)
+}
+
+func newCleanCloudflareHTTPClientWithDialer(
+	fragSize int,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+	sniHosts ...string,
+) *http.Client {
 	sniHost := "api.cloudflareclient.com"
 	if len(sniHosts) > 0 && strings.TrimSpace(sniHosts[0]) != "" {
 		sniHost = strings.TrimSpace(sniHosts[0])
@@ -971,11 +1024,17 @@ func newCleanCloudflareHTTPClient(fragSize int, sniHosts ...string) *http.Client
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			rawConn, err := dialer.DialContext(ctx, network, addr)
+			var rawConn net.Conn
+			var err error
+			if dialFn != nil {
+				rawConn, err = dialFn(ctx, network, addr)
+			} else {
+				rawConn, err = dialer.DialContext(ctx, network, addr)
+			}
 			if err != nil {
 				return nil, err
 			}
-			if fragSize > 0 {
+			if fragSize > 0 && dialFn == nil {
 				return &fragmentingConn{Conn: rawConn, fragSize: fragSize}, nil
 			}
 			return rawConn, nil
@@ -986,7 +1045,7 @@ func newCleanCloudflareHTTPClient(fragSize int, sniHosts ...string) *http.Client
 		},
 		IdleConnTimeout: 15 * time.Second,
 	}
-	return &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 6 * time.Second}
 }
 
 // RegisterWarpAccountJSON enrolls a free Cloudflare WARP WireGuard keypair using concurrent direct + fragmented TLS racing.
@@ -1000,6 +1059,10 @@ func RegisterWarpAccountJSON() string {
 }
 
 func registerWarpAccount() WarpAccountInfo {
+	return registerWarpAccountWithDialer(nil)
+}
+
+func registerWarpAccountWithDialer(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) WarpAccountInfo {
 	privB64, pubB64, err := GenerateX25519KeyPair()
 	if err != nil {
 		return WarpAccountInfo{
@@ -1046,7 +1109,7 @@ func registerWarpAccount() WarpAccountInfo {
 			defer func() { _ = recover() }()
 			defer wg.Done()
 
-			client := newCleanCloudflareHTTPClient(frag)
+			client := newCleanCloudflareHTTPClientWithDialer(frag, dialFn)
 			req, reqErr := http.NewRequestWithContext(raceCtx, "POST", targetURL, bytes.NewReader(reqBody))
 			if reqErr != nil {
 				return
@@ -2989,13 +3052,15 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 }
 
 func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
+	tuneTcpConnForSpeed(client)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 64*1024)
-		n, _ := io.CopyBuffer(remote, client, buf)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		n, _ := io.CopyBuffer(remote, client, *bp)
 		e.bytesUp.Add(n)
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
@@ -3009,8 +3074,9 @@ func (e *Engine) pipeMciBidirectional(client net.Conn, remote net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		buf := make([]byte, 64*1024)
-		n, _ := io.CopyBuffer(client, remote, buf)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		n, _ := io.CopyBuffer(client, remote, *bp)
 		e.bytesDown.Add(n)
 		if n > 0 {
 			e.lastFlowNano.Store(time.Now().UnixNano())
@@ -3293,6 +3359,13 @@ func buildMciMasqueCandidateList(enrolledHost string, preferred ...string) []str
 // enrollMciMasqueIdentity races all Cloudflare MASQUE registration URLs concurrently
 // so blocked/throttled endpoints never stall startup sequentially.
 func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
+	return enrollMciMasqueIdentityWithDialer(ctx, nil)
+}
+
+func enrollMciMasqueIdentityWithDialer(
+	ctx context.Context,
+	dialFn func(ctx context.Context, network, addr string) (net.Conn, error),
+) (*mciMasqueIdentity, error) {
 	clientCert, spkiB64, err := generateMciMasqueClientCert()
 	if err != nil {
 		return nil, err
@@ -3351,7 +3424,7 @@ func enrollMciMasqueIdentity(ctx context.Context) (*mciMasqueIdentity, error) {
 			if raceCtx.Err() != nil {
 				return
 			}
-			client := newCleanCloudflareHTTPClient(fragSize, hostHdr)
+			client := newCleanCloudflareHTTPClientWithDialer(fragSize, dialFn, hostHdr)
 			req, reqErr := http.NewRequestWithContext(raceCtx, "POST", baseURL, bytes.NewReader(regBody))
 			if reqErr != nil {
 				resCh <- enrollRes{err: reqErr}
@@ -5280,6 +5353,437 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 		Error:     "",
 	})
 }
+
+// startXrayWithWarpInWarpSession verifies the internal Free Xray bridge (with auto-regime anti-DPI fallback)
+// and chains nested Aether WARP-in-WARP (Germany/EU shield) strictly over that Free Xray tunnel.
+func (e *Engine) startXrayWithWarpInWarpSession() {
+	defer func() { _ = recover() }()
+	bridgeAddr := strings.TrimSpace(e.freeBridgeSocksAddr)
+	if bridgeAddr == "" {
+		e.markFailed("پورت داخلی پل Xray آماده نیست.", "خطای راه‌اندازی لایه امنیت بالا")
+		return
+	}
+
+	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
+	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
+	domesticSplit := e.hasDomesticBypassEnabled()
+	var candidates []xrayCandidateSpec
+	if isAutoRegime {
+		candidates = buildXrayAdaptiveCandidateConfigsWithOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit)
+	}
+
+	bridgeReady := false
+	for attempt := 0; attempt < 3 && e.running.Load() && time.Now().Before(deadline); attempt++ {
+		if probeSocks5Target(bridgeAddr, "1.1.1.1", 443, "cloudflare-dns.com", 4500*time.Millisecond) == nil {
+			bridgeReady = true
+			break
+		}
+		if probeSocks5Target(bridgeAddr, "cp.cloudflare.com", 80, "", 3800*time.Millisecond) == nil {
+			bridgeReady = true
+			break
+		}
+		if isAutoRegime && attempt == 0 && len(candidates) > 1 {
+			_, bridgePort := splitHostPortWithDefault(bridgeAddr, "127.0.0.1", 0)
+			for _, cand := range candidates[1:] {
+				if !e.running.Load() || !time.Now().Before(deadline) {
+					break
+				}
+				e.activeTransport.Store("امنیت بالا (۱/۲): آزمایش مسیر " + cand.Label + " روی سرور رایگان...")
+				ap, apErr := allocateFreeLoopbackAddrPort()
+				if apErr != nil {
+					continue
+				}
+				probeCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, int(ap.Port()), e.profile.AdBlocker, domesticSplit)
+				xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
+				if loadErr != nil {
+					continue
+				}
+				probeSrv, newErr := xraycore.New(xcfg)
+				if newErr != nil {
+					continue
+				}
+				if sErr := probeSrv.Start(); sErr != nil {
+					_ = probeSrv.Close()
+					continue
+				}
+				pErr := probeSocks5Target(ap.String(), "1.1.1.1", 443, "cloudflare-dns.com", 4500*time.Millisecond)
+				if pErr != nil {
+					pErr = probeSocks5Target(ap.String(), "cp.cloudflare.com", 80, "", 4000*time.Millisecond)
+				}
+				_ = probeSrv.Close()
+				if pErr == nil && e.running.Load() && bridgePort > 0 {
+					e.mu.Lock()
+					oldSrv := e.xrayServer
+					e.xrayServer = nil
+					e.mu.Unlock()
+					if oldSrv != nil {
+						_ = oldSrv.Close()
+					}
+					finalJSON := prepareXrayConfigForEngineWithProxyOptions(
+						cand.ConfigJSON,
+						"127.0.0.1",
+						bridgePort,
+						"",
+						"",
+						"",
+						0,
+						e.profile.AdBlocker,
+						domesticSplit,
+					)
+					if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalJSON)); fLoadErr == nil {
+						if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
+							if fStartErr := fSrv.Start(); fStartErr == nil {
+								e.mu.Lock()
+								if e.running.Load() {
+									e.xrayServer = fSrv
+									e.mu.Unlock()
+									bridgeReady = true
+									break
+								}
+								e.mu.Unlock()
+								_ = fSrv.Close()
+							} else {
+								_ = fSrv.Close()
+							}
+						}
+					}
+				}
+			}
+			if bridgeReady {
+				break
+			}
+		}
+		select {
+		case <-e.stopCh:
+			return
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
+
+	if !e.running.Load() {
+		return
+	}
+	if !bridgeReady {
+		e.markFailed("سرور رایگان V2Ray پاسخگو نبود؛ لطفاً سرور دیگری از مخزن انتخاب کنید.", "خطای مرحله اول (سرور رایگان)")
+		return
+	}
+
+	upstreamDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		timeout := 6 * time.Second
+		if dl, ok := ctx.Deadline(); ok {
+			rem := time.Until(dl)
+			if rem > 0 && rem < timeout {
+				timeout = rem
+			}
+		}
+		return dialViaSocks5(bridgeAddr, addr, timeout)
+	}
+	e.startProxyViaWarpInWarpSession("سرور رایگان V2Ray", deadline, upstreamDial)
+}
+
+// startWireguardWithWarpInWarpSession brings up an internal WireGuard/AmneziaWG Free server session
+// and chains nested Aether WARP-in-WARP (Germany/EU shield) strictly through it.
+func (e *Engine) startWireguardWithWarpInWarpSession() {
+	defer func() { _ = recover() }()
+	e.activeTransport.Store("امنیت بالا (۱/۲): در حال اتصال به سرور رایگان WireGuard...")
+	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
+	awgSess, err := e.connectAmneziaWireguardInternal(deadline)
+	if err != nil || awgSess == nil {
+		if e.running.Load() {
+			msg := "اتصال مرحله اول به سرور رایگان WireGuard برقرار نشد"
+			if err != nil {
+				msg += ": " + err.Error()
+			}
+			e.markFailed(msg, "خطای مرحله اول WireGuard")
+		}
+		return
+	}
+	e.mu.Lock()
+	if !e.running.Load() {
+		e.mu.Unlock()
+		awgSess.Close()
+		return
+	}
+	e.awgSess = awgSess
+	e.mu.Unlock()
+
+	upstreamDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return awgSess.Dial(ctx, network, addr)
+	}
+	e.startProxyViaWarpInWarpSession("سرور رایگان WireGuard", deadline, upstreamDial)
+}
+
+// startProxyViaWarpInWarpSession constructs a 2-layer nested WARP-in-WARP (Gool) session
+// dialed strictly through the connected Free server upstreamDial so neither ISP nor the Free server
+// can observe real user destinations or plaintext payloads.
+func (e *Engine) startProxyViaWarpInWarpSession(
+	upstreamLabel string,
+	deadline time.Time,
+	upstreamDial func(ctx context.Context, network, addr string) (net.Conn, error),
+) {
+	if !e.running.Load() || upstreamDial == nil {
+		return
+	}
+	e.activeTransport.Store("امنیت بالا (۲/۲): دریافت کلید WARP-in-WARP آلمان از طریق " + upstreamLabel + "...")
+
+	privB64 := strings.TrimSpace(e.profile.WarpPrivateKey)
+	peerPubB64 := strings.TrimSpace(e.profile.WarpPeerPublicKey)
+	if peerPubB64 == "" {
+		peerPubB64 = defaultWarpPeerPubKey
+	}
+	reservedBytes := [3]byte{}
+	if len(e.profile.WarpReserved) >= 3 {
+		reservedBytes = [3]byte{
+			byte(e.profile.WarpReserved[0] & 0xff),
+			byte(e.profile.WarpReserved[1] & 0xff),
+			byte(e.profile.WarpReserved[2] & 0xff),
+		}
+	}
+	localIPStr := strings.TrimSpace(strings.Split(e.profile.WarpLocalIP, "/")[0])
+	if localIPStr == "" {
+		localIPStr = "172.16.0.2"
+	}
+
+	if privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0 {
+		acct := registerWarpAccountWithDialer(upstreamDial)
+		if acct.PrivateKey != "" {
+			privB64 = acct.PrivateKey
+		}
+		if acct.PeerPublicKey != "" {
+			peerPubB64 = acct.PeerPublicKey
+		}
+		if len(acct.Reserved) >= 3 {
+			reservedBytes = [3]byte{
+				byte(acct.Reserved[0] & 0xff),
+				byte(acct.Reserved[1] & 0xff),
+				byte(acct.Reserved[2] & 0xff),
+			}
+		}
+		if acct.IPv4 != "" {
+			localIPStr = strings.Split(acct.IPv4, "/")[0]
+		}
+	}
+
+	privRaw, err1 := base64.StdEncoding.DecodeString(privB64)
+	peerRaw, err2 := base64.StdEncoding.DecodeString(peerPubB64)
+	localAddr, err3 := netip.ParseAddr(localIPStr)
+	hasWgCreds := err1 == nil && len(privRaw) == 32 && err2 == nil && len(peerRaw) == 32 && err3 == nil
+	privHex := ""
+	peerHex := ""
+	if hasWgCreds {
+		privHex = hex.EncodeToString(privRaw)
+		peerHex = hex.EncodeToString(peerRaw)
+	}
+
+	enrollCtx, enrollCancel := e.contextWithStopTimeout(14 * time.Second)
+	masqueID, mErr := enrollMciMasqueIdentityWithDialer(enrollCtx, upstreamDial)
+	enrollCancel()
+	if mErr != nil || masqueID == nil {
+		if e.running.Load() {
+			errTxt := "ثبت‌نام لایه WARP-in-WARP از طریق سرور رایگان برقرار نشد"
+			if mErr != nil {
+				errTxt += ": " + mErr.Error()
+			}
+			e.markFailed(errTxt, "خطای لایه امنیت بالا")
+		}
+		return
+	}
+
+	// Prioritize Frankfurt/EU-friendly Cloudflare MASQUE gateways when Germany shield is active
+	euMaskList := []string{
+		"188.114.97.3:443",
+		"162.159.199.186:443",
+		"162.159.198.183:443",
+		"162.159.198.2:443",
+		"162.159.199.2:443",
+		"162.159.198.206:443",
+		"162.159.198.111:443",
+		"162.159.199.161:443",
+	}
+	seenEp := make(map[string]bool, len(euMaskList)+8)
+	dialEps := make([]string, 0, len(euMaskList)+8)
+	for _, ep := range euMaskList {
+		if !seenEp[ep] {
+			seenEp[ep] = true
+			dialEps = append(dialEps, ep)
+		}
+	}
+	for _, ep := range masqueID.endpoints {
+		if len(dialEps) >= 14 {
+			break
+		}
+		if !seenEp[ep] && !isIPv6MaskEndpoint(ep) {
+			seenEp[ep] = true
+			dialEps = append(dialEps, ep)
+		}
+	}
+
+	dialNestedWarpLeg := func() (*mciSwarmLeg, error) {
+		var lastErr error
+		for i := 0; i < len(dialEps) && i < 6 && e.running.Load() && time.Now().Before(deadline); i += 2 {
+			end := i + 2
+			if end > len(dialEps) {
+				end = len(dialEps)
+			}
+			batchCtx, batchCancel := e.contextWithStopTimeout(9 * time.Second)
+			winCh := make(chan *mciSwarmLeg, 2)
+			var wg sync.WaitGroup
+			batchBase := i
+			for j, epAddr := range dialEps[i:end] {
+				wg.Add(1)
+				go func(ep string, slot int, baseIdx int) {
+					defer func() { _ = recover() }()
+					defer wg.Done()
+					outerLeg, oErr := e.dialMciMasqueLegWithDialer(
+						batchCtx,
+						masqueID,
+						ep,
+						fmt.Sprintf("free-outer-%d-%d", baseIdx+slot, time.Now().UnixNano()),
+						upstreamDial,
+						aetherInnerGoolWgMTU,
+						nil,
+					)
+					if oErr != nil || outerLeg == nil {
+						return
+					}
+					var finalLeg *mciSwarmLeg
+					if hasWgCreds {
+						innerWgEp := "162.159.192.1:2408"
+						if len(defaultWarpFallbackEndpoints) > 0 {
+							innerWgEp = defaultWarpFallbackEndpoints[(baseIdx+slot)%len(defaultWarpFallbackEndpoints)]
+						}
+						gCtx, gCancel := context.WithTimeout(batchCtx, 5*time.Second)
+						gLeg, gErr := e.dialGoolWgOverNetstack(
+							gCtx,
+							outerLeg.closeNow,
+							outerLeg.net,
+							"Free->"+ep,
+							innerWgEp,
+							privHex,
+							peerHex,
+							localAddr,
+							reservedBytes,
+							"wg",
+						)
+						gCancel()
+						if gErr == nil && gLeg != nil {
+							finalLeg = gLeg
+						}
+					}
+					if finalLeg == nil {
+						innerMaskEp := dialEps[(baseIdx+slot+1)%len(dialEps)]
+						gCtx, gCancel := context.WithTimeout(batchCtx, 5*time.Second)
+						m2Leg, m2Err := e.dialMciMasqueLegWithDialer(
+							gCtx,
+							masqueID,
+							innerMaskEp,
+							fmt.Sprintf("free-inner-%d-%d", baseIdx+slot, time.Now().UnixNano()),
+							outerLeg.net.DialContext,
+							aetherInnerGoolMasqueMTU,
+							outerLeg.closeNow,
+						)
+						gCancel()
+						if m2Err != nil || m2Leg == nil {
+							outerLeg.closeNow()
+							return
+						}
+						m2Leg.ep = "Free->" + ep + " -> " + innerMaskEp
+						finalLeg = m2Leg
+					}
+					select {
+					case winCh <- finalLeg:
+					default:
+						finalLeg.closeNow()
+					}
+				}(epAddr, j, batchBase)
+			}
+			go func() {
+				defer func() { _ = recover() }()
+				wg.Wait()
+				close(winCh)
+			}()
+			winner := <-winCh
+			batchCancel()
+			if winner != nil {
+				go func() {
+					defer func() { _ = recover() }()
+					for extra := range winCh {
+						if extra != nil {
+							extra.closeNow()
+						}
+					}
+				}()
+				return winner, nil
+			}
+			lastErr = errors.New("nested warp-in-warp batch failed")
+		}
+		if lastErr == nil {
+			lastErr = errors.New("proxy via warp-in-warp failed")
+		}
+		return nil, lastErr
+	}
+
+	e.activeTransport.Store("امنیت بالا (۲/۲): برقراری تونل دولایه WARP-in-WARP آلمان...")
+	winLeg, wErr := dialNestedWarpLeg()
+	if wErr != nil || winLeg == nil {
+		if e.running.Load() {
+			e.markFailed("لایه امنیت بالا (WARP-in-WARP آلمان) روی این سرور رایگان پاسخ نداد؛ لطفاً سرور یا مخزن دیگری را امتحان کنید.", "خطای WARP-in-WARP")
+		}
+		return
+	}
+
+	e.addMciSwarmLeg(winLeg)
+	e.activeWarpEP.Store(winLeg.ep)
+	e.markConnected("امنیت بالا فعال · سرور رایگان ← WARP-in-WARP آلمان", true)
+
+	// Thermal-conscious supervisor: keeps traffic strictly inside Free -> WARP-in-WARP (zero direct leak)
+	go func() {
+		defer func() { _ = recover() }()
+		ticker := time.NewTicker(18 * time.Second)
+		defer ticker.Stop()
+		for e.running.Load() {
+			select {
+			case <-e.stopCh:
+				return
+			case <-e.mciStallSig:
+			case <-ticker.C:
+			}
+			if !e.running.Load() {
+				return
+			}
+			legs := e.snapshotMciLegs()
+			healthy := 0
+			nowNano := time.Now().UnixNano()
+			for _, leg := range legs {
+				if leg == nil || leg.retired.Load() {
+					continue
+				}
+				if shouldSkipActiveProbe(leg, false, nowNano) {
+					healthy++
+					continue
+				}
+				if _, err := e.probeLegHealth(leg, 5*time.Second, false); err == nil {
+					leg.touchHealthy()
+					healthy++
+				} else {
+					if newLeg, rErr := dialNestedWarpLeg(); rErr == nil && newLeg != nil {
+						e.addMciSwarmLeg(newLeg)
+						e.retireMciLeg(leg)
+						e.activeWarpEP.Store(newLeg.ep)
+						healthy++
+					}
+				}
+			}
+			if healthy == 0 && e.running.Load() {
+				if newLeg, rErr := dialNestedWarpLeg(); rErr == nil && newLeg != nil {
+					e.addMciSwarmLeg(newLeg)
+					e.activeWarpEP.Store(newLeg.ep)
+				}
+			}
+		}
+	}()
+}
+
 `;
 
   const goTransportEngine = `package transport
@@ -5305,6 +5809,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -5323,6 +5828,11 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
+
+func init() {
+	debug.SetMemoryLimit(96 << 20)
+	debug.SetGCPercent(65)
+}
 
 // ClientProfile represents a parsed RAM VPN JSON configuration exported from Android.
 type ClientProfile struct {
@@ -5378,6 +5888,8 @@ type ClientProfile struct {
 	Ikev2ViaAether      *bool    \`json:"ikev2_via_aether"\`
 	Ikev2AutoCA         *bool    \`json:"ikev2_auto_ca"\`
 	Ikev2CaHashesHex    string   \`json:"ikev2_ca_hashes_hex"\`
+	ProxyViaWarpInWarp  bool     \`json:"proxy_via_warp_in_warp"\`
+	WarpLocationHint    string   \`json:"warp_location_hint"\`
 	KillSwitch          bool     \`json:"kill_switch"\`
 	AdBlocker           bool     \`json:"ad_blocker"\`
 	BypassIran          *bool    \`json:"bypass_iran"\`
@@ -5749,6 +6261,19 @@ func writeNonBlockWithRetry(f *os.File, data []byte) {
 	}
 }
 
+func tunPumpIdleSleep(idleSpins int) time.Duration {
+	switch {
+	case idleSpins < 8:
+		return 150 * time.Microsecond
+	case idleSpins < 24:
+		return 600 * time.Microsecond
+	case idleSpins < 64:
+		return 2 * time.Millisecond
+	default:
+		return 6 * time.Millisecond
+	}
+}
+
 // ensurePersistentTunRouter starts tun2socks AT MOST ONCE per process over an AF_UNIX SOCK_DGRAM
 // socketpair and routes all TCP/UDP SOCKS5 streams dynamically via activeSocksTarget.
 // Never calling engine.Stop()/Start() a second time prevents gVisor/tun2socks v2.6.0 teardown
@@ -5814,18 +6339,22 @@ func ensurePersistentTunRouter() error {
 		go func() {
 			defer func() { _ = recover() }()
 			buf := make([]byte, 65536)
+			idleSpins := 0
 			for {
 				n, rErr := clientFile.Read(buf)
 				if n > 0 {
+					idleSpins = 0
 					if tf := activeTunFile.Load(); tf != nil {
 						writeNonBlockWithRetry(tf, buf[:n])
 					}
 				}
 				if rErr != nil {
 					if errors.Is(rErr, os.ErrDeadlineExceeded) || errors.Is(rErr, syscall.EAGAIN) || errors.Is(rErr, syscall.EWOULDBLOCK) {
-						time.Sleep(150 * time.Microsecond)
+						idleSpins++
+						time.Sleep(tunPumpIdleSleep(idleSpins))
 						continue
 					}
+					idleSpins = 0
 					time.Sleep(5 * time.Millisecond)
 				}
 			}
@@ -5862,9 +6391,10 @@ type Engine struct {
 	mu                 sync.Mutex
 	listener           net.Listener
 	httpListener       net.Listener
-	internalListener   net.Listener
-	internalSocksAddr  string
-	xrayServer         *xraycore.Instance
+	internalListener    net.Listener
+	internalSocksAddr   string
+	freeBridgeSocksAddr string
+	xrayServer          *xraycore.Instance
 	httpClient         *http.Client
 	warpMu             sync.Mutex
 	wgDevice           *device.Device
@@ -6149,7 +6679,93 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
 	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
-	if isXrayMode {
+	bindPublicListeners := func() error {
+		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
+		if lErr != nil {
+			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
+			if lErr != nil {
+				return lErr
+			}
+			prof.LocalSocksAddr = ln.Addr().String()
+			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
+		}
+		eng.listener = ln
+		requireSocksAuth := strings.TrimSpace(prof.ProxyAuthUser) != ""
+		go eng.serveSocksLoopOn(ln, requireSocksAuth)
+
+		if requireSocksAuth {
+			if intLn, intErr := net.Listen("tcp", "127.0.0.1:0"); intErr == nil {
+				eng.internalListener = intLn
+				eng.internalSocksAddr = intLn.Addr().String()
+				go eng.serveSocksLoopOn(intLn, false)
+			}
+		}
+
+		if httpAddr := strings.TrimSpace(prof.LocalHttpAddr); httpAddr != "" {
+			if hLn, hErr := net.Listen("tcp", httpAddr); hErr == nil {
+				eng.httpListener = hLn
+				go eng.serveHttpProxyLoop(hLn)
+			}
+		}
+		return nil
+	}
+
+	if isXrayMode && prof.ProxyViaWarpInWarp {
+		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
+			clearActiveOnErr()
+			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
+			eng.closeSessionTunFile()
+			return errors.New("empty xray config json")
+		}
+		if lErr := bindPublicListeners(); lErr != nil {
+			clearActiveOnErr()
+			eng.running.Store(false)
+			eng.closeSessionTunFile()
+			return fmt.Errorf("socks listener failed: %w", lErr)
+		}
+		bridgeAp, brErr := allocateFreeLoopbackAddrPort()
+		if brErr != nil {
+			clearActiveOnErr()
+			eng.Stop()
+			return fmt.Errorf("free bridge port alloc failed: %w", brErr)
+		}
+		eng.freeBridgeSocksAddr = bridgeAp.String()
+		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+			prof.XrayConfigJSON,
+			"127.0.0.1",
+			int(bridgeAp.Port()),
+			"",
+			"",
+			"",
+			0,
+			prof.AdBlocker,
+			prof.hasDomesticBypassEnabled(),
+		)
+		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
+		if loadErr != nil {
+			clearActiveOnErr()
+			eng.markFailed("خطای پیکربندی Xray: "+loadErr.Error(), "خطای پیکربندی V2Ray")
+			eng.Stop()
+			return fmt.Errorf("xray config error: %w", loadErr)
+		}
+		xsrv, newErr := xraycore.New(xcfg)
+		if newErr != nil {
+			clearActiveOnErr()
+			eng.markFailed("خطای ساخت هسته Xray: "+newErr.Error(), "خطای ساخت هسته Xray")
+			eng.Stop()
+			return fmt.Errorf("xray init error: %w", newErr)
+		}
+		if startErr := xsrv.Start(); startErr != nil {
+			_ = xsrv.Close()
+			clearActiveOnErr()
+			eng.markFailed("خطای اجرای Xray: "+startErr.Error(), "خطای اجرای Xray")
+			eng.Stop()
+			return fmt.Errorf("xray start error: %w", startErr)
+		}
+		eng.xrayServer = xsrv
+		eng.activeTransport.Store("امنیت بالا (۱/۲): در حال اتصال به سرور رایگان V2Ray...")
+		go eng.startXrayWithWarpInWarpSession()
+	} else if isXrayMode {
 		if strings.TrimSpace(prof.XrayConfigJSON) == "" {
 			clearActiveOnErr()
 			eng.markFailed("پیکربندی Xray خالی است؛ لطفاً لینک V2Ray معتبر وارد کنید.", "خطای پیکربندی V2Ray")
@@ -6207,35 +6823,11 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 		eng.activeTransport.Store("در حال برقراری ارتباط واقعی با سرور V2Ray...")
 		go eng.verifyXrayConnectivity()
 	} else {
-		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
-		if lErr != nil {
-			ln, lErr = net.Listen("tcp", "127.0.0.1:0")
-			if lErr != nil {
-				clearActiveOnErr()
-				eng.running.Store(false)
-				eng.closeSessionTunFile()
-				return fmt.Errorf("socks listener failed: %w", lErr)
-			}
-			prof.LocalSocksAddr = ln.Addr().String()
-			eng.profile.LocalSocksAddr = prof.LocalSocksAddr
-		}
-		eng.listener = ln
-		requireSocksAuth := strings.TrimSpace(prof.ProxyAuthUser) != ""
-		go eng.serveSocksLoopOn(ln, requireSocksAuth)
-
-		if requireSocksAuth {
-			if intLn, intErr := net.Listen("tcp", "127.0.0.1:0"); intErr == nil {
-				eng.internalListener = intLn
-				eng.internalSocksAddr = intLn.Addr().String()
-				go eng.serveSocksLoopOn(intLn, false)
-			}
-		}
-
-		if httpAddr := strings.TrimSpace(prof.LocalHttpAddr); httpAddr != "" {
-			if hLn, hErr := net.Listen("tcp", httpAddr); hErr == nil {
-				eng.httpListener = hLn
-				go eng.serveHttpProxyLoop(hLn)
-			}
+		if lErr := bindPublicListeners(); lErr != nil {
+			clearActiveOnErr()
+			eng.running.Store(false)
+			eng.closeSessionTunFile()
+			return fmt.Errorf("socks listener failed: %w", lErr)
 		}
 
 		switch {
@@ -6247,6 +6839,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startIkev2Session()
 		case isDnsTunnelMode(prof.Mode):
 			go eng.startDnsTunnelSession()
+		case isWireguardEngineMode(prof.Mode) && prof.ProxyViaWarpInWarp:
+			go eng.startWireguardWithWarpInWarpSession()
 		case isWireguardEngineMode(prof.Mode):
 			go eng.startAmneziaWireguardSession()
 		default:
@@ -6304,9 +6898,11 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			defer func() { _ = recover() }()
 			defer close(done)
 			buf := make([]byte, 65536)
+			idleSpins := 0
 			for {
 				n, rErr := tf.Read(buf)
 				if n > 0 && tunBridgeClient != nil {
+					idleSpins = 0
 					writeNonBlockWithRetry(tunBridgeClient, buf[:n])
 				}
 				if rErr != nil {
@@ -6314,7 +6910,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 						if !eng.running.Load() || eng.stopping.Load() {
 							return
 						}
-						time.Sleep(150 * time.Microsecond)
+						idleSpins++
+						time.Sleep(tunPumpIdleSleep(idleSpins))
 						continue
 					}
 					return
@@ -6455,29 +7052,7 @@ func (e *Engine) triggerCountryProbeAsync() {
 					return
 				}
 				var code string
-				switch e.profile.Mode {
-				case "psiphon":
-					if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							return dialViaSocks5(sAddr, addr, 4*time.Second)
-						})
-					}
-				case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
-					sAddr, sUser, sPass := e.activeInternalSocksAddr()
-					if sAddr != "" {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							return dialViaSocks5WithAuth(sAddr, addr, sUser, sPass, 4*time.Second)
-						})
-					}
-				case "wireguard", "wg", "amneziawg", "awg":
-					if awgSess := e.getAmneziaSess(); awgSess != nil {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-							defer cancel()
-							return awgSess.Dial(ctx, "tcp", addr)
-						})
-					}
-				case "aether", "warp":
+				if e.profile.ProxyViaWarpInWarp {
 					if wgN := e.getActiveMciWgNet(); wgN != nil {
 						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
 							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
@@ -6485,21 +7060,53 @@ func (e *Engine) triggerCountryProbeAsync() {
 							return wgN.DialContext(ctx, "tcp", addr)
 						})
 					}
+				} else {
+					switch e.profile.Mode {
+					case "psiphon":
+						if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								return dialViaSocks5(sAddr, addr, 4*time.Second)
+							})
+						}
+					case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
+						sAddr, sUser, sPass := e.activeInternalSocksAddr()
+						if sAddr != "" {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								return dialViaSocks5WithAuth(sAddr, addr, sUser, sPass, 4*time.Second)
+							})
+						}
+					case "wireguard", "wg", "amneziawg", "awg":
+						if awgSess := e.getAmneziaSess(); awgSess != nil {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+								defer cancel()
+								return awgSess.Dial(ctx, "tcp", addr)
+							})
+						}
+					case "aether", "warp":
+						if wgN := e.getActiveMciWgNet(); wgN != nil {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+								defer cancel()
+								return wgN.DialContext(ctx, "tcp", addr)
+							})
+						}
 				case "ikev2", "relay", "ikev2-eap":
-					if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
-							defer cancel()
-							return ikSess.tnet.DialContext(ctx, "tcp", addr)
-						})
-					}
+						if ikSess := e.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(4 * time.Second)
+								defer cancel()
+								return ikSess.tnet.DialContext(ctx, "tcp", addr)
+							})
+						}
 				default:
-					if isDnsTunnelMode(e.profile.Mode) {
-						code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-							ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
-							defer cancel()
-							return e.dialDnsTunnelTarget(ctx, addr)
-						})
+						if isDnsTunnelMode(e.profile.Mode) {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+								defer cancel()
+								return e.dialDnsTunnelTarget(ctx, addr)
+							})
+						}
 					}
 				}
 				if code != "" && e.running.Load() {
@@ -11211,7 +11818,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		cpBuf := make([]byte, 64*1024)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		cpBuf := *bp
 		for {
 			n, rErr := c.Read(cpBuf)
 			if n > 0 {
@@ -11234,7 +11843,9 @@ func (b *psiphonSocksBridge) serveConn(c net.Conn) {
 	go func() {
 		defer func() { _ = recover() }()
 		defer wg.Done()
-		cpBuf := make([]byte, 64*1024)
+		bp := socksCopyBufPool.Get().(*[]byte)
+		defer socksCopyBufPool.Put(bp)
+		cpBuf := *bp
 		for {
 			n, rErr := dst.Read(cpBuf)
 			if n > 0 {
@@ -12299,7 +12910,7 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 	}
 
 	switch {
-	case isAetherMode(e.profile.Mode):
+	case isAetherMode(e.profile.Mode) || (!e.isChildUpstream && e.profile.ProxyViaWarpInWarp):
 		e.handleMciWarpStream(clientConn, targetAddr)
 		return
 
@@ -12543,11 +13154,16 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if port == 53 && isAetherMode(e.profile.Mode) {
+	useWarpInWarp := isAetherMode(e.profile.Mode) || (!e.isChildUpstream && e.profile.ProxyViaWarpInWarp)
+
+	if port == 53 && useWarpInWarp {
 		if resp, err := e.resolveMciFastDNS(payload); err == nil && len(resp) > 0 {
 			e.bytesDown.Add(int64(len(resp)))
 			out := append(append([]byte(nil), hdr...), resp...)
 			_, _ = udpConn.WriteToUDP(out, clientAddr)
+			return
+		}
+		if e.profile.ProxyViaWarpInWarp {
 			return
 		}
 	}
@@ -12570,7 +13186,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		return
 	}
 
-	if isWireguardEngineMode(e.profile.Mode) {
+	if isWireguardEngineMode(e.profile.Mode) && !e.profile.ProxyViaWarpInWarp {
 		e.handleAmneziaWgUDP(udpConn, clientAddr, hdr, payload, host, port)
 		return
 	}
@@ -12587,7 +13203,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	}
 
 	// Prevent QUIC UDP:443 leaks when running pure TCP MASQUE without UDP WireGuard leg
-	if isAetherMode(e.profile.Mode) && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
+	if useWarpInWarp && port == 443 && e.hasTcpOnlyActiveMasqueLeg() {
 		return
 	}
 
@@ -12595,7 +13211,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	if curNet == nil {
 		curNet = e.getWgNet()
 	}
-	if isAetherMode(e.profile.Mode) && e.warpReady.Load() && curNet != nil {
+	if useWarpInWarp && e.warpReady.Load() && curNet != nil {
 		ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 		wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 		cancel()
@@ -12614,7 +13230,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 		}
 	}
 
-	if e.profile.KillSwitch {
+	if e.profile.KillSwitch || e.profile.ProxyViaWarpInWarp {
 		return
 	}
 
@@ -19188,6 +19804,20 @@ func (e *Engine) getAmneziaSess() *amneziaWireguardSession {
 	return e.awgSess
 }
 
+func (e *Engine) connectAmneziaWireguardInternal(deadline time.Time) (*amneziaWireguardSession, error) {
+	cfg, err := buildAmneziaConfigFromProfile(e.profile)
+	if err != nil {
+		return nil, err
+	}
+	timeout := time.Until(deadline)
+	if timeout < 12*time.Second {
+		timeout = 18 * time.Second
+	}
+	ctx, cancel := e.contextWithStopTimeout(timeout)
+	defer cancel()
+	return startAmneziaSessionFromConfig(ctx, cfg)
+}
+
 func (e *Engine) startAmneziaWireguardSession() {
 	defer func() { _ = recover() }()
 	cfg, err := buildAmneziaConfigFromProfile(e.profile)
@@ -19206,10 +19836,7 @@ func (e *Engine) startAmneziaWireguardSession() {
 	if timeout < 12*time.Second {
 		timeout = 18 * time.Second
 	}
-	ctx, cancel := e.contextWithStopTimeout(timeout)
-	defer cancel()
-
-	sess, sErr := startAmneziaSessionFromConfig(ctx, cfg)
+	sess, sErr := e.connectAmneziaWireguardInternal(time.Now().Add(timeout))
 	if sErr != nil {
 		if e.running.Load() && !e.stopping.Load() {
 			e.markFailed("خطای اتصال WireGuard/AmneziaWG: "+sErr.Error(), "خطای اتصال WireGuard")
@@ -27668,8 +28295,33 @@ func TestDnsScanProgressAndWireguardConfig(t *testing.T) {
 	}
 }
 
+func TestThermalIdleBackoffAndProxyViaWarpProfile(t *testing.T) {
+	if d := tunPumpIdleSleep(0); d != 150*time.Microsecond {
+		t.Fatalf("expected 150us backoff at idleSpins=0, got %v", d)
+	}
+	if d := tunPumpIdleSleep(10); d != 600*time.Microsecond {
+		t.Fatalf("expected 600us backoff at idleSpins=10, got %v", d)
+	}
+	if d := tunPumpIdleSleep(40); d != 2*time.Millisecond {
+		t.Fatalf("expected 2ms backoff at idleSpins=40, got %v", d)
+	}
+	if d := tunPumpIdleSleep(150); d != 6*time.Millisecond {
+		t.Fatalf("expected 6ms thermal sleep at idleSpins=150, got %v", d)
+	}
 
-
+	raw := \`{"mode":"vless","proxy_via_warp_in_warp":true,"warp_location_hint":"DE","ad_blocker":true}\`
+	var prof ClientProfile
+	if err := json.Unmarshal([]byte(raw), &prof); err != nil {
+		t.Fatalf("unmarshal ProxyViaWarpInWarp failed: %v", err)
+	}
+	if !prof.ProxyViaWarpInWarp || prof.WarpLocationHint != "DE" || prof.Mode != "vless" {
+		t.Fatalf("unexpected ClientProfile fields: %+v", prof)
+	}
+	reEncoded, err := json.Marshal(prof)
+	if err != nil || !strings.Contains(string(reEncoded), \`"proxy_via_warp_in_warp":true\`) {
+		t.Fatalf("expected proxy_via_warp_in_warp in marshaled JSON, got %s (%v)", string(reEncoded), err)
+	}
+}
 `;
 
   const rootGradle = `plugins {
@@ -31660,6 +32312,36 @@ dependencies {
                             android:text="لیست سرورها مخفی است؛ مخازن پیشنهادی (همایون و انونیموس) و xsparvin تا ۲۵ سرور سالم کشف و ذخیره می‌کنند. مخزن دلخواه را انتخاب و در بخش «اتصال» متصل شوید."
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
+
+                        <LinearLayout
+                            android:id="@+id/cardFreeHighSecurityRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
+                            android:orientation="vertical"
+                            android:padding="10dp">
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchFreeHighSecurity"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="false"
+                                android:text="امنیت بالا روی مخازن رایگان (WARP-in-WARP آلمان)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtFreeHighSecurityHint"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="ترافیک پس از اتصال به سرور مخزن، به صورت خودکار وارد لایه دولایه WARP-in-WARP (لوکیشن آلمان) می‌شود تا امنیت و حریم خصوصی کامل حفظ شود."
+                                android:textColor="#94A3B8"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:id="@+id/v2rayFreeReposContainer"
@@ -36164,6 +36846,450 @@ object RamerNative {
 }
 `;
 
+  const ramerSecurePrefsKt = `package ${safePkg}
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * RamerSecurePrefs
+ * Zero-dependency AES-256-GCM encrypted SharedPreferences backed by AndroidKeyStore
+ * with transparent one-time migration & secure scrub of legacy plaintext prefs.
+ */
+class RamerSecurePrefs private constructor(
+    private val appContext: Context,
+    private val backing: SharedPreferences,
+    private val secretKey: SecretKey
+) : SharedPreferences {
+
+    companion object {
+        private const val VAULT_PREFS_NAME = "ramvpn_vault_v1"
+        private const val LEGACY_PREFS_NAME = "ramvpn_prefs_v5"
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "org.ramer.client.vault.aes256.v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val ENC_PREFIX = "enc_v1:"
+        private const val TYPE_STR = "s:"
+        private const val TYPE_INT = "i:"
+        private const val TYPE_LONG = "l:"
+        private const val TYPE_FLOAT = "f:"
+        private const val TYPE_BOOL = "b:"
+        private const val TYPE_SET = "t:"
+        private const val META_MIGRATED = "__vault_migrated_v1"
+
+        private val lock = Any()
+        @Volatile
+        private var instance: RamerSecurePrefs? = null
+
+        fun open(context: Context): SharedPreferences {
+            instance?.let { return it }
+            synchronized(lock) {
+                instance?.let { return it }
+                val appCtx = context.applicationContext ?: context
+                val backing = appCtx.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+                val key = resolveOrCreateVaultKey(appCtx)
+                val vault = RamerSecurePrefs(appCtx, backing, key)
+                vault.migrateLegacyIfNeeded()
+                instance = vault
+                return vault
+            }
+        }
+
+        private fun resolveOrCreateVaultKey(context: Context): SecretKey {
+            try {
+                val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+                ks.load(null)
+                val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+                if (existing != null) return existing
+
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEYSTORE_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+                keyGen.init(spec)
+                return keyGen.generateKey()
+            } catch (_: Throwable) {
+                return deriveDeviceFallbackKey(context)
+            }
+        }
+
+        @SuppressLint("HardwareIds")
+        private fun deriveDeviceFallbackKey(context: Context): SecretKey {
+            val androidId = try {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+            } catch (_: Throwable) {
+                ""
+            }
+            val seed = "\${context.packageName}|\${Build.FINGERPRINT}|\${Build.BOARD}|$androidId|ramvpn-vault-v1"
+            val hash = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+            return SecretKeySpec(hash, "AES")
+        }
+    }
+
+    private val cryptoLock = Any()
+    private val rng = SecureRandom()
+    private val cache = ConcurrentHashMap<String, String>()
+    private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
+
+    init {
+        loadFromBacking()
+    }
+
+    private fun loadFromBacking() {
+        val rawMap = backing.all
+        for ((k, v) in rawMap) {
+            if (k == META_MIGRATED) continue
+            val rawStr = v as? String ?: continue
+            val dec = decryptPayload(rawStr)
+            if (dec != null) {
+                cache[k] = dec
+            }
+        }
+    }
+
+    private fun migrateLegacyIfNeeded() {
+        if (backing.getBoolean(META_MIGRATED, false)) return
+        try {
+            val legacy = appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            val legacyAll = legacy.all
+            if (legacyAll.isNotEmpty()) {
+                val ed = backing.edit()
+                for ((k, v) in legacyAll) {
+                    if (v == null || cache.containsKey(k)) continue
+                    val typed = encodeTypedValue(v) ?: continue
+                    val enc = encryptPayload(typed)
+                    if (enc != null) {
+                        cache[k] = typed
+                        ed.putString(k, enc)
+                    }
+                }
+                ed.putBoolean(META_MIGRATED, true)
+                ed.commit()
+            } else {
+                backing.edit().putBoolean(META_MIGRATED, true).apply()
+            }
+            // Scrub legacy plaintext file completely so stored secrets never linger unencrypted on disk
+            try {
+                legacy.edit().clear().commit()
+            } catch (_: Throwable) {
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    appContext.deleteSharedPreferences(LEGACY_PREFS_NAME)
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+            try {
+                backing.edit().putBoolean(META_MIGRATED, true).apply()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun encodeTypedValue(v: Any): String? = when (v) {
+        is String -> "$TYPE_STR$v"
+        is Int -> "$TYPE_INT$v"
+        is Long -> "$TYPE_LONG$v"
+        is Float -> "$TYPE_FLOAT$v"
+        is Boolean -> "$TYPE_BOOL$v"
+        is Set<*> -> {
+            val arr = JSONArray()
+            v.forEach { if (it is String) arr.put(it) }
+            "$TYPE_SET\${arr}"
+        }
+        else -> null
+    }
+
+    private fun decodeTypedValue(typed: String): Any? = when {
+        typed.startsWith(TYPE_STR) -> typed.substring(TYPE_STR.length)
+        typed.startsWith(TYPE_INT) -> typed.substring(TYPE_INT.length).toIntOrNull()
+        typed.startsWith(TYPE_LONG) -> typed.substring(TYPE_LONG.length).toLongOrNull()
+        typed.startsWith(TYPE_FLOAT) -> typed.substring(TYPE_FLOAT.length).toFloatOrNull()
+        typed.startsWith(TYPE_BOOL) -> typed.substring(TYPE_BOOL.length).toBooleanStrictOrNull()
+        typed.startsWith(TYPE_SET) -> {
+            try {
+                val arr = JSONArray(typed.substring(TYPE_SET.length))
+                val set = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    set.add(arr.optString(i, ""))
+                }
+                set
+            } catch (_: Throwable) {
+                emptySet<String>()
+            }
+        }
+        else -> null
+    }
+
+    private fun encryptPayload(plain: String): String? = synchronized(cryptoLock) {
+        try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv ?: ByteArray(12).also { rng.nextBytes(it) }
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(1 + iv.size + ct.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(ct, 0, combined, 1 + iv.size, ct.size)
+            "$ENC_PREFIX\${Base64.encodeToString(combined, Base64.NO_WRAP)}"
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun decryptPayload(raw: String): String? {
+        if (!raw.startsWith(ENC_PREFIX)) return null
+        return synchronized(cryptoLock) {
+            try {
+                val bytes = Base64.decode(raw.substring(ENC_PREFIX.length), Base64.NO_WRAP)
+                if (bytes.size < 16) return@synchronized null
+                val ivLen = bytes[0].toInt() and 0xFF
+                if (ivLen < 8 || ivLen > 32 || bytes.size <= 1 + ivLen) return@synchronized null
+                val iv = bytes.copyOfRange(1, 1 + ivLen)
+                val ct = bytes.copyOfRange(1 + ivLen, bytes.size)
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ct), Charsets.UTF_8)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    override fun getAll(): MutableMap<String, *> {
+        val out = LinkedHashMap<String, Any?>()
+        for ((k, typed) in cache) {
+            out[k] = decodeTypedValue(typed)
+        }
+        return out
+    }
+
+    override fun getString(key: String?, defValue: String?): String? {
+        if (key == null) return defValue
+        val typed = cache[key] ?: return defValue
+        return if (typed.startsWith(TYPE_STR)) typed.substring(TYPE_STR.length) else defValue
+    }
+
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? {
+        if (key == null) return defValues
+        val typed = cache[key] ?: return defValues
+        if (!typed.startsWith(TYPE_SET)) return defValues
+        val decoded = decodeTypedValue(typed) as? Set<*> ?: return defValues
+        return decoded.mapNotNull { it as? String }.toMutableSet()
+    }
+
+    override fun getInt(key: String?, defValue: Int): Int {
+        if (key == null) return defValue
+        val typed = cache[key] ?: return defValue
+        return if (typed.startsWith(TYPE_INT)) typed.substring(TYPE_INT.length).toIntOrNull() ?: defValue else defValue
+    }
+
+    override fun getLong(key: String?, defValue: Long): Long {
+        if (key == null) return defValue
+        val typed = cache[key] ?: return defValue
+        return if (typed.startsWith(TYPE_LONG)) typed.substring(TYPE_LONG.length).toLongOrNull() ?: defValue else defValue
+    }
+
+    override fun getFloat(key: String?, defValue: Float): Float {
+        if (key == null) return defValue
+        val typed = cache[key] ?: return defValue
+        return if (typed.startsWith(TYPE_FLOAT)) typed.substring(TYPE_FLOAT.length).toFloatOrNull() ?: defValue else defValue
+    }
+
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+        if (key == null) return defValue
+        val typed = cache[key] ?: return defValue
+        return if (typed.startsWith(TYPE_BOOL)) typed.substring(TYPE_BOOL.length).toBooleanStrictOrNull() ?: defValue else defValue
+    }
+
+    override fun contains(key: String?): Boolean = key != null && cache.containsKey(key)
+
+    override fun edit(): SharedPreferences.Editor = VaultEditor()
+
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+        if (listener != null) listeners.add(listener)
+    }
+
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {
+        if (listener != null) listeners.remove(listener)
+    }
+
+    private inner class VaultEditor : SharedPreferences.Editor {
+        private val pendingLock = Any()
+        private val pendingPuts = LinkedHashMap<String, String>()
+        private val pendingRemovals = LinkedHashSet<String>()
+        private var clearRequested = false
+
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                if (value == null) {
+                    pendingRemovals.add(key)
+                    pendingPuts.remove(key)
+                } else {
+                    pendingPuts[key] = "$TYPE_STR$value"
+                    pendingRemovals.remove(key)
+                }
+            }
+            return this
+        }
+
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                if (values == null) {
+                    pendingRemovals.add(key)
+                    pendingPuts.remove(key)
+                } else {
+                    val arr = JSONArray()
+                    values.forEach { arr.put(it) }
+                    pendingPuts[key] = "$TYPE_SET$arr"
+                    pendingRemovals.remove(key)
+                }
+            }
+            return this
+        }
+
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                pendingPuts[key] = "$TYPE_INT$value"
+                pendingRemovals.remove(key)
+            }
+            return this
+        }
+
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                pendingPuts[key] = "$TYPE_LONG$value"
+                pendingRemovals.remove(key)
+            }
+            return this
+        }
+
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                pendingPuts[key] = "$TYPE_FLOAT$value"
+                pendingRemovals.remove(key)
+            }
+            return this
+        }
+
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                pendingPuts[key] = "$TYPE_BOOL$value"
+                pendingRemovals.remove(key)
+            }
+            return this
+        }
+
+        override fun remove(key: String?): SharedPreferences.Editor {
+            if (key == null) return this
+            synchronized(pendingLock) {
+                pendingRemovals.add(key)
+                pendingPuts.remove(key)
+            }
+            return this
+        }
+
+        override fun clear(): SharedPreferences.Editor {
+            synchronized(pendingLock) {
+                clearRequested = true
+                pendingPuts.clear()
+                pendingRemovals.clear()
+            }
+            return this
+        }
+
+        override fun commit(): Boolean = flushChanges(synchronous = true)
+
+        override fun apply() {
+            flushChanges(synchronous = false)
+        }
+
+        private fun flushChanges(synchronous: Boolean): Boolean {
+            val doClear: Boolean
+            val putsCopy: Map<String, String>
+            val removalsCopy: Set<String>
+            synchronized(pendingLock) {
+                doClear = clearRequested
+                putsCopy = LinkedHashMap(pendingPuts)
+                removalsCopy = LinkedHashSet(pendingRemovals)
+                clearRequested = false
+                pendingPuts.clear()
+                pendingRemovals.clear()
+            }
+
+            val changedKeys = LinkedHashSet<String>()
+            val ed = backing.edit()
+            if (doClear) {
+                changedKeys.addAll(cache.keys)
+                cache.clear()
+                ed.clear()
+                ed.putBoolean(META_MIGRATED, true)
+            }
+            for (rk in removalsCopy) {
+                cache.remove(rk)
+                ed.remove(rk)
+                changedKeys.add(rk)
+            }
+            for ((pk, typedVal) in putsCopy) {
+                cache[pk] = typedVal
+                val enc = encryptPayload(typedVal)
+                if (enc != null) {
+                    ed.putString(pk, enc)
+                }
+                changedKeys.add(pk)
+            }
+            val ok = if (synchronous) {
+                ed.commit()
+            } else {
+                ed.apply()
+                true
+            }
+            if (changedKeys.isNotEmpty()) {
+                for (l in listeners) {
+                    for (ck in changedKeys) {
+                        try {
+                            l.onSharedPreferenceChanged(this@RamerSecurePrefs, ck)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+            }
+            return ok
+        }
+    }
+}
+`;
+
   const ramerConfigEngineKt = `package ${safePkg}
 
 import android.net.Uri
@@ -39587,7 +40713,9 @@ object RamerConfigEngine {
         proxyAuthUser: String = "",
         proxyAuthPass: String = "",
         parsedWireguard: ParsedProxy? = null,
-        masqueSni: String = ""
+        masqueSni: String = "",
+        proxyViaWarpInWarp: Boolean = false,
+        warpLocationHint: String = "DE"
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -39717,6 +40845,11 @@ object RamerConfigEngine {
                     put("proxy_network", proxyNetwork)
                     put("proxy_path", proxyPath)
                     put("proxy_security", proxySecurity)
+                    if (proxyViaWarpInWarp) {
+                        put("proxy_via_warp_in_warp", true)
+                        put("warp_location_hint", warpLocationHint.trim().ifEmpty { "DE" })
+                        appendAetherOptions()
+                    }
                     if (parsedWireguard != null && (parsedWireguard.scheme == "wireguard" || parsedWireguard.scheme == "amneziawg")) {
                         put("wg_private_key", parsedWireguard.idOrPassword)
                         put("wg_peer_public_key", parsedWireguard.peerPublicKey)
@@ -41003,6 +42136,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -41021,6 +42155,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -41032,6 +42167,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.WebResourceRequest
@@ -41179,8 +42315,26 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PROXY_AUTH_USER = "proxy_auth_user"
         private const val KEY_PROXY_AUTH_PASS = "proxy_auth_pass"
         private const val KEY_FREE_V2RAY_CONSENT_ACCEPTED = "free_v2ray_consent_accepted"
+        private const val KEY_FREE_HIGH_SECURITY = "free_v2ray_high_security"
         private const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
         private const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
+    }
+
+    private fun appPrefs(): SharedPreferences = RamerSecurePrefs.open(this)
+
+    private fun isDeviceWarmOrSaver(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+            val saver = pm.isPowerSaveMode
+            val warm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+            } else {
+                false
+            }
+            saver || warm
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @Volatile
@@ -41192,6 +42346,7 @@ class MainActivity : AppCompatActivity() {
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
+    private var freeHighSecurityEnabled = false
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
@@ -41463,6 +42618,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var v2rayManualListCard: LinearLayout
     private lateinit var v2rayFreeCard: LinearLayout
     private lateinit var v2rayFreeInfoText: TextView
+    private lateinit var switchFreeHighSecurity: SwitchCompat
     private lateinit var v2rayFreeReposContainer: LinearLayout
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
@@ -41874,8 +43030,9 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                 }
             }
-            // Relaxed 1200ms poll interval to keep battery usage and phone temperature low
-            uiHandler.postDelayed(this, 1200)
+            // Adaptive poll interval slows down automatically when battery-saver or device thermal status rises
+            val tickIntervalMs = if (isDeviceWarmOrSaver()) 2400L else 1200L
+            uiHandler.postDelayed(this, tickIntervalMs)
         }
     }
 
@@ -42228,7 +43385,7 @@ class MainActivity : AppCompatActivity() {
             launchAdShownThisSession = true
             launchAdDismissed = true
         }
-        val launchPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val launchPrefs = appPrefs()
         isDayTheme = (launchPrefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         window.statusBarColor = Color.parseColor(if (isDayTheme) "#E8F0FA" else "#050B18")
         window.navigationBarColor = Color.parseColor(if (isDayTheme) "#CFDCEF" else "#040812")
@@ -42304,7 +43461,7 @@ class MainActivity : AppCompatActivity() {
             onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     if (::dnsServerSettingsOverlay.isInitialized && dnsServerSettingsOverlay.visibility == View.VISIBLE) {
-                        dnsServerSettingsOverlay.visibility = View.GONE
+                        closeDnsServerSettingsModal()
                         return
                     }
                     isEnabled = false
@@ -42540,6 +43697,7 @@ class MainActivity : AppCompatActivity() {
         v2rayManualListCard = findViewById(R.id.v2rayManualListCard)
         v2rayFreeCard = findViewById(R.id.v2rayFreeCard)
         v2rayFreeInfoText = findViewById(R.id.v2rayFreeInfoText)
+        switchFreeHighSecurity = findViewById(R.id.switchFreeHighSecurity)
         v2rayFreeReposContainer = findViewById(R.id.v2rayFreeReposContainer)
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
@@ -42785,7 +43943,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreState() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = appPrefs()
         isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         val rawProto = prefs.getString(KEY_PROTOCOL, "aether") ?: "aether"
         selectedProtocol = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
@@ -42855,6 +44013,15 @@ class MainActivity : AppCompatActivity() {
         activeV2raySubId = prefs.getString(KEY_ACTIVE_V2RAY_SUB_ID, "") ?: ""
         val rawFreeId = prefs.getString(KEY_ACTIVE_FREE_REPO_ID, "") ?: ""
         activeFreeRepoId = if (RamerConfigEngine.FREE_V2RAY_REPOS.any { it.id == rawFreeId }) rawFreeId else ""
+        freeHighSecurityEnabled = prefs.getBoolean(KEY_FREE_HIGH_SECURITY, false)
+        suppressSettingChangePrompt = true
+        try {
+            if (::switchFreeHighSecurity.isInitialized) {
+                switchFreeHighSecurity.isChecked = freeHighSecurityEnabled
+            }
+        } finally {
+            suppressSettingChangePrompt = false
+        }
         try {
             val subArr = JSONArray(prefs.getString(KEY_V2RAY_SUBSCRIPTIONS, "[]") ?: "[]")
             savedV2raySubscriptions.clear()
@@ -43116,11 +44283,12 @@ class MainActivity : AppCompatActivity() {
         val splitPkgJson = JSONArray().apply {
             splitTunnelPackages.forEach { put(it) }
         }.toString()
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_PROTOCOL, selectedProtocol)
             .putString(KEY_REGIME, currentRegime)
             .putString(KEY_ACTIVE_FREE_REPO_ID, activeFreeRepoId)
+            .putBoolean(KEY_FREE_HIGH_SECURITY, freeHighSecurityEnabled)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
@@ -43143,7 +44311,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
             .putString(KEY_PSIPHON_TURBO_PROTO, psiphonTurboProto)
@@ -43171,7 +44339,7 @@ class MainActivity : AppCompatActivity() {
             put("reserved", JSONArray(creds.reserved))
             put("registrationMode", creds.registrationMode)
         }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_WARP_CREDS_JSON, obj.toString())
             .apply()
@@ -43181,7 +44349,7 @@ class MainActivity : AppCompatActivity() {
         val cleanEp = ep.trim()
         if (cleanEp.isEmpty() || cleanEp.contains("->")) return
         savedWarpEndpoint = cleanEp
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_SAVED_WARP_EP, cleanEp)
             .apply()
@@ -43192,7 +44360,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveV2rayUrisToPrefs() {
         val arr = JSONArray()
         savedV2rayUris.forEach { arr.put(it) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_SAVED_V2RAY_LIST, arr.toString())
             .putString(KEY_LAST_V2RAY_URI, proxyUriInput.text.toString().trim())
@@ -43202,7 +44370,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveV2raySubscriptionsToPrefs() {
         val arr = JSONArray()
         savedV2raySubscriptions.forEach { arr.put(RamerConfigEngine.subscriptionToJson(it)) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_V2RAY_SUBSCRIPTIONS, arr.toString())
             .putString(KEY_ACTIVE_V2RAY_SUB_ID, activeV2raySubId)
@@ -43210,7 +44378,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveLegacyInputs() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_IKEV2_SERVER_NAME, ikev2ServerNameInput.text.toString().trim())
             .putString(KEY_LEGACY_HOST, legacyHostInput.text.toString().trim())
@@ -43226,7 +44394,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveIkev2ServersToPrefs() {
         val arr = JSONArray()
         savedIkev2Servers.forEach { arr.put(it) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_SAVED_IKEV2_LIST, arr.toString())
             .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
@@ -43288,12 +44456,34 @@ class MainActivity : AppCompatActivity() {
     private fun animateTabIn(target: View) {
         target.animate().cancel()
         target.alpha = 0f
-        target.translationY = 18f
+        target.translationY = 20f
+        target.scaleX = 0.985f
+        target.scaleY = 0.985f
         target.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(220L)
-            .setInterpolator(AccelerateDecelerateInterpolator())
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(250L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withLayer()
+            .start()
+    }
+
+    private fun animateDialogCardEntrance(card: View) {
+        card.animate().cancel()
+        card.alpha = 0f
+        card.scaleX = 0.94f
+        card.scaleY = 0.94f
+        card.translationY = 18f
+        card.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(230L)
+            .setInterpolator(OvershootInterpolator(1.08f))
+            .withLayer()
             .start()
     }
 
@@ -43887,6 +45077,41 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        switchFreeHighSecurity.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            val isActivelyUsingFree = connectionState != "disconnected" && selectedProtocol == "v2ray" && activeFreeRepoId.isNotEmpty()
+            if (isActivelyUsingFree) {
+                confirmApplyWhileConnected(
+                    detail = if (isChecked) {
+                        "برای فعال‌سازی امنیت بالا (WARP-in-WARP آلمان) روی سرور مخزن، اتصال باید دوباره برقرار شود."
+                    } else {
+                        "برای خاموش کردن لایه امنیت بالا و اتصال مستقیم به سرور مخزن، اتصال باید دوباره برقرار شود."
+                    },
+                    onConfirmApply = {
+                        freeHighSecurityEnabled = isChecked
+                        saveSelectionPrefs()
+                        updateProtocolUI()
+                    },
+                    onCancelRevert = {
+                        suppressSettingChangePrompt = true
+                        switchFreeHighSecurity.isChecked = !isChecked
+                        suppressSettingChangePrompt = false
+                    }
+                )
+            } else {
+                freeHighSecurityEnabled = isChecked
+                saveSelectionPrefs()
+                updateProtocolUI()
+                showInAppBanner(
+                    if (isChecked) {
+                        "🛡️ امنیت بالا (WARP-in-WARP آلمان) برای مخازن رایگان فعال شد."
+                    } else {
+                        "لایه امنیت بالا (WARP-in-WARP) روی مخازن رایگان خاموش شد."
+                    }
+                )
+            }
+        }
+
         btnV2rayFreeMenu.setOnClickListener {
             val opts = listOf(
                 "pick-homayoun" to "★ انتخاب سریع مخزن همایون (تا ۲۵ سرور)",
@@ -44094,7 +45319,7 @@ class MainActivity : AppCompatActivity() {
                     savedWarpEndpoint = ""
                     warpIpInput.setText("")
                     warpPortInput.setText("")
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                    appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                     updatePickerValueLabels()
                     updateSavedWarpBanner()
                     updateProtocolUI()
@@ -44239,7 +45464,7 @@ class MainActivity : AppCompatActivity() {
                         } finally {
                             isSyncingProxyFields = false
                         }
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                        appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
                         updatePickerValueLabels()
                         updateSavedWarpBanner()
@@ -44298,7 +45523,7 @@ class MainActivity : AppCompatActivity() {
                         suppressSettingChangePrompt = true
                         switchWarpDeepScan.isChecked = false
                         suppressSettingChangePrompt = false
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                        appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
                         updatePickerValueLabels()
                         updateSavedWarpBanner()
@@ -44976,7 +46201,7 @@ class MainActivity : AppCompatActivity() {
             val profilesArr = JSONArray().apply {
                 savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) }
             }
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            appPrefs()
                 .edit()
                 .putString(KEY_DNS_ENGINE, dnsEngine)
                 .putString(KEY_DNS_TRANSPORT, dnsTransport)
@@ -45897,13 +47122,35 @@ class MainActivity : AppCompatActivity() {
         }
         dnsServerSettingsModalSubtitle.text = "تغییر موتور، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور"
         refreshDnsConfigSection()
+        dnsServerSettingsOverlay.animate().cancel()
         dnsServerSettingsOverlay.visibility = View.VISIBLE
+        dnsServerSettingsOverlay.alpha = 0f
+        dnsServerSettingsOverlay.translationY = 28f
+        dnsServerSettingsOverlay.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(240L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withLayer()
+            .start()
     }
 
     private fun closeDnsServerSettingsModal() {
         editingDnsProfileId = ""
-        if (::dnsServerSettingsOverlay.isInitialized) {
-            dnsServerSettingsOverlay.visibility = View.GONE
+        if (::dnsServerSettingsOverlay.isInitialized && dnsServerSettingsOverlay.visibility == View.VISIBLE) {
+            dnsServerSettingsOverlay.animate().cancel()
+            dnsServerSettingsOverlay.animate()
+                .alpha(0f)
+                .translationY(24f)
+                .setDuration(180L)
+                .withEndAction {
+                    if (!isFinishing && !isDestroyed) {
+                        dnsServerSettingsOverlay.visibility = View.GONE
+                        dnsServerSettingsOverlay.alpha = 1f
+                        dnsServerSettingsOverlay.translationY = 0f
+                    }
+                }
+                .start()
         }
     }
 
@@ -46195,7 +47442,7 @@ class MainActivity : AppCompatActivity() {
             selectedDnsProfileId = parsed.id
             val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
             val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            appPrefs().edit()
                 .putString(KEY_DNS_ENGINE, dnsEngine)
                 .putString(KEY_DNS_DOMAIN, tunnelDomainInput.text.toString().trim())
                 .putString(KEY_DNS_PUBKEY, dnsPubKeyInput.text.toString().trim())
@@ -46387,7 +47634,7 @@ class MainActivity : AppCompatActivity() {
                         resolversList.addAll(merged)
                         activeResolversList.clear()
                         activeResolversList.addAll(mergedAct)
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        appPrefs().edit()
                             .putString(KEY_DNS_RESOLVERS_LIST, JSONArray().apply { resolversList.forEach { put(it) } }.toString())
                             .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, JSONArray().apply { activeResolversList.forEach { put(it) } }.toString())
                             .putString(KEY_SAVED_DNS_PROFILES, JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }.toString())
@@ -47455,26 +48702,32 @@ class MainActivity : AppCompatActivity() {
 
         // 3. Switch visibility cleanly between Manual folder, Free folder, and active Subscription folder
         if (activeV2rayGroup == "free") {
+            val wasVis = v2rayFreeCard.visibility == View.VISIBLE
             v2rayManualListCard.visibility = View.GONE
             v2rayFreeCard.visibility = View.VISIBLE
             v2raySubSummaryCard.visibility = View.GONE
             v2raySubNodesContainer.removeAllViews()
             renderFreeV2rayRepos()
+            if (!wasVis) animateTabIn(v2rayFreeCard)
             return
         }
 
         if (activeV2rayGroup == "manual" || groupSub == null) {
+            val wasVis = v2rayManualListCard.visibility == View.VISIBLE
             v2rayManualListCard.visibility = View.VISIBLE
             v2rayFreeCard.visibility = View.GONE
             v2raySubSummaryCard.visibility = View.GONE
             v2raySubNodesContainer.removeAllViews()
             renderSavedV2rayList()
+            if (!wasVis) animateTabIn(v2rayManualListCard)
             return
         }
 
+        val wasSubVis = v2raySubSummaryCard.visibility == View.VISIBLE
         v2rayManualListCard.visibility = View.GONE
         v2rayFreeCard.visibility = View.GONE
         v2raySubSummaryCard.visibility = View.VISIBLE
+        if (!wasSubVis) animateTabIn(v2raySubSummaryCard)
         val metrics = RamerConfigEngine.computeSubscriptionMetrics(groupSub)
         val statusColorHex = statusBadgeColors(metrics.status)
 
@@ -47504,7 +48757,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun getFreeRepoLastUri(repoId: String): String {
         if (repoId.isEmpty()) return ""
-        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return appPrefs()
             .getString("$KEY_FREE_REPO_LAST_PREFIX$repoId", "")
             ?.trim()
             .orEmpty()
@@ -47512,7 +48765,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveFreeRepoLastUri(repoId: String, uri: String) {
         if (repoId.isEmpty()) return
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString("$KEY_FREE_REPO_LAST_PREFIX$repoId", uri.trim())
             .apply()
@@ -47520,7 +48773,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearFreeRepoLastUri(repoId: String) {
         if (repoId.isEmpty()) return
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .remove("$KEY_FREE_REPO_LAST_PREFIX$repoId")
             .apply()
@@ -47553,7 +48806,7 @@ class MainActivity : AppCompatActivity() {
     private fun getFreeRepoServerPool(repoId: String): List<String> {
         if (repoId.isEmpty()) return emptyList()
         val maxPool = freeRepoTargetPoolSize(repoId)
-        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = appPrefs()
             .getString("$KEY_FREE_REPO_POOL_PREFIX$repoId", "[]")
             ?: "[]"
         return try {
@@ -47578,7 +48831,7 @@ class MainActivity : AppCompatActivity() {
         val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(maxPool)
         val arr = JSONArray()
         distinct.forEach { arr.put(it) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString("$KEY_FREE_REPO_POOL_PREFIX$repoId", arr.toString())
             .apply()
@@ -47683,7 +48936,8 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val pool = Executors.newFixedThreadPool(16)
+                        val backfillWorkers = if (isDeviceWarmOrSaver()) 8 else 16
+                        val pool = Executors.newFixedThreadPool(backfillWorkers)
                         val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
                         try {
@@ -48478,7 +49732,7 @@ class MainActivity : AppCompatActivity() {
                         applyDnsProfileToForm(prof)
                     }
                     val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    appPrefs().edit()
                         .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
                         .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
                         .apply()
@@ -48598,7 +49852,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            appPrefs().edit()
                 .putString(KEY_DNS_RESOLVERS_LIST, allArr.toString())
                 .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, actArr.toString())
                 .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
@@ -48937,7 +50191,7 @@ class MainActivity : AppCompatActivity() {
         val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
         val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
         val actArr = JSONArray().apply { activeResolversList.forEach { put(it) } }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        appPrefs().edit()
             .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
             .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
             .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
@@ -49789,26 +51043,98 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
-    private fun showFreeV2rayWarningDialog(repoTitle: String, onAgree: () -> Unit) {
-        val paddingPx = (18 * resources.displayMetrics.density).roundToInt()
+    private fun showFreeHighSecurityInfoDialog(onActivate: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(paddingPx, paddingPx, paddingPx, paddingPx)
-            setBackgroundColor(Color.parseColor(if (isDayTheme) "#FFFFFF" else "#0F172A"))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "🛡️ لایه امنیت بالا (WARP-in-WARP آلمان)"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#4338CA" else "#A5B4FC"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        val msgTv = TextView(this).apply {
+            text = "این گزینه یک لایه حفاظتی مضاعف با لوکیشن آلمان است که ترافیک شما را پس از عبور از سرور مخزن رایگان، مجدداً درون تونل رمزنگاری‌شده WARP-in-WARP می‌پیچد.\\n\\n• نه اپراتور اینترنت و نه مالک سرور رایگان هیچ دسترسی به محتوای ترافیک یا مقصد واقعی شما نخواهند داشت.\\n• تمام اتصال با رمزنگاری سرتاسری WARP-in-WARP (آلمان) ایمن‌سازی می‌شود.\\n\\nمی‌توانید هر زمان از داخل بخش «Free» در کانفیگ‌ها این گزینه را روشن یا خاموش کنید."
+            textSize = 12.5f
+            setLineSpacing(0f, 1.38f)
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
+            setPadding(0, 0, 0, dp(16))
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val cancelBtn = Button(this).apply {
+            text = "لغو"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        }
+        val activateBtn = Button(this).apply {
+            text = "فعال‌سازی"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_indigo)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginStart = dp(6) }
+        }
+        btnRow.addView(cancelBtn)
+        btnRow.addView(activateBtn)
+        container.addView(titleTv)
+        container.addView(msgTv)
+        container.addView(btnRow)
+
+        val infoDialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(true)
+            .create()
+        infoDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        cancelBtn.setOnClickListener { infoDialog.dismiss() }
+        activateBtn.setOnClickListener {
+            infoDialog.dismiss()
+            onActivate()
+        }
+        infoDialog.show()
+        animateDialogCardEntrance(container)
+    }
+
+    private fun showFreeV2rayWarningDialog(repoTitle: String, onAgree: () -> Unit) {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
         }
         val titleTv = TextView(this).apply {
             text = "هشدار امنیتی مخازن رایگان ($repoTitle)"
             textSize = 14.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor(if (isDayTheme) "#B91C1C" else "#F87171"))
-            setPadding(0, 0, 0, (10 * resources.displayMetrics.density).roundToInt())
+            setPadding(0, 0, 0, dp(10))
         }
         val msgTv = TextView(this).apply {
             text = RamerConfigEngine.FREE_V2RAY_WARNING_TEXT
             textSize = 12.5f
             setLineSpacing(0f, 1.35f)
             setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
-            setPadding(0, 0, 0, (14 * resources.displayMetrics.density).roundToInt())
+            setPadding(0, 0, 0, dp(14))
         }
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -49824,7 +51150,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#FFFFFF"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = (6 * resources.displayMetrics.density).roundToInt()
+                marginEnd = dp(6)
             }
         }
         val declineBtn = Button(this).apply {
@@ -49835,19 +51161,35 @@ class MainActivity : AppCompatActivity() {
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = (6 * resources.displayMetrics.density).roundToInt()
+                marginStart = dp(6)
             }
+        }
+        val highSecBtn = Button(this).apply {
+            text = "🛡️ فعال‌سازی امنیت بالا (WARP-in-WARP آلمان)"
+            textSize = 12.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_indigo)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(10) }
         }
         btnRow.addView(agreeBtn)
         btnRow.addView(declineBtn)
         container.addView(titleTv)
         container.addView(msgTv)
         container.addView(btnRow)
+        container.addView(highSecBtn)
 
         val dialog = AlertDialog.Builder(this)
             .setView(container)
             .setCancelable(false)
             .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
 
         var countdownRemaining = 10
         val tickRunnable = object : Runnable {
@@ -49880,10 +51222,30 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             showInAppBanner("استفاده از مخزن رایگان لغو شد.")
         }
+        highSecBtn.setOnClickListener {
+            showFreeHighSecurityInfoDialog {
+                uiHandler.removeCallbacks(tickRunnable)
+                freeHighSecurityEnabled = true
+                suppressSettingChangePrompt = true
+                try {
+                    if (::switchFreeHighSecurity.isInitialized) {
+                        switchFreeHighSecurity.isChecked = true
+                    }
+                } finally {
+                    suppressSettingChangePrompt = false
+                }
+                saveSelectionPrefs()
+                updateProtocolUI()
+                dialog.dismiss()
+                showInAppBanner("🛡️ امنیت بالا (WARP-in-WARP آلمان) فعال شد؛ در حال اتصال...")
+                onAgree()
+            }
+        }
         dialog.setOnDismissListener {
             uiHandler.removeCallbacks(tickRunnable)
         }
         dialog.show()
+        animateDialogCardEntrance(container)
         uiHandler.post(tickRunnable)
     }
 
@@ -49894,7 +51256,7 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = appPrefs()
             if (prefs.getBoolean(KEY_FREE_V2RAY_CONSENT_ACCEPTED, false)) {
                 startIsolatedFreeV2rayConnection(attemptId, freeRepo)
             } else {
@@ -49927,7 +51289,12 @@ class MainActivity : AppCompatActivity() {
         launchV2rayParsedProfile(parsed)
     }
 
-    private fun launchV2rayParsedProfile(parsed: ParsedProxy, applyCustomSni: Boolean = true) {
+    private fun launchV2rayParsedProfile(
+        parsed: ParsedProxy,
+        applyCustomSni: Boolean = true,
+        isFreeRepoConnection: Boolean = false
+    ) {
+        val useWarpShield = isFreeRepoConnection && freeHighSecurityEnabled
         val effectiveCustomSni = if (applyCustomSni) customSniInput.text.toString() else ""
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
@@ -49938,6 +51305,7 @@ class MainActivity : AppCompatActivity() {
             resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
+        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(45) else connectTimeoutSec
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
             regime = currentRegime,
@@ -49950,7 +51318,10 @@ class MainActivity : AppCompatActivity() {
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
-            connectTimeoutSec = connectTimeoutSec,
+            connectTimeoutSec = effTimeoutSec,
+            warpCreds = if (useWarpShield) warpCreds else null,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
             xrayConfigJson = xrayJson,
             proxyUuid = parsed.idOrPassword,
             proxyPassword = parsed.idOrPassword,
@@ -49967,7 +51338,10 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            parsedWireguard = parsed
+            parsedWireguard = parsed,
+            masqueSni = if (useWarpShield) aetherMasqueSniValue() else "",
+            proxyViaWarpInWarp = useWarpShield,
+            warpLocationHint = "DE"
         )
         startVpnWithProfile(nativeJson)
     }
@@ -50081,7 +51455,7 @@ class MainActivity : AppCompatActivity() {
                                 activeFreeRepoServers.addAll(boundedPool)
                                 freeRepoPingCache[remRes.uri] = formatFreePingLabel(remRes.delayMs, remRes.delay1Ms, remRes.delay2Ms, remRes.stable)
                                 statsSubText.text = "سرور ذخیره‌شده پرسرعت و پایدار فعال است"
-                                launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
+                                launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false, isFreeRepoConnection = true)
                                 if (boundedPool.size < targetPoolSize) {
                                     startFreeRepoPoolBackfillIfNeeded(repo, remRes.uri)
                                 }
@@ -50125,7 +51499,8 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val probePool = Executors.newFixedThreadPool(20)
+                val probePoolWorkers = if (isDeviceWarmOrSaver()) 10 else 20
+                val probePool = Executors.newFixedThreadPool(probePoolWorkers)
                 val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
                 val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
                 var winner: FreeRepoProbeResult? = null
@@ -50276,7 +51651,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         updateProtocolUI()
                         statsSubText.text = if (chosen.stable) "پایدارترین و پرسرعت‌ترین سرور مخزن انتخاب شد" else "بهترین سرور پاسخگو مخزن انتخاب شد"
-                        launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
+                        launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false, isFreeRepoConnection = true)
                     } else {
                         connectionState = "disconnected"
                         showHomeError("در مخزن «\${repo.title}» سرور پاسخگو پیدا نشد؛ مخزن دیگری انتخاب کنید.")
@@ -50468,7 +51843,7 @@ class MainActivity : AppCompatActivity() {
         if (rawProfileVisible && ::profileInput.isInitialized) {
             profileInput.setText(nativeJson)
         }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_ACTIVE_PROFILE, nativeJson)
             .apply()
@@ -50638,6 +52013,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+        animateDialogCardEntrance(rootCard)
         dialog.window?.let { w ->
             val widthPx = (resources.displayMetrics.widthPixels * 0.90f).toInt()
             w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -50679,6 +52055,7 @@ class MainActivity : AppCompatActivity() {
         resetOrbTransforms()
         orbHaloSpinner.alpha = 0.35f
         orbPulseRingInner.alpha = 0.28f
+        if (isDeviceWarmOrSaver()) return
 
         val orbBreath = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
@@ -50771,6 +52148,7 @@ class MainActivity : AppCompatActivity() {
         resetOrbTransforms()
         orbHaloSpinner.alpha = 0.72f
         orbPulseRingInner.alpha = 0.42f
+        if (isDeviceWarmOrSaver()) return
 
         val haloOrbit = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
             duration = 6500L
@@ -51071,7 +52449,7 @@ class MainActivity : AppCompatActivity() {
             activeFreeRepoServers.add(targetUri)
         }
         statsSubText.text = "در حال تغییر اتصال به سرور انتخابی مخزن..."
-        launchV2rayParsedProfile(parsed, applyCustomSni = false)
+        launchV2rayParsedProfile(parsed, applyCustomSni = false, isFreeRepoConnection = true)
     }
 
     private fun showFreeServerSwitcherDialog() {
@@ -51611,10 +52989,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (freeRepo != null) {
                     val hasRemembered = getFreeRepoLastUri(freeRepo.id).isNotEmpty()
+                    val secBadge = if (freeHighSecurityEnabled) " · 🛡️ امنیت بالا آلمان" else ""
                     homeProtocolSummaryText.text = if (hasRemembered) {
-                        "مخزن رایگان آماده: \${freeRepo.title} (اول تست سرور ذخیره‌شده)"
+                        "مخزن رایگان آماده: \${freeRepo.title}$secBadge (اول تست سرور ذخیره‌شده)"
                     } else {
-                        "مخزن رایگان آماده: \${freeRepo.title} (یافتن خودکار بهترین سرور)"
+                        "مخزن رایگان آماده: \${freeRepo.title}$secBadge (یافتن خودکار بهترین سرور)"
                     }
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     btnHomeQuickAction.text = "تغییر"
@@ -52690,6 +54069,7 @@ class MainActivity : AppCompatActivity() {
         renderItems("")
 
         dialog.show()
+        animateDialogCardEntrance(rootCard)
         dialog.window?.let { w ->
             val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
             w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -52751,7 +54131,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyAppTheme(isDay: Boolean, persist: Boolean) {
         isDayTheme = isDay
         if (persist) {
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            appPrefs()
                 .edit()
                 .putString(KEY_APP_THEME, if (isDay) "light" else "dark")
                 .apply()
@@ -53033,11 +54413,35 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHomeError(msg: String) {
         homeErrorText.text = msg
-        homeErrorBanner.visibility = View.VISIBLE
+        if (homeErrorBanner.visibility != View.VISIBLE) {
+            homeErrorBanner.visibility = View.VISIBLE
+            homeErrorBanner.alpha = 0f
+            homeErrorBanner.translationY = -12f
+            homeErrorBanner.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(220L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     private fun hideHomeError() {
-        homeErrorBanner.visibility = View.GONE
+        if (homeErrorBanner.visibility == View.VISIBLE) {
+            homeErrorBanner.animate().cancel()
+            homeErrorBanner.animate()
+                .alpha(0f)
+                .setDuration(150L)
+                .withEndAction {
+                    if (!isFinishing && !isDestroyed) {
+                        homeErrorBanner.visibility = View.GONE
+                        homeErrorBanner.alpha = 1f
+                    }
+                }
+                .start()
+        } else {
+            homeErrorBanner.visibility = View.GONE
+        }
     }
 
     private fun simpleWatcher(onChanged: () -> Unit): TextWatcher {
@@ -53104,7 +54508,6 @@ class RamerVpnService : VpnService() {
         const val EXTRA_ERROR = "error"
         private const val CHANNEL_ID = "ramer_vpn_channel"
         private const val NOTIF_ID = 1
-        private const val PREFS_NAME = "ramvpn_prefs_v5"
         private const val KEY_CONNECTED_SINCE_MS = "connected_since_epoch_ms"
 
         private val nativeExecutor = Executors.newSingleThreadExecutor()
@@ -53137,7 +54540,7 @@ class RamerVpnService : VpnService() {
             if (mem > 0L) return mem
             if (!isServiceRunning) return 0L
             return try {
-                val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val saved = RamerSecurePrefs.open(context)
                     .getLong(KEY_CONNECTED_SINCE_MS, 0L)
                 if (saved > 0L) connectedSinceEpochMs = saved
                 saved
@@ -53149,7 +54552,7 @@ class RamerVpnService : VpnService() {
         private fun persistConnectedSinceMs(context: Context, epochMs: Long) {
             connectedSinceEpochMs = epochMs
             try {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                RamerSecurePrefs.open(context)
                     .edit()
                     .putLong(KEY_CONNECTED_SINCE_MS, epochMs)
                     .apply()
@@ -54117,7 +55520,7 @@ class RamerVpnService : VpnService() {
       path: ".github/workflows/build-ramer.yml",
       language: "yaml",
       description: "ورک‌فلو تک‌مرحله‌ای اندروید (Build Android APK) با کامپایل arm64-v8a NDK و خروجی Debug APK قابل نصب",
-      content: workflowLines.join("\n"),
+      content: cfg.includeAndroidApk ? workflowYaml : "",
     },
     {
       path: "core/go.mod",
@@ -54692,6 +56095,12 @@ class RamerVpnService : VpnService() {
             language: "xml",
             description: "رابط کاربری مدرن ۳ تب رنگی (اتصال، کانفیگ‌ها، تنظیمات) همراه با لوگوی RAM VPN، نمایشگر ترافیک پویا، Psiphon، IKEv2 و حالت‌های شبکه تفکیک‌شده",
             content: mainLayoutXml,
+          },
+          {
+            path: `android/app/src/main/java/${pkgPath}/RamerSecurePrefs.kt`,
+            language: "kotlin",
+            description: "مخزن رمزنگاری‌شده تنظیمات روی گوشی با AES-256-GCM و Android Keystore",
+            content: ramerSecurePrefsKt,
           },
           {
             path: `android/app/src/main/java/${pkgPath}/RamerNative.kt`,

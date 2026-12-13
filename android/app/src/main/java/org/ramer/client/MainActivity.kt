@@ -15,6 +15,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -33,6 +34,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -44,6 +46,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.webkit.WebResourceRequest
@@ -191,8 +194,26 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PROXY_AUTH_USER = "proxy_auth_user"
         private const val KEY_PROXY_AUTH_PASS = "proxy_auth_pass"
         private const val KEY_FREE_V2RAY_CONSENT_ACCEPTED = "free_v2ray_consent_accepted"
+        private const val KEY_FREE_HIGH_SECURITY = "free_v2ray_high_security"
         private const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
         private const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
+    }
+
+    private fun appPrefs(): SharedPreferences = RamerSecurePrefs.open(this)
+
+    private fun isDeviceWarmOrSaver(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+            val saver = pm.isPowerSaveMode
+            val warm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+            } else {
+                false
+            }
+            saver || warm
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @Volatile
@@ -204,6 +225,7 @@ class MainActivity : AppCompatActivity() {
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
+    private var freeHighSecurityEnabled = false
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
@@ -475,6 +497,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var v2rayManualListCard: LinearLayout
     private lateinit var v2rayFreeCard: LinearLayout
     private lateinit var v2rayFreeInfoText: TextView
+    private lateinit var switchFreeHighSecurity: SwitchCompat
     private lateinit var v2rayFreeReposContainer: LinearLayout
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
@@ -886,8 +909,9 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Throwable) {
                 }
             }
-            // Relaxed 1200ms poll interval to keep battery usage and phone temperature low
-            uiHandler.postDelayed(this, 1200)
+            // Adaptive poll interval slows down automatically when battery-saver or device thermal status rises
+            val tickIntervalMs = if (isDeviceWarmOrSaver()) 2400L else 1200L
+            uiHandler.postDelayed(this, tickIntervalMs)
         }
     }
 
@@ -1240,7 +1264,7 @@ class MainActivity : AppCompatActivity() {
             launchAdShownThisSession = true
             launchAdDismissed = true
         }
-        val launchPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val launchPrefs = appPrefs()
         isDayTheme = (launchPrefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         window.statusBarColor = Color.parseColor(if (isDayTheme) "#E8F0FA" else "#050B18")
         window.navigationBarColor = Color.parseColor(if (isDayTheme) "#CFDCEF" else "#040812")
@@ -1316,7 +1340,7 @@ class MainActivity : AppCompatActivity() {
             onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     if (::dnsServerSettingsOverlay.isInitialized && dnsServerSettingsOverlay.visibility == View.VISIBLE) {
-                        dnsServerSettingsOverlay.visibility = View.GONE
+                        closeDnsServerSettingsModal()
                         return
                     }
                     isEnabled = false
@@ -1552,6 +1576,7 @@ class MainActivity : AppCompatActivity() {
         v2rayManualListCard = findViewById(R.id.v2rayManualListCard)
         v2rayFreeCard = findViewById(R.id.v2rayFreeCard)
         v2rayFreeInfoText = findViewById(R.id.v2rayFreeInfoText)
+        switchFreeHighSecurity = findViewById(R.id.switchFreeHighSecurity)
         v2rayFreeReposContainer = findViewById(R.id.v2rayFreeReposContainer)
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
@@ -1797,7 +1822,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreState() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = appPrefs()
         isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         val rawProto = prefs.getString(KEY_PROTOCOL, "aether") ?: "aether"
         selectedProtocol = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
@@ -1867,6 +1892,15 @@ class MainActivity : AppCompatActivity() {
         activeV2raySubId = prefs.getString(KEY_ACTIVE_V2RAY_SUB_ID, "") ?: ""
         val rawFreeId = prefs.getString(KEY_ACTIVE_FREE_REPO_ID, "") ?: ""
         activeFreeRepoId = if (RamerConfigEngine.FREE_V2RAY_REPOS.any { it.id == rawFreeId }) rawFreeId else ""
+        freeHighSecurityEnabled = prefs.getBoolean(KEY_FREE_HIGH_SECURITY, false)
+        suppressSettingChangePrompt = true
+        try {
+            if (::switchFreeHighSecurity.isInitialized) {
+                switchFreeHighSecurity.isChecked = freeHighSecurityEnabled
+            }
+        } finally {
+            suppressSettingChangePrompt = false
+        }
         try {
             val subArr = JSONArray(prefs.getString(KEY_V2RAY_SUBSCRIPTIONS, "[]") ?: "[]")
             savedV2raySubscriptions.clear()
@@ -2128,11 +2162,12 @@ class MainActivity : AppCompatActivity() {
         val splitPkgJson = JSONArray().apply {
             splitTunnelPackages.forEach { put(it) }
         }.toString()
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_PROTOCOL, selectedProtocol)
             .putString(KEY_REGIME, currentRegime)
             .putString(KEY_ACTIVE_FREE_REPO_ID, activeFreeRepoId)
+            .putBoolean(KEY_FREE_HIGH_SECURITY, freeHighSecurityEnabled)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
@@ -2155,7 +2190,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
             .putString(KEY_PSIPHON_TURBO_PROTO, psiphonTurboProto)
@@ -2183,7 +2218,7 @@ class MainActivity : AppCompatActivity() {
             put("reserved", JSONArray(creds.reserved))
             put("registrationMode", creds.registrationMode)
         }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_WARP_CREDS_JSON, obj.toString())
             .apply()
@@ -2193,7 +2228,7 @@ class MainActivity : AppCompatActivity() {
         val cleanEp = ep.trim()
         if (cleanEp.isEmpty() || cleanEp.contains("->")) return
         savedWarpEndpoint = cleanEp
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_SAVED_WARP_EP, cleanEp)
             .apply()
@@ -2204,7 +2239,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveV2rayUrisToPrefs() {
         val arr = JSONArray()
         savedV2rayUris.forEach { arr.put(it) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_SAVED_V2RAY_LIST, arr.toString())
             .putString(KEY_LAST_V2RAY_URI, proxyUriInput.text.toString().trim())
@@ -2214,7 +2249,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveV2raySubscriptionsToPrefs() {
         val arr = JSONArray()
         savedV2raySubscriptions.forEach { arr.put(RamerConfigEngine.subscriptionToJson(it)) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_V2RAY_SUBSCRIPTIONS, arr.toString())
             .putString(KEY_ACTIVE_V2RAY_SUB_ID, activeV2raySubId)
@@ -2222,7 +2257,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveLegacyInputs() {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_IKEV2_SERVER_NAME, ikev2ServerNameInput.text.toString().trim())
             .putString(KEY_LEGACY_HOST, legacyHostInput.text.toString().trim())
@@ -2238,7 +2273,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveIkev2ServersToPrefs() {
         val arr = JSONArray()
         savedIkev2Servers.forEach { arr.put(it) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_SAVED_IKEV2_LIST, arr.toString())
             .putString(KEY_SELECTED_IKEV2_ID, selectedIkev2Id)
@@ -2300,12 +2335,34 @@ class MainActivity : AppCompatActivity() {
     private fun animateTabIn(target: View) {
         target.animate().cancel()
         target.alpha = 0f
-        target.translationY = 18f
+        target.translationY = 20f
+        target.scaleX = 0.985f
+        target.scaleY = 0.985f
         target.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(220L)
-            .setInterpolator(AccelerateDecelerateInterpolator())
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(250L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withLayer()
+            .start()
+    }
+
+    private fun animateDialogCardEntrance(card: View) {
+        card.animate().cancel()
+        card.alpha = 0f
+        card.scaleX = 0.94f
+        card.scaleY = 0.94f
+        card.translationY = 18f
+        card.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(230L)
+            .setInterpolator(OvershootInterpolator(1.08f))
+            .withLayer()
             .start()
     }
 
@@ -2899,6 +2956,41 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        switchFreeHighSecurity.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            val isActivelyUsingFree = connectionState != "disconnected" && selectedProtocol == "v2ray" && activeFreeRepoId.isNotEmpty()
+            if (isActivelyUsingFree) {
+                confirmApplyWhileConnected(
+                    detail = if (isChecked) {
+                        "برای فعال‌سازی امنیت بالا (WARP-in-WARP آلمان) روی سرور مخزن، اتصال باید دوباره برقرار شود."
+                    } else {
+                        "برای خاموش کردن لایه امنیت بالا و اتصال مستقیم به سرور مخزن، اتصال باید دوباره برقرار شود."
+                    },
+                    onConfirmApply = {
+                        freeHighSecurityEnabled = isChecked
+                        saveSelectionPrefs()
+                        updateProtocolUI()
+                    },
+                    onCancelRevert = {
+                        suppressSettingChangePrompt = true
+                        switchFreeHighSecurity.isChecked = !isChecked
+                        suppressSettingChangePrompt = false
+                    }
+                )
+            } else {
+                freeHighSecurityEnabled = isChecked
+                saveSelectionPrefs()
+                updateProtocolUI()
+                showInAppBanner(
+                    if (isChecked) {
+                        "🛡️ امنیت بالا (WARP-in-WARP آلمان) برای مخازن رایگان فعال شد."
+                    } else {
+                        "لایه امنیت بالا (WARP-in-WARP) روی مخازن رایگان خاموش شد."
+                    }
+                )
+            }
+        }
+
         btnV2rayFreeMenu.setOnClickListener {
             val opts = listOf(
                 "pick-homayoun" to "★ انتخاب سریع مخزن همایون (تا ۲۵ سرور)",
@@ -3106,7 +3198,7 @@ class MainActivity : AppCompatActivity() {
                     savedWarpEndpoint = ""
                     warpIpInput.setText("")
                     warpPortInput.setText("")
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                    appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                     updatePickerValueLabels()
                     updateSavedWarpBanner()
                     updateProtocolUI()
@@ -3251,7 +3343,7 @@ class MainActivity : AppCompatActivity() {
                         } finally {
                             isSyncingProxyFields = false
                         }
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                        appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
                         updatePickerValueLabels()
                         updateSavedWarpBanner()
@@ -3310,7 +3402,7 @@ class MainActivity : AppCompatActivity() {
                         suppressSettingChangePrompt = true
                         switchWarpDeepScan.isChecked = false
                         suppressSettingChangePrompt = false
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_SAVED_WARP_EP).apply()
+                        appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
                         updatePickerValueLabels()
                         updateSavedWarpBanner()
@@ -3988,7 +4080,7 @@ class MainActivity : AppCompatActivity() {
             val profilesArr = JSONArray().apply {
                 savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) }
             }
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            appPrefs()
                 .edit()
                 .putString(KEY_DNS_ENGINE, dnsEngine)
                 .putString(KEY_DNS_TRANSPORT, dnsTransport)
@@ -4909,13 +5001,35 @@ class MainActivity : AppCompatActivity() {
         }
         dnsServerSettingsModalSubtitle.text = "تغییر موتور، دامنه، پارامترهای SlipNet/SSH و مدیریت ریزالورهای این سرور"
         refreshDnsConfigSection()
+        dnsServerSettingsOverlay.animate().cancel()
         dnsServerSettingsOverlay.visibility = View.VISIBLE
+        dnsServerSettingsOverlay.alpha = 0f
+        dnsServerSettingsOverlay.translationY = 28f
+        dnsServerSettingsOverlay.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(240L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withLayer()
+            .start()
     }
 
     private fun closeDnsServerSettingsModal() {
         editingDnsProfileId = ""
-        if (::dnsServerSettingsOverlay.isInitialized) {
-            dnsServerSettingsOverlay.visibility = View.GONE
+        if (::dnsServerSettingsOverlay.isInitialized && dnsServerSettingsOverlay.visibility == View.VISIBLE) {
+            dnsServerSettingsOverlay.animate().cancel()
+            dnsServerSettingsOverlay.animate()
+                .alpha(0f)
+                .translationY(24f)
+                .setDuration(180L)
+                .withEndAction {
+                    if (!isFinishing && !isDestroyed) {
+                        dnsServerSettingsOverlay.visibility = View.GONE
+                        dnsServerSettingsOverlay.alpha = 1f
+                        dnsServerSettingsOverlay.translationY = 0f
+                    }
+                }
+                .start()
         }
     }
 
@@ -5207,7 +5321,7 @@ class MainActivity : AppCompatActivity() {
             selectedDnsProfileId = parsed.id
             val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
             val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            appPrefs().edit()
                 .putString(KEY_DNS_ENGINE, dnsEngine)
                 .putString(KEY_DNS_DOMAIN, tunnelDomainInput.text.toString().trim())
                 .putString(KEY_DNS_PUBKEY, dnsPubKeyInput.text.toString().trim())
@@ -5399,7 +5513,7 @@ class MainActivity : AppCompatActivity() {
                         resolversList.addAll(merged)
                         activeResolversList.clear()
                         activeResolversList.addAll(mergedAct)
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        appPrefs().edit()
                             .putString(KEY_DNS_RESOLVERS_LIST, JSONArray().apply { resolversList.forEach { put(it) } }.toString())
                             .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, JSONArray().apply { activeResolversList.forEach { put(it) } }.toString())
                             .putString(KEY_SAVED_DNS_PROFILES, JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }.toString())
@@ -6467,26 +6581,32 @@ class MainActivity : AppCompatActivity() {
 
         // 3. Switch visibility cleanly between Manual folder, Free folder, and active Subscription folder
         if (activeV2rayGroup == "free") {
+            val wasVis = v2rayFreeCard.visibility == View.VISIBLE
             v2rayManualListCard.visibility = View.GONE
             v2rayFreeCard.visibility = View.VISIBLE
             v2raySubSummaryCard.visibility = View.GONE
             v2raySubNodesContainer.removeAllViews()
             renderFreeV2rayRepos()
+            if (!wasVis) animateTabIn(v2rayFreeCard)
             return
         }
 
         if (activeV2rayGroup == "manual" || groupSub == null) {
+            val wasVis = v2rayManualListCard.visibility == View.VISIBLE
             v2rayManualListCard.visibility = View.VISIBLE
             v2rayFreeCard.visibility = View.GONE
             v2raySubSummaryCard.visibility = View.GONE
             v2raySubNodesContainer.removeAllViews()
             renderSavedV2rayList()
+            if (!wasVis) animateTabIn(v2rayManualListCard)
             return
         }
 
+        val wasSubVis = v2raySubSummaryCard.visibility == View.VISIBLE
         v2rayManualListCard.visibility = View.GONE
         v2rayFreeCard.visibility = View.GONE
         v2raySubSummaryCard.visibility = View.VISIBLE
+        if (!wasSubVis) animateTabIn(v2raySubSummaryCard)
         val metrics = RamerConfigEngine.computeSubscriptionMetrics(groupSub)
         val statusColorHex = statusBadgeColors(metrics.status)
 
@@ -6516,7 +6636,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun getFreeRepoLastUri(repoId: String): String {
         if (repoId.isEmpty()) return ""
-        return getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return appPrefs()
             .getString("$KEY_FREE_REPO_LAST_PREFIX$repoId", "")
             ?.trim()
             .orEmpty()
@@ -6524,7 +6644,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveFreeRepoLastUri(repoId: String, uri: String) {
         if (repoId.isEmpty()) return
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString("$KEY_FREE_REPO_LAST_PREFIX$repoId", uri.trim())
             .apply()
@@ -6532,7 +6652,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearFreeRepoLastUri(repoId: String) {
         if (repoId.isEmpty()) return
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .remove("$KEY_FREE_REPO_LAST_PREFIX$repoId")
             .apply()
@@ -6565,7 +6685,7 @@ class MainActivity : AppCompatActivity() {
     private fun getFreeRepoServerPool(repoId: String): List<String> {
         if (repoId.isEmpty()) return emptyList()
         val maxPool = freeRepoTargetPoolSize(repoId)
-        val raw = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = appPrefs()
             .getString("$KEY_FREE_REPO_POOL_PREFIX$repoId", "[]")
             ?: "[]"
         return try {
@@ -6590,7 +6710,7 @@ class MainActivity : AppCompatActivity() {
         val distinct = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(maxPool)
         val arr = JSONArray()
         distinct.forEach { arr.put(it) }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString("$KEY_FREE_REPO_POOL_PREFIX$repoId", arr.toString())
             .apply()
@@ -6695,7 +6815,8 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val pool = Executors.newFixedThreadPool(16)
+                        val backfillWorkers = if (isDeviceWarmOrSaver()) 8 else 16
+                        val pool = Executors.newFixedThreadPool(backfillWorkers)
                         val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
                         try {
@@ -7490,7 +7611,7 @@ class MainActivity : AppCompatActivity() {
                         applyDnsProfileToForm(prof)
                     }
                     val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    appPrefs().edit()
                         .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
                         .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
                         .apply()
@@ -7610,7 +7731,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            appPrefs().edit()
                 .putString(KEY_DNS_RESOLVERS_LIST, allArr.toString())
                 .putString(KEY_DNS_ACTIVE_RESOLVERS_LIST, actArr.toString())
                 .putInt(KEY_DNS_MAX_SELECTED_RESOLVERS, maxSelectedResolvers)
@@ -7949,7 +8070,7 @@ class MainActivity : AppCompatActivity() {
         val pArr = JSONArray().apply { savedDnsProfiles.forEach { put(RamerConfigEngine.dnsProfileToJson(it)) } }
         val rArr = JSONArray().apply { resolversList.forEach { put(it) } }
         val actArr = JSONArray().apply { activeResolversList.forEach { put(it) } }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        appPrefs().edit()
             .putString(KEY_SELECTED_DNS_PROFILE_ID, selectedDnsProfileId)
             .putString(KEY_SAVED_DNS_PROFILES, pArr.toString())
             .putString(KEY_DNS_RESOLVERS_LIST, rArr.toString())
@@ -8801,26 +8922,98 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
-    private fun showFreeV2rayWarningDialog(repoTitle: String, onAgree: () -> Unit) {
-        val paddingPx = (18 * resources.displayMetrics.density).roundToInt()
+    private fun showFreeHighSecurityInfoDialog(onActivate: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(paddingPx, paddingPx, paddingPx, paddingPx)
-            setBackgroundColor(Color.parseColor(if (isDayTheme) "#FFFFFF" else "#0F172A"))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "🛡️ لایه امنیت بالا (WARP-in-WARP آلمان)"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#4338CA" else "#A5B4FC"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        val msgTv = TextView(this).apply {
+            text = "این گزینه یک لایه حفاظتی مضاعف با لوکیشن آلمان است که ترافیک شما را پس از عبور از سرور مخزن رایگان، مجدداً درون تونل رمزنگاری‌شده WARP-in-WARP می‌پیچد.\n\n• نه اپراتور اینترنت و نه مالک سرور رایگان هیچ دسترسی به محتوای ترافیک یا مقصد واقعی شما نخواهند داشت.\n• تمام اتصال با رمزنگاری سرتاسری WARP-in-WARP (آلمان) ایمن‌سازی می‌شود.\n\nمی‌توانید هر زمان از داخل بخش «Free» در کانفیگ‌ها این گزینه را روشن یا خاموش کنید."
+            textSize = 12.5f
+            setLineSpacing(0f, 1.38f)
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
+            setPadding(0, 0, 0, dp(16))
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val cancelBtn = Button(this).apply {
+            text = "لغو"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        }
+        val activateBtn = Button(this).apply {
+            text = "فعال‌سازی"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_indigo)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginStart = dp(6) }
+        }
+        btnRow.addView(cancelBtn)
+        btnRow.addView(activateBtn)
+        container.addView(titleTv)
+        container.addView(msgTv)
+        container.addView(btnRow)
+
+        val infoDialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(true)
+            .create()
+        infoDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        cancelBtn.setOnClickListener { infoDialog.dismiss() }
+        activateBtn.setOnClickListener {
+            infoDialog.dismiss()
+            onActivate()
+        }
+        infoDialog.show()
+        animateDialogCardEntrance(container)
+    }
+
+    private fun showFreeV2rayWarningDialog(repoTitle: String, onAgree: () -> Unit) {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
         }
         val titleTv = TextView(this).apply {
             text = "هشدار امنیتی مخازن رایگان ($repoTitle)"
             textSize = 14.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor(if (isDayTheme) "#B91C1C" else "#F87171"))
-            setPadding(0, 0, 0, (10 * resources.displayMetrics.density).roundToInt())
+            setPadding(0, 0, 0, dp(10))
         }
         val msgTv = TextView(this).apply {
             text = RamerConfigEngine.FREE_V2RAY_WARNING_TEXT
             textSize = 12.5f
             setLineSpacing(0f, 1.35f)
             setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
-            setPadding(0, 0, 0, (14 * resources.displayMetrics.density).roundToInt())
+            setPadding(0, 0, 0, dp(14))
         }
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -8836,7 +9029,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#FFFFFF"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = (6 * resources.displayMetrics.density).roundToInt()
+                marginEnd = dp(6)
             }
         }
         val declineBtn = Button(this).apply {
@@ -8847,19 +9040,35 @@ class MainActivity : AppCompatActivity() {
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = (6 * resources.displayMetrics.density).roundToInt()
+                marginStart = dp(6)
             }
+        }
+        val highSecBtn = Button(this).apply {
+            text = "🛡️ فعال‌سازی امنیت بالا (WARP-in-WARP آلمان)"
+            textSize = 12.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_indigo)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(10) }
         }
         btnRow.addView(agreeBtn)
         btnRow.addView(declineBtn)
         container.addView(titleTv)
         container.addView(msgTv)
         container.addView(btnRow)
+        container.addView(highSecBtn)
 
         val dialog = AlertDialog.Builder(this)
             .setView(container)
             .setCancelable(false)
             .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
 
         var countdownRemaining = 10
         val tickRunnable = object : Runnable {
@@ -8892,10 +9101,30 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             showInAppBanner("استفاده از مخزن رایگان لغو شد.")
         }
+        highSecBtn.setOnClickListener {
+            showFreeHighSecurityInfoDialog {
+                uiHandler.removeCallbacks(tickRunnable)
+                freeHighSecurityEnabled = true
+                suppressSettingChangePrompt = true
+                try {
+                    if (::switchFreeHighSecurity.isInitialized) {
+                        switchFreeHighSecurity.isChecked = true
+                    }
+                } finally {
+                    suppressSettingChangePrompt = false
+                }
+                saveSelectionPrefs()
+                updateProtocolUI()
+                dialog.dismiss()
+                showInAppBanner("🛡️ امنیت بالا (WARP-in-WARP آلمان) فعال شد؛ در حال اتصال...")
+                onAgree()
+            }
+        }
         dialog.setOnDismissListener {
             uiHandler.removeCallbacks(tickRunnable)
         }
         dialog.show()
+        animateDialogCardEntrance(container)
         uiHandler.post(tickRunnable)
     }
 
@@ -8906,7 +9135,7 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = appPrefs()
             if (prefs.getBoolean(KEY_FREE_V2RAY_CONSENT_ACCEPTED, false)) {
                 startIsolatedFreeV2rayConnection(attemptId, freeRepo)
             } else {
@@ -8939,7 +9168,12 @@ class MainActivity : AppCompatActivity() {
         launchV2rayParsedProfile(parsed)
     }
 
-    private fun launchV2rayParsedProfile(parsed: ParsedProxy, applyCustomSni: Boolean = true) {
+    private fun launchV2rayParsedProfile(
+        parsed: ParsedProxy,
+        applyCustomSni: Boolean = true,
+        isFreeRepoConnection: Boolean = false
+    ) {
+        val useWarpShield = isFreeRepoConnection && freeHighSecurityEnabled
         val effectiveCustomSni = if (applyCustomSni) customSniInput.text.toString() else ""
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
@@ -8950,6 +9184,7 @@ class MainActivity : AppCompatActivity() {
             resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
+        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(45) else connectTimeoutSec
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
             regime = currentRegime,
@@ -8962,7 +9197,10 @@ class MainActivity : AppCompatActivity() {
             domesticSplit = chkDomesticSplit.isChecked,
             enforceE2E = true,
             antiAmp = true,
-            connectTimeoutSec = connectTimeoutSec,
+            connectTimeoutSec = effTimeoutSec,
+            warpCreds = if (useWarpShield) warpCreds else null,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
             xrayConfigJson = xrayJson,
             proxyUuid = parsed.idOrPassword,
             proxyPassword = parsed.idOrPassword,
@@ -8979,7 +9217,10 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            parsedWireguard = parsed
+            parsedWireguard = parsed,
+            masqueSni = if (useWarpShield) aetherMasqueSniValue() else "",
+            proxyViaWarpInWarp = useWarpShield,
+            warpLocationHint = "DE"
         )
         startVpnWithProfile(nativeJson)
     }
@@ -9093,7 +9334,7 @@ class MainActivity : AppCompatActivity() {
                                 activeFreeRepoServers.addAll(boundedPool)
                                 freeRepoPingCache[remRes.uri] = formatFreePingLabel(remRes.delayMs, remRes.delay1Ms, remRes.delay2Ms, remRes.stable)
                                 statsSubText.text = "سرور ذخیره‌شده پرسرعت و پایدار فعال است"
-                                launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false)
+                                launchV2rayParsedProfile(remRes.parsed, applyCustomSni = false, isFreeRepoConnection = true)
                                 if (boundedPool.size < targetPoolSize) {
                                     startFreeRepoPoolBackfillIfNeeded(repo, remRes.uri)
                                 }
@@ -9137,7 +9378,8 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val probePool = Executors.newFixedThreadPool(20)
+                val probePoolWorkers = if (isDeviceWarmOrSaver()) 10 else 20
+                val probePool = Executors.newFixedThreadPool(probePoolWorkers)
                 val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
                 val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
                 var winner: FreeRepoProbeResult? = null
@@ -9288,7 +9530,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         updateProtocolUI()
                         statsSubText.text = if (chosen.stable) "پایدارترین و پرسرعت‌ترین سرور مخزن انتخاب شد" else "بهترین سرور پاسخگو مخزن انتخاب شد"
-                        launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false)
+                        launchV2rayParsedProfile(chosen.parsed, applyCustomSni = false, isFreeRepoConnection = true)
                     } else {
                         connectionState = "disconnected"
                         showHomeError("در مخزن «${repo.title}» سرور پاسخگو پیدا نشد؛ مخزن دیگری انتخاب کنید.")
@@ -9480,7 +9722,7 @@ class MainActivity : AppCompatActivity() {
         if (rawProfileVisible && ::profileInput.isInitialized) {
             profileInput.setText(nativeJson)
         }
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appPrefs()
             .edit()
             .putString(KEY_ACTIVE_PROFILE, nativeJson)
             .apply()
@@ -9650,6 +9892,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+        animateDialogCardEntrance(rootCard)
         dialog.window?.let { w ->
             val widthPx = (resources.displayMetrics.widthPixels * 0.90f).toInt()
             w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -9691,6 +9934,7 @@ class MainActivity : AppCompatActivity() {
         resetOrbTransforms()
         orbHaloSpinner.alpha = 0.35f
         orbPulseRingInner.alpha = 0.28f
+        if (isDeviceWarmOrSaver()) return
 
         val orbBreath = ObjectAnimator.ofPropertyValuesHolder(
             connectButton,
@@ -9783,6 +10027,7 @@ class MainActivity : AppCompatActivity() {
         resetOrbTransforms()
         orbHaloSpinner.alpha = 0.72f
         orbPulseRingInner.alpha = 0.42f
+        if (isDeviceWarmOrSaver()) return
 
         val haloOrbit = ObjectAnimator.ofFloat(orbHaloSpinner, View.ROTATION, 0f, 360f).apply {
             duration = 6500L
@@ -10083,7 +10328,7 @@ class MainActivity : AppCompatActivity() {
             activeFreeRepoServers.add(targetUri)
         }
         statsSubText.text = "در حال تغییر اتصال به سرور انتخابی مخزن..."
-        launchV2rayParsedProfile(parsed, applyCustomSni = false)
+        launchV2rayParsedProfile(parsed, applyCustomSni = false, isFreeRepoConnection = true)
     }
 
     private fun showFreeServerSwitcherDialog() {
@@ -10623,10 +10868,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (freeRepo != null) {
                     val hasRemembered = getFreeRepoLastUri(freeRepo.id).isNotEmpty()
+                    val secBadge = if (freeHighSecurityEnabled) " · 🛡️ امنیت بالا آلمان" else ""
                     homeProtocolSummaryText.text = if (hasRemembered) {
-                        "مخزن رایگان آماده: ${freeRepo.title} (اول تست سرور ذخیره‌شده)"
+                        "مخزن رایگان آماده: ${freeRepo.title}$secBadge (اول تست سرور ذخیره‌شده)"
                     } else {
-                        "مخزن رایگان آماده: ${freeRepo.title} (یافتن خودکار بهترین سرور)"
+                        "مخزن رایگان آماده: ${freeRepo.title}$secBadge (یافتن خودکار بهترین سرور)"
                     }
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     btnHomeQuickAction.text = "تغییر"
@@ -11702,6 +11948,7 @@ class MainActivity : AppCompatActivity() {
         renderItems("")
 
         dialog.show()
+        animateDialogCardEntrance(rootCard)
         dialog.window?.let { w ->
             val widthPx = (resources.displayMetrics.widthPixels * 0.92f).toInt()
             w.setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -11763,7 +12010,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyAppTheme(isDay: Boolean, persist: Boolean) {
         isDayTheme = isDay
         if (persist) {
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            appPrefs()
                 .edit()
                 .putString(KEY_APP_THEME, if (isDay) "light" else "dark")
                 .apply()
@@ -12045,11 +12292,35 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHomeError(msg: String) {
         homeErrorText.text = msg
-        homeErrorBanner.visibility = View.VISIBLE
+        if (homeErrorBanner.visibility != View.VISIBLE) {
+            homeErrorBanner.visibility = View.VISIBLE
+            homeErrorBanner.alpha = 0f
+            homeErrorBanner.translationY = -12f
+            homeErrorBanner.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(220L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     private fun hideHomeError() {
-        homeErrorBanner.visibility = View.GONE
+        if (homeErrorBanner.visibility == View.VISIBLE) {
+            homeErrorBanner.animate().cancel()
+            homeErrorBanner.animate()
+                .alpha(0f)
+                .setDuration(150L)
+                .withEndAction {
+                    if (!isFinishing && !isDestroyed) {
+                        homeErrorBanner.visibility = View.GONE
+                        homeErrorBanner.alpha = 1f
+                    }
+                }
+                .start()
+        } else {
+            homeErrorBanner.visibility = View.GONE
+        }
     }
 
     private fun simpleWatcher(onChanged: () -> Unit): TextWatcher {
