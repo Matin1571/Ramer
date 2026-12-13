@@ -2731,6 +2731,22 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
   assert.match(mainKt, /dnsMaxAnswer = targetProf\.maxAnswer/);
   assert.match(mainKt, /dnsSafeQname = targetProf\.safeQname/);
   assert.doesNotMatch(mainKt, /maxQnameLen = targetProf\.maxQnameLen/);
+
+  // 6. WARP-in-WARP over Free server reliability + single-tap responsive UI + non-blocking RamerSecurePrefs
+  assert.match(aetherGo, /aetherInnerGoolWgMTU\s*=\s*1140/);
+  assert.match(aetherGo, /aetherInnerGoolMasqueMTU\s*=\s*1100/);
+  assert.match(aetherGo, /wgAcctCh\s*=\s*make\(chan WarpAccountInfo, 1\)/);
+  assert.match(aetherGo, /innerRaceCtx, innerRaceCancel\s*:=\s*e\.contextWithStopTimeout\(7500 \* time\.Millisecond\)/);
+  assert.match(aetherGo, /consumer-masque\.cloudflareclient\.com/);
+  assert.match(engineGo, /ip4\s*:=\s*ip\.To4\(\)/);
+  assert.match(securePrefsKt, /Executors\.newSingleThreadExecutor/);
+  assert.match(securePrefsKt, /dirtyPuts\[pk\] = typedVal/);
+  assert.match(mainKt, /fun attachCardTapFeedback/);
+  assert.doesNotMatch(mainKt, /tv\.setOnClickListener/);
+  assert.match(mainKt, /tileStyleCache/);
+  assert.match(mainKt, /v2raySubVisibleLimit/);
+  assert.match(mainKt, /lastDockBlurAtMs/);
+  assert.match(mainKt, /connectTimeoutSec\.coerceAtLeast\(50\)/);
 });
 
 

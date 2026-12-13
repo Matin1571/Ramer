@@ -566,8 +566,8 @@ const defaultWarpPeerPubKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
 
 const (
 	mciWarpMTU               = 1280
-	aetherInnerGoolWgMTU     = 1160
-	aetherInnerGoolMasqueMTU = 1140
+	aetherInnerGoolWgMTU     = 1140
+	aetherInnerGoolMasqueMTU = 1100
 	mciProbeTargetBytes      = 32768
 	mciProbeWarmupBytes      = 12288
 	mciMinSustainedBps       = 8 * 1024
@@ -1029,7 +1029,15 @@ func newCleanCloudflareHTTPClientWithDialer(
 			var rawConn net.Conn
 			var err error
 			if dialFn != nil {
-				rawConn, err = dialFn(ctx, network, addr)
+				dCtx := ctx
+				var dCancel context.CancelFunc
+				if _, hasDl := ctx.Deadline(); !hasDl {
+					dCtx, dCancel = context.WithTimeout(ctx, 8*time.Second)
+				}
+				rawConn, err = dialFn(dCtx, network, addr)
+				if dCancel != nil {
+					dCancel()
+				}
 			} else {
 				rawConn, err = dialer.DialContext(ctx, network, addr)
 			}
@@ -1047,7 +1055,11 @@ func newCleanCloudflareHTTPClientWithDialer(
 		},
 		IdleConnTimeout: 15 * time.Second,
 	}
-	return &http.Client{Transport: tr, Timeout: 6 * time.Second}
+	clientTimeout := 6 * time.Second
+	if dialFn != nil {
+		clientTimeout = 10 * time.Second
+	}
+	return &http.Client{Transport: tr, Timeout: clientTimeout}
 }
 
 // RegisterWarpAccountJSON enrolls a free Cloudflare WARP WireGuard keypair using concurrent direct + fragmented TLS racing.
@@ -1089,36 +1101,48 @@ func registerWarpAccountWithDialer(dialFn func(ctx context.Context, network, add
 
 	attempts := []struct {
 		url      string
+		hostHdr  string
 		fragSize int
 	}{
-		{"https://162.159.198.111/v0a2158/reg", 5},
-		{"https://162.159.199.161/v0a2158/reg", 5},
-		{"https://188.114.97.3/v0a2158/reg", 5},
-		{"https://162.159.192.1/v0a2158/reg", 5},
-		{"https://162.159.135.42/v0a2158/reg", 5},
-		{"https://104.28.214.161/v0a2158/reg", 5},
-		{"https://api.cloudflareclient.com/v0a2158/reg", 0},
+		{"https://104.24.4.6/v0a4471/reg", "api.devices.cloudflare.com", 0},
+		{"https://162.159.199.186/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.198.111/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.199.161/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://188.114.97.3/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.192.1/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.135.42/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://104.28.214.161/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://api.cloudflareclient.com/v0a4471/reg", "api.cloudflareclient.com", 0},
 	}
 
-	raceCtx, raceCancel := context.WithTimeout(context.Background(), 6500*time.Millisecond)
+	raceWait := 6500 * time.Millisecond
+	if dialFn != nil {
+		raceWait = 8500 * time.Millisecond
+	}
+	raceCtx, raceCancel := context.WithTimeout(context.Background(), raceWait)
 	defer raceCancel()
 	winCh := make(chan WarpAccountInfo, len(attempts))
 	var wg sync.WaitGroup
 
 	for _, att := range attempts {
 		wg.Add(1)
-		go func(targetURL string, frag int) {
+		go func(targetURL, hostHdr string, frag int) {
 			defer func() { _ = recover() }()
 			defer wg.Done()
 
-			client := newCleanCloudflareHTTPClientWithDialer(frag, dialFn)
+			client := newCleanCloudflareHTTPClientWithDialer(frag, dialFn, hostHdr)
 			req, reqErr := http.NewRequestWithContext(raceCtx, "POST", targetURL, bytes.NewReader(reqBody))
 			if reqErr != nil {
 				return
 			}
-			req.Host = "api.cloudflareclient.com"
+			req.Host = hostHdr
 			req.Header.Set("Content-Type", "application/json; charset=UTF-8")
-			req.Header.Set("User-Agent", "okhttp/3.12.1")
+			if strings.Contains(targetURL, "v0a4471") {
+				req.Header.Set("User-Agent", "WARP for Android")
+				req.Header.Set("CF-Client-Version", "a-6.35-4471")
+			} else {
+				req.Header.Set("User-Agent", "okhttp/3.12.1")
+			}
 
 			resp, doErr := client.Do(req)
 			if doErr != nil {
@@ -1189,7 +1213,7 @@ func registerWarpAccountWithDialer(dialFn func(ctx context.Context, network, add
 			}:
 			default:
 			}
-		}(att.url, att.fragSize)
+		}(att.url, att.hostHdr, att.fragSize)
 	}
 
 	go func() {
@@ -2303,7 +2327,7 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 			InsecureSkipVerify: true,
 		})
 		if hErr := tConn.HandshakeContext(ctx); hErr == nil {
-			dl := time.Now().Add(2500 * time.Millisecond)
+			dl := time.Now().Add(3800 * time.Millisecond)
 			if ctxDl, ok := ctx.Deadline(); ok && ctxDl.Before(dl) {
 				dl = ctxDl
 			}
@@ -3949,11 +3973,41 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		return nil, err
 	}
 
-	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+	var sniCands []string
+	var isCustomSni bool
 	startIdx := 0
-	isV6 := isIPv6MaskEndpoint(epAddr)
-	if len(sniCands) > 1 && (!isV6 || isCustomSni) {
-		startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+	if customDialFn != nil {
+		// Upstream proxy or outer MASQUE already exits Iran: never pollute Cloudflare MASQUE TLS
+		// with upstream V2Ray node SNIs or .ir anti-DPI whitelist domains.
+		seenSni := make(map[string]bool, 6)
+		addCleanSni := func(s string) {
+			clean := strings.TrimSpace(s)
+			if clean == "" {
+				return
+			}
+			lk := strings.ToLower(clean)
+			if !seenSni[lk] {
+				seenSni[lk] = true
+				sniCands = append(sniCands, clean)
+			}
+		}
+		if strings.TrimSpace(e.profile.MasqueSni) != "" {
+			explicitCands, _ := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, "")
+			for _, cs := range explicitCands {
+				addCleanSni(cs)
+			}
+			isCustomSni = true
+		}
+		addCleanSni(fallbackMasqueSni) // consumer-masque.cloudflareclient.com
+		addCleanSni(defaultMasqueSni)  // www.cloudflare.com
+		addCleanSni("cloudflareaccess.com")
+		addCleanSni("zero-trust-client.cloudflareclient.com")
+	} else {
+		sniCands, isCustomSni = resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+		isV6 := isIPv6MaskEndpoint(epAddr)
+		if len(sniCands) > 1 && (!isV6 || isCustomSni) {
+			startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+		}
 	}
 	primarySni := sniCands[startIdx]
 	baseTlsCfg := &tls.Config{
@@ -4016,7 +4070,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
 			maxTries := len(sniCands)
-			if !isCustomSni && maxTries > 6 {
+			if customDialFn != nil && maxTries > 3 {
+				maxTries = 3
+			} else if !isCustomSni && maxTries > 6 {
 				maxTries = 6
 			}
 			var tConn, rawConn net.Conn
@@ -4029,9 +4085,6 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 				useFrag := customDialFn == nil && tryIdx > 0
 				tConn, rawConn, err = dialSingleTLS(dCtx, candSni, useFrag)
 				if err == nil {
-					break
-				}
-				if customDialFn != nil {
 					break
 				}
 			}
@@ -4243,7 +4296,11 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
+	probeTimeout := 3200 * time.Millisecond
+	if customDialFn != nil {
+		probeTimeout = 4500 * time.Millisecond
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	pErr := probeMciHTTPData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -5471,7 +5528,7 @@ func (e *Engine) startXrayWithWarpInWarpSession() {
 	}
 
 	upstreamDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
-		timeout := 6 * time.Second
+		timeout := 8 * time.Second
 		if dl, ok := ctx.Deadline(); ok {
 			rem := time.Until(dl)
 			if rem > 0 && rem < timeout {
@@ -5546,23 +5603,73 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		localIPStr = "172.16.0.2"
 	}
 
-	if privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0 {
-		acct := registerWarpAccountWithDialer(upstreamDial)
-		if acct.PrivateKey != "" {
-			privB64 = acct.PrivateKey
-		}
-		if acct.PeerPublicKey != "" {
-			peerPubB64 = acct.PeerPublicKey
-		}
-		if len(acct.Reserved) >= 3 {
-			reservedBytes = [3]byte{
-				byte(acct.Reserved[0] & 0xff),
-				byte(acct.Reserved[1] & 0xff),
-				byte(acct.Reserved[2] & 0xff),
+	needWgReg := privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0
+	var wgAcctCh chan WarpAccountInfo
+	if needWgReg {
+		wgAcctCh = make(chan WarpAccountInfo, 1)
+		go func() {
+			defer func() { _ = recover() }()
+			wgAcctCh <- registerWarpAccountWithDialer(upstreamDial)
+		}()
+	}
+
+	enrollCtx, enrollCancel := e.contextWithStopTimeout(15 * time.Second)
+	masqueID, mErr := enrollMciMasqueIdentityWithDialer(enrollCtx, upstreamDial)
+	enrollCancel()
+	if mErr != nil || masqueID == nil {
+		if e.running.Load() {
+			errTxt := "ثبت‌نام لایه WARP-in-WARP از طریق سرور رایگان برقرار نشد"
+			if mErr != nil {
+				errTxt += ": " + mErr.Error()
 			}
+			e.markFailed(errTxt, "خطای لایه امنیت بالا")
 		}
-		if acct.IPv4 != "" {
-			localIPStr = strings.Split(acct.IPv4, "/")[0]
+		return
+	}
+
+	if needWgReg && wgAcctCh != nil {
+		select {
+		case acct := <-wgAcctCh:
+			if acct.PrivateKey != "" {
+				privB64 = acct.PrivateKey
+			}
+			if acct.PeerPublicKey != "" {
+				peerPubB64 = acct.PeerPublicKey
+			}
+			if len(acct.Reserved) >= 3 {
+				reservedBytes = [3]byte{
+					byte(acct.Reserved[0] & 0xff),
+					byte(acct.Reserved[1] & 0xff),
+					byte(acct.Reserved[2] & 0xff),
+				}
+			}
+			if acct.IPv4 != "" {
+				localIPStr = strings.Split(acct.IPv4, "/")[0]
+			}
+		case <-time.After(1200 * time.Millisecond):
+			// Drain in non-blocking way if already ready, otherwise proceed immediately with MASQUE-in-MASQUE
+			select {
+			case acct := <-wgAcctCh:
+				if acct.PrivateKey != "" {
+					privB64 = acct.PrivateKey
+				}
+				if acct.PeerPublicKey != "" {
+					peerPubB64 = acct.PeerPublicKey
+				}
+				if len(acct.Reserved) >= 3 {
+					reservedBytes = [3]byte{
+						byte(acct.Reserved[0] & 0xff),
+						byte(acct.Reserved[1] & 0xff),
+						byte(acct.Reserved[2] & 0xff),
+					}
+				}
+				if acct.IPv4 != "" {
+					localIPStr = strings.Split(acct.IPv4, "/")[0]
+				}
+			default:
+			}
+		case <-e.stopCh:
+			return
 		}
 	}
 
@@ -5577,33 +5684,21 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		peerHex = hex.EncodeToString(peerRaw)
 	}
 
-	enrollCtx, enrollCancel := e.contextWithStopTimeout(14 * time.Second)
-	masqueID, mErr := enrollMciMasqueIdentityWithDialer(enrollCtx, upstreamDial)
-	enrollCancel()
-	if mErr != nil || masqueID == nil {
-		if e.running.Load() {
-			errTxt := "ثبت‌نام لایه WARP-in-WARP از طریق سرور رایگان برقرار نشد"
-			if mErr != nil {
-				errTxt += ": " + mErr.Error()
-			}
-			e.markFailed(errTxt, "خطای لایه امنیت بالا")
-		}
-		return
-	}
-
-	// Prioritize Frankfurt/EU-friendly Cloudflare MASQUE gateways when Germany shield is active
+	// Proven Cloudflare MASQUE gateways + enrolled endpoints + consumer-masque hostname fallback
 	euMaskList := []string{
-		"188.114.97.3:443",
 		"162.159.199.186:443",
 		"162.159.198.183:443",
 		"162.159.198.2:443",
 		"162.159.199.2:443",
 		"162.159.198.206:443",
+		"162.159.199.48:443",
 		"162.159.198.111:443",
 		"162.159.199.161:443",
+		"188.114.97.3:443",
+		"consumer-masque.cloudflareclient.com:443",
 	}
-	seenEp := make(map[string]bool, len(euMaskList)+8)
-	dialEps := make([]string, 0, len(euMaskList)+8)
+	seenEp := make(map[string]bool, len(euMaskList)+10)
+	dialEps := make([]string, 0, len(euMaskList)+10)
 	for _, ep := range euMaskList {
 		if !seenEp[ep] {
 			seenEp[ep] = true
@@ -5611,7 +5706,7 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		}
 	}
 	for _, ep := range masqueID.endpoints {
-		if len(dialEps) >= 14 {
+		if len(dialEps) >= 16 {
 			break
 		}
 		if !seenEp[ep] && !isIPv6MaskEndpoint(ep) {
@@ -5620,15 +5715,34 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		}
 	}
 
+	innerWgEps := []string{
+		"162.159.192.1:2408",
+		"162.159.195.15:2408",
+		"8.6.112.1:2408",
+		"162.159.198.249:500",
+	}
+
 	dialNestedWarpLeg := func() (*mciSwarmLeg, error) {
+		var errMu sync.Mutex
 		var lastErr error
-		for i := 0; i < len(dialEps) && i < 6 && e.running.Load() && time.Now().Before(deadline); i += 2 {
-			end := i + 2
+		setLastErr := func(err error) {
+			if err == nil {
+				return
+			}
+			errMu.Lock()
+			if lastErr == nil {
+				lastErr = err
+			}
+			errMu.Unlock()
+		}
+
+		for i := 0; i < len(dialEps) && i < 12 && e.running.Load() && time.Now().Before(deadline); i += 3 {
+			end := i + 3
 			if end > len(dialEps) {
 				end = len(dialEps)
 			}
-			batchCtx, batchCancel := e.contextWithStopTimeout(9 * time.Second)
-			winCh := make(chan *mciSwarmLeg, 2)
+			batchCtx, batchCancel := e.contextWithStopTimeout(15 * time.Second)
+			winCh := make(chan *mciSwarmLeg, 3)
 			var wg sync.WaitGroup
 			batchBase := i
 			for j, epAddr := range dialEps[i:end] {
@@ -5636,62 +5750,122 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 				go func(ep string, slot int, baseIdx int) {
 					defer func() { _ = recover() }()
 					defer wg.Done()
+					outerCtx, outerCancel := context.WithTimeout(batchCtx, 8*time.Second)
 					outerLeg, oErr := e.dialMciMasqueLegWithDialer(
-						batchCtx,
+						outerCtx,
 						masqueID,
 						ep,
 						fmt.Sprintf("free-outer-%d-%d", baseIdx+slot, time.Now().UnixNano()),
 						upstreamDial,
-						aetherInnerGoolWgMTU,
+						mciWarpMTU,
 						nil,
 					)
+					outerCancel()
 					if oErr != nil || outerLeg == nil {
+						setLastErr(oErr)
 						return
 					}
-					var finalLeg *mciSwarmLeg
-					if hasWgCreds {
-						innerWgEp := "162.159.192.1:2408"
-						if len(defaultWarpFallbackEndpoints) > 0 {
-							innerWgEp = defaultWarpFallbackEndpoints[(baseIdx+slot)%len(defaultWarpFallbackEndpoints)]
-						}
-						gCtx, gCancel := context.WithTimeout(batchCtx, 5*time.Second)
-						gLeg, gErr := e.dialGoolWgOverNetstack(
-							gCtx,
-							outerLeg.closeNow,
-							outerLeg.net,
-							"Free->"+ep,
-							innerWgEp,
-							privHex,
-							peerHex,
-							localAddr,
-							reservedBytes,
-							"wg",
-						)
-						gCancel()
-						if gErr == nil && gLeg != nil {
-							finalLeg = gLeg
-						}
+
+					// Race BOTH inner WireGuard-over-MASQUE AND inner MASQUE-in-MASQUE concurrently
+					// with fresh independent timeouts so one slow inner probe never starves the other.
+					innerMaskEp := dialEps[(baseIdx+slot+1)%len(dialEps)]
+					if innerMaskEp == ep && len(dialEps) > 1 {
+						innerMaskEp = dialEps[(baseIdx+slot+2)%len(dialEps)]
 					}
-					if finalLeg == nil {
-						innerMaskEp := dialEps[(baseIdx+slot+1)%len(dialEps)]
-						gCtx, gCancel := context.WithTimeout(batchCtx, 5*time.Second)
+					innerCount := 1
+					if hasWgCreds {
+						innerCount = 2
+					}
+					innerWinCh := make(chan *mciSwarmLeg, innerCount)
+					innerRaceCtx, innerRaceCancel := e.contextWithStopTimeout(7500 * time.Millisecond)
+					var innerWg sync.WaitGroup
+
+					if hasWgCreds {
+						innerWg.Add(1)
+						go func() {
+							defer func() { _ = recover() }()
+							defer innerWg.Done()
+							innerWgEp := innerWgEps[(baseIdx+slot)%len(innerWgEps)]
+							gLeg, gErr := e.dialGoolWgOverNetstack(
+								innerRaceCtx,
+								nil,
+								outerLeg.net,
+								"Free->"+ep,
+								innerWgEp,
+								privHex,
+								peerHex,
+								localAddr,
+								reservedBytes,
+								"wg",
+							)
+							if gErr != nil || gLeg == nil {
+								setLastErr(gErr)
+								return
+							}
+							select {
+							case innerWinCh <- gLeg:
+							default:
+								gLeg.closeNow()
+							}
+						}()
+					}
+
+					innerWg.Add(1)
+					go func() {
+						defer func() { _ = recover() }()
+						defer innerWg.Done()
 						m2Leg, m2Err := e.dialMciMasqueLegWithDialer(
-							gCtx,
+							innerRaceCtx,
 							masqueID,
 							innerMaskEp,
 							fmt.Sprintf("free-inner-%d-%d", baseIdx+slot, time.Now().UnixNano()),
 							outerLeg.net.DialContext,
 							aetherInnerGoolMasqueMTU,
-							outerLeg.closeNow,
+							nil,
 						)
-						gCancel()
 						if m2Err != nil || m2Leg == nil {
-							outerLeg.closeNow()
+							setLastErr(m2Err)
 							return
 						}
 						m2Leg.ep = "Free->" + ep + " -> " + innerMaskEp
-						finalLeg = m2Leg
+						select {
+						case innerWinCh <- m2Leg:
+						default:
+							m2Leg.closeNow()
+						}
+					}()
+
+					go func() {
+						defer func() { _ = recover() }()
+						innerWg.Wait()
+						close(innerWinCh)
+					}()
+
+					finalLeg := <-innerWinCh
+					innerRaceCancel()
+					if finalLeg == nil {
+						outerLeg.closeNow()
+						return
 					}
+					var outerCloseOnce sync.Once
+					prevCancel := finalLeg.cancel
+					finalLeg.cancel = func() {
+						if prevCancel != nil {
+							prevCancel()
+						}
+						outerCloseOnce.Do(func() {
+							outerLeg.closeNow()
+						})
+					}
+					go func() {
+						defer func() { _ = recover() }()
+						for extraInner := range innerWinCh {
+							if extraInner != nil {
+								extraInner.closeNow()
+							}
+						}
+					}()
+
 					select {
 					case winCh <- finalLeg:
 					default:
@@ -5717,19 +5891,25 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 				}()
 				return winner, nil
 			}
-			lastErr = errors.New("nested warp-in-warp batch failed")
 		}
-		if lastErr == nil {
-			lastErr = errors.New("proxy via warp-in-warp failed")
+		errMu.Lock()
+		finalErr := lastErr
+		errMu.Unlock()
+		if finalErr == nil {
+			finalErr = errors.New("proxy via warp-in-warp failed")
 		}
-		return nil, lastErr
+		return nil, finalErr
 	}
 
 	e.activeTransport.Store("امنیت بالا (۲/۲): برقراری تونل دولایه WARP-in-WARP آلمان...")
 	winLeg, wErr := dialNestedWarpLeg()
 	if wErr != nil || winLeg == nil {
 		if e.running.Load() {
-			e.markFailed("لایه امنیت بالا (WARP-in-WARP آلمان) روی این سرور رایگان پاسخ نداد؛ لطفاً سرور یا مخزن دیگری را امتحان کنید.", "خطای WARP-in-WARP")
+			errMsg := "لایه امنیت بالا (WARP-in-WARP آلمان) روی این سرور رایگان پاسخ نداد؛ لطفاً سرور یا مخزن دیگری را امتحان کنید."
+			if wErr != nil && strings.TrimSpace(wErr.Error()) != "" {
+				errMsg += " (" + wErr.Error() + ")"
+			}
+			e.markFailed(errMsg, "خطای WARP-in-WARP")
 		}
 		return
 	}
@@ -11938,10 +12118,30 @@ func dialViaSocks5WithAuth(socksAddr, targetAddr, username, password string, tim
 		return nil, errors.New("socks5 auth method unsupported")
 	}
 
-	req := make([]byte, 0, 7+len(host))
-	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
-	req = append(req, host...)
-	req = append(req, byte(pInt>>8), byte(pInt&0xff))
+	var req []byte
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			req = make([]byte, 0, 10)
+			req = append(req, 0x05, 0x01, 0x00, 0x01)
+			req = append(req, ip4...)
+			req = append(req, byte(pInt>>8), byte(pInt&0xff))
+		} else if ip16 := ip.To16(); ip16 != nil {
+			req = make([]byte, 0, 22)
+			req = append(req, 0x05, 0x01, 0x00, 0x04)
+			req = append(req, ip16...)
+			req = append(req, byte(pInt>>8), byte(pInt&0xff))
+		}
+	}
+	if req == nil {
+		if len(host) > 255 {
+			_ = c.Close()
+			return nil, errors.New("socks5 target host too long")
+		}
+		req = make([]byte, 0, 7+len(host))
+		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
+		req = append(req, host...)
+		req = append(req, byte(pInt>>8), byte(pInt&0xff))
+	}
 	if _, err := c.Write(req); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -36864,6 +37064,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -36952,9 +37153,13 @@ class RamerSecurePrefs private constructor(
     }
 
     private val cryptoLock = Any()
+    private val cacheLock = Any()
     private val rng = SecureRandom()
     private val cache = ConcurrentHashMap<String, String>()
     private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
+    private val writeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ramvpn-vault-io").apply { isDaemon = true }
+    }
 
     init {
         loadFromBacking()
@@ -37249,33 +37454,76 @@ class RamerSecurePrefs private constructor(
                 pendingRemovals.clear()
             }
 
+            if (!doClear && putsCopy.isEmpty() && removalsCopy.isEmpty()) {
+                return true
+            }
+
             val changedKeys = LinkedHashSet<String>()
-            val ed = backing.edit()
-            if (doClear) {
-                changedKeys.addAll(cache.keys)
-                cache.clear()
-                ed.clear()
-                ed.putBoolean(META_MIGRATED, true)
-            }
-            for (rk in removalsCopy) {
-                cache.remove(rk)
-                ed.remove(rk)
-                changedKeys.add(rk)
-            }
-            for ((pk, typedVal) in putsCopy) {
-                cache[pk] = typedVal
-                val enc = encryptPayload(typedVal)
-                if (enc != null) {
-                    ed.putString(pk, enc)
+            val dirtyPuts = LinkedHashMap<String, String>()
+            val dirtyRemovals = LinkedHashSet<String>()
+
+            synchronized(cacheLock) {
+                if (doClear) {
+                    changedKeys.addAll(cache.keys)
+                    cache.clear()
                 }
-                changedKeys.add(pk)
+                for (rk in removalsCopy) {
+                    if (cache.remove(rk) != null || doClear) {
+                        dirtyRemovals.add(rk)
+                        changedKeys.add(rk)
+                    }
+                }
+                for ((pk, typedVal) in putsCopy) {
+                    if (doClear || cache[pk] != typedVal) {
+                        cache[pk] = typedVal
+                        dirtyPuts[pk] = typedVal
+                        changedKeys.add(pk)
+                    }
+                }
             }
-            val ok = if (synchronous) {
+
+            if (!doClear && dirtyPuts.isEmpty() && dirtyRemovals.isEmpty()) {
+                return true
+            }
+
+            val persistTask = {
+                val ed = backing.edit()
+                if (doClear) {
+                    ed.clear()
+                    ed.putBoolean(META_MIGRATED, true)
+                }
+                for (rk in dirtyRemovals) {
+                    ed.remove(rk)
+                }
+                for ((pk, typedVal) in dirtyPuts) {
+                    val enc = encryptPayload(typedVal)
+                    if (enc != null) {
+                        ed.putString(pk, enc)
+                    }
+                }
                 ed.commit()
-            } else {
-                ed.apply()
-                true
             }
+
+            val ok = if (synchronous) {
+                try {
+                    writeExecutor.submit<Boolean> { persistTask() }.get()
+                } catch (_: Throwable) {
+                    persistTask()
+                }
+            } else {
+                try {
+                    writeExecutor.execute {
+                        try {
+                            persistTask()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+
             if (changedKeys.isNotEmpty()) {
                 for (l in listeners) {
                     for (ck in changedKeys) {
@@ -42467,12 +42715,17 @@ class MainActivity : AppCompatActivity() {
     private var lastMainTabIdx: Int = -1
     private val themeBgMap = WeakHashMap<View, String>()
     private val themeTextBaseColors = WeakHashMap<TextView, Int>()
+    private val tileStyleCache = WeakHashMap<View, String>()
+    private var v2raySubVisibleLimit = 60
+    private var lastRenderedSubIdForLimit = ""
     private var dockBlurBitmap: Bitmap? = null
     private var dockBlurCanvas: Canvas? = null
     private var dockBlurPixels: IntArray? = null
     private var dockBlurWork: IntArray? = null
     private var dockBlurScheduled = false
     private var isUpdatingDockBlur = false
+    private var lastDockBlurAtMs = 0L
+    private var dockBlurTailRunnable: Runnable? = null
 
     // 5-Second Auto-Dismiss Launch Ad Overlay
     private lateinit var launchAdOverlay: FrameLayout
@@ -44869,12 +45122,17 @@ class MainActivity : AppCompatActivity() {
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
             btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            isSyncingV2rayFields = true
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
+            isSyncingV2rayFields = false
             updateV2rayParsedBanner(RamerConfigEngine.SAMPLE_VLESS_URI)
+            updateProtocolUI()
         }
 
         btnClearV2rayUri.setOnClickListener {
+            isSyncingV2rayFields = true
             proxyUriInput.setText("")
+            isSyncingV2rayFields = false
             updateV2rayParsedBanner("")
             saveV2rayUrisToPrefs()
             updateProtocolUI()
@@ -48651,7 +48909,6 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 activeV2rayGroup = "manual"
                 renderV2raySubscriptionsUI()
-                renderSavedV2rayList()
             }
         }
         v2raySubChipsContainer.addView(manualTabBtn)
@@ -49037,15 +49294,22 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 isClickable = true
                 isFocusable = true
+                minimumHeight = dp(52)
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     val changingSelection = selectedProtocol != "v2ray" || activeFreeRepoId != repo.id
-                    if (!changingSelection) return@setOnClickListener
+                    if (!changingSelection) {
+                        if (connectionState == "disconnected") {
+                            showInAppBanner("مخزن «\${repo.title}» فعال است؛ در بخش «اتصال» دکمه اتصال را بزنید.")
+                        }
+                        return@setOnClickListener
+                    }
                     confirmApplyWhileConnected(
                         detail = "برای تغییر مخزن فعال به «\${repo.title}»، اتصال فعلی باید دوباره برقرار شود.",
                         onConfirmApply = {
@@ -49068,10 +49332,14 @@ class MainActivity : AppCompatActivity() {
             val topRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = false
+                isFocusable = false
             }
             val titleTv = TextView(this).apply {
                 text = "\${if (isSelected) "✓ " else ""}\${repo.title}"
                 textSize = 12.5f
+                isClickable = false
+                isFocusable = false
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.parseColor(titleColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -49162,6 +49430,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun attachCardTapFeedback(target: View) {
+        target.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(0.985f).scaleY(0.985f).setDuration(70L).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
+                }
+            }
+            false
+        }
+    }
+
     private fun renderV2raySubNodesOnly(subOverride: V2raySubscriptionData? = null) {
         if (!::v2raySubNodesContainer.isInitialized) return
         val activeSub = subOverride
@@ -49171,13 +49455,26 @@ class MainActivity : AppCompatActivity() {
         v2raySubNodeHolders.clear()
         if (activeSub == null) return
 
+        if (lastRenderedSubIdForLimit != activeSub.id) {
+            lastRenderedSubIdForLimit = activeSub.id
+            v2raySubVisibleLimit = 60
+        }
+
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
         val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
 
-        activeSub.uris.forEach { uriStr ->
+        val initialSlice = activeSub.uris.take(v2raySubVisibleLimit)
+        val displayUris = if (activeFreeRepoId.isEmpty() && currentRawUri.isNotEmpty() && currentRawUri in activeSub.uris && currentRawUri !in initialSlice) {
+            listOf(currentRawUri) + initialSlice
+        } else {
+            initialSlice
+        }
+
+        displayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
@@ -49189,20 +49486,16 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(48)
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
-                setPadding(12, 8, 8, 8)
+                setPadding(dp(12), dp(10), dp(8), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(labelColor))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                ).apply { topMargin = dp(6) }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     confirmApplyWhileConnected(
                         detail = "برای اتصال به کانفیگ «\${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
@@ -49226,6 +49519,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                isFocusable = false
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val qrBtn = Button(this).apply {
                 text = "QR"
@@ -49261,6 +49564,28 @@ class MainActivity : AppCompatActivity() {
             v2raySubNodesContainer.addView(row)
             v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
+
+        if (activeSub.uris.size > v2raySubVisibleLimit) {
+            val remaining = activeSub.uris.size - v2raySubVisibleLimit
+            val loadMoreBtn = Button(this).apply {
+                text = "نمایش ۶۰ سرور دیگر ($remaining باقی‌مانده)"
+                textSize = 11.5f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(40)
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    v2raySubVisibleLimit += 60
+                    renderV2raySubNodesOnly(activeSub)
+                }
+            }
+            v2raySubNodesContainer.addView(loadMoreBtn)
+        }
     }
 
     private fun renderSavedV2rayList() {
@@ -49281,6 +49606,7 @@ class MainActivity : AppCompatActivity() {
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
         val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
         savedV2rayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
@@ -49293,20 +49619,16 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(48)
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
-                setPadding(12, 8, 8, 8)
+                setPadding(dp(12), dp(10), dp(8), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(labelColor))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                ).apply { topMargin = dp(6) }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     confirmApplyWhileConnected(
                         detail = "برای تغییر کانفیگ V2Ray به «\${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
@@ -49330,6 +49652,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                isFocusable = false
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val qrBtn = Button(this).apply {
                 text = "QR"
@@ -49570,21 +49902,16 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = (48 * d).toInt()
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
-                setPadding(12, 8, 8, 8)
+                setPadding((12 * d).toInt(), (10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val tv = TextView(this).apply {
-                val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
-                text = "\${if (isSelected) "✓ " else ""}$name\\n$host:$port ($user)$idTag"
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(labelColor))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                ).apply { topMargin = (6 * d).toInt() }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     confirmApplyWhileConnected(
                         detail = "برای تغییر سرور IKEv2 به «$name» باید اتصال فعلی دوباره برقرار شود.",
@@ -49614,6 +49941,17 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+            }
+            val tv = TextView(this).apply {
+                val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
+                text = "\${if (isSelected) "✓ " else ""}$name\\n$host:$port ($user)$idTag"
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                isFocusable = false
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val qrBtn = Button(this).apply {
                 text = "QR"
@@ -49962,24 +50300,30 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(46)
                 setBackgroundResource(if (active) rowBgSelected else rowBgNormal)
-                setPadding(dp(8), dp(6), dp(6), dp(6))
+                setPadding(dp(10), dp(8), dp(6), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(4) }
+                attachCardTapFeedback(this)
             }
             val displayAddr = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
             val tv = TextView(this).apply {
                 text = "\${if (active) "✓ " else "○ "}$displayAddr"
                 textSize = 11.5f
+                isClickable = false
+                isFocusable = false
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.parseColor(if (active) (if (isDayTheme) "#047857" else "#6EE7B7") else ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val ref = ResolverRowRef(ip, row, tv)
             rowRefs.add(ref)
-            tv.setOnClickListener {
+            row.setOnClickListener {
                 if (ip in activeResolversList) {
                     if (activeResolversList.size <= 1) {
                         showInAppBanner("حداقل ۱ ریزالور باید فعال بماند.", isError = true)
@@ -51307,7 +51651,7 @@ class MainActivity : AppCompatActivity() {
             resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
-        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(45) else connectTimeoutSec
+        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(50) else connectTimeoutSec
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
             regime = currentRegime,
@@ -52308,6 +52652,11 @@ class MainActivity : AppCompatActivity() {
         textColorHex: String,
         iconColorHex: String? = null
     ) {
+        val styleKey = "$bgRes|$textColorHex|\${iconColorHex.orEmpty()}"
+        if (tileStyleCache[btn] == styleKey) {
+            return
+        }
+        tileStyleCache[btn] = styleKey
         btn.backgroundTintList = null
         btn.setBackgroundResource(bgRes)
         btn.setTextColor(Color.parseColor(textColorHex))
@@ -53001,7 +53350,7 @@ class MainActivity : AppCompatActivity() {
                     btnHomeQuickAction.text = "تغییر"
                 } else {
                     val uri = proxyUriInput.text.toString().trim()
-                    val (parsed, _) = if (uri.isNotEmpty()) RamerConfigEngine.parseProxyUri(uri) else Pair(null, null)
+                    val parsed = if (uri.isNotEmpty()) cachedParseProxyUri(uri) else null
                     if (parsed != null) {
                         homeProtocolSummaryText.text = "سرور آماده: \${parsed.tag} (\${parsed.scheme.uppercase(Locale.US)} · \${parsed.security})"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
@@ -53694,10 +54043,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleBottomDockBlurUpdate() {
         if (isFinishing || isDestroyed || !::bottomDockGlassShell.isInitialized) return
+        val now = SystemClock.uptimeMillis()
+        val elapsed = now - lastDockBlurAtMs
+        if (elapsed < 56L) {
+            if (dockBlurTailRunnable == null) {
+                val r = Runnable {
+                    dockBlurTailRunnable = null
+                    scheduleBottomDockBlurUpdate()
+                }
+                dockBlurTailRunnable = r
+                uiHandler.postDelayed(r, (64L - elapsed).coerceAtLeast(16L))
+            }
+            return
+        }
+        dockBlurTailRunnable?.let {
+            uiHandler.removeCallbacks(it)
+            dockBlurTailRunnable = null
+        }
         if (dockBlurScheduled) return
         dockBlurScheduled = true
         bottomDockGlassShell.postOnAnimation {
             dockBlurScheduled = false
+            lastDockBlurAtMs = SystemClock.uptimeMillis()
             updateBottomDockLiquidBackdrop()
         }
     }
@@ -54314,6 +54681,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         applyWalk(rootContainer)
+        tileStyleCache.clear()
 
         val currentTab = if (lastMainTabIdx >= 0) lastMainTabIdx else 0
         val navButtons = listOf(navConnect, navConfigs, navSettings)

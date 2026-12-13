@@ -344,12 +344,17 @@ class MainActivity : AppCompatActivity() {
     private var lastMainTabIdx: Int = -1
     private val themeBgMap = WeakHashMap<View, String>()
     private val themeTextBaseColors = WeakHashMap<TextView, Int>()
+    private val tileStyleCache = WeakHashMap<View, String>()
+    private var v2raySubVisibleLimit = 60
+    private var lastRenderedSubIdForLimit = ""
     private var dockBlurBitmap: Bitmap? = null
     private var dockBlurCanvas: Canvas? = null
     private var dockBlurPixels: IntArray? = null
     private var dockBlurWork: IntArray? = null
     private var dockBlurScheduled = false
     private var isUpdatingDockBlur = false
+    private var lastDockBlurAtMs = 0L
+    private var dockBlurTailRunnable: Runnable? = null
 
     // 5-Second Auto-Dismiss Launch Ad Overlay
     private lateinit var launchAdOverlay: FrameLayout
@@ -2746,12 +2751,17 @@ class MainActivity : AppCompatActivity() {
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
             btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            isSyncingV2rayFields = true
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
+            isSyncingV2rayFields = false
             updateV2rayParsedBanner(RamerConfigEngine.SAMPLE_VLESS_URI)
+            updateProtocolUI()
         }
 
         btnClearV2rayUri.setOnClickListener {
+            isSyncingV2rayFields = true
             proxyUriInput.setText("")
+            isSyncingV2rayFields = false
             updateV2rayParsedBanner("")
             saveV2rayUrisToPrefs()
             updateProtocolUI()
@@ -6528,7 +6538,6 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 activeV2rayGroup = "manual"
                 renderV2raySubscriptionsUI()
-                renderSavedV2rayList()
             }
         }
         v2raySubChipsContainer.addView(manualTabBtn)
@@ -6914,15 +6923,22 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 isClickable = true
                 isFocusable = true
+                minimumHeight = dp(52)
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     val changingSelection = selectedProtocol != "v2ray" || activeFreeRepoId != repo.id
-                    if (!changingSelection) return@setOnClickListener
+                    if (!changingSelection) {
+                        if (connectionState == "disconnected") {
+                            showInAppBanner("مخزن «${repo.title}» فعال است؛ در بخش «اتصال» دکمه اتصال را بزنید.")
+                        }
+                        return@setOnClickListener
+                    }
                     confirmApplyWhileConnected(
                         detail = "برای تغییر مخزن فعال به «${repo.title}»، اتصال فعلی باید دوباره برقرار شود.",
                         onConfirmApply = {
@@ -6945,10 +6961,14 @@ class MainActivity : AppCompatActivity() {
             val topRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = false
+                isFocusable = false
             }
             val titleTv = TextView(this).apply {
                 text = "${if (isSelected) "✓ " else ""}${repo.title}"
                 textSize = 12.5f
+                isClickable = false
+                isFocusable = false
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.parseColor(titleColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -7039,6 +7059,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun attachCardTapFeedback(target: View) {
+        target.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(0.985f).scaleY(0.985f).setDuration(70L).start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
+                }
+            }
+            false
+        }
+    }
+
     private fun renderV2raySubNodesOnly(subOverride: V2raySubscriptionData? = null) {
         if (!::v2raySubNodesContainer.isInitialized) return
         val activeSub = subOverride
@@ -7048,13 +7084,26 @@ class MainActivity : AppCompatActivity() {
         v2raySubNodeHolders.clear()
         if (activeSub == null) return
 
+        if (lastRenderedSubIdForLimit != activeSub.id) {
+            lastRenderedSubIdForLimit = activeSub.id
+            v2raySubVisibleLimit = 60
+        }
+
         val rowBg = if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
         val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
 
-        activeSub.uris.forEach { uriStr ->
+        val initialSlice = activeSub.uris.take(v2raySubVisibleLimit)
+        val displayUris = if (activeFreeRepoId.isEmpty() && currentRawUri.isNotEmpty() && currentRawUri in activeSub.uris && currentRawUri !in initialSlice) {
+            listOf(currentRawUri) + initialSlice
+        } else {
+            initialSlice
+        }
+
+        displayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
             val label = if (parsed != null) {
@@ -7066,20 +7115,16 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(48)
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
-                setPadding(12, 8, 8, 8)
+                setPadding(dp(12), dp(10), dp(8), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(labelColor))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                ).apply { topMargin = dp(6) }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     confirmApplyWhileConnected(
                         detail = "برای اتصال به کانفیگ «${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
@@ -7103,6 +7148,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                isFocusable = false
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val qrBtn = Button(this).apply {
                 text = "QR"
@@ -7138,6 +7193,28 @@ class MainActivity : AppCompatActivity() {
             v2raySubNodesContainer.addView(row)
             v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
+
+        if (activeSub.uris.size > v2raySubVisibleLimit) {
+            val remaining = activeSub.uris.size - v2raySubVisibleLimit
+            val loadMoreBtn = Button(this).apply {
+                text = "نمایش ۶۰ سرور دیگر ($remaining باقی‌مانده)"
+                textSize = 11.5f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(40)
+                ).apply { topMargin = dp(8) }
+                setOnClickListener {
+                    v2raySubVisibleLimit += 60
+                    renderV2raySubNodesOnly(activeSub)
+                }
+            }
+            v2raySubNodesContainer.addView(loadMoreBtn)
+        }
     }
 
     private fun renderSavedV2rayList() {
@@ -7158,6 +7235,7 @@ class MainActivity : AppCompatActivity() {
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val currentRawUri = proxyUriInput.text.toString().trim()
         val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
         savedV2rayUris.forEach { uriStr ->
             val parsed = cachedParseProxyUri(uriStr)
             val isSelected = activeFreeRepoId.isEmpty() && currentRawUri == uriStr
@@ -7170,20 +7248,16 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(48)
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBg)
-                setPadding(12, 8, 8, 8)
+                setPadding(dp(12), dp(10), dp(8), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val tv = TextView(this).apply {
-                text = label
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(labelColor))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                ).apply { topMargin = dp(6) }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     confirmApplyWhileConnected(
                         detail = "برای تغییر کانفیگ V2Ray به «${parsed?.tag ?: "V2Ray"}» باید اتصال فعلی دوباره برقرار شود.",
@@ -7207,6 +7281,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+            }
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                isFocusable = false
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val qrBtn = Button(this).apply {
                 text = "QR"
@@ -7447,21 +7531,16 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = (48 * d).toInt()
                 setBackgroundResource(if (isSelected) rowBgSelected else rowBgNormal)
-                setPadding(12, 8, 8, 8)
+                setPadding((12 * d).toInt(), (10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = 6 }
-            }
-            val tv = TextView(this).apply {
-                val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
-                text = "${if (isSelected) "✓ " else ""}$name\n$host:$port ($user)$idTag"
-                textSize = 11.5f
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-                setTextColor(Color.parseColor(labelColor))
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                ).apply { topMargin = (6 * d).toInt() }
+                attachCardTapFeedback(this)
                 setOnClickListener {
                     confirmApplyWhileConnected(
                         detail = "برای تغییر سرور IKEv2 به «$name» باید اتصال فعلی دوباره برقرار شود.",
@@ -7491,6 +7570,17 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+            }
+            val tv = TextView(this).apply {
+                val idTag = if (srvId.isNotEmpty() && srvId != host) " · $srvId" else ""
+                text = "${if (isSelected) "✓ " else ""}$name\n$host:$port ($user)$idTag"
+                textSize = 11.5f
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                isFocusable = false
+                setTextColor(Color.parseColor(labelColor))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val qrBtn = Button(this).apply {
                 text = "QR"
@@ -7839,24 +7929,30 @@ class MainActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                minimumHeight = dp(46)
                 setBackgroundResource(if (active) rowBgSelected else rowBgNormal)
-                setPadding(dp(8), dp(6), dp(6), dp(6))
+                setPadding(dp(10), dp(8), dp(6), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(4) }
+                attachCardTapFeedback(this)
             }
             val displayAddr = if (ip.contains(":") || ip.contains("/")) ip else "$ip:53"
             val tv = TextView(this).apply {
                 text = "${if (active) "✓ " else "○ "}$displayAddr"
                 textSize = 11.5f
+                isClickable = false
+                isFocusable = false
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setTextColor(Color.parseColor(if (active) (if (isDayTheme) "#047857" else "#6EE7B7") else ipColor))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val ref = ResolverRowRef(ip, row, tv)
             rowRefs.add(ref)
-            tv.setOnClickListener {
+            row.setOnClickListener {
                 if (ip in activeResolversList) {
                     if (activeResolversList.size <= 1) {
                         showInAppBanner("حداقل ۱ ریزالور باید فعال بماند.", isError = true)
@@ -9184,7 +9280,7 @@ class MainActivity : AppCompatActivity() {
             resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
-        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(45) else connectTimeoutSec
+        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(50) else connectTimeoutSec
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
             regime = currentRegime,
@@ -10185,6 +10281,11 @@ class MainActivity : AppCompatActivity() {
         textColorHex: String,
         iconColorHex: String? = null
     ) {
+        val styleKey = "$bgRes|$textColorHex|${iconColorHex.orEmpty()}"
+        if (tileStyleCache[btn] == styleKey) {
+            return
+        }
+        tileStyleCache[btn] = styleKey
         btn.backgroundTintList = null
         btn.setBackgroundResource(bgRes)
         btn.setTextColor(Color.parseColor(textColorHex))
@@ -10878,7 +10979,7 @@ class MainActivity : AppCompatActivity() {
                     btnHomeQuickAction.text = "تغییر"
                 } else {
                     val uri = proxyUriInput.text.toString().trim()
-                    val (parsed, _) = if (uri.isNotEmpty()) RamerConfigEngine.parseProxyUri(uri) else Pair(null, null)
+                    val parsed = if (uri.isNotEmpty()) cachedParseProxyUri(uri) else null
                     if (parsed != null) {
                         homeProtocolSummaryText.text = "سرور آماده: ${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
@@ -11571,10 +11672,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleBottomDockBlurUpdate() {
         if (isFinishing || isDestroyed || !::bottomDockGlassShell.isInitialized) return
+        val now = SystemClock.uptimeMillis()
+        val elapsed = now - lastDockBlurAtMs
+        if (elapsed < 56L) {
+            if (dockBlurTailRunnable == null) {
+                val r = Runnable {
+                    dockBlurTailRunnable = null
+                    scheduleBottomDockBlurUpdate()
+                }
+                dockBlurTailRunnable = r
+                uiHandler.postDelayed(r, (64L - elapsed).coerceAtLeast(16L))
+            }
+            return
+        }
+        dockBlurTailRunnable?.let {
+            uiHandler.removeCallbacks(it)
+            dockBlurTailRunnable = null
+        }
         if (dockBlurScheduled) return
         dockBlurScheduled = true
         bottomDockGlassShell.postOnAnimation {
             dockBlurScheduled = false
+            lastDockBlurAtMs = SystemClock.uptimeMillis()
             updateBottomDockLiquidBackdrop()
         }
     }
@@ -12191,6 +12310,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         applyWalk(rootContainer)
+        tileStyleCache.clear()
 
         val currentTab = if (lastMainTabIdx >= 0) lastMainTabIdx else 0
         val navButtons = listOf(navConnect, navConfigs, navSettings)

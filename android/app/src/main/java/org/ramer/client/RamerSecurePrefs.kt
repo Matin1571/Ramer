@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -102,9 +103,13 @@ class RamerSecurePrefs private constructor(
     }
 
     private val cryptoLock = Any()
+    private val cacheLock = Any()
     private val rng = SecureRandom()
     private val cache = ConcurrentHashMap<String, String>()
     private val listeners = CopyOnWriteArraySet<SharedPreferences.OnSharedPreferenceChangeListener>()
+    private val writeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ramvpn-vault-io").apply { isDaemon = true }
+    }
 
     init {
         loadFromBacking()
@@ -399,33 +404,76 @@ class RamerSecurePrefs private constructor(
                 pendingRemovals.clear()
             }
 
+            if (!doClear && putsCopy.isEmpty() && removalsCopy.isEmpty()) {
+                return true
+            }
+
             val changedKeys = LinkedHashSet<String>()
-            val ed = backing.edit()
-            if (doClear) {
-                changedKeys.addAll(cache.keys)
-                cache.clear()
-                ed.clear()
-                ed.putBoolean(META_MIGRATED, true)
-            }
-            for (rk in removalsCopy) {
-                cache.remove(rk)
-                ed.remove(rk)
-                changedKeys.add(rk)
-            }
-            for ((pk, typedVal) in putsCopy) {
-                cache[pk] = typedVal
-                val enc = encryptPayload(typedVal)
-                if (enc != null) {
-                    ed.putString(pk, enc)
+            val dirtyPuts = LinkedHashMap<String, String>()
+            val dirtyRemovals = LinkedHashSet<String>()
+
+            synchronized(cacheLock) {
+                if (doClear) {
+                    changedKeys.addAll(cache.keys)
+                    cache.clear()
                 }
-                changedKeys.add(pk)
+                for (rk in removalsCopy) {
+                    if (cache.remove(rk) != null || doClear) {
+                        dirtyRemovals.add(rk)
+                        changedKeys.add(rk)
+                    }
+                }
+                for ((pk, typedVal) in putsCopy) {
+                    if (doClear || cache[pk] != typedVal) {
+                        cache[pk] = typedVal
+                        dirtyPuts[pk] = typedVal
+                        changedKeys.add(pk)
+                    }
+                }
             }
-            val ok = if (synchronous) {
+
+            if (!doClear && dirtyPuts.isEmpty() && dirtyRemovals.isEmpty()) {
+                return true
+            }
+
+            val persistTask = {
+                val ed = backing.edit()
+                if (doClear) {
+                    ed.clear()
+                    ed.putBoolean(META_MIGRATED, true)
+                }
+                for (rk in dirtyRemovals) {
+                    ed.remove(rk)
+                }
+                for ((pk, typedVal) in dirtyPuts) {
+                    val enc = encryptPayload(typedVal)
+                    if (enc != null) {
+                        ed.putString(pk, enc)
+                    }
+                }
                 ed.commit()
-            } else {
-                ed.apply()
-                true
             }
+
+            val ok = if (synchronous) {
+                try {
+                    writeExecutor.submit<Boolean> { persistTask() }.get()
+                } catch (_: Throwable) {
+                    persistTask()
+                }
+            } else {
+                try {
+                    writeExecutor.execute {
+                        try {
+                            persistTask()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+
             if (changedKeys.isNotEmpty()) {
                 for (l in listeners) {
                     for (ck in changedKeys) {

@@ -6148,10 +6148,30 @@ func dialViaSocks5WithAuth(socksAddr, targetAddr, username, password string, tim
 		return nil, errors.New("socks5 auth method unsupported")
 	}
 
-	req := make([]byte, 0, 7+len(host))
-	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
-	req = append(req, host...)
-	req = append(req, byte(pInt>>8), byte(pInt&0xff))
+	var req []byte
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			req = make([]byte, 0, 10)
+			req = append(req, 0x05, 0x01, 0x00, 0x01)
+			req = append(req, ip4...)
+			req = append(req, byte(pInt>>8), byte(pInt&0xff))
+		} else if ip16 := ip.To16(); ip16 != nil {
+			req = make([]byte, 0, 22)
+			req = append(req, 0x05, 0x01, 0x00, 0x04)
+			req = append(req, ip16...)
+			req = append(req, byte(pInt>>8), byte(pInt&0xff))
+		}
+	}
+	if req == nil {
+		if len(host) > 255 {
+			_ = c.Close()
+			return nil, errors.New("socks5 target host too long")
+		}
+		req = make([]byte, 0, 7+len(host))
+		req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
+		req = append(req, host...)
+		req = append(req, byte(pInt>>8), byte(pInt&0xff))
+	}
 	if _, err := c.Write(req); err != nil {
 		_ = c.Close()
 		return nil, err

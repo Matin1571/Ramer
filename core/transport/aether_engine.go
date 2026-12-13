@@ -42,8 +42,8 @@ const defaultWarpPeerPubKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
 
 const (
 	mciWarpMTU               = 1280
-	aetherInnerGoolWgMTU     = 1160
-	aetherInnerGoolMasqueMTU = 1140
+	aetherInnerGoolWgMTU     = 1140
+	aetherInnerGoolMasqueMTU = 1100
 	mciProbeTargetBytes      = 32768
 	mciProbeWarmupBytes      = 12288
 	mciMinSustainedBps       = 8 * 1024
@@ -505,7 +505,15 @@ func newCleanCloudflareHTTPClientWithDialer(
 			var rawConn net.Conn
 			var err error
 			if dialFn != nil {
-				rawConn, err = dialFn(ctx, network, addr)
+				dCtx := ctx
+				var dCancel context.CancelFunc
+				if _, hasDl := ctx.Deadline(); !hasDl {
+					dCtx, dCancel = context.WithTimeout(ctx, 8*time.Second)
+				}
+				rawConn, err = dialFn(dCtx, network, addr)
+				if dCancel != nil {
+					dCancel()
+				}
 			} else {
 				rawConn, err = dialer.DialContext(ctx, network, addr)
 			}
@@ -523,7 +531,11 @@ func newCleanCloudflareHTTPClientWithDialer(
 		},
 		IdleConnTimeout: 15 * time.Second,
 	}
-	return &http.Client{Transport: tr, Timeout: 6 * time.Second}
+	clientTimeout := 6 * time.Second
+	if dialFn != nil {
+		clientTimeout = 10 * time.Second
+	}
+	return &http.Client{Transport: tr, Timeout: clientTimeout}
 }
 
 // RegisterWarpAccountJSON enrolls a free Cloudflare WARP WireGuard keypair using concurrent direct + fragmented TLS racing.
@@ -565,36 +577,48 @@ func registerWarpAccountWithDialer(dialFn func(ctx context.Context, network, add
 
 	attempts := []struct {
 		url      string
+		hostHdr  string
 		fragSize int
 	}{
-		{"https://162.159.198.111/v0a2158/reg", 5},
-		{"https://162.159.199.161/v0a2158/reg", 5},
-		{"https://188.114.97.3/v0a2158/reg", 5},
-		{"https://162.159.192.1/v0a2158/reg", 5},
-		{"https://162.159.135.42/v0a2158/reg", 5},
-		{"https://104.28.214.161/v0a2158/reg", 5},
-		{"https://api.cloudflareclient.com/v0a2158/reg", 0},
+		{"https://104.24.4.6/v0a4471/reg", "api.devices.cloudflare.com", 0},
+		{"https://162.159.199.186/v0a4471/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.198.111/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.199.161/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://188.114.97.3/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.192.1/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://162.159.135.42/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://104.28.214.161/v0a2158/reg", "api.cloudflareclient.com", 5},
+		{"https://api.cloudflareclient.com/v0a4471/reg", "api.cloudflareclient.com", 0},
 	}
 
-	raceCtx, raceCancel := context.WithTimeout(context.Background(), 6500*time.Millisecond)
+	raceWait := 6500 * time.Millisecond
+	if dialFn != nil {
+		raceWait = 8500 * time.Millisecond
+	}
+	raceCtx, raceCancel := context.WithTimeout(context.Background(), raceWait)
 	defer raceCancel()
 	winCh := make(chan WarpAccountInfo, len(attempts))
 	var wg sync.WaitGroup
 
 	for _, att := range attempts {
 		wg.Add(1)
-		go func(targetURL string, frag int) {
+		go func(targetURL, hostHdr string, frag int) {
 			defer func() { _ = recover() }()
 			defer wg.Done()
 
-			client := newCleanCloudflareHTTPClientWithDialer(frag, dialFn)
+			client := newCleanCloudflareHTTPClientWithDialer(frag, dialFn, hostHdr)
 			req, reqErr := http.NewRequestWithContext(raceCtx, "POST", targetURL, bytes.NewReader(reqBody))
 			if reqErr != nil {
 				return
 			}
-			req.Host = "api.cloudflareclient.com"
+			req.Host = hostHdr
 			req.Header.Set("Content-Type", "application/json; charset=UTF-8")
-			req.Header.Set("User-Agent", "okhttp/3.12.1")
+			if strings.Contains(targetURL, "v0a4471") {
+				req.Header.Set("User-Agent", "WARP for Android")
+				req.Header.Set("CF-Client-Version", "a-6.35-4471")
+			} else {
+				req.Header.Set("User-Agent", "okhttp/3.12.1")
+			}
 
 			resp, doErr := client.Do(req)
 			if doErr != nil {
@@ -665,7 +689,7 @@ func registerWarpAccountWithDialer(dialFn func(ctx context.Context, network, add
 			}:
 			default:
 			}
-		}(att.url, att.fragSize)
+		}(att.url, att.hostHdr, att.fragSize)
 	}
 
 	go func() {
@@ -1779,7 +1803,7 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 			InsecureSkipVerify: true,
 		})
 		if hErr := tConn.HandshakeContext(ctx); hErr == nil {
-			dl := time.Now().Add(2500 * time.Millisecond)
+			dl := time.Now().Add(3800 * time.Millisecond)
 			if ctxDl, ok := ctx.Deadline(); ok && ctxDl.Before(dl) {
 				dl = ctxDl
 			}
@@ -3425,11 +3449,41 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		return nil, err
 	}
 
-	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+	var sniCands []string
+	var isCustomSni bool
 	startIdx := 0
-	isV6 := isIPv6MaskEndpoint(epAddr)
-	if len(sniCands) > 1 && (!isV6 || isCustomSni) {
-		startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+	if customDialFn != nil {
+		// Upstream proxy or outer MASQUE already exits Iran: never pollute Cloudflare MASQUE TLS
+		// with upstream V2Ray node SNIs or .ir anti-DPI whitelist domains.
+		seenSni := make(map[string]bool, 6)
+		addCleanSni := func(s string) {
+			clean := strings.TrimSpace(s)
+			if clean == "" {
+				return
+			}
+			lk := strings.ToLower(clean)
+			if !seenSni[lk] {
+				seenSni[lk] = true
+				sniCands = append(sniCands, clean)
+			}
+		}
+		if strings.TrimSpace(e.profile.MasqueSni) != "" {
+			explicitCands, _ := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, "")
+			for _, cs := range explicitCands {
+				addCleanSni(cs)
+			}
+			isCustomSni = true
+		}
+		addCleanSni(fallbackMasqueSni) // consumer-masque.cloudflareclient.com
+		addCleanSni(defaultMasqueSni)  // www.cloudflare.com
+		addCleanSni("cloudflareaccess.com")
+		addCleanSni("zero-trust-client.cloudflareclient.com")
+	} else {
+		sniCands, isCustomSni = resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+		isV6 := isIPv6MaskEndpoint(epAddr)
+		if len(sniCands) > 1 && (!isV6 || isCustomSni) {
+			startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+		}
 	}
 	primarySni := sniCands[startIdx]
 	baseTlsCfg := &tls.Config{
@@ -3492,7 +3546,9 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		MaxHeaderListSize:  65536,
 		DialTLSContext: func(dCtx context.Context, _ string, _ string, _ *tls.Config) (net.Conn, error) {
 			maxTries := len(sniCands)
-			if !isCustomSni && maxTries > 6 {
+			if customDialFn != nil && maxTries > 3 {
+				maxTries = 3
+			} else if !isCustomSni && maxTries > 6 {
 				maxTries = 6
 			}
 			var tConn, rawConn net.Conn
@@ -3505,9 +3561,6 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 				useFrag := customDialFn == nil && tryIdx > 0
 				tConn, rawConn, err = dialSingleTLS(dCtx, candSni, useFrag)
 				if err == nil {
-					break
-				}
-				if customDialFn != nil {
 					break
 				}
 			}
@@ -3719,7 +3772,11 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
+	probeTimeout := 3200 * time.Millisecond
+	if customDialFn != nil {
+		probeTimeout = 4500 * time.Millisecond
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
 	pErr := probeMciHTTPData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
@@ -4947,7 +5004,7 @@ func (e *Engine) startXrayWithWarpInWarpSession() {
 	}
 
 	upstreamDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
-		timeout := 6 * time.Second
+		timeout := 8 * time.Second
 		if dl, ok := ctx.Deadline(); ok {
 			rem := time.Until(dl)
 			if rem > 0 && rem < timeout {
@@ -5022,23 +5079,73 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		localIPStr = "172.16.0.2"
 	}
 
-	if privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0 {
-		acct := registerWarpAccountWithDialer(upstreamDial)
-		if acct.PrivateKey != "" {
-			privB64 = acct.PrivateKey
-		}
-		if acct.PeerPublicKey != "" {
-			peerPubB64 = acct.PeerPublicKey
-		}
-		if len(acct.Reserved) >= 3 {
-			reservedBytes = [3]byte{
-				byte(acct.Reserved[0] & 0xff),
-				byte(acct.Reserved[1] & 0xff),
-				byte(acct.Reserved[2] & 0xff),
+	needWgReg := privB64 == "" || (reservedBytes[0]|reservedBytes[1]|reservedBytes[2]) == 0
+	var wgAcctCh chan WarpAccountInfo
+	if needWgReg {
+		wgAcctCh = make(chan WarpAccountInfo, 1)
+		go func() {
+			defer func() { _ = recover() }()
+			wgAcctCh <- registerWarpAccountWithDialer(upstreamDial)
+		}()
+	}
+
+	enrollCtx, enrollCancel := e.contextWithStopTimeout(15 * time.Second)
+	masqueID, mErr := enrollMciMasqueIdentityWithDialer(enrollCtx, upstreamDial)
+	enrollCancel()
+	if mErr != nil || masqueID == nil {
+		if e.running.Load() {
+			errTxt := "ثبت‌نام لایه WARP-in-WARP از طریق سرور رایگان برقرار نشد"
+			if mErr != nil {
+				errTxt += ": " + mErr.Error()
 			}
+			e.markFailed(errTxt, "خطای لایه امنیت بالا")
 		}
-		if acct.IPv4 != "" {
-			localIPStr = strings.Split(acct.IPv4, "/")[0]
+		return
+	}
+
+	if needWgReg && wgAcctCh != nil {
+		select {
+		case acct := <-wgAcctCh:
+			if acct.PrivateKey != "" {
+				privB64 = acct.PrivateKey
+			}
+			if acct.PeerPublicKey != "" {
+				peerPubB64 = acct.PeerPublicKey
+			}
+			if len(acct.Reserved) >= 3 {
+				reservedBytes = [3]byte{
+					byte(acct.Reserved[0] & 0xff),
+					byte(acct.Reserved[1] & 0xff),
+					byte(acct.Reserved[2] & 0xff),
+				}
+			}
+			if acct.IPv4 != "" {
+				localIPStr = strings.Split(acct.IPv4, "/")[0]
+			}
+		case <-time.After(1200 * time.Millisecond):
+			// Drain in non-blocking way if already ready, otherwise proceed immediately with MASQUE-in-MASQUE
+			select {
+			case acct := <-wgAcctCh:
+				if acct.PrivateKey != "" {
+					privB64 = acct.PrivateKey
+				}
+				if acct.PeerPublicKey != "" {
+					peerPubB64 = acct.PeerPublicKey
+				}
+				if len(acct.Reserved) >= 3 {
+					reservedBytes = [3]byte{
+						byte(acct.Reserved[0] & 0xff),
+						byte(acct.Reserved[1] & 0xff),
+						byte(acct.Reserved[2] & 0xff),
+					}
+				}
+				if acct.IPv4 != "" {
+					localIPStr = strings.Split(acct.IPv4, "/")[0]
+				}
+			default:
+			}
+		case <-e.stopCh:
+			return
 		}
 	}
 
@@ -5053,33 +5160,21 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		peerHex = hex.EncodeToString(peerRaw)
 	}
 
-	enrollCtx, enrollCancel := e.contextWithStopTimeout(14 * time.Second)
-	masqueID, mErr := enrollMciMasqueIdentityWithDialer(enrollCtx, upstreamDial)
-	enrollCancel()
-	if mErr != nil || masqueID == nil {
-		if e.running.Load() {
-			errTxt := "ثبت‌نام لایه WARP-in-WARP از طریق سرور رایگان برقرار نشد"
-			if mErr != nil {
-				errTxt += ": " + mErr.Error()
-			}
-			e.markFailed(errTxt, "خطای لایه امنیت بالا")
-		}
-		return
-	}
-
-	// Prioritize Frankfurt/EU-friendly Cloudflare MASQUE gateways when Germany shield is active
+	// Proven Cloudflare MASQUE gateways + enrolled endpoints + consumer-masque hostname fallback
 	euMaskList := []string{
-		"188.114.97.3:443",
 		"162.159.199.186:443",
 		"162.159.198.183:443",
 		"162.159.198.2:443",
 		"162.159.199.2:443",
 		"162.159.198.206:443",
+		"162.159.199.48:443",
 		"162.159.198.111:443",
 		"162.159.199.161:443",
+		"188.114.97.3:443",
+		"consumer-masque.cloudflareclient.com:443",
 	}
-	seenEp := make(map[string]bool, len(euMaskList)+8)
-	dialEps := make([]string, 0, len(euMaskList)+8)
+	seenEp := make(map[string]bool, len(euMaskList)+10)
+	dialEps := make([]string, 0, len(euMaskList)+10)
 	for _, ep := range euMaskList {
 		if !seenEp[ep] {
 			seenEp[ep] = true
@@ -5087,7 +5182,7 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		}
 	}
 	for _, ep := range masqueID.endpoints {
-		if len(dialEps) >= 14 {
+		if len(dialEps) >= 16 {
 			break
 		}
 		if !seenEp[ep] && !isIPv6MaskEndpoint(ep) {
@@ -5096,15 +5191,34 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 		}
 	}
 
+	innerWgEps := []string{
+		"162.159.192.1:2408",
+		"162.159.195.15:2408",
+		"8.6.112.1:2408",
+		"162.159.198.249:500",
+	}
+
 	dialNestedWarpLeg := func() (*mciSwarmLeg, error) {
+		var errMu sync.Mutex
 		var lastErr error
-		for i := 0; i < len(dialEps) && i < 6 && e.running.Load() && time.Now().Before(deadline); i += 2 {
-			end := i + 2
+		setLastErr := func(err error) {
+			if err == nil {
+				return
+			}
+			errMu.Lock()
+			if lastErr == nil {
+				lastErr = err
+			}
+			errMu.Unlock()
+		}
+
+		for i := 0; i < len(dialEps) && i < 12 && e.running.Load() && time.Now().Before(deadline); i += 3 {
+			end := i + 3
 			if end > len(dialEps) {
 				end = len(dialEps)
 			}
-			batchCtx, batchCancel := e.contextWithStopTimeout(9 * time.Second)
-			winCh := make(chan *mciSwarmLeg, 2)
+			batchCtx, batchCancel := e.contextWithStopTimeout(15 * time.Second)
+			winCh := make(chan *mciSwarmLeg, 3)
 			var wg sync.WaitGroup
 			batchBase := i
 			for j, epAddr := range dialEps[i:end] {
@@ -5112,62 +5226,122 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 				go func(ep string, slot int, baseIdx int) {
 					defer func() { _ = recover() }()
 					defer wg.Done()
+					outerCtx, outerCancel := context.WithTimeout(batchCtx, 8*time.Second)
 					outerLeg, oErr := e.dialMciMasqueLegWithDialer(
-						batchCtx,
+						outerCtx,
 						masqueID,
 						ep,
 						fmt.Sprintf("free-outer-%d-%d", baseIdx+slot, time.Now().UnixNano()),
 						upstreamDial,
-						aetherInnerGoolWgMTU,
+						mciWarpMTU,
 						nil,
 					)
+					outerCancel()
 					if oErr != nil || outerLeg == nil {
+						setLastErr(oErr)
 						return
 					}
-					var finalLeg *mciSwarmLeg
-					if hasWgCreds {
-						innerWgEp := "162.159.192.1:2408"
-						if len(defaultWarpFallbackEndpoints) > 0 {
-							innerWgEp = defaultWarpFallbackEndpoints[(baseIdx+slot)%len(defaultWarpFallbackEndpoints)]
-						}
-						gCtx, gCancel := context.WithTimeout(batchCtx, 5*time.Second)
-						gLeg, gErr := e.dialGoolWgOverNetstack(
-							gCtx,
-							outerLeg.closeNow,
-							outerLeg.net,
-							"Free->"+ep,
-							innerWgEp,
-							privHex,
-							peerHex,
-							localAddr,
-							reservedBytes,
-							"wg",
-						)
-						gCancel()
-						if gErr == nil && gLeg != nil {
-							finalLeg = gLeg
-						}
+
+					// Race BOTH inner WireGuard-over-MASQUE AND inner MASQUE-in-MASQUE concurrently
+					// with fresh independent timeouts so one slow inner probe never starves the other.
+					innerMaskEp := dialEps[(baseIdx+slot+1)%len(dialEps)]
+					if innerMaskEp == ep && len(dialEps) > 1 {
+						innerMaskEp = dialEps[(baseIdx+slot+2)%len(dialEps)]
 					}
-					if finalLeg == nil {
-						innerMaskEp := dialEps[(baseIdx+slot+1)%len(dialEps)]
-						gCtx, gCancel := context.WithTimeout(batchCtx, 5*time.Second)
+					innerCount := 1
+					if hasWgCreds {
+						innerCount = 2
+					}
+					innerWinCh := make(chan *mciSwarmLeg, innerCount)
+					innerRaceCtx, innerRaceCancel := e.contextWithStopTimeout(7500 * time.Millisecond)
+					var innerWg sync.WaitGroup
+
+					if hasWgCreds {
+						innerWg.Add(1)
+						go func() {
+							defer func() { _ = recover() }()
+							defer innerWg.Done()
+							innerWgEp := innerWgEps[(baseIdx+slot)%len(innerWgEps)]
+							gLeg, gErr := e.dialGoolWgOverNetstack(
+								innerRaceCtx,
+								nil,
+								outerLeg.net,
+								"Free->"+ep,
+								innerWgEp,
+								privHex,
+								peerHex,
+								localAddr,
+								reservedBytes,
+								"wg",
+							)
+							if gErr != nil || gLeg == nil {
+								setLastErr(gErr)
+								return
+							}
+							select {
+							case innerWinCh <- gLeg:
+							default:
+								gLeg.closeNow()
+							}
+						}()
+					}
+
+					innerWg.Add(1)
+					go func() {
+						defer func() { _ = recover() }()
+						defer innerWg.Done()
 						m2Leg, m2Err := e.dialMciMasqueLegWithDialer(
-							gCtx,
+							innerRaceCtx,
 							masqueID,
 							innerMaskEp,
 							fmt.Sprintf("free-inner-%d-%d", baseIdx+slot, time.Now().UnixNano()),
 							outerLeg.net.DialContext,
 							aetherInnerGoolMasqueMTU,
-							outerLeg.closeNow,
+							nil,
 						)
-						gCancel()
 						if m2Err != nil || m2Leg == nil {
-							outerLeg.closeNow()
+							setLastErr(m2Err)
 							return
 						}
 						m2Leg.ep = "Free->" + ep + " -> " + innerMaskEp
-						finalLeg = m2Leg
+						select {
+						case innerWinCh <- m2Leg:
+						default:
+							m2Leg.closeNow()
+						}
+					}()
+
+					go func() {
+						defer func() { _ = recover() }()
+						innerWg.Wait()
+						close(innerWinCh)
+					}()
+
+					finalLeg := <-innerWinCh
+					innerRaceCancel()
+					if finalLeg == nil {
+						outerLeg.closeNow()
+						return
 					}
+					var outerCloseOnce sync.Once
+					prevCancel := finalLeg.cancel
+					finalLeg.cancel = func() {
+						if prevCancel != nil {
+							prevCancel()
+						}
+						outerCloseOnce.Do(func() {
+							outerLeg.closeNow()
+						})
+					}
+					go func() {
+						defer func() { _ = recover() }()
+						for extraInner := range innerWinCh {
+							if extraInner != nil {
+								extraInner.closeNow()
+							}
+						}
+					}()
+
 					select {
 					case winCh <- finalLeg:
 					default:
@@ -5193,19 +5367,25 @@ func (e *Engine) startProxyViaWarpInWarpSession(
 				}()
 				return winner, nil
 			}
-			lastErr = errors.New("nested warp-in-warp batch failed")
 		}
-		if lastErr == nil {
-			lastErr = errors.New("proxy via warp-in-warp failed")
+		errMu.Lock()
+		finalErr := lastErr
+		errMu.Unlock()
+		if finalErr == nil {
+			finalErr = errors.New("proxy via warp-in-warp failed")
 		}
-		return nil, lastErr
+		return nil, finalErr
 	}
 
 	e.activeTransport.Store("امنیت بالا (۲/۲): برقراری تونل دولایه WARP-in-WARP آلمان...")
 	winLeg, wErr := dialNestedWarpLeg()
 	if wErr != nil || winLeg == nil {
 		if e.running.Load() {
-			e.markFailed("لایه امنیت بالا (WARP-in-WARP آلمان) روی این سرور رایگان پاسخ نداد؛ لطفاً سرور یا مخزن دیگری را امتحان کنید.", "خطای WARP-in-WARP")
+			errMsg := "لایه امنیت بالا (WARP-in-WARP آلمان) روی این سرور رایگان پاسخ نداد؛ لطفاً سرور یا مخزن دیگری را امتحان کنید."
+			if wErr != nil && strings.TrimSpace(wErr.Error()) != "" {
+				errMsg += " (" + wErr.Error() + ")"
+			}
+			e.markFailed(errMsg, "خطای WARP-in-WARP")
 		}
 		return
 	}
