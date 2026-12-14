@@ -361,8 +361,10 @@ var (
 	activeSocksTarget atomic.Value // stores current session SOCKS5 addr or ""
 	tunRouterConnsMu  sync.Mutex
 	tunRouterConns    = make(map[net.Conn]struct{})
-	activePsiphonMu   sync.Mutex
-	activePsiphonDone chan struct{}
+	activePsiphonMu      sync.Mutex
+	activePsiphonDone    chan struct{}
+	activePsiphonCancel  context.CancelFunc
+	activePsiphonCloseUp func()
 )
 
 func trackTunRouterConn(c net.Conn) {
@@ -617,6 +619,8 @@ type Engine struct {
 	mciLegs            []*mciSwarmLeg
 	mciRR              atomic.Uint64
 	masqueSniRR        atomic.Uint64
+	masqueSniRankMu    sync.Mutex
+	masqueSniRankCache map[string]masqueSniRankEntry
 	mciDialTracker     *mciDialGuard
 	mciStallSig        chan struct{}
 	sshClient          *ssh.Client
@@ -4677,18 +4681,31 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 ) {
 	defer func() { _ = recover() }()
 
-	// Wait cleanly for any previous controller instance to release BoltDB before starting
-	activePsiphonMu.Lock()
-	prevGlobalDone := activePsiphonDone
-	activePsiphonMu.Unlock()
-	if prevGlobalDone != nil {
-		select {
-		case <-prevGlobalDone:
-		case <-e.stopCh:
-			return
-		case <-time.After(4500 * time.Millisecond):
+	// Helper to immediately abort and await any prior global psiphon-tunnel-core controller
+	// so process-global BoltDB DataStore mmap & NoticeWriter never overlap or SIGSEGV on rapid retries.
+	abortAndWaitGlobalPsiphon := func(maxWait time.Duration) {
+		activePsiphonMu.Lock()
+		prevDone := activePsiphonDone
+		prevCancel := activePsiphonCancel
+		prevCloseUp := activePsiphonCloseUp
+		activePsiphonMu.Unlock()
+
+		if prevCancel != nil {
+			prevCancel()
+		}
+		if prevCloseUp != nil {
+			prevCloseUp()
+		}
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-e.stopCh:
+			case <-time.After(maxWait):
+			}
 		}
 	}
+
+	abortAndWaitGlobalPsiphon(6 * time.Second)
 
 	var bridge *psiphonSocksBridge
 	var bridgeAddrPort netip.AddrPort
@@ -4722,6 +4739,14 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		if bridge != nil {
 			bridge.closeAllConns()
 		}
+		if viaAether {
+			e.mu.Lock()
+			up := e.aetherUpstream
+			e.mu.Unlock()
+			if up != nil {
+				up.closeAllClientConns()
+			}
+		}
 	}
 
 	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
@@ -4754,6 +4779,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			return nil, false, ""
 		}
 
+		// Ensure no previous pass or session still owns the global BoltDB DataStore before registering this pass
+		abortAndWaitGlobalPsiphon(6 * time.Second)
+		if !e.running.Load() {
+			return nil, false, ""
+		}
+
 		if bridge != nil {
 			bridge.resetWin()
 			bridge.attempt.Store(int32(passAttempt))
@@ -4781,6 +4812,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 		activePsiphonMu.Lock()
 		activePsiphonDone = attemptDone
+		activePsiphonCancel = pCancel
+		activePsiphonCloseUp = closeBridgeConns
 		activePsiphonMu.Unlock()
 
 		tunnelUpCh := make(chan string, 2)
@@ -4791,7 +4824,15 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		connectedRegion.Store("")
 
 		go func(cCode string, ap netip.AddrPort) {
-			defer close(attemptDone)
+			defer func() {
+				activePsiphonMu.Lock()
+				if activePsiphonDone == attemptDone {
+					activePsiphonCancel = nil
+					activePsiphonCloseUp = nil
+				}
+				activePsiphonMu.Unlock()
+				close(attemptDone)
+			}()
 			defer func() {
 				if r := recover(); r != nil {
 					select {
@@ -4888,8 +4929,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				routeLbl = "Aether ← Psiphon"
 			}
 			tpRaw, _ := connectedProto.Load().(string)
-			if tpRaw == "" {
-				tpRaw = passHintProto
+			if !isValidPsiphonTunnelProtocol(tpRaw) {
+				if isValidPsiphonTunnelProtocol(passHintProto) {
+					tpRaw = passHintProto
+				} else {
+					tpRaw = ""
+				}
 			}
 			srvReg, _ := connectedRegion.Load().(string)
 			if srvReg == "" {
@@ -5003,14 +5048,18 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before next pass
+		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before returning or starting next pass
 		pCancel()
 		closeBridgeConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
+			select {
+			case <-attemptDone:
+			case <-time.After(2500 * time.Millisecond):
+			}
 			return nil, false, ""
-		case <-time.After(3500 * time.Millisecond):
+		case <-time.After(6000 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
@@ -5024,7 +5073,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 	}
 	prevLastGood, hasPrevLastGood := loadPsiphonLastGood(baseDir)
 	lastErrMsg := ""
-	tryLastGoodPhase0 := true
+	tryLastGoodPhase0 := !viaAether
 	activeDeadline := deadline
 	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
 	preferredCountry := regionPasses[0]
@@ -5052,7 +5101,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		// Phase 0: Save-and-Retry-First (strictly validates mode, chain state, CDN proto/host/provider, and requested region)
+		// Phase 0: Save-and-Retry-First (strictly validates mode, chain state, CDN proto/host/provider, and requested region;
+		// bypassed in viaAether mode so Aether-chained retries never get locked into a brittle 9s single-server strictHint pass)
 		if tryLastGoodPhase0 {
 			tryLastGoodPhase0 = false
 			if hasPrevLastGood && isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, e.profile.PsiphonRegion, viaAether, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
@@ -5205,8 +5255,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 			remTotal := time.Until(activeDeadline)
 			passPrefix := fmt.Sprintf("Psiphon (%s)", modeLabel)
+			softHint := ""
 			if viaAether {
 				passPrefix = fmt.Sprintf("مرحله ۲/۲ (Aether ← Psiphon %s)", modeLabel)
+				if hasPrevLastGood && isValidPsiphonTunnelProtocol(prevLastGood.TunnelProtocol) && !isPsiphonUdpOnlyProto(prevLastGood.TunnelProtocol) {
+					softHint = prevLastGood.TunnelProtocol
+				}
 			}
 			h, ok, errStr := runControllerPass(
 				1,
@@ -5217,7 +5271,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				cdnProvider,
 				cdnHost,
 				country,
-				"",
+				softHint,
 				false,
 				remTotal,
 				fmt.Sprintf("%s: %s...", passPrefix, stageDesc),
@@ -5706,6 +5760,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	defer cancel()
 	if b.stopCh != nil {
 		go func() {
+			defer func() { _ = recover() }()
 			select {
 			case <-b.stopCh:
 				cancel()
@@ -6743,8 +6798,7 @@ func (e *Engine) Stop() {
 		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
 		e.closeTunAndInterruptFast()
 
-		// 2. Tear down fast local listeners & contexts synchronously, and close heavier device stacks concurrently
-		// with a tight ceiling so 2nd-connect StartTunnel() never deadlocks waiting on lifecycleMu.
+		// 2. Cancel Psiphon & close all local/upstream client sockets synchronously FIRST so blocked dials unwind rapidly.
 		if pCancel != nil {
 			pCancel()
 		}
@@ -6753,6 +6807,9 @@ func (e *Engine) Stop() {
 		}
 		if pBridgeSrv != nil {
 			pBridgeSrv.closeAllConns()
+		}
+		if aetherUp != nil {
+			aetherUp.closeAllClientConns()
 		}
 		if ln != nil {
 			_ = ln.Close()
@@ -6766,14 +6823,6 @@ func (e *Engine) Stop() {
 		e.closeAllClientConns()
 
 		var stopWg sync.WaitGroup
-		if aetherUp != nil {
-			stopWg.Add(1)
-			go func() {
-				defer stopWg.Done()
-				defer func() { _ = recover() }()
-				aetherUp.Stop()
-			}()
-		}
 		if dnsSess != nil {
 			stopWg.Add(1)
 			go func() {
@@ -6834,12 +6883,21 @@ func (e *Engine) Stop() {
 			}()
 		}
 
-		if pDone != nil {
+		// Wait for pDone (CloseDataStore) BEFORE tearing down child aetherUp completely if present, then stop aetherUp cleanly.
+		if pDone != nil || aetherUp != nil {
 			stopWg.Add(1)
 			go func() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
-				<-pDone
+				if pDone != nil {
+					select {
+					case <-pDone:
+					case <-time.After(3500 * time.Millisecond):
+					}
+				}
+				if aetherUp != nil {
+					aetherUp.Stop()
+				}
 			}()
 		}
 
@@ -6849,9 +6907,13 @@ func (e *Engine) Stop() {
 			stopWg.Wait()
 			close(allDone)
 		}()
+		waitTimeout := 1800 * time.Millisecond
+		if pDone != nil || aetherUp != nil {
+			waitTimeout = 4500 * time.Millisecond
+		}
 		select {
 		case <-allDone:
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(waitTimeout):
 		}
 		_ = pTmpDir
 	})

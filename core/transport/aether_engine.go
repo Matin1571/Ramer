@@ -410,6 +410,205 @@ func verifyMasquePeerSpki(rawCerts [][]byte, expectedPub *ecdsa.PublicKey) error
 	return errors.New("masque peer spki mismatch")
 }
 
+const masqueSniRankTTL = 4 * time.Minute
+
+type masqueSniRankEntry struct {
+	ranked    []string
+	expiresAt time.Time
+}
+
+type masqueSniProbeResult struct {
+	sni string
+	idx int
+	rtt time.Duration
+	ok  bool
+}
+
+// rankAetherMasqueSnisByPing concurrently probes candidate SNIs via probeFn
+// and returns reachable SNIs sorted strictly by lowest handshake ping (RTT) first,
+// followed by unreachable/unprobed candidates in their original priority order.
+func rankAetherMasqueSnisByPing(
+	ctx context.Context,
+	candidates []string,
+	probeFn func(ctx context.Context, sni string) (time.Duration, bool),
+) []string {
+	if len(candidates) <= 1 || probeFn == nil {
+		return append([]string(nil), candidates...)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1650*time.Millisecond)
+	defer cancel()
+
+	maxProbe := len(candidates)
+	if maxProbe > 10 {
+		maxProbe = 10
+	}
+
+	results := make([]masqueSniProbeResult, maxProbe)
+	var wg sync.WaitGroup
+	for i := 0; i < maxProbe; i++ {
+		wg.Add(1)
+		go func(slot int, sni string) {
+			defer func() { _ = recover() }()
+			defer wg.Done()
+			rtt, ok := probeFn(probeCtx, sni)
+			results[slot] = masqueSniProbeResult{
+				sni: sni,
+				idx: slot,
+				rtt: rtt,
+				ok:  ok,
+			}
+		}(i, candidates[i])
+	}
+	wg.Wait()
+
+	reachable := make([]masqueSniProbeResult, 0, maxProbe)
+	failed := make([]masqueSniProbeResult, 0, maxProbe)
+	for _, r := range results {
+		if r.ok {
+			if r.rtt <= 0 {
+				r.rtt = time.Millisecond
+			}
+			reachable = append(reachable, r)
+		} else {
+			failed = append(failed, r)
+		}
+	}
+
+	sort.SliceStable(reachable, func(i, j int) bool {
+		if reachable[i].rtt != reachable[j].rtt {
+			return reachable[i].rtt < reachable[j].rtt
+		}
+		return reachable[i].idx < reachable[j].idx
+	})
+	sort.SliceStable(failed, func(i, j int) bool {
+		return failed[i].idx < failed[j].idx
+	})
+
+	if len(reachable) == 0 {
+		return append([]string(nil), candidates...)
+	}
+
+	ranked := make([]string, 0, len(candidates))
+	for _, r := range reachable {
+		ranked = append(ranked, r.sni)
+	}
+	for _, f := range failed {
+		ranked = append(ranked, f.sni)
+	}
+	if maxProbe < len(candidates) {
+		ranked = append(ranked, candidates[maxProbe:]...)
+	}
+	return ranked
+}
+
+func (e *Engine) getRankedMasqueSnis(
+	ctx context.Context,
+	proto string,
+	id *mciMasqueIdentity,
+	epAddr string,
+	candidates []string,
+) []string {
+	if len(candidates) <= 1 || id == nil {
+		return candidates
+	}
+	normEp := normalizeAetherMaskEndpoint(epAddr)
+	cacheKey := proto + "|" + normEp + "|" + strings.ToLower(strings.Join(candidates, ","))
+	now := time.Now()
+
+	e.masqueSniRankMu.Lock()
+	if e.masqueSniRankCache != nil {
+		if ent, ok := e.masqueSniRankCache[cacheKey]; ok && now.Before(ent.expiresAt) && len(ent.ranked) > 0 {
+			out := append([]string(nil), ent.ranked...)
+			e.masqueSniRankMu.Unlock()
+			return out
+		}
+	}
+	e.masqueSniRankMu.Unlock()
+
+	var probeFn func(pCtx context.Context, sni string) (time.Duration, bool)
+	if proto == "h3" {
+		rAddr, rErr := net.ResolveUDPAddr("udp", normEp)
+		if rErr != nil {
+			return candidates
+		}
+		udpNet := "udp4"
+		if rAddr.IP != nil && rAddr.IP.To4() == nil {
+			udpNet = "udp6"
+		}
+		probeFn = func(pCtx context.Context, sni string) (time.Duration, bool) {
+			uConn, uErr := net.ListenUDP(udpNet, nil)
+			if uErr != nil {
+				return 0, false
+			}
+			qtr := &quic.Transport{Conn: uConn, ConnectionIDLength: 16}
+			defer func() {
+				_ = qtr.Close()
+				_ = uConn.Close()
+			}()
+			tCfg := &tls.Config{
+				Certificates:       []tls.Certificate{id.clientCert},
+				ServerName:         sni,
+				NextProtos:         []string{"h3"},
+				MinVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					return verifyMasquePeerSpki(rawCerts, id.serverPub)
+				},
+			}
+			qConf := &quic.Config{
+				EnableDatagrams: true,
+				MaxIdleTimeout:  4 * time.Second,
+			}
+			t0 := time.Now()
+			qc, qErr := qtr.Dial(pCtx, rAddr, tCfg, qConf)
+			if qErr != nil {
+				return 0, false
+			}
+			rtt := time.Since(t0)
+			_ = qc.CloseWithError(0, "sni-ping")
+			return rtt, true
+		}
+	} else {
+		probeFn = func(pCtx context.Context, sni string) (time.Duration, bool) {
+			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
+			rawConn, dErr := d.DialContext(pCtx, "tcp", normEp)
+			if dErr != nil {
+				return 0, false
+			}
+			tCfg := &tls.Config{
+				Certificates:       []tls.Certificate{id.clientCert},
+				ServerName:         sni,
+				NextProtos:         []string{"h2", "http/1.1"},
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					return verifyMasquePeerSpki(rawCerts, id.serverPub)
+				},
+			}
+			t0 := time.Now()
+			tConn := tls.Client(rawConn, tCfg)
+			hErr := tConn.HandshakeContext(pCtx)
+			_ = rawConn.Close()
+			if hErr != nil {
+				return 0, false
+			}
+			return time.Since(t0), true
+		}
+	}
+
+	ranked := rankAetherMasqueSnisByPing(ctx, candidates, probeFn)
+	e.masqueSniRankMu.Lock()
+	if e.masqueSniRankCache == nil {
+		e.masqueSniRankCache = make(map[string]masqueSniRankEntry)
+	}
+	e.masqueSniRankCache[cacheKey] = masqueSniRankEntry{
+		ranked:    append([]string(nil), ranked...),
+		expiresAt: time.Now().Add(masqueSniRankTTL),
+	}
+	e.masqueSniRankMu.Unlock()
+	return ranked
+}
+
 func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecutionPlan {
 	r := strings.ToLower(strings.TrimSpace(regime))
 	if r == "" {
@@ -3195,10 +3394,10 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	}
 
 	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
-	startIdx := 0
-	if len(sniCands) > 1 && (!isCustomSni || len(sniCands) > 1) && !isIPv6MaskEndpoint(epAddr) {
-		startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+	if len(sniCands) > 1 {
+		sniCands = e.getRankedMasqueSnis(ctx, "h3", id, epAddr, sniCands)
 	}
+	startIdx := 0
 	baseH3Tls := &tls.Config{
 		Certificates:       []tls.Certificate{id.clientCert},
 		ServerName:         sniCands[startIdx],
@@ -3480,9 +3679,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		addCleanSni("zero-trust-client.cloudflareclient.com")
 	} else {
 		sniCands, isCustomSni = resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
-		isV6 := isIPv6MaskEndpoint(epAddr)
-		if len(sniCands) > 1 && (!isV6 || isCustomSni) {
-			startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+		if len(sniCands) > 1 {
+			sniCands = e.getRankedMasqueSnis(ctx, "h2", id, epAddr, sniCands)
 		}
 	}
 	primarySni := sniCands[startIdx]
@@ -3938,6 +4136,7 @@ func (e *Engine) startMciWarpSession(
 	masqueCtx, masqueCancel := context.WithCancel(context.Background())
 	wgCtx, wgCancel := context.WithCancel(context.Background())
 	go func() {
+		defer func() { _ = recover() }()
 		select {
 		case <-e.stopCh:
 			masqueCancel()

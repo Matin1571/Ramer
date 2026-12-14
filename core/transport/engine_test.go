@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -2249,3 +2250,75 @@ func TestThermalIdleBackoffAndProxyViaWarpProfile(t *testing.T) {
 		t.Fatalf("expected proxy_via_warp_in_warp in marshaled JSON, got %s (%v)", string(reEncoded), err)
 	}
 }
+
+func TestIsValidPsiphonTunnelProtocolAndViaAetherPlan(t *testing.T) {
+	validProtos := []string{"TLS-OSSH", "OSSH", "SSH", "FRONTED-MEEK-HTTP-OSSH", "QUIC-OSSH"}
+	for _, vp := range validProtos {
+		if !isValidPsiphonTunnelProtocol(vp) {
+			t.Fatalf("expected valid Psiphon protocol %q to pass allowlist", vp)
+		}
+	}
+	invalidProtos := []string{"", "INVALID_TOKEN", "AETHER-WARP", "TLS-OSSH;rm -rf", "HTTP"}
+	for _, ip := range invalidProtos {
+		if isValidPsiphonTunnelProtocol(ip) {
+			t.Fatalf("expected invalid protocol token %q to be rejected", ip)
+		}
+	}
+
+	// Bogus/corrupted saved protocol hints must NEVER pollute LimitTunnelProtocols
+	limBad, initBad, _ := buildPsiphonProtocolPlanWithCdnStrictHint("auto", "auto", "", "NOT-A-REAL-PROTOCOL", true)
+	for _, p := range limBad {
+		if p == "NOT-A-REAL-PROTOCOL" {
+			t.Fatalf("bogus hint leaked into limit plan: %v", limBad)
+		}
+	}
+	for _, p := range initBad {
+		if p == "NOT-A-REAL-PROTOCOL" {
+			t.Fatalf("bogus hint leaked into initial plan: %v", initBad)
+		}
+	}
+
+	// Valid soft hint promotes the protocol first without restricting LimitTunnelProtocols
+	limSoft, initSoft, cntSoft := buildPsiphonProtocolPlanWithCdnStrictHint("auto", "auto", "", "TLS-OSSH", false)
+	if len(limSoft) != 0 || len(initSoft) == 0 || initSoft[0] != "TLS-OSSH" || cntSoft == 0 {
+		t.Fatalf("expected soft hint to promote TLS-OSSH first with empty limit, got lim=%v init=%v cnt=%d", limSoft, initSoft, cntSoft)
+	}
+}
+
+func TestRankAetherMasqueSnisLowestPingFirst(t *testing.T) {
+	cands, isCustom := resolveAetherMasqueSniCandidates("", "www.cloudflare.com")
+	if isCustom || len(cands) < 3 {
+		t.Fatalf("expected default multi-candidate SNI list, got custom=%v cands=%v", isCustom, cands)
+	}
+
+	latencies := map[string]struct {
+		rtt time.Duration
+		ok  bool
+	}{
+		cands[0]: {rtt: 185 * time.Millisecond, ok: true},
+		cands[1]: {rtt: 0, ok: false},
+		cands[2]: {rtt: 28 * time.Millisecond, ok: true},
+	}
+
+	ranked := rankAetherMasqueSnisByPing(context.Background(), cands[:3], func(_ context.Context, sni string) (time.Duration, bool) {
+		res, exists := latencies[sni]
+		if !exists {
+			return 0, false
+		}
+		return res.rtt, res.ok
+	})
+
+	if len(ranked) != 3 {
+		t.Fatalf("expected 3 ranked SNIs, got %v", ranked)
+	}
+	if ranked[0] != cands[2] {
+		t.Fatalf("expected lowest-ping SNI %q (28ms) ranked first, got %v", cands[2], ranked)
+	}
+	if ranked[1] != cands[0] {
+		t.Fatalf("expected slower working SNI %q (185ms) ranked second, got %v", cands[0], ranked)
+	}
+	if ranked[2] != cands[1] {
+		t.Fatalf("expected failed SNI %q ranked last, got %v", cands[1], ranked)
+	}
+}
+

@@ -181,6 +181,16 @@ data class FreeV2rayRepo(
     val url: String
 )
 
+data class ParsedIkev2Uri(
+    val name: String,
+    val host: String,
+    val port: Int,
+    val serverIdentity: String,
+    val user: String,
+    val pass: String,
+    val autoCa: Boolean
+)
+
 data class DnsTunnelProfile(
     val id: String,
     val name: String,
@@ -3245,6 +3255,69 @@ object RamerConfigEngine {
             return "نام کاربری و رمز عبور EAP الزامی است."
         }
         return null
+    }
+
+    private fun decodeIkev2Component(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            URLDecoder.decode(trimmed, "UTF-8")
+        } catch (_: Throwable) {
+            Uri.decode(trimmed) ?: trimmed
+        }
+    }
+
+    fun parseIkev2Uri(rawInput: String): Pair<ParsedIkev2Uri?, String?> {
+        val raw = rawInput.trim()
+        if (raw.isEmpty()) {
+            return Pair(null, "لینک ikev2:// خالی است.")
+        }
+        if (!raw.startsWith("ikev2://", ignoreCase = true)) {
+            return Pair(null, "فرمت لینک باید با ikev2:// شروع شود.")
+        }
+        return try {
+            val normalized = "ikev2://" + raw.substring("ikev2://".length).trim()
+            val uri = Uri.parse(normalized)
+            val host = (uri.host ?: "").trim()
+            val port = if (uri.port > 0) uri.port.coerceIn(1, 65535) else 4500
+            val rawUserInfo = uri.encodedUserInfo ?: ""
+            val colonIdx = rawUserInfo.indexOf(':')
+            val user: String
+            val pass: String
+            if (colonIdx >= 0) {
+                user = decodeIkev2Component(rawUserInfo.substring(0, colonIdx)).trim()
+                pass = decodeIkev2Component(rawUserInfo.substring(colonIdx + 1))
+            } else {
+                user = decodeIkev2Component(rawUserInfo).trim()
+                pass = ""
+            }
+            val identity = (
+                uri.getQueryParameter("identity") ?: uri.getQueryParameter("server_identity") ?: ""
+            ).trim()
+            val autoCaRaw = (uri.getQueryParameter("autoca") ?: uri.getQueryParameter("auto_ca") ?: "true")
+                .trim().lowercase(Locale.US)
+            val autoCa = autoCaRaw != "false" && autoCaRaw != "0" && autoCaRaw != "no"
+            val name = decodeIkev2Component(uri.encodedFragment ?: "").trim().ifEmpty { host }
+            val err = validateIkev2EapInput(host, user, pass, port.toString())
+            if (err != null) {
+                Pair(null, err)
+            } else {
+                Pair(
+                    ParsedIkev2Uri(
+                        name = name,
+                        host = host,
+                        port = port,
+                        serverIdentity = identity,
+                        user = user,
+                        pass = pass,
+                        autoCa = autoCa
+                    ),
+                    null
+                )
+            }
+        } catch (_: Throwable) {
+            Pair(null, "ساختار لینک ikev2:// نامعتبر است.")
+        }
     }
 
     fun evaluateSafetyGuardrails(

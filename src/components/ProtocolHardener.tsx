@@ -33,7 +33,6 @@ import {
   DEFAULT_PROXY_SETTINGS,
   extractMultipleProxyUris,
   FREE_V2RAY_REPOS,
-  FREE_V2RAY_WARNING_TEXT,
   isRecommendedFreeRepoId,
   normalizeRegimeForProtocol,
   parseIkev2ShareUri,
@@ -66,8 +65,6 @@ interface ProtocolHardenerProps {
 
 const MANUAL_V2RAY_STORAGE_KEY = 'ramer_manual_v2ray_configs_v1';
 const FREE_V2RAY_REPO_STORAGE_KEY = 'ramer_active_free_repo_v1';
-const FREE_V2RAY_CONSENT_KEY = 'ramer_free_v2ray_consent_accepted_v1';
-const FREE_HIGH_SECURITY_STORAGE_KEY = 'ramer_free_high_security_v1';
 
 const SAMPLE_VLESS_URI =
   'vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge';
@@ -164,30 +161,7 @@ export function ProtocolHardener({
       return null;
     }
   });
-  const [freeHighSecurityEnabled, setFreeHighSecurityEnabled] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return window.localStorage.getItem(FREE_HIGH_SECURITY_STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
   const [freeRepoNotice, setFreeRepoNotice] = useState<string | null>(null);
-  const [pendingFreeRepo, setPendingFreeRepo] = useState<{ id: string; title: string } | null>(null);
-  const [showGermanHighSecurityModal, setShowGermanHighSecurityModal] = useState<boolean>(false);
-  const [freeWarningCountdown, setFreeWarningCountdown] = useState<number>(10);
-
-  useEffect(() => {
-    if (!pendingFreeRepo) {
-      setShowGermanHighSecurityModal(false);
-      return;
-    }
-    setFreeWarningCountdown(10);
-    const interval = setInterval(() => {
-      setFreeWarningCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [pendingFreeRepo]);
   const [manualConfigs, setManualConfigs] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -230,6 +204,7 @@ export function ProtocolHardener({
   });
   const [savedIkev2Servers, setSavedIkev2Servers] = useState<SavedIkev2ServerItem[]>([]);
   const [selectedIkev2Id, setSelectedIkev2Id] = useState<string | null>(null);
+  const [ikev2UriInput, setIkev2UriInput] = useState<string>('');
   const [legacyError, setLegacyError] = useState<string | null>(null);
   const [legacyOutput, setLegacyOutput] = useState<{
     androidApiTarget: string;
@@ -274,14 +249,6 @@ export function ProtocolHardener({
       // ignore storage errors
     }
   }, [selectedFreeRepoId]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(FREE_HIGH_SECURITY_STORAGE_KEY, freeHighSecurityEnabled ? '1' : '0');
-    } catch {
-      // ignore storage errors
-    }
-  }, [freeHighSecurityEnabled]);
 
   useEffect(() => {
     const res = rawUri.trim() ? parseProxyUri(rawUri) : null;
@@ -711,57 +678,14 @@ export function ProtocolHardener({
     buildV2rayOutputForUri(uri, effectiveRegime);
   };
 
-  const applyFreeRepoSelection = (repoId: string, repoTitle: string, withHighSec = freeHighSecurityEnabled) => {
+  const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
     setSelectedFreeRepoId(repoId);
     setSelectedNodeUri(null);
     setHardenedJson('');
     setV2rayError(null);
     setFreeRepoNotice(
-      withHighSec
-        ? `🛡️ امنیت بالا (WARP-in-WARP آلمان) برای مخزن «${repoTitle}» فعال و انتخاب شد؛ ترافیک ابتدا از سرور مخزن عبور کرده و سپس وارد تونل WARP-in-WARP آلمان می‌شود.`
-        : `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
+      `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
     );
-  };
-
-  const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
-    try {
-      if (typeof window !== 'undefined' && window.localStorage.getItem(FREE_V2RAY_CONSENT_KEY) === '1') {
-        applyFreeRepoSelection(repoId, repoTitle);
-        return;
-      }
-    } catch {
-      // fallback to showing warning
-    }
-    setPendingFreeRepo({ id: repoId, title: repoTitle });
-  };
-
-  const confirmPendingFreeRepo = () => {
-    if (!pendingFreeRepo || freeWarningCountdown > 0) return;
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(FREE_V2RAY_CONSENT_KEY, '1');
-      }
-    } catch {
-      // ignore storage errors
-    }
-    applyFreeRepoSelection(pendingFreeRepo.id, pendingFreeRepo.title, freeHighSecurityEnabled);
-    setPendingFreeRepo(null);
-  };
-
-  const handleActivateHighSecurityFromWarning = () => {
-    if (!pendingFreeRepo) return;
-    setFreeHighSecurityEnabled(true);
-    try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(FREE_V2RAY_CONSENT_KEY, '1');
-        window.localStorage.setItem(FREE_HIGH_SECURITY_STORAGE_KEY, '1');
-      }
-    } catch {
-      // ignore storage errors
-    }
-    applyFreeRepoSelection(pendingFreeRepo.id, pendingFreeRepo.title, true);
-    setShowGermanHighSecurityModal(false);
-    setPendingFreeRepo(null);
   };
 
   const regenerateOutputIfVisible = (nextInput: LegacyServerInput) => {
@@ -878,16 +802,40 @@ export function ProtocolHardener({
     const parsed = parseIkev2ShareUri(rawText);
     if (!parsed.ok) {
       setLegacyError(parsed.error);
-      return;
+      return false;
     }
     setLegacyError(null);
     const next = { ...parsed.server, viaAether: legacyInput.viaAether ?? true };
     setLegacyInput(next);
+    const cleanHost = next.host.trim();
+    const cleanPort = next.port || 4500;
+    const cleanName = (next.name || '').trim() || `${cleanHost}:${cleanPort}`;
+    const existing = savedIkev2Servers.find(
+      (s) => s.host === cleanHost && s.port === cleanPort && s.username === next.username.trim()
+    );
+    const itemId = existing?.id || `${cleanHost}-${cleanPort}-${Date.now()}`;
+    const newItem: SavedIkev2ServerItem = {
+      id: itemId,
+      name: cleanName,
+      host: cleanHost,
+      port: cleanPort,
+      serverIdentity: (next.serverIdentity || '').trim(),
+      username: next.username.trim(),
+      psk: next.psk,
+      autoCa: next.autoCa ?? true,
+      delayLabel: existing?.delayLabel,
+    };
+    setSavedIkev2Servers((prev) =>
+      existing ? prev.map((s) => (s.id === existing.id ? newItem : s)) : [newItem, ...prev]
+    );
+    setSelectedIkev2Id(itemId);
     const bundle = buildLegacyIkev2EapProfile(next, proxySettings);
     setLegacyOutput({
       androidApiTarget: bundle.androidApiTarget,
       clientConfig: JSON.stringify({ ...bundle.clientConfig, regime: effectiveRegime }, null, 2),
     });
+    setIkev2UriInput('');
+    return true;
   };
 
   const copyText = async (key: string, text: string) => {
@@ -987,7 +935,7 @@ export function ProtocolHardener({
                     ۱. لینک اشتراک (Subscription)
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    دریافت حجم، تاریخ انقضا و گروه‌بندی خودکار سرورها با نام اشتراک
+                    دریافت حجم، تاریخ انقضا، گروه‌بندی خودکار و بروزرسانی خودکار هر ۶۰ دقیقه
                   </p>
                 </div>
                 <button
@@ -1563,74 +1511,6 @@ export function ProtocolHardener({
                       },
                     ]}
                   />
-                </div>
-
-                {/* High Security Germany WARP-in-WARP Toggle inside Free Section */}
-                <div
-                  data-testid="free-high-security-card"
-                  className={`rounded-lg border p-3.5 transition-colors ${
-                    freeHighSecurityEnabled
-                      ? 'border-indigo-300 bg-indigo-50/70'
-                      : 'border-slate-200 bg-slate-50/70'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Shield
-                          className={`h-4 w-4 shrink-0 ${
-                            freeHighSecurityEnabled ? 'text-indigo-700' : 'text-slate-500'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <span className="text-xs font-bold text-slate-900">
-                          امنیت بالا روی مخازن رایگان (WARP-in-WARP · لوکیشن آلمان)
-                        </span>
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            freeHighSecurityEnabled ? 'text-indigo-700' : 'text-slate-500'
-                          }`}
-                        >
-                          {freeHighSecurityEnabled ? 'فعال' : 'خاموش'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-slate-600">
-                        هنگام اتصال به مخازن رایگان، ترافیک پس از سرور مخزن وارد تونل مضاعف WARP-in-WARP با لوکیشن آلمان می‌شود تا سرور رایگان و اپراتور هیچ دسترسی به داده‌های شما نداشته باشند.
-                      </p>
-                      <p dir="ltr" className="text-[11px] font-mono text-slate-500 text-right">
-                        {freeHighSecurityEnabled
-                          ? 'Phone -> Free Repo Server -> WARP-in-WARP (Germany DE)'
-                          : 'Phone -> Free Repo Server (Direct)'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={freeHighSecurityEnabled}
-                      aria-label="تغییر وضعیت امنیت بالا WARP-in-WARP آلمان"
-                      data-testid="free-high-security-toggle"
-                      onClick={() => {
-                        const next = !freeHighSecurityEnabled;
-                        setFreeHighSecurityEnabled(next);
-                        setFreeRepoNotice(
-                          next
-                            ? '🛡️ امنیت بالا (WARP-in-WARP آلمان) برای تمام مخازن رایگان روشن شد.'
-                            : 'امنیت بالا برای مخازن رایگان خاموش شد.'
-                        );
-                      }}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 ${
-                        freeHighSecurityEnabled
-                          ? 'border-indigo-700 bg-indigo-600'
-                          : 'border-slate-300 bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
-                          freeHighSecurityEnabled ? '-translate-x-6' : '-translate-x-1'
-                        }`}
-                      />
-                    </button>
-                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2501,6 +2381,35 @@ export function ProtocolHardener({
               </div>
             </div>
 
+            <div
+              data-testid="ikev2-uri-quick-import"
+              className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 space-y-2"
+            >
+              <label htmlFor="ikev2-uri-input" className="block text-xs font-semibold text-slate-900">
+                ورود سریع با لینک <span dir="ltr" className="font-mono">ikev2://</span>
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="ikev2-uri-input"
+                  type="text"
+                  dir="ltr"
+                  value={ikev2UriInput}
+                  onChange={(e) => setIkev2UriInput(e.target.value)}
+                  placeholder="ikev2://user:pass@server.example.com:4500/?identity=vpn.example.com#Germany"
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="btn-import-ikev2-uri"
+                  onClick={() => handleImportIkev2Text(ikev2UriInput)}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-800 shrink-0"
+                >
+                  <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>وارد کردن لینک</span>
+                </button>
+              </div>
+            </div>
+
             <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-3">
               <label htmlFor="ikev2-via-aether" className="flex items-center justify-between gap-3 cursor-pointer">
                 <div>
@@ -2883,102 +2792,6 @@ export function ProtocolHardener({
                   </div>
                 </div>
               )}
-            </div>
-          </div>
-        </div>
-      )}
-      {pendingFreeRepo && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="free-v2ray-warning-title"
-          data-testid="free-repo-warning-modal"
-          className="ramer-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
-        >
-          <div className="ramer-modal-enter w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-4">
-            <h3 id="free-v2ray-warning-title" className="text-sm font-bold text-slate-900">
-              هشدار امنیتی مخزن رایگان ({pendingFreeRepo.title})
-            </h3>
-            <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700">
-              {FREE_V2RAY_WARNING_TEXT}
-            </p>
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPendingFreeRepo(null)}
-                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  نه
-                </button>
-                <button
-                  type="button"
-                  disabled={freeWarningCountdown > 0}
-                  onClick={confirmPendingFreeRepo}
-                  className={`rounded-lg px-4 py-2 text-xs font-semibold text-white transition-all ${
-                    freeWarningCountdown > 0
-                      ? 'bg-teal-700 opacity-40 cursor-not-allowed'
-                      : 'bg-teal-700 opacity-100 hover:bg-teal-800 cursor-pointer'
-                  }`}
-                >
-                  {freeWarningCountdown > 0 ? `موافقت (${freeWarningCountdown})` : 'موافقت'}
-                </button>
-              </div>
-              <button
-                type="button"
-                data-testid="btn-free-high-security"
-                onClick={() => setShowGermanHighSecurityModal(true)}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-indigo-700 cursor-pointer"
-              >
-                <Shield className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>فعال‌سازی امنیت بالا (WARP-in-WARP آلمان)</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {pendingFreeRepo && showGermanHighSecurityModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="free-german-layer-title"
-          data-testid="free-german-layer-modal"
-          className="ramer-backdrop-enter fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 p-4"
-        >
-          <div className="ramer-modal-enter w-full max-w-md rounded-xl border border-indigo-200 bg-white p-5 shadow-2xl space-y-4">
-            <div className="flex items-center gap-2">
-              <Shield className="h-5 w-5 text-indigo-700 shrink-0" aria-hidden="true" />
-              <h3 id="free-german-layer-title" className="text-sm font-bold text-indigo-950">
-                لایه امنیت بالا (WARP-in-WARP آلمان)
-              </h3>
-            </div>
-            <div className="space-y-2 text-xs leading-relaxed text-slate-700">
-              <p>
-                این گزینه یک لایه امنیتی اضافی با <strong>لوکیشن آلمان</strong> است که ترافیک شما را پس از عبور از سرور مخزن رایگان، مجدداً درون تونل رمزنگاری‌شده <strong>WARP-in-WARP</strong> می‌پیچد.
-              </p>
-              <ul className="list-disc pr-4 space-y-1 text-slate-600">
-                <li>نه اپراتور اینترنت و نه مالک سرور رایگان دسترسی به محتوای ترافیک و مقصد واقعی شما نخواهند داشت.</li>
-                <li>کل ترافیک از طریق زنجیره <span dir="ltr" className="font-mono">گوشی ← سرور مخزن رایگان ← WARP-in-WARP آلمان</span> عبور می‌کند.</li>
-                <li>هر زمان بخواهید می‌توانید از داخل بخش «Free» این لایه را خاموش یا روشن کنید.</li>
-              </ul>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                data-testid="btn-cancel-german-layer"
-                onClick={() => setShowGermanHighSecurityModal(false)}
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                لغو
-              </button>
-              <button
-                type="button"
-                data-testid="btn-activate-german-layer"
-                onClick={handleActivateHighSecurityFromWarning}
-                className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700 transition-colors cursor-pointer"
-              >
-                فعال‌سازی
-              </button>
             </div>
           </div>
         </div>

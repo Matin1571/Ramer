@@ -35,7 +35,14 @@ interface PersistedState {
   activeV2raySubId?: string | null;
 }
 
+import { ExternalLink, ShieldCheck } from 'lucide-react';
+
 const GUARDRAILS_OFF_MIGRATION_KEY = 'ramer_guardrails_default_off_v110';
+const WARP_PSIPHON_POLICY_ACCEPTED_KEY = 'ramer_warp_psiphon_policy_accepted_v1';
+const WARP_PSIPHON_FIRST_PROMPT_KEY = 'ramer_warp_psiphon_first_prompt_v1';
+const SUB_AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+const WARP_PRIVACY_URL = 'https://www.cloudflare.com/application/privacypolicy/';
+const PSIPHON_PRIVACY_URL = 'https://psiphon.ca/en/privacy.html';
 
 const DEFAULT_GUARDRAILS: SafetyGuardrails = {
   domesticSplitTunnel: true,
@@ -53,7 +60,7 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
-  version: '1.1.1',
+  version: '1.1.8',
   includeAndroidApk: true,
   defaultRegime: 'auto',
 };
@@ -61,7 +68,36 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
 const REMOVED_AETHER_REGIMES: ThreatRegime[] = ['masque', 'mci', 'extreme'];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('warp');
+  const [policyAccepted, setPolicyAccepted] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(WARP_PSIPHON_POLICY_ACCEPTED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showPrivacyModal, setShowPrivacyModal] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const accepted = window.localStorage.getItem(WARP_PSIPHON_POLICY_ACCEPTED_KEY) === '1';
+      const prompted = window.localStorage.getItem(WARP_PSIPHON_FIRST_PROMPT_KEY) === '1';
+      return !accepted && !prompted;
+    } catch {
+      return false;
+    }
+  });
+  const [pendingPolicyTab, setPendingPolicyTab] = useState<WorkspaceTab | null>(null);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
+    if (typeof window === 'undefined') return 'warp';
+    try {
+      const accepted = window.localStorage.getItem(WARP_PSIPHON_POLICY_ACCEPTED_KEY) === '1';
+      const prompted = window.localStorage.getItem(WARP_PSIPHON_FIRST_PROMPT_KEY) === '1';
+      if (!accepted && prompted) return 'hardener';
+    } catch {
+      // fallback
+    }
+    return 'warp';
+  });
   const [regime, setRegime] = useState<ThreatRegime>('auto');
   const [credentials, setCredentials] = useState<WarpAccountCredentials | null>(null);
   const [guardrails, setGuardrails] = useState<SafetyGuardrails>(DEFAULT_GUARDRAILS);
@@ -131,9 +167,10 @@ export default function App() {
           parsed.buildConfig.version === '1.0.6' ||
           parsed.buildConfig.version === '1.0.7' ||
           parsed.buildConfig.version === '1.0.8' ||
-          parsed.buildConfig.version === '1.0.9' ||
-          parsed.buildConfig.version === '1.1.0'
-            ? '1.1.1'
+            parsed.buildConfig.version === '1.0.9' ||
+            parsed.buildConfig.version === '1.1.0' ||
+            parsed.buildConfig.version === '1.1.1'
+            ? '1.1.8'
             : parsed.buildConfig.version;
         const nextDefaultRegime =
           parsed.buildConfig.defaultRegime &&
@@ -234,10 +271,71 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    const checkDueSubscriptions = () => {
+      const now = Date.now();
+      const due = v2raySubscriptions.find(
+        (s) => Boolean(s.url) && now - s.updatedAtMs >= SUB_AUTO_REFRESH_INTERVAL_MS
+      );
+      if (due && refreshingSubId !== due.id) {
+        void handleRefreshSubscription(due);
+      }
+    };
+    const timer = window.setInterval(checkDueSubscriptions, 60_000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [v2raySubscriptions, refreshingSubId]);
+
   const activeSubscription =
     v2raySubscriptions.find((s) => s.id === activeV2raySubId) ?? v2raySubscriptions[0] ?? null;
 
+  const handleSelectWorkspaceTab = (nextTab: WorkspaceTab) => {
+    if ((nextTab === 'warp' || nextTab === 'psiphon') && !policyAccepted) {
+      setPendingPolicyTab(nextTab);
+      setShowPrivacyModal(true);
+      return;
+    }
+    setActiveTab(nextTab);
+  };
+
+  const handleAcceptWarpPsiphonPolicy = () => {
+    try {
+      localStorage.setItem(WARP_PSIPHON_POLICY_ACCEPTED_KEY, '1');
+      localStorage.setItem(WARP_PSIPHON_FIRST_PROMPT_KEY, '1');
+    } catch {
+      // ignore storage failure
+    }
+    setPolicyAccepted(true);
+    setShowPrivacyModal(false);
+    setSourceNotice('با سیاست و حریم خصوصی وارپ (WARP) و سایفون (Psiphon) موافقت شد؛ دسترسی فعال است.');
+    if (pendingPolicyTab) {
+      setActiveTab(pendingPolicyTab);
+      setPendingPolicyTab(null);
+    }
+  };
+
+  const handleDeclineWarpPsiphonPolicy = () => {
+    try {
+      localStorage.setItem(WARP_PSIPHON_POLICY_ACCEPTED_KEY, '0');
+      localStorage.setItem(WARP_PSIPHON_FIRST_PROMPT_KEY, '1');
+    } catch {
+      // ignore storage failure
+    }
+    setPolicyAccepted(false);
+    setShowPrivacyModal(false);
+    setPendingPolicyTab(null);
+    if (activeTab === 'warp' || activeTab === 'psiphon') {
+      setActiveTab('hardener');
+    }
+    setSourceNotice('بدون موافقت با سیاست حریم خصوصی، استفاده از Aether (WARP) و سایفون مجاز نیست.');
+  };
+
   const handleGenerateWarp = async () => {
+    if (!policyAccepted) {
+      setPendingPolicyTab('warp');
+      setShowPrivacyModal(true);
+      return;
+    }
     setIsGeneratingWarp(true);
     setWarpError(null);
     try {
@@ -287,7 +385,7 @@ export default function App() {
     <div id="top" className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <TopBar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectWorkspaceTab}
         githubOwner={buildConfig.githubOwner}
         githubRepo={buildConfig.githubRepo}
         onOpenTelegram={() => setActiveShareModal('telegram')}
@@ -478,21 +576,105 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'warp' && (
-            <WarpStudio
-              regime={regime}
-              onChangeRegime={setRegime}
-              credentials={credentials}
-              onGenerateCredentials={handleGenerateWarp}
-              isGenerating={isGeneratingWarp}
-              generationError={warpError}
-              proxySettings={proxySettings}
-            />
-          )}
+          {activeTab === 'warp' &&
+            (policyAccepted ? (
+              <WarpStudio
+                regime={regime}
+                onChangeRegime={setRegime}
+                credentials={credentials}
+                onGenerateCredentials={handleGenerateWarp}
+                isGenerating={isGeneratingWarp}
+                generationError={warpError}
+                proxySettings={proxySettings}
+              />
+            ) : (
+              <section
+                data-testid="warp-policy-locked-card"
+                className="rounded-xl border border-amber-200 bg-amber-50/70 p-6 text-center space-y-3"
+              >
+                <ShieldCheck className="mx-auto h-8 w-8 text-amber-700" aria-hidden="true" />
+                <h2 className="text-base font-bold text-slate-900">
+                  استفاده از Aether (WARP) نیازمند پذیرش سیاست حریم خصوصی است
+                </h2>
+                <p className="mx-auto max-w-xl text-xs leading-relaxed text-slate-600">
+                  برای استفاده از Aether و WARP باید با سیاست حریم خصوصی رسمی{' '}
+                  <a
+                    href={WARP_PRIVACY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-teal-700 underline hover:text-teal-900"
+                  >
+                    وارپ (WARP)
+                  </a>{' '}
+                  و{' '}
+                  <a
+                    href={PSIPHON_PRIVACY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-teal-700 underline hover:text-teal-900"
+                  >
+                    سایفون (Psiphon)
+                  </a>{' '}
+                  موافقت کنید.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingPolicyTab('warp');
+                    setShowPrivacyModal(true);
+                  }}
+                  className="inline-flex items-center justify-center rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                >
+                  مشاهده و موافقت با سیاست حریم خصوصی
+                </button>
+              </section>
+            ))}
 
-          {activeTab === 'psiphon' && (
-            <PsiphonStudio regime={regime} onChangeRegime={setRegime} proxySettings={proxySettings} />
-          )}
+          {activeTab === 'psiphon' &&
+            (policyAccepted ? (
+              <PsiphonStudio regime={regime} onChangeRegime={setRegime} proxySettings={proxySettings} />
+            ) : (
+              <section
+                data-testid="psiphon-policy-locked-card"
+                className="rounded-xl border border-amber-200 bg-amber-50/70 p-6 text-center space-y-3"
+              >
+                <ShieldCheck className="mx-auto h-8 w-8 text-amber-700" aria-hidden="true" />
+                <h2 className="text-base font-bold text-slate-900">
+                  استفاده از سایفون نیازمند پذیرش سیاست حریم خصوصی است
+                </h2>
+                <p className="mx-auto max-w-xl text-xs leading-relaxed text-slate-600">
+                  بدون موافقت با سیاست حریم خصوصی{' '}
+                  <a
+                    href={WARP_PRIVACY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-teal-700 underline hover:text-teal-900"
+                  >
+                    وارپ (WARP)
+                  </a>{' '}
+                  و{' '}
+                  <a
+                    href={PSIPHON_PRIVACY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-teal-700 underline hover:text-teal-900"
+                  >
+                    سایفون (Psiphon)
+                  </a>{' '}
+                  اجازه استفاده از سایفون داده نمی‌شود.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingPolicyTab('psiphon');
+                    setShowPrivacyModal(true);
+                  }}
+                  className="inline-flex items-center justify-center rounded-lg bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800"
+                >
+                  مشاهده و موافقت با سیاست حریم خصوصی
+                </button>
+              </section>
+            ))}
 
           {activeTab === 'hardener' && (
             <ProtocolHardener
@@ -564,6 +746,68 @@ export default function App() {
         value={TRON_DONATE_ADDRESS}
         onClose={() => setActiveShareModal(null)}
       />
+
+      {showPrivacyModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="warp-psiphon-privacy-title"
+          data-testid="warp-psiphon-privacy-modal"
+          className="ramer-backdrop-enter fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 p-4"
+        >
+          <div className="ramer-modal-enter w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center gap-2.5">
+              <ShieldCheck className="h-5 w-5 text-teal-700 shrink-0" aria-hidden="true" />
+              <h2 id="warp-psiphon-privacy-title" className="text-base font-bold text-slate-900">
+                سیاست و حریم خصوصی وارپ و سایفون
+              </h2>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-700">
+              برای استفاده از سرویس‌های Aether /{' '}
+              <a
+                href={WARP_PRIVACY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="link-warp-privacy"
+                className="inline-flex items-center gap-0.5 font-bold text-teal-700 underline hover:text-teal-900"
+              >
+                <span>وارپ (WARP)</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>{' '}
+              و{' '}
+              <a
+                href={PSIPHON_PRIVACY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="link-psiphon-privacy"
+                className="inline-flex items-center gap-0.5 font-bold text-teal-700 underline hover:text-teal-900"
+              >
+                <span>سایفون (Psiphon)</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>{' '}
+              باید با سیاست و حریم خصوصی آن‌ها موافقت کنید. در صورت عدم موافقت، دسترسی به بخش‌های Aether، WARP و Psiphon مسدود می‌ماند و فقط از بخش‌های V2Ray، IKEv2 و DNS می‌توانید استفاده کنید.
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                data-testid="btn-decline-warp-psiphon-policy"
+                onClick={handleDeclineWarpPsiphonPolicy}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                مخالفم
+              </button>
+              <button
+                type="button"
+                data-testid="btn-accept-warp-psiphon-policy"
+                onClick={handleAcceptWarpPsiphonPolicy}
+                className="rounded-lg bg-teal-700 px-5 py-2 text-xs font-bold text-white hover:bg-teal-800 cursor-pointer"
+              >
+                موافقم و ادامه می‌دهم
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

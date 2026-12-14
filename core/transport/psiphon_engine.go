@@ -150,11 +150,37 @@ func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string,
 	return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, "", hintProto, strictHint)
 }
 
+// isValidPsiphonTunnelProtocol validates that a candidate protocol hint is a real psiphon-tunnel-core protocol token.
+func isValidPsiphonTunnelProtocol(proto string) bool {
+	switch strings.ToUpper(strings.TrimSpace(proto)) {
+	case "SSH",
+		"OSSH",
+		"TLS-OSSH",
+		"UNFRONTED-MEEK-OSSH",
+		"UNFRONTED-MEEK-HTTPS-OSSH",
+		"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+		"FRONTED-MEEK-OSSH",
+		"FRONTED-MEEK-HTTP-OSSH",
+		"FRONTED-MEEK-QUIC-OSSH",
+		"QUIC-OSSH",
+		"TAPDANCE-OSSH",
+		"CONJURE-OSSH",
+		"INPROXY-WEBRTC-OSSH",
+		"INPROXY-WEBRTC-QUIC-OSSH",
+		"INPROXY-WEBRTC-FRONTED-MEEK-OSSH",
+		"INPROXY-WEBRTC-UNFRONTED-MEEK-OSSH",
+		"SHADOWSOCKS-OSSH":
+		return true
+	default:
+		return false
+	}
+}
+
 // buildPsiphonProtocolPlanWithCdnStrictHint honors mode, directProto, cdnProto, and verified hint protocol.
 func buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto string, strictHint bool) (limit []string, initial []string, initialCount int) {
 	limit, initial, initialCount = buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto)
 	h := strings.ToUpper(strings.TrimSpace(hintProto))
-	if h == "" {
+	if h == "" || !isValidPsiphonTunnelProtocol(h) {
 		return limit, initial, initialCount
 	}
 	if len(limit) > 0 {
@@ -663,15 +689,29 @@ func runDirectPsiphonControllerWithChainOptions(
 			onNotice(ev.Type, ev.Data)
 		}
 	}))
-	defer psiphon.SetNoticeWriter(io.Discard)
+	defer func() {
+		defer func() { _ = recover() }()
+		psiphon.SetNoticeWriter(io.Discard)
+	}()
 
 	if err := psiphon.OpenDataStore(&cfg); err != nil {
 		return fmt.Errorf("psiphon OpenDataStore failed: %w", err)
 	}
-	defer psiphon.CloseDataStore()
+	defer func() {
+		defer func() { _ = recover() }()
+		psiphon.CloseDataStore()
+	}()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	if embedded := getEmbeddedPsiphonServerList(); embedded != "" {
 		_ = psiphon.ImportEmbeddedServerEntries(ctx, &cfg, "", embedded)
+	}
+
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	controller, err := psiphon.NewController(&cfg)
@@ -679,7 +719,7 @@ func runDirectPsiphonControllerWithChainOptions(
 		return fmt.Errorf("psiphon NewController failed: %w", err)
 	}
 
-	// Blocks until ctx is canceled or controller exits
+	// Blocks until ctx is canceled or controller exits cleanly; CloseDataStore runs synchronously on unwind
 	controller.Run(ctx)
 	return ctx.Err()
 }

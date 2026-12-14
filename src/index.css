@@ -23,7 +23,7 @@
 @keyframes ramerPanelEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.992);
+    transform: translate3d(0, 12px, 0) scale(0.99);
   }
   to {
     opacity: 1;
@@ -34,20 +34,24 @@
 @keyframes ramerCardReveal {
   from {
     opacity: 0;
-    transform: translate3d(0, 6px, 0);
+    transform: translate3d(0, 8px, 0) scale(0.994);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
 @keyframes ramerModalEnter {
-  from {
+  0% {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.968);
+    transform: translate3d(0, 18px, 0) scale(0.955);
   }
-  to {
+  70% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.006);
+  }
+  100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
   }
@@ -63,19 +67,29 @@
 }
 
 .ramer-panel-enter {
-  animation: ramerPanelEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ramerPanelEnter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ramer-card-reveal {
-  animation: ramerCardReveal 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ramerCardReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ramer-modal-enter {
-  animation: ramerModalEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ramerModalEnter 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ramer-backdrop-enter {
-  animation: ramerBackdropEnter 180ms ease-out both;
+  animation: ramerBackdropEnter 200ms ease-out both;
+}
+
+button,
+[role="button"] {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+button:active:not(:disabled),
+[role="button"]:active:not([aria-disabled="true"]) {
+  transform: scale(0.98);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -84,5 +98,13 @@
   .ramer-modal-enter,
   .ramer-backdrop-enter {
     animation: none;
+  }
+  button,
+  [role="button"] {
+    transition: none;
+  }
+  button:active:not(:disabled),
+  [role="button"]:active:not([aria-disabled="true"]) {
+    transform: none;
   }
 }

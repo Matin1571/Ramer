@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.1.1';
+  const safeVersion = cfg.version.trim() || '1.1.8';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -932,6 +932,205 @@ func verifyMasquePeerSpki(rawCerts [][]byte, expectedPub *ecdsa.PublicKey) error
 		}
 	}
 	return errors.New("masque peer spki mismatch")
+}
+
+const masqueSniRankTTL = 4 * time.Minute
+
+type masqueSniRankEntry struct {
+	ranked    []string
+	expiresAt time.Time
+}
+
+type masqueSniProbeResult struct {
+	sni string
+	idx int
+	rtt time.Duration
+	ok  bool
+}
+
+// rankAetherMasqueSnisByPing concurrently probes candidate SNIs via probeFn
+// and returns reachable SNIs sorted strictly by lowest handshake ping (RTT) first,
+// followed by unreachable/unprobed candidates in their original priority order.
+func rankAetherMasqueSnisByPing(
+	ctx context.Context,
+	candidates []string,
+	probeFn func(ctx context.Context, sni string) (time.Duration, bool),
+) []string {
+	if len(candidates) <= 1 || probeFn == nil {
+		return append([]string(nil), candidates...)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 1650*time.Millisecond)
+	defer cancel()
+
+	maxProbe := len(candidates)
+	if maxProbe > 10 {
+		maxProbe = 10
+	}
+
+	results := make([]masqueSniProbeResult, maxProbe)
+	var wg sync.WaitGroup
+	for i := 0; i < maxProbe; i++ {
+		wg.Add(1)
+		go func(slot int, sni string) {
+			defer func() { _ = recover() }()
+			defer wg.Done()
+			rtt, ok := probeFn(probeCtx, sni)
+			results[slot] = masqueSniProbeResult{
+				sni: sni,
+				idx: slot,
+				rtt: rtt,
+				ok:  ok,
+			}
+		}(i, candidates[i])
+	}
+	wg.Wait()
+
+	reachable := make([]masqueSniProbeResult, 0, maxProbe)
+	failed := make([]masqueSniProbeResult, 0, maxProbe)
+	for _, r := range results {
+		if r.ok {
+			if r.rtt <= 0 {
+				r.rtt = time.Millisecond
+			}
+			reachable = append(reachable, r)
+		} else {
+			failed = append(failed, r)
+		}
+	}
+
+	sort.SliceStable(reachable, func(i, j int) bool {
+		if reachable[i].rtt != reachable[j].rtt {
+			return reachable[i].rtt < reachable[j].rtt
+		}
+		return reachable[i].idx < reachable[j].idx
+	})
+	sort.SliceStable(failed, func(i, j int) bool {
+		return failed[i].idx < failed[j].idx
+	})
+
+	if len(reachable) == 0 {
+		return append([]string(nil), candidates...)
+	}
+
+	ranked := make([]string, 0, len(candidates))
+	for _, r := range reachable {
+		ranked = append(ranked, r.sni)
+	}
+	for _, f := range failed {
+		ranked = append(ranked, f.sni)
+	}
+	if maxProbe < len(candidates) {
+		ranked = append(ranked, candidates[maxProbe:]...)
+	}
+	return ranked
+}
+
+func (e *Engine) getRankedMasqueSnis(
+	ctx context.Context,
+	proto string,
+	id *mciMasqueIdentity,
+	epAddr string,
+	candidates []string,
+) []string {
+	if len(candidates) <= 1 || id == nil {
+		return candidates
+	}
+	normEp := normalizeAetherMaskEndpoint(epAddr)
+	cacheKey := proto + "|" + normEp + "|" + strings.ToLower(strings.Join(candidates, ","))
+	now := time.Now()
+
+	e.masqueSniRankMu.Lock()
+	if e.masqueSniRankCache != nil {
+		if ent, ok := e.masqueSniRankCache[cacheKey]; ok && now.Before(ent.expiresAt) && len(ent.ranked) > 0 {
+			out := append([]string(nil), ent.ranked...)
+			e.masqueSniRankMu.Unlock()
+			return out
+		}
+	}
+	e.masqueSniRankMu.Unlock()
+
+	var probeFn func(pCtx context.Context, sni string) (time.Duration, bool)
+	if proto == "h3" {
+		rAddr, rErr := net.ResolveUDPAddr("udp", normEp)
+		if rErr != nil {
+			return candidates
+		}
+		udpNet := "udp4"
+		if rAddr.IP != nil && rAddr.IP.To4() == nil {
+			udpNet = "udp6"
+		}
+		probeFn = func(pCtx context.Context, sni string) (time.Duration, bool) {
+			uConn, uErr := net.ListenUDP(udpNet, nil)
+			if uErr != nil {
+				return 0, false
+			}
+			qtr := &quic.Transport{Conn: uConn, ConnectionIDLength: 16}
+			defer func() {
+				_ = qtr.Close()
+				_ = uConn.Close()
+			}()
+			tCfg := &tls.Config{
+				Certificates:       []tls.Certificate{id.clientCert},
+				ServerName:         sni,
+				NextProtos:         []string{"h3"},
+				MinVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					return verifyMasquePeerSpki(rawCerts, id.serverPub)
+				},
+			}
+			qConf := &quic.Config{
+				EnableDatagrams: true,
+				MaxIdleTimeout:  4 * time.Second,
+			}
+			t0 := time.Now()
+			qc, qErr := qtr.Dial(pCtx, rAddr, tCfg, qConf)
+			if qErr != nil {
+				return 0, false
+			}
+			rtt := time.Since(t0)
+			_ = qc.CloseWithError(0, "sni-ping")
+			return rtt, true
+		}
+	} else {
+		probeFn = func(pCtx context.Context, sni string) (time.Duration, bool) {
+			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
+			rawConn, dErr := d.DialContext(pCtx, "tcp", normEp)
+			if dErr != nil {
+				return 0, false
+			}
+			tCfg := &tls.Config{
+				Certificates:       []tls.Certificate{id.clientCert},
+				ServerName:         sni,
+				NextProtos:         []string{"h2", "http/1.1"},
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					return verifyMasquePeerSpki(rawCerts, id.serverPub)
+				},
+			}
+			t0 := time.Now()
+			tConn := tls.Client(rawConn, tCfg)
+			hErr := tConn.HandshakeContext(pCtx)
+			_ = rawConn.Close()
+			if hErr != nil {
+				return 0, false
+			}
+			return time.Since(t0), true
+		}
+	}
+
+	ranked := rankAetherMasqueSnisByPing(ctx, candidates, probeFn)
+	e.masqueSniRankMu.Lock()
+	if e.masqueSniRankCache == nil {
+		e.masqueSniRankCache = make(map[string]masqueSniRankEntry)
+	}
+	e.masqueSniRankCache[cacheKey] = masqueSniRankEntry{
+		ranked:    append([]string(nil), ranked...),
+		expiresAt: time.Now().Add(masqueSniRankTTL),
+	}
+	e.masqueSniRankMu.Unlock()
+	return ranked
 }
 
 func resolveAetherPlan(regime, aetherProto, aetherTransport string) aetherExecutionPlan {
@@ -3719,10 +3918,10 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	}
 
 	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
-	startIdx := 0
-	if len(sniCands) > 1 && (!isCustomSni || len(sniCands) > 1) && !isIPv6MaskEndpoint(epAddr) {
-		startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+	if len(sniCands) > 1 {
+		sniCands = e.getRankedMasqueSnis(ctx, "h3", id, epAddr, sniCands)
 	}
+	startIdx := 0
 	baseH3Tls := &tls.Config{
 		Certificates:       []tls.Certificate{id.clientCert},
 		ServerName:         sniCands[startIdx],
@@ -4004,9 +4203,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		addCleanSni("zero-trust-client.cloudflareclient.com")
 	} else {
 		sniCands, isCustomSni = resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
-		isV6 := isIPv6MaskEndpoint(epAddr)
-		if len(sniCands) > 1 && (!isV6 || isCustomSni) {
-			startIdx = int(e.masqueSniRR.Add(1)-1) % len(sniCands)
+		if len(sniCands) > 1 {
+			sniCands = e.getRankedMasqueSnis(ctx, "h2", id, epAddr, sniCands)
 		}
 	}
 	primarySni := sniCands[startIdx]
@@ -4462,6 +4660,7 @@ func (e *Engine) startMciWarpSession(
 	masqueCtx, masqueCancel := context.WithCancel(context.Background())
 	wgCtx, wgCancel := context.WithCancel(context.Background())
 	go func() {
+		defer func() { _ = recover() }()
 		select {
 		case <-e.stopCh:
 			masqueCancel()
@@ -6331,8 +6530,10 @@ var (
 	activeSocksTarget atomic.Value // stores current session SOCKS5 addr or ""
 	tunRouterConnsMu  sync.Mutex
 	tunRouterConns    = make(map[net.Conn]struct{})
-	activePsiphonMu   sync.Mutex
-	activePsiphonDone chan struct{}
+	activePsiphonMu      sync.Mutex
+	activePsiphonDone    chan struct{}
+	activePsiphonCancel  context.CancelFunc
+	activePsiphonCloseUp func()
 )
 
 func trackTunRouterConn(c net.Conn) {
@@ -6587,6 +6788,8 @@ type Engine struct {
 	mciLegs            []*mciSwarmLeg
 	mciRR              atomic.Uint64
 	masqueSniRR        atomic.Uint64
+	masqueSniRankMu    sync.Mutex
+	masqueSniRankCache map[string]masqueSniRankEntry
 	mciDialTracker     *mciDialGuard
 	mciStallSig        chan struct{}
 	sshClient          *ssh.Client
@@ -10647,18 +10850,31 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 ) {
 	defer func() { _ = recover() }()
 
-	// Wait cleanly for any previous controller instance to release BoltDB before starting
-	activePsiphonMu.Lock()
-	prevGlobalDone := activePsiphonDone
-	activePsiphonMu.Unlock()
-	if prevGlobalDone != nil {
-		select {
-		case <-prevGlobalDone:
-		case <-e.stopCh:
-			return
-		case <-time.After(4500 * time.Millisecond):
+	// Helper to immediately abort and await any prior global psiphon-tunnel-core controller
+	// so process-global BoltDB DataStore mmap & NoticeWriter never overlap or SIGSEGV on rapid retries.
+	abortAndWaitGlobalPsiphon := func(maxWait time.Duration) {
+		activePsiphonMu.Lock()
+		prevDone := activePsiphonDone
+		prevCancel := activePsiphonCancel
+		prevCloseUp := activePsiphonCloseUp
+		activePsiphonMu.Unlock()
+
+		if prevCancel != nil {
+			prevCancel()
+		}
+		if prevCloseUp != nil {
+			prevCloseUp()
+		}
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-e.stopCh:
+			case <-time.After(maxWait):
+			}
 		}
 	}
+
+	abortAndWaitGlobalPsiphon(6 * time.Second)
 
 	var bridge *psiphonSocksBridge
 	var bridgeAddrPort netip.AddrPort
@@ -10692,6 +10908,14 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		if bridge != nil {
 			bridge.closeAllConns()
 		}
+		if viaAether {
+			e.mu.Lock()
+			up := e.aetherUpstream
+			e.mu.Unlock()
+			if up != nil {
+				up.closeAllClientConns()
+			}
+		}
 	}
 
 	// Always use one stable persistent datastore directory per app install — NEVER rm -rf while BoltDB is open!
@@ -10724,6 +10948,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			return nil, false, ""
 		}
 
+		// Ensure no previous pass or session still owns the global BoltDB DataStore before registering this pass
+		abortAndWaitGlobalPsiphon(6 * time.Second)
+		if !e.running.Load() {
+			return nil, false, ""
+		}
+
 		if bridge != nil {
 			bridge.resetWin()
 			bridge.attempt.Store(int32(passAttempt))
@@ -10751,6 +10981,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 		activePsiphonMu.Lock()
 		activePsiphonDone = attemptDone
+		activePsiphonCancel = pCancel
+		activePsiphonCloseUp = closeBridgeConns
 		activePsiphonMu.Unlock()
 
 		tunnelUpCh := make(chan string, 2)
@@ -10761,7 +10993,15 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		connectedRegion.Store("")
 
 		go func(cCode string, ap netip.AddrPort) {
-			defer close(attemptDone)
+			defer func() {
+				activePsiphonMu.Lock()
+				if activePsiphonDone == attemptDone {
+					activePsiphonCancel = nil
+					activePsiphonCloseUp = nil
+				}
+				activePsiphonMu.Unlock()
+				close(attemptDone)
+			}()
 			defer func() {
 				if r := recover(); r != nil {
 					select {
@@ -10858,8 +11098,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				routeLbl = "Aether ← Psiphon"
 			}
 			tpRaw, _ := connectedProto.Load().(string)
-			if tpRaw == "" {
-				tpRaw = passHintProto
+			if !isValidPsiphonTunnelProtocol(tpRaw) {
+				if isValidPsiphonTunnelProtocol(passHintProto) {
+					tpRaw = passHintProto
+				} else {
+					tpRaw = ""
+				}
 			}
 			srvReg, _ := connectedRegion.Load().(string)
 			if srvReg == "" {
@@ -10973,14 +11217,18 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before next pass
+		// Failed or timed out -> cancel cleanly and wait for CloseDataStore before returning or starting next pass
 		pCancel()
 		closeBridgeConns()
 		select {
 		case <-attemptDone:
 		case <-e.stopCh:
+			select {
+			case <-attemptDone:
+			case <-time.After(2500 * time.Millisecond):
+			}
 			return nil, false, ""
-		case <-time.After(3500 * time.Millisecond):
+		case <-time.After(6000 * time.Millisecond):
 		}
 		if e.psiphonDialTracker != nil {
 			e.psiphonDialTracker.quarantineRecent(30 * time.Second)
@@ -10994,7 +11242,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 	}
 	prevLastGood, hasPrevLastGood := loadPsiphonLastGood(baseDir)
 	lastErrMsg := ""
-	tryLastGoodPhase0 := true
+	tryLastGoodPhase0 := !viaAether
 	activeDeadline := deadline
 	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
 	preferredCountry := regionPasses[0]
@@ -11022,7 +11270,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		// Phase 0: Save-and-Retry-First (strictly validates mode, chain state, CDN proto/host/provider, and requested region)
+		// Phase 0: Save-and-Retry-First (strictly validates mode, chain state, CDN proto/host/provider, and requested region;
+		// bypassed in viaAether mode so Aether-chained retries never get locked into a brittle 9s single-server strictHint pass)
 		if tryLastGoodPhase0 {
 			tryLastGoodPhase0 = false
 			if hasPrevLastGood && isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, e.profile.PsiphonRegion, viaAether, prevLastGood) && e.running.Load() && time.Until(activeDeadline) > 8*time.Second {
@@ -11175,8 +11424,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 			remTotal := time.Until(activeDeadline)
 			passPrefix := fmt.Sprintf("Psiphon (%s)", modeLabel)
+			softHint := ""
 			if viaAether {
 				passPrefix = fmt.Sprintf("مرحله ۲/۲ (Aether ← Psiphon %s)", modeLabel)
+				if hasPrevLastGood && isValidPsiphonTunnelProtocol(prevLastGood.TunnelProtocol) && !isPsiphonUdpOnlyProto(prevLastGood.TunnelProtocol) {
+					softHint = prevLastGood.TunnelProtocol
+				}
 			}
 			h, ok, errStr := runControllerPass(
 				1,
@@ -11187,7 +11440,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				cdnProvider,
 				cdnHost,
 				country,
-				"",
+				softHint,
 				false,
 				remTotal,
 				fmt.Sprintf("%s: %s...", passPrefix, stageDesc),
@@ -11676,6 +11929,7 @@ func (b *psiphonSocksBridge) racePsiphonDial(candidates []string, timeout time.D
 	defer cancel()
 	if b.stopCh != nil {
 		go func() {
+			defer func() { _ = recover() }()
 			select {
 			case <-b.stopCh:
 				cancel()
@@ -12713,8 +12967,7 @@ func (e *Engine) Stop() {
 		// 1. Immediately detach & close TUN fd + local client sockets FIRST so Android drops VPN route instantaneously.
 		e.closeTunAndInterruptFast()
 
-		// 2. Tear down fast local listeners & contexts synchronously, and close heavier device stacks concurrently
-		// with a tight ceiling so 2nd-connect StartTunnel() never deadlocks waiting on lifecycleMu.
+		// 2. Cancel Psiphon & close all local/upstream client sockets synchronously FIRST so blocked dials unwind rapidly.
 		if pCancel != nil {
 			pCancel()
 		}
@@ -12723,6 +12976,9 @@ func (e *Engine) Stop() {
 		}
 		if pBridgeSrv != nil {
 			pBridgeSrv.closeAllConns()
+		}
+		if aetherUp != nil {
+			aetherUp.closeAllClientConns()
 		}
 		if ln != nil {
 			_ = ln.Close()
@@ -12736,14 +12992,6 @@ func (e *Engine) Stop() {
 		e.closeAllClientConns()
 
 		var stopWg sync.WaitGroup
-		if aetherUp != nil {
-			stopWg.Add(1)
-			go func() {
-				defer stopWg.Done()
-				defer func() { _ = recover() }()
-				aetherUp.Stop()
-			}()
-		}
 		if dnsSess != nil {
 			stopWg.Add(1)
 			go func() {
@@ -12804,12 +13052,21 @@ func (e *Engine) Stop() {
 			}()
 		}
 
-		if pDone != nil {
+		// Wait for pDone (CloseDataStore) BEFORE tearing down child aetherUp completely if present, then stop aetherUp cleanly.
+		if pDone != nil || aetherUp != nil {
 			stopWg.Add(1)
 			go func() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
-				<-pDone
+				if pDone != nil {
+					select {
+					case <-pDone:
+					case <-time.After(3500 * time.Millisecond):
+					}
+				}
+				if aetherUp != nil {
+					aetherUp.Stop()
+				}
 			}()
 		}
 
@@ -12819,9 +13076,13 @@ func (e *Engine) Stop() {
 			stopWg.Wait()
 			close(allDone)
 		}()
+		waitTimeout := 1800 * time.Millisecond
+		if pDone != nil || aetherUp != nil {
+			waitTimeout = 4500 * time.Millisecond
+		}
 		select {
 		case <-allDone:
-		case <-time.After(1500 * time.Millisecond):
+		case <-time.After(waitTimeout):
 		}
 		_ = pTmpDir
 	})
@@ -20344,11 +20605,37 @@ func buildPsiphonProtocolPlanWithStrictHint(mode, directProto, hintProto string,
 	return buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, "", hintProto, strictHint)
 }
 
+// isValidPsiphonTunnelProtocol validates that a candidate protocol hint is a real psiphon-tunnel-core protocol token.
+func isValidPsiphonTunnelProtocol(proto string) bool {
+	switch strings.ToUpper(strings.TrimSpace(proto)) {
+	case "SSH",
+		"OSSH",
+		"TLS-OSSH",
+		"UNFRONTED-MEEK-OSSH",
+		"UNFRONTED-MEEK-HTTPS-OSSH",
+		"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
+		"FRONTED-MEEK-OSSH",
+		"FRONTED-MEEK-HTTP-OSSH",
+		"FRONTED-MEEK-QUIC-OSSH",
+		"QUIC-OSSH",
+		"TAPDANCE-OSSH",
+		"CONJURE-OSSH",
+		"INPROXY-WEBRTC-OSSH",
+		"INPROXY-WEBRTC-QUIC-OSSH",
+		"INPROXY-WEBRTC-FRONTED-MEEK-OSSH",
+		"INPROXY-WEBRTC-UNFRONTED-MEEK-OSSH",
+		"SHADOWSOCKS-OSSH":
+		return true
+	default:
+		return false
+	}
+}
+
 // buildPsiphonProtocolPlanWithCdnStrictHint honors mode, directProto, cdnProto, and verified hint protocol.
 func buildPsiphonProtocolPlanWithCdnStrictHint(mode, directProto, cdnProto, hintProto string, strictHint bool) (limit []string, initial []string, initialCount int) {
 	limit, initial, initialCount = buildPsiphonProtocolPlanWithCdn(mode, directProto, cdnProto)
 	h := strings.ToUpper(strings.TrimSpace(hintProto))
-	if h == "" {
+	if h == "" || !isValidPsiphonTunnelProtocol(h) {
 		return limit, initial, initialCount
 	}
 	if len(limit) > 0 {
@@ -20857,15 +21144,29 @@ func runDirectPsiphonControllerWithChainOptions(
 			onNotice(ev.Type, ev.Data)
 		}
 	}))
-	defer psiphon.SetNoticeWriter(io.Discard)
+	defer func() {
+		defer func() { _ = recover() }()
+		psiphon.SetNoticeWriter(io.Discard)
+	}()
 
 	if err := psiphon.OpenDataStore(&cfg); err != nil {
 		return fmt.Errorf("psiphon OpenDataStore failed: %w", err)
 	}
-	defer psiphon.CloseDataStore()
+	defer func() {
+		defer func() { _ = recover() }()
+		psiphon.CloseDataStore()
+	}()
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	if embedded := getEmbeddedPsiphonServerList(); embedded != "" {
 		_ = psiphon.ImportEmbeddedServerEntries(ctx, &cfg, "", embedded)
+	}
+
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	controller, err := psiphon.NewController(&cfg)
@@ -20873,7 +21174,7 @@ func runDirectPsiphonControllerWithChainOptions(
 		return fmt.Errorf("psiphon NewController failed: %w", err)
 	}
 
-	// Blocks until ctx is canceled or controller exits
+	// Blocks until ctx is canceled or controller exits cleanly; CloseDataStore runs synchronously on unwind
 	controller.Run(ctx)
 	return ctx.Err()
 }
@@ -26277,6 +26578,7 @@ func ensureVaydnsRRTypeValid(rt string) bool {
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28524,6 +28826,78 @@ func TestThermalIdleBackoffAndProxyViaWarpProfile(t *testing.T) {
 		t.Fatalf("expected proxy_via_warp_in_warp in marshaled JSON, got %s (%v)", string(reEncoded), err)
 	}
 }
+
+func TestIsValidPsiphonTunnelProtocolAndViaAetherPlan(t *testing.T) {
+	validProtos := []string{"TLS-OSSH", "OSSH", "SSH", "FRONTED-MEEK-HTTP-OSSH", "QUIC-OSSH"}
+	for _, vp := range validProtos {
+		if !isValidPsiphonTunnelProtocol(vp) {
+			t.Fatalf("expected valid Psiphon protocol %q to pass allowlist", vp)
+		}
+	}
+	invalidProtos := []string{"", "INVALID_TOKEN", "AETHER-WARP", "TLS-OSSH;rm -rf", "HTTP"}
+	for _, ip := range invalidProtos {
+		if isValidPsiphonTunnelProtocol(ip) {
+			t.Fatalf("expected invalid protocol token %q to be rejected", ip)
+		}
+	}
+
+	// Bogus/corrupted saved protocol hints must NEVER pollute LimitTunnelProtocols
+	limBad, initBad, _ := buildPsiphonProtocolPlanWithCdnStrictHint("auto", "auto", "", "NOT-A-REAL-PROTOCOL", true)
+	for _, p := range limBad {
+		if p == "NOT-A-REAL-PROTOCOL" {
+			t.Fatalf("bogus hint leaked into limit plan: %v", limBad)
+		}
+	}
+	for _, p := range initBad {
+		if p == "NOT-A-REAL-PROTOCOL" {
+			t.Fatalf("bogus hint leaked into initial plan: %v", initBad)
+		}
+	}
+
+	// Valid soft hint promotes the protocol first without restricting LimitTunnelProtocols
+	limSoft, initSoft, cntSoft := buildPsiphonProtocolPlanWithCdnStrictHint("auto", "auto", "", "TLS-OSSH", false)
+	if len(limSoft) != 0 || len(initSoft) == 0 || initSoft[0] != "TLS-OSSH" || cntSoft == 0 {
+		t.Fatalf("expected soft hint to promote TLS-OSSH first with empty limit, got lim=%v init=%v cnt=%d", limSoft, initSoft, cntSoft)
+	}
+}
+
+func TestRankAetherMasqueSnisLowestPingFirst(t *testing.T) {
+	cands, isCustom := resolveAetherMasqueSniCandidates("", "www.cloudflare.com")
+	if isCustom || len(cands) < 3 {
+		t.Fatalf("expected default multi-candidate SNI list, got custom=%v cands=%v", isCustom, cands)
+	}
+
+	latencies := map[string]struct {
+		rtt time.Duration
+		ok  bool
+	}{
+		cands[0]: {rtt: 185 * time.Millisecond, ok: true},
+		cands[1]: {rtt: 0, ok: false},
+		cands[2]: {rtt: 28 * time.Millisecond, ok: true},
+	}
+
+	ranked := rankAetherMasqueSnisByPing(context.Background(), cands[:3], func(_ context.Context, sni string) (time.Duration, bool) {
+		res, exists := latencies[sni]
+		if !exists {
+			return 0, false
+		}
+		return res.rtt, res.ok
+	})
+
+	if len(ranked) != 3 {
+		t.Fatalf("expected 3 ranked SNIs, got %v", ranked)
+	}
+	if ranked[0] != cands[2] {
+		t.Fatalf("expected lowest-ping SNI %q (28ms) ranked first, got %v", cands[2], ranked)
+	}
+	if ranked[1] != cands[0] {
+		t.Fatalf("expected slower working SNI %q (185ms) ranked second, got %v", cands[0], ranked)
+	}
+	if ranked[2] != cands[1] {
+		t.Fatalf("expected failed SNI %q ranked last, got %v", cands[1], ranked)
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -32516,36 +32890,6 @@ dependencies {
                             android:textSize="11sp" />
 
                         <LinearLayout
-                            android:id="@+id/cardFreeHighSecurityRow"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_switch_card"
-                            android:tag="bg_switch_card"
-                            android:orientation="vertical"
-                            android:padding="10dp">
-
-                            <androidx.appcompat.widget.SwitchCompat
-                                android:id="@+id/switchFreeHighSecurity"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:checked="false"
-                                android:text="امنیت بالا روی مخازن رایگان (WARP-in-WARP آلمان)"
-                                android:textColor="#F8FAFC"
-                                android:textSize="12sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/txtFreeHighSecurityHint"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="ترافیک پس از اتصال به سرور مخزن، به صورت خودکار وارد لایه دولایه WARP-in-WARP (لوکیشن آلمان) می‌شود تا امنیت و حریم خصوصی کامل حفظ شود."
-                                android:textColor="#94A3B8"
-                                android:textSize="10.5sp" />
-                        </LinearLayout>
-
-                        <LinearLayout
                             android:id="@+id/v2rayFreeReposContainer"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -33862,6 +34206,21 @@ dependencies {
                             android:textColor="#F8FAFC"
                             android:textSize="14sp"
                             android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnImportIkev2Uri"
+                            android:layout_width="wrap_content"
+                            android:layout_height="34dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:stateListAnimator="@null"
+                            android:text="لینک ikev2://"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="11sp" />
 
                         <Button
                             android:id="@+id/btnLoadSampleLegacy"
@@ -37723,6 +38082,16 @@ data class FreeV2rayRepo(
     val url: String
 )
 
+data class ParsedIkev2Uri(
+    val name: String,
+    val host: String,
+    val port: Int,
+    val serverIdentity: String,
+    val user: String,
+    val pass: String,
+    val autoCa: Boolean
+)
+
 data class DnsTunnelProfile(
     val id: String,
     val name: String,
@@ -40789,6 +41158,69 @@ object RamerConfigEngine {
         return null
     }
 
+    private fun decodeIkev2Component(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            URLDecoder.decode(trimmed, "UTF-8")
+        } catch (_: Throwable) {
+            Uri.decode(trimmed) ?: trimmed
+        }
+    }
+
+    fun parseIkev2Uri(rawInput: String): Pair<ParsedIkev2Uri?, String?> {
+        val raw = rawInput.trim()
+        if (raw.isEmpty()) {
+            return Pair(null, "لینک ikev2:// خالی است.")
+        }
+        if (!raw.startsWith("ikev2://", ignoreCase = true)) {
+            return Pair(null, "فرمت لینک باید با ikev2:// شروع شود.")
+        }
+        return try {
+            val normalized = "ikev2://" + raw.substring("ikev2://".length).trim()
+            val uri = Uri.parse(normalized)
+            val host = (uri.host ?: "").trim()
+            val port = if (uri.port > 0) uri.port.coerceIn(1, 65535) else 4500
+            val rawUserInfo = uri.encodedUserInfo ?: ""
+            val colonIdx = rawUserInfo.indexOf(':')
+            val user: String
+            val pass: String
+            if (colonIdx >= 0) {
+                user = decodeIkev2Component(rawUserInfo.substring(0, colonIdx)).trim()
+                pass = decodeIkev2Component(rawUserInfo.substring(colonIdx + 1))
+            } else {
+                user = decodeIkev2Component(rawUserInfo).trim()
+                pass = ""
+            }
+            val identity = (
+                uri.getQueryParameter("identity") ?: uri.getQueryParameter("server_identity") ?: ""
+            ).trim()
+            val autoCaRaw = (uri.getQueryParameter("autoca") ?: uri.getQueryParameter("auto_ca") ?: "true")
+                .trim().lowercase(Locale.US)
+            val autoCa = autoCaRaw != "false" && autoCaRaw != "0" && autoCaRaw != "no"
+            val name = decodeIkev2Component(uri.encodedFragment ?: "").trim().ifEmpty { host }
+            val err = validateIkev2EapInput(host, user, pass, port.toString())
+            if (err != null) {
+                Pair(null, err)
+            } else {
+                Pair(
+                    ParsedIkev2Uri(
+                        name = name,
+                        host = host,
+                        port = port,
+                        serverIdentity = identity,
+                        user = user,
+                        pass = pass,
+                        autoCa = autoCa
+                    ),
+                    null
+                )
+            }
+        } catch (_: Throwable) {
+            Pair(null, "ساختار لینک ikev2:// نامعتبر است.")
+        }
+    }
+
     fun evaluateSafetyGuardrails(
         guardrails: SafetyGuardrailsState,
         qpsPerResolver: Int,
@@ -42409,8 +42841,13 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -42564,8 +43001,11 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PROXY_HTTP_PORT = "proxy_http_port"
         private const val KEY_PROXY_AUTH_USER = "proxy_auth_user"
         private const val KEY_PROXY_AUTH_PASS = "proxy_auth_pass"
-        private const val KEY_FREE_V2RAY_CONSENT_ACCEPTED = "free_v2ray_consent_accepted"
-        private const val KEY_FREE_HIGH_SECURITY = "free_v2ray_high_security"
+        private const val KEY_WARP_PSIPHON_POLICY_ACCEPTED = "warp_psiphon_policy_accepted_v1"
+        private const val KEY_WARP_PSIPHON_FIRST_PROMPT_SHOWN = "warp_psiphon_first_prompt_v1"
+        private const val WARP_PRIVACY_POLICY_URL = "https://www.cloudflare.com/application/privacypolicy/"
+        private const val PSIPHON_PRIVACY_POLICY_URL = "https://psiphon.ca/en/privacy.html"
+        private const val SUB_AUTO_REFRESH_INTERVAL_MS = 60L * 60L * 1000L
         private const val TELEGRAM_CHANNEL_URL = "https://t.me/RamAINews"
         private const val X_CHANNEL_URL = "https://x.com/Ram_Newss"
     }
@@ -42596,7 +43036,6 @@ class MainActivity : AppCompatActivity() {
     private var lastConnectClickMs = 0L
     private var lastCountryCode = ""
     private var isDayTheme = false
-    private var freeHighSecurityEnabled = false
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
@@ -42618,7 +43057,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var v2raySubFetchInFlight = false
     @Volatile
+    private var subAutoRefreshInFlight = false
+    @Volatile
     private var freeRepoResolvingInFlight = false
+    private var warpPsiphonPolicyDialog: AlertDialog? = null
+    private var ikev2UriImportDialog: AlertDialog? = null
     @Volatile
     private var freeRepoPoolRefreshInFlight = false
     @Volatile
@@ -42873,7 +43316,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var v2rayManualListCard: LinearLayout
     private lateinit var v2rayFreeCard: LinearLayout
     private lateinit var v2rayFreeInfoText: TextView
-    private lateinit var switchFreeHighSecurity: SwitchCompat
     private lateinit var v2rayFreeReposContainer: LinearLayout
     private lateinit var btnLoadSampleUri: Button
     private lateinit var btnClearV2rayUri: Button
@@ -42973,6 +43415,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPsiphonConfigMenu: Button
 
     // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
+    private lateinit var btnImportIkev2Uri: Button
     private lateinit var btnLoadSampleLegacy: Button
     private lateinit var switchIkev2AutoCa: SwitchCompat
     private lateinit var legacyPortInput: EditText
@@ -43427,12 +43870,14 @@ class MainActivity : AppCompatActivity() {
                         splashAnimator = null
                         splashOverlay.visibility = View.GONE
                         scheduleBottomDockBlurUpdate()
+                        uiHandler.postDelayed({ maybeShowFirstRunWarpPsiphonPrivacyPrompt() }, 160L)
                     }
                 })
                 .start()
         } catch (_: Throwable) {
             splashOverlay.visibility = View.GONE
             scheduleBottomDockBlurUpdate()
+            uiHandler.postDelayed({ maybeShowFirstRunWarpPsiphonPrivacyPrompt() }, 160L)
         }
     }
 
@@ -43775,12 +44220,14 @@ class MainActivity : AppCompatActivity() {
         } else {
             renderHeroState()
         }
+        scheduleSubscriptionAutoRefresh(runNowIfDue = true)
     }
 
     override fun onPause() {
         super.onPause()
         // Stop polling UI stats & ambient orb animations while screen is backgrounded to avoid warming up the phone
         uiHandler.removeCallbacks(statsTicker)
+        uiHandler.removeCallbacks(subAutoRefreshRunnable)
         cancelOrbAnimations()
         lastAnimatedState = ""
     }
@@ -43793,6 +44240,14 @@ class MainActivity : AppCompatActivity() {
         splashAnimator = null
         uiHandler.removeCallbacks(launchAdDismissRunnable)
         uiHandler.removeCallbacks(launchAdTicker)
+        uiHandler.removeCallbacks(subAutoRefreshRunnable)
+        try {
+            warpPsiphonPolicyDialog?.dismiss()
+            ikev2UriImportDialog?.dismiss()
+        } catch (_: Throwable) {
+        }
+        warpPsiphonPolicyDialog = null
+        ikev2UriImportDialog = null
         try {
             launchAdWebView.stopLoading()
             launchAdWebView.destroy()
@@ -43952,7 +44407,6 @@ class MainActivity : AppCompatActivity() {
         v2rayManualListCard = findViewById(R.id.v2rayManualListCard)
         v2rayFreeCard = findViewById(R.id.v2rayFreeCard)
         v2rayFreeInfoText = findViewById(R.id.v2rayFreeInfoText)
-        switchFreeHighSecurity = findViewById(R.id.switchFreeHighSecurity)
         v2rayFreeReposContainer = findViewById(R.id.v2rayFreeReposContainer)
         btnLoadSampleUri = findViewById(R.id.btnLoadSampleUri)
         btnClearV2rayUri = findViewById(R.id.btnClearV2rayUri)
@@ -44049,6 +44503,7 @@ class MainActivity : AppCompatActivity() {
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
         btnPsiphonConfigMenu = findViewById(R.id.btnPsiphonConfigMenu)
 
+        btnImportIkev2Uri = findViewById(R.id.btnImportIkev2Uri)
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
         switchIkev2AutoCa = findViewById(R.id.switchIkev2AutoCa)
         legacyPortInput = findViewById(R.id.legacyPortInput)
@@ -44201,7 +44656,14 @@ class MainActivity : AppCompatActivity() {
         val prefs = appPrefs()
         isDayTheme = (prefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
         val rawProto = prefs.getString(KEY_PROTOCOL, "aether") ?: "aether"
-        selectedProtocol = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
+        var restoredProto = if (rawProto == "warp" || rawProto.isEmpty()) "aether" else rawProto
+        if (!prefs.getBoolean(KEY_WARP_PSIPHON_POLICY_ACCEPTED, false) &&
+            prefs.getBoolean(KEY_WARP_PSIPHON_FIRST_PROMPT_SHOWN, false) &&
+            (restoredProto == "aether" || restoredProto == "psiphon")
+        ) {
+            restoredProto = "v2ray"
+        }
+        selectedProtocol = restoredProto
         val rawRegime = prefs.getString(KEY_REGIME, "auto") ?: "auto"
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, rawRegime)
         aetherProto = prefs.getString(KEY_AETHER_PROTO, "auto") ?: "auto"
@@ -44268,15 +44730,6 @@ class MainActivity : AppCompatActivity() {
         activeV2raySubId = prefs.getString(KEY_ACTIVE_V2RAY_SUB_ID, "") ?: ""
         val rawFreeId = prefs.getString(KEY_ACTIVE_FREE_REPO_ID, "") ?: ""
         activeFreeRepoId = if (RamerConfigEngine.FREE_V2RAY_REPOS.any { it.id == rawFreeId }) rawFreeId else ""
-        freeHighSecurityEnabled = prefs.getBoolean(KEY_FREE_HIGH_SECURITY, false)
-        suppressSettingChangePrompt = true
-        try {
-            if (::switchFreeHighSecurity.isInitialized) {
-                switchFreeHighSecurity.isChecked = freeHighSecurityEnabled
-            }
-        } finally {
-            suppressSettingChangePrompt = false
-        }
         try {
             val subArr = JSONArray(prefs.getString(KEY_V2RAY_SUBSCRIPTIONS, "[]") ?: "[]")
             savedV2raySubscriptions.clear()
@@ -44543,7 +44996,6 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_PROTOCOL, selectedProtocol)
             .putString(KEY_REGIME, currentRegime)
             .putString(KEY_ACTIVE_FREE_REPO_ID, activeFreeRepoId)
-            .putBoolean(KEY_FREE_HIGH_SECURITY, freeHighSecurityEnabled)
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
@@ -44710,34 +45162,98 @@ class MainActivity : AppCompatActivity() {
 
     private fun animateTabIn(target: View) {
         target.animate().cancel()
+        if (isDeviceWarmOrSaver()) {
+            target.alpha = 1f
+            target.translationY = 0f
+            target.scaleX = 1f
+            target.scaleY = 1f
+            return
+        }
         target.alpha = 0f
-        target.translationY = 20f
-        target.scaleX = 0.985f
-        target.scaleY = 0.985f
+        target.translationY = 26f
+        target.scaleX = 0.975f
+        target.scaleY = 0.975f
         target.animate()
             .alpha(1f)
             .translationY(0f)
             .scaleX(1f)
             .scaleY(1f)
-            .setDuration(250L)
-            .setInterpolator(DecelerateInterpolator(1.6f))
+            .setDuration(290L)
+            .setInterpolator(DecelerateInterpolator(2.0f))
             .withLayer()
             .start()
     }
 
+    private fun animateContainerChildrenStagger(container: ViewGroup, maxAnimated: Int = 7) {
+        if (isDeviceWarmOrSaver()) return
+        val count = minOf(container.childCount, maxAnimated)
+        for (i in 0 until count) {
+            val child = container.getChildAt(i) ?: continue
+            child.animate().cancel()
+            child.alpha = 0f
+            child.translationY = 18f
+            child.scaleX = 0.985f
+            child.scaleY = 0.985f
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setStartDelay(i * 32L)
+                .setDuration(235L)
+                .setInterpolator(DecelerateInterpolator(1.8f))
+                .start()
+        }
+    }
+
+    @Suppress("ClickableViewAccessibility")
+    private fun attachSubtleButtonSpring(target: View) {
+        target.setOnTouchListener { v, event ->
+            if (isFinishing || isDestroyed || isDeviceWarmOrSaver()) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
+                    v.animate()
+                        .scaleX(0.955f)
+                        .scaleY(0.955f)
+                        .setDuration(85L)
+                        .setInterpolator(AccelerateDecelerateInterpolator())
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().cancel()
+                    v.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(190L)
+                        .setInterpolator(OvershootInterpolator(1.45f))
+                        .start()
+                }
+            }
+            false
+        }
+    }
+
     private fun animateDialogCardEntrance(card: View) {
         card.animate().cancel()
+        if (isDeviceWarmOrSaver()) {
+            card.alpha = 1f
+            card.scaleX = 1f
+            card.scaleY = 1f
+            card.translationY = 0f
+            return
+        }
         card.alpha = 0f
-        card.scaleX = 0.94f
-        card.scaleY = 0.94f
-        card.translationY = 18f
+        card.scaleX = 0.91f
+        card.scaleY = 0.91f
+        card.translationY = 22f
         card.animate()
             .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
             .translationY(0f)
-            .setDuration(230L)
-            .setInterpolator(OvershootInterpolator(1.08f))
+            .setDuration(265L)
+            .setInterpolator(OvershootInterpolator(1.14f))
             .withLayer()
             .start()
     }
@@ -44903,24 +45419,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         val pickProto = { proto: String ->
-            val changed = selectedProtocol != proto
-            if (!changed) {
-                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
-                saveSelectionPrefs()
-                updateProtocolUI()
-                updateRegimeUI()
+            val applyPick = {
+                val changed = selectedProtocol != proto
+                if (!changed) {
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                } else {
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر پروتکل به \${RamerConfigEngine.protocolTitle(proto)}، اتصال فعال باید دوباره برقرار شود.",
+                        onConfirmApply = {
+                            selectedProtocol = proto
+                            // Dynamically enforce valid threat regimes for the selected protocol!
+                            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
+                            saveSelectionPrefs()
+                            updateProtocolUI()
+                            updateRegimeUI()
+                        }
+                    )
+                }
+            }
+            if (proto == "aether" || proto == "psiphon") {
+                ensureWarpPsiphonPrivacyAccepted { applyPick() }
             } else {
-                confirmApplyWhileConnected(
-                    detail = "برای تغییر پروتکل به \${RamerConfigEngine.protocolTitle(proto)}، اتصال فعال باید دوباره برقرار شود.",
-                    onConfirmApply = {
-                        selectedProtocol = proto
-                        // Dynamically enforce valid threat regimes for the selected protocol!
-                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(proto, currentRegime)
-                        saveSelectionPrefs()
-                        updateProtocolUI()
-                        updateRegimeUI()
-                    }
-                )
+                applyPick()
             }
         }
 
@@ -44929,6 +45452,10 @@ class MainActivity : AppCompatActivity() {
         protoV2rayBtn.setOnClickListener { pickProto("v2ray") }
         protoLegacyBtn.setOnClickListener { pickProto("relay") }
         protoDnsBtn.setOnClickListener { pickProto("dns") }
+        listOf(
+            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoLegacyBtn, protoDnsBtn,
+            btnHomeQuickAction, btnHomeV2raySubRefresh, btnHomeV2raySubManage
+        ).forEach { attachSubtleButtonSpring(it) }
 
         btnHomeQuickAction.setOnClickListener {
             if (selectedProtocol == "v2ray" && activeFreeRepoId.isEmpty() && proxyUriInput.text.toString().trim().isEmpty()) {
@@ -44998,8 +45525,12 @@ class MainActivity : AppCompatActivity() {
         btnHeaderDonate.setOnClickListener { showTronDonateDialog() }
 
         subTabV2ray.setOnClickListener { switchConfigSubTab("v2ray") }
-        subTabWarp.setOnClickListener { switchConfigSubTab("aether") }
-        subTabPsiphon.setOnClickListener { switchConfigSubTab("psiphon") }
+        subTabWarp.setOnClickListener {
+            ensureWarpPsiphonPrivacyAccepted { switchConfigSubTab("aether") }
+        }
+        subTabPsiphon.setOnClickListener {
+            ensureWarpPsiphonPrivacyAccepted { switchConfigSubTab("psiphon") }
+        }
         subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
         subTabDns.setOnClickListener { switchConfigSubTab("dns") }
 
@@ -45337,41 +45868,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        switchFreeHighSecurity.setOnCheckedChangeListener { _, isChecked ->
-            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
-            val isActivelyUsingFree = connectionState != "disconnected" && selectedProtocol == "v2ray" && activeFreeRepoId.isNotEmpty()
-            if (isActivelyUsingFree) {
-                confirmApplyWhileConnected(
-                    detail = if (isChecked) {
-                        "برای فعال‌سازی امنیت بالا (WARP-in-WARP آلمان) روی سرور مخزن، اتصال باید دوباره برقرار شود."
-                    } else {
-                        "برای خاموش کردن لایه امنیت بالا و اتصال مستقیم به سرور مخزن، اتصال باید دوباره برقرار شود."
-                    },
-                    onConfirmApply = {
-                        freeHighSecurityEnabled = isChecked
-                        saveSelectionPrefs()
-                        updateProtocolUI()
-                    },
-                    onCancelRevert = {
-                        suppressSettingChangePrompt = true
-                        switchFreeHighSecurity.isChecked = !isChecked
-                        suppressSettingChangePrompt = false
-                    }
-                )
-            } else {
-                freeHighSecurityEnabled = isChecked
-                saveSelectionPrefs()
-                updateProtocolUI()
-                showInAppBanner(
-                    if (isChecked) {
-                        "🛡️ امنیت بالا (WARP-in-WARP آلمان) برای مخازن رایگان فعال شد."
-                    } else {
-                        "لایه امنیت بالا (WARP-in-WARP) روی مخازن رایگان خاموش شد."
-                    }
-                )
-            }
-        }
-
         btnV2rayFreeMenu.setOnClickListener {
             val opts = listOf(
                 "pick-homayoun" to "★ انتخاب سریع مخزن همایون (تا ۲۵ سرور)",
@@ -45589,25 +46085,27 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnGenerateWarp.setOnClickListener {
-            btnGenerateWarp.isEnabled = false
-            btnGenerateWarp.text = "در حال دریافت..."
-            Thread({
-                val creds = RamerConfigEngine.registerWarpCredentials()
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    btnGenerateWarp.isEnabled = true
-                    btnGenerateWarp.text = "ساخت کلید جدید"
-                    if (creds.registrationMode == "cloudflare-live") {
-                        warpCreds = creds
-                        saveVerifiedWarpCreds(creds)
-                        warpCredsInfoText.text = "ثبت کلید موفق · IP: \${creds.ipv4}"
-                        showInAppBanner("کلید جدید Aether ثبت شد.")
-                    } else {
-                        warpCredsInfoText.text = creds.statusNote
-                        showInAppBanner("دریافت آنلاین کلید ناموفق بود.", isError = true)
+            ensureWarpPsiphonPrivacyAccepted {
+                btnGenerateWarp.isEnabled = false
+                btnGenerateWarp.text = "در حال دریافت..."
+                Thread({
+                    val creds = RamerConfigEngine.registerWarpCredentials()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        btnGenerateWarp.isEnabled = true
+                        btnGenerateWarp.text = "ساخت کلید جدید"
+                        if (creds.registrationMode == "cloudflare-live") {
+                            warpCreds = creds
+                            saveVerifiedWarpCreds(creds)
+                            warpCredsInfoText.text = "ثبت کلید موفق · IP: \${creds.ipv4}"
+                            showInAppBanner("کلید جدید Aether ثبت شد.")
+                        } else {
+                            warpCredsInfoText.text = creds.statusNote
+                            showInAppBanner("دریافت آنلاین کلید ناموفق بود.", isError = true)
+                        }
                     }
-                }
-            }, "ramvpn-warp-reg").start()
+                }, "ramvpn-warp-reg").start()
+            }
         }
 
         switchWarpDeepScan.setOnCheckedChangeListener { _, isChecked ->
@@ -45624,33 +46122,35 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnScanIps.setOnClickListener {
-            val isDeep = switchWarpDeepScan.isChecked
-            btnScanIps.isEnabled = false
-            scanResultsText.text = if (isDeep) {
-                "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
-            } else {
-                "در حال تست پینگ آی‌پی‌های تمیز کلودفلر (MASQUE / UDP)..."
-            }
-            val privKey = warpCreds?.privateKey ?: ""
-            val peerPub = warpCreds?.peerPublicKey ?: ""
-            Thread({
-                val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub)
-                val top3 = results.take(3).joinToString(" | ") { r ->
-                    if (r.reachable) "\${r.endpoint.ip}:\${r.endpoint.port} (\${r.latencyMs}ms)" else "\${r.endpoint.ip} (بسته)"
+            ensureWarpPsiphonPrivacyAccepted {
+                val isDeep = switchWarpDeepScan.isChecked
+                btnScanIps.isEnabled = false
+                scanResultsText.text = if (isDeep) {
+                    "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
+                } else {
+                    "در حال تست پینگ آی‌پی‌های تمیز کلودفلر (MASQUE / UDP)..."
                 }
-                val best = results.firstOrNull { it.reachable }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    btnScanIps.isEnabled = true
-                    if (best != null) {
-                        val bestEp = "\${best.endpoint.ip}:\${best.endpoint.port}"
-                        saveWorkingWarpEndpoint(bestEp)
-                        scanResultsText.text = "سریع‌ترین انتخاب و ذخیره شد: $bestEp (\${best.latencyMs}ms)\\n$top3"
-                    } else {
-                        scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش موازی حین اتصال فعال است)"
+                val privKey = warpCreds?.privateKey ?: ""
+                val peerPub = warpCreds?.peerPublicKey ?: ""
+                Thread({
+                    val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub)
+                    val top3 = results.take(3).joinToString(" | ") { r ->
+                        if (r.reachable) "\${r.endpoint.ip}:\${r.endpoint.port} (\${r.latencyMs}ms)" else "\${r.endpoint.ip} (بسته)"
                     }
-                }
-            }, "ramvpn-warp-scan").start()
+                    val best = results.firstOrNull { it.reachable }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        btnScanIps.isEnabled = true
+                        if (best != null) {
+                            val bestEp = "\${best.endpoint.ip}:\${best.endpoint.port}"
+                            saveWorkingWarpEndpoint(bestEp)
+                            scanResultsText.text = "سریع‌ترین انتخاب و ذخیره شد: $bestEp (\${best.latencyMs}ms)\\n$top3"
+                        } else {
+                            scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش موازی حین اتصال فعال است)"
+                        }
+                    }
+                }, "ramvpn-warp-scan").start()
+            }
         }
 
         aetherMasqueSniInput.addTextChangedListener(simpleWatcher {
@@ -45660,20 +46160,22 @@ class MainActivity : AppCompatActivity() {
         })
 
         btnApplyWarp.setOnClickListener {
-            confirmApplyWhileConnected(
-                detail = "برای اعمال تنظیمات پروتکل Aether باید اتصال دوباره برقرار شود.",
-                onConfirmApply = {
-                    selectedProtocol = "aether"
+            ensureWarpPsiphonPrivacyAccepted {
+                confirmApplyWhileConnected(
+                    detail = "برای اعمال تنظیمات پروتکل Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        selectedProtocol = "aether"
                     currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("aether", currentRegime)
                     saveSelectionPrefs()
                     updateProtocolUI()
                     updateRegimeUI()
                     switchMainTab(0)
-                    if (connectionState == "disconnected") {
-                        showInAppBanner("پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
+                        if (connectionState == "disconnected") {
+                            showInAppBanner("پروتکل Aether انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
+                        }
                     }
-                }
-            )
+                )
+            }
         }
 
         btnWarpConfigMenu.setOnClickListener {
@@ -45815,19 +46317,34 @@ class MainActivity : AppCompatActivity() {
         psiphonModeCdnBtn.setOnClickListener { pickPsiphonMode("cdn-fronting") }
         switchPsiphonViaAether.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
-            confirmApplyWhileConnected(
-                detail = "برای تغییر مسیر تونل Psiphon باید اتصال دوباره برقرار شود.",
-                onConfirmApply = {
-                    savePsiphonPrefs()
-                    updatePsiphonUI()
-                    updateProtocolUI()
-                },
-                onCancelRevert = {
-                    suppressSettingChangePrompt = true
-                    switchPsiphonViaAether.isChecked = !isChecked
-                    suppressSettingChangePrompt = false
+            val applyViaAetherToggle = {
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر مسیر تونل Psiphon باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        savePsiphonPrefs()
+                        updatePsiphonUI()
+                        updateProtocolUI()
+                    },
+                    onCancelRevert = {
+                        suppressSettingChangePrompt = true
+                        switchPsiphonViaAether.isChecked = !isChecked
+                        suppressSettingChangePrompt = false
+                    }
+                )
+            }
+            if (isChecked) {
+                ensureWarpPsiphonPrivacyAccepted(
+                    onDeclined = {
+                        suppressSettingChangePrompt = true
+                        switchPsiphonViaAether.isChecked = false
+                        suppressSettingChangePrompt = false
+                    }
+                ) {
+                    applyViaAetherToggle()
                 }
-            )
+            } else {
+                applyViaAetherToggle()
+            }
         }
         switchPsiphonBeastMode.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
@@ -46043,21 +46560,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnApplyPsiphon.setOnClickListener {
-            confirmApplyWhileConnected(
-                detail = "برای اعمال تنظیمات پروتکل Psiphon باید اتصال دوباره برقرار شود.",
-                onConfirmApply = {
-                    savePsiphonPrefs()
-                    selectedProtocol = "psiphon"
-                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("psiphon", currentRegime)
-                    saveSelectionPrefs()
-                    updateProtocolUI()
-                    updateRegimeUI()
-                    switchMainTab(0)
-                    if (connectionState == "disconnected") {
-                        showInAppBanner("پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
+            ensureWarpPsiphonPrivacyAccepted {
+                confirmApplyWhileConnected(
+                    detail = "برای اعمال تنظیمات پروتکل Psiphon باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        savePsiphonPrefs()
+                        selectedProtocol = "psiphon"
+                        currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("psiphon", currentRegime)
+                        saveSelectionPrefs()
+                        updateProtocolUI()
+                        updateRegimeUI()
+                        switchMainTab(0)
+                        if (connectionState == "disconnected") {
+                            showInAppBanner("پروتکل Psiphon انتخاب شد؛ برای شروع دکمه اتصال را بزنید.")
+                        }
                     }
-                }
-            )
+                )
+            }
         }
 
         btnPsiphonConfigMenu.setOnClickListener {
@@ -46197,6 +46716,10 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        btnImportIkev2Uri.setOnClickListener {
+            showIkev2UriImportDialog()
+        }
+
         btnLoadSampleLegacy.setOnClickListener {
             ikev2ServerNameInput.setText("Sample-IKEv2")
             legacyPortInput.setText("4500")
@@ -46207,6 +46730,10 @@ class MainActivity : AppCompatActivity() {
             legacyErrorText.visibility = View.GONE
             saveLegacyInputs()
         }
+        listOf(
+            btnApplyV2ray, btnApplyWarp, btnApplyPsiphon, btnApplyLegacy,
+            btnImportIkev2Uri, btnSaveIkev2Server, btnAddV2raySub, btnGenerateWarp
+        ).forEach { attachSubtleButtonSpring(it) }
 
         btnClearIkev2Inputs.setOnClickListener {
             ikev2ServerNameInput.setText("")
@@ -48799,8 +49326,104 @@ class MainActivity : AppCompatActivity() {
                 renderV2raySubscriptionsUI()
                 updateProtocolUI()
                 showInAppBanner("اشتراک «\${finalSub.title}» ذخیره شد (\${finalSub.uris.size} نود).")
+                scheduleSubscriptionAutoRefresh(runNowIfDue = false)
             }
         }, "ramvpn-v2ray-sub-fetch").start()
+    }
+
+    private val subAutoRefreshRunnable = Runnable {
+        if (isFinishing || isDestroyed) return@Runnable
+        runDueSubscriptionsAutoRefresh()
+        scheduleSubscriptionAutoRefresh(runNowIfDue = false)
+    }
+
+    private fun scheduleSubscriptionAutoRefresh(runNowIfDue: Boolean) {
+        if (isFinishing || isDestroyed) return
+        uiHandler.removeCallbacks(subAutoRefreshRunnable)
+        val urlSubs = savedV2raySubscriptions.filter { it.url.isNotEmpty() }
+        if (urlSubs.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        var earliestDueMs = Long.MAX_VALUE
+        var hasImmediateDue = false
+        for (sub in urlSubs) {
+            val nextAt = sub.updatedAtMs + SUB_AUTO_REFRESH_INTERVAL_MS
+            if (nextAt <= now) {
+                hasImmediateDue = true
+                break
+            } else {
+                val rem = (nextAt - now).coerceAtLeast(15_000L)
+                if (rem < earliestDueMs) earliestDueMs = rem
+            }
+        }
+        if (hasImmediateDue && runNowIfDue) {
+            val sinceLastCheck = SystemClock.elapsedRealtime() - lastSubAutoCheckElapsedMs
+            if (sinceLastCheck >= 20_000L) {
+                runDueSubscriptionsAutoRefresh()
+            }
+            uiHandler.postDelayed(subAutoRefreshRunnable, SUB_AUTO_REFRESH_INTERVAL_MS)
+        } else {
+            val delayMs = if (earliestDueMs == Long.MAX_VALUE || earliestDueMs > SUB_AUTO_REFRESH_INTERVAL_MS) {
+                SUB_AUTO_REFRESH_INTERVAL_MS
+            } else {
+                earliestDueMs
+            }
+            uiHandler.postDelayed(subAutoRefreshRunnable, delayMs)
+        }
+    }
+
+    private fun runDueSubscriptionsAutoRefresh() {
+        if (subAutoRefreshInFlight || v2raySubFetchInFlight || isFinishing || isDestroyed) return
+        val now = System.currentTimeMillis()
+        val dueList = savedV2raySubscriptions.filter {
+            it.url.isNotEmpty() && (now - it.updatedAtMs) >= SUB_AUTO_REFRESH_INTERVAL_MS
+        }
+        if (dueList.isEmpty()) return
+
+        subAutoRefreshInFlight = true
+        lastSubAutoCheckElapsedMs = SystemClock.elapsedRealtime()
+        Thread({
+            var updatedAny = false
+            var lastTitle = ""
+            try {
+                for (sub in dueList) {
+                    val (fetched, err) = RamerConfigEngine.fetchV2raySubscription(
+                        rawUrl = sub.url,
+                        customTitle = if (sub.customTitle) sub.title else null
+                    )
+                    if (err == null && fetched != null) {
+                        val titleToUse = if (sub.customTitle) sub.title else fetched.title
+                        val merged = fetched.copy(
+                            id = sub.id,
+                            title = titleToUse,
+                            customTitle = sub.customTitle || fetched.customTitle
+                        )
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            val idx = savedV2raySubscriptions.indexOfFirst { it.id == sub.id }
+                            if (idx >= 0) {
+                                savedV2raySubscriptions[idx] = merged
+                                saveV2raySubscriptionsToPrefs()
+                                renderV2raySubscriptionsUI()
+                                updateProtocolUI()
+                            }
+                        }
+                        updatedAny = true
+                        lastTitle = titleToUse
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                subAutoRefreshInFlight = false
+                if (updatedAny) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            showInAppBanner("🔄 اشتراک «$lastTitle» به صورت خودکار (ساعتی) بروزرسانی شد.")
+                        }
+                    }
+                }
+            }
+        }, "ramvpn-sub-auto-refresh").start()
     }
 
     private fun styleSubscriptionProgressBar(bar: ProgressBar, percent: Int?, status: String) {
@@ -49428,6 +50051,7 @@ class MainActivity : AppCompatActivity() {
             v2rayFreeReposContainer.addView(card)
             freeRepoRowHolders.add(FreeRepoRowHolder(repo.id, repo.title, card, titleTv, badgeTv))
         }
+        animateContainerChildrenStagger(v2rayFreeReposContainer)
     }
 
     private fun attachCardTapFeedback(target: View) {
@@ -49564,6 +50188,7 @@ class MainActivity : AppCompatActivity() {
             v2raySubNodesContainer.addView(row)
             v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
+        animateContainerChildrenStagger(v2raySubNodesContainer, maxAnimated = 6)
 
         if (activeSub.uris.size > v2raySubVisibleLimit) {
             val remaining = activeSub.uris.size - v2raySubVisibleLimit
@@ -49713,6 +50338,7 @@ class MainActivity : AppCompatActivity() {
             savedConfigsContainer.addView(row)
             v2rayManualNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
+        animateContainerChildrenStagger(savedConfigsContainer, maxAnimated = 6)
     }
 
     private fun buildIkev2DelayPayload(item: JSONObject): Pair<String, String?> {
@@ -50008,6 +50634,7 @@ class MainActivity : AppCompatActivity() {
             savedIkev2ServersContainer.addView(row)
             ikev2RowHolders.add(Ikev2RowHolder(id, name, host, port, user, srvId, row, tv, pingBtn))
         }
+        animateContainerChildrenStagger(savedIkev2ServersContainer, maxAnimated = 6)
     }
 
     private fun effectiveActiveResolvers(): List<String> {
@@ -51216,11 +51843,22 @@ class MainActivity : AppCompatActivity() {
             updateSplitTunnelUI()
             return
         }
+        if (selectedProtocol == "aether" || selectedProtocol == "warp" || selectedProtocol == "psiphon") {
+            ensureWarpPsiphonPrivacyAccepted {
+                val attemptId = ++connectAttemptId
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
+                updateRegimeUI()
+                when (selectedProtocol) {
+                    "psiphon" -> startIsolatedPsiphonConnection()
+                    else -> startIsolatedWarpConnection(attemptId)
+                }
+            }
+            return
+        }
         val attemptId = ++connectAttemptId
         currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
         updateRegimeUI()
         when (selectedProtocol) {
-            "psiphon" -> startIsolatedPsiphonConnection()
             "v2ray" -> startIsolatedV2rayConnection(attemptId)
             "relay" -> startIsolatedRelayConnection()
             "dns" -> startIsolatedDnsConnection()
@@ -51389,210 +52027,371 @@ class MainActivity : AppCompatActivity() {
         startVpnWithProfile(nativeJson)
     }
 
-    private fun showFreeHighSecurityInfoDialog(onActivate: () -> Unit) {
-        if (isFinishing || isDestroyed) return
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Int = (v * density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
-            setPadding(dp(18), dp(18), dp(18), dp(16))
-        }
-        val titleTv = TextView(this).apply {
-            text = "🛡️ لایه امنیت بالا (WARP-in-WARP آلمان)"
-            textSize = 15f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isDayTheme) "#4338CA" else "#A5B4FC"))
-            setPadding(0, 0, 0, dp(10))
-        }
-        val msgTv = TextView(this).apply {
-            text = "این گزینه یک لایه حفاظتی مضاعف با لوکیشن آلمان است که ترافیک شما را پس از عبور از سرور مخزن رایگان، مجدداً درون تونل رمزنگاری‌شده WARP-in-WARP می‌پیچد.\\n\\n• نه اپراتور اینترنت و نه مالک سرور رایگان هیچ دسترسی به محتوای ترافیک یا مقصد واقعی شما نخواهند داشت.\\n• تمام اتصال با رمزنگاری سرتاسری WARP-in-WARP (آلمان) ایمن‌سازی می‌شود.\\n\\nمی‌توانید هر زمان از داخل بخش «Free» در کانفیگ‌ها این گزینه را روشن یا خاموش کنید."
-            textSize = 12.5f
-            setLineSpacing(0f, 1.38f)
-            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
-            setPadding(0, 0, 0, dp(16))
-        }
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val cancelBtn = Button(this).apply {
-            text = "لغو"
-            textSize = 12.5f
-            isAllCaps = false
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            stateListAnimator = null
-            backgroundTintList = null
-            setBackgroundResource(idleTileBgRes())
-            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#CBD5E1"))
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
-        }
-        val activateBtn = Button(this).apply {
-            text = "فعال‌سازی"
-            textSize = 12.5f
-            isAllCaps = false
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            stateListAnimator = null
-            backgroundTintList = null
-            setBackgroundResource(R.drawable.bg_btn_tile_active_indigo)
-            setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f).apply { marginStart = dp(6) }
-        }
-        btnRow.addView(cancelBtn)
-        btnRow.addView(activateBtn)
-        container.addView(titleTv)
-        container.addView(msgTv)
-        container.addView(btnRow)
+    private fun isWarpPsiphonPrivacyAccepted(): Boolean =
+        appPrefs().getBoolean(KEY_WARP_PSIPHON_POLICY_ACCEPTED, false)
 
-        val infoDialog = AlertDialog.Builder(this)
-            .setView(container)
-            .setCancelable(true)
-            .create()
-        infoDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        cancelBtn.setOnClickListener { infoDialog.dismiss() }
-        activateBtn.setOnClickListener {
-            infoDialog.dismiss()
-            onActivate()
-        }
-        infoDialog.show()
-        animateDialogCardEntrance(container)
+    private fun maybeShowFirstRunWarpPsiphonPrivacyPrompt() {
+        if (isFinishing || isDestroyed) return
+        val prefs = appPrefs()
+        if (prefs.getBoolean(KEY_WARP_PSIPHON_POLICY_ACCEPTED, false)) return
+        if (prefs.getBoolean(KEY_WARP_PSIPHON_FIRST_PROMPT_SHOWN, false)) return
+        showWarpPsiphonPrivacyConsentDialog(isFirstLaunch = true)
     }
 
-    private fun showFreeV2rayWarningDialog(repoTitle: String, onAgree: () -> Unit) {
+    private fun enforceWarpPsiphonDeclineLock() {
+        suppressSettingChangePrompt = true
+        try {
+            if (::switchPsiphonViaAether.isInitialized && switchPsiphonViaAether.isChecked) {
+                switchPsiphonViaAether.isChecked = false
+            }
+        } finally {
+            suppressSettingChangePrompt = false
+        }
+        if (selectedProtocol == "aether" || selectedProtocol == "warp" || selectedProtocol == "psiphon") {
+            selectedProtocol = "v2ray"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+        }
+        saveSelectionPrefs()
+        savePsiphonPrefs()
+        updateProtocolUI()
+        updateRegimeUI()
+        updatePsiphonUI()
+        if (::panelConfigV2ray.isInitialized && ::panelConfigWarp.isInitialized && ::panelConfigPsiphon.isInitialized) {
+            if (panelConfigWarp.visibility == View.VISIBLE || panelConfigPsiphon.visibility == View.VISIBLE) {
+                switchConfigSubTab("v2ray")
+            }
+        }
+    }
+
+    private fun openExternalPolicyUrl(url: String, label: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Throwable) {
+            copyToClipboard(label, url)
+            showInAppBanner("لینک $label کپی شد.")
+        }
+    }
+
+    private fun ensureWarpPsiphonPrivacyAccepted(
+        onDeclined: (() -> Unit)? = null,
+        onAccepted: () -> Unit
+    ) {
+        if (isWarpPsiphonPrivacyAccepted()) {
+            onAccepted()
+            return
+        }
+        showWarpPsiphonPrivacyConsentDialog(
+            isFirstLaunch = false,
+            onAccepted = onAccepted,
+            onDeclined = onDeclined
+        )
+    }
+
+    private fun showWarpPsiphonPrivacyConsentDialog(
+        isFirstLaunch: Boolean,
+        onAccepted: (() -> Unit)? = null,
+        onDeclined: (() -> Unit)? = null
+    ) {
+        if (isFinishing || isDestroyed) return
+        try {
+            if (warpPsiphonPolicyDialog?.isShowing == true) return
+        } catch (_: Throwable) {
+        }
+
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
-            setPadding(dp(18), dp(18), dp(18), dp(16))
+            setPadding(dp(20), dp(20), dp(20), dp(18))
         }
         val titleTv = TextView(this).apply {
-            text = "هشدار امنیتی مخازن رایگان ($repoTitle)"
-            textSize = 14.5f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor(if (isDayTheme) "#B91C1C" else "#F87171"))
+            text = "حریم خصوصی و قوانین استفاده از WARP و Psiphon"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
             setPadding(0, 0, 0, dp(10))
         }
-        val msgTv = TextView(this).apply {
-            text = RamerConfigEngine.FREE_V2RAY_WARNING_TEXT
-            textSize = 12.5f
-            setLineSpacing(0f, 1.35f)
-            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
-            setPadding(0, 0, 0, dp(14))
+
+        val linkColorHex = if (isDayTheme) "#0284C7" else "#38BDF8"
+        val bodyPart1 = "برای استفاده از سرویس‌های Aether (مبتنی بر زیرساخت کلودفلر) و سایفون، لازم است با سیاست‌ها و حریم خصوصی رسمی "
+        val warpLabel = "وارپ (WARP)"
+        val bodyPart2 = " و "
+        val psiphonLabel = "سایفون (Psiphon)"
+        val bodyPart3 = " موافقت نمایید.\\n\\nروی هر کدام از نام‌های لینک‌شده بزنید تا صفحه رسمی سیاست حریم خصوصی آن در مرورگر باز شود.\\n\\nدر صورت مخالفت، امکان استفاده از پروتکل‌های Aether و Psiphon فعال نخواهد شد (سایر بخش‌ها مانند V2Ray، IKEv2 و DNS بدون محدودیت در دسترس هستند)."
+
+        val ssb = SpannableStringBuilder().apply {
+            append(bodyPart1)
+            val wStart = length
+            append(warpLabel)
+            val wEnd = length
+            setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    openExternalPolicyUrl(WARP_PRIVACY_POLICY_URL, "سیاست حریم خصوصی WARP")
+                }
+                override fun updateDrawState(ds: TextPaint) {
+                    super.updateDrawState(ds)
+                    ds.color = Color.parseColor(linkColorHex)
+                    ds.isUnderlineText = true
+                    ds.isFakeBoldText = true
+                }
+            }, wStart, wEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(bodyPart2)
+            val pStart = length
+            append(psiphonLabel)
+            val pEnd = length
+            setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) {
+                    openExternalPolicyUrl(PSIPHON_PRIVACY_POLICY_URL, "سیاست حریم خصوصی Psiphon")
+                }
+                override fun updateDrawState(ds: TextPaint) {
+                    super.updateDrawState(ds)
+                    ds.color = Color.parseColor(linkColorHex)
+                    ds.isUnderlineText = true
+                    ds.isFakeBoldText = true
+                }
+            }, pStart, pEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            append(bodyPart3)
         }
+
+        val msgTv = TextView(this).apply {
+            text = ssb
+            textSize = 12.5f
+            setLineSpacing(0f, 1.42f)
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
+            movementMethod = LinkMovementMethod.getInstance()
+            highlightColor = Color.TRANSPARENT
+            setPadding(0, 0, 0, dp(16))
+        }
+
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val agreeBtn = Button(this).apply {
-            text = "موافقت (۱۰)"
-            isAllCaps = false
-            isEnabled = false
-            alpha = 0.42f
-            stateListAnimator = null
-            backgroundTintList = null
-            setBackgroundResource(idleTileBgRes())
-            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
-        }
         val declineBtn = Button(this).apply {
-            text = "نه"
+            text = "مخالفم"
+            textSize = 12.5f
             isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             stateListAnimator = null
             backgroundTintList = null
             setBackgroundResource(idleTileBgRes())
             setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
         }
-        val highSecBtn = Button(this).apply {
-            text = "🛡️ فعال‌سازی امنیت بالا (WARP-in-WARP آلمان)"
+        val acceptBtn = Button(this).apply {
+            text = "موافقم و ادامه"
             textSize = 12.5f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
             isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
             stateListAnimator = null
             backgroundTintList = null
-            setBackgroundResource(R.drawable.bg_btn_tile_active_indigo)
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
             setTextColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(44)
-            ).apply { topMargin = dp(10) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.45f).apply { marginStart = dp(6) }
         }
-        btnRow.addView(agreeBtn)
         btnRow.addView(declineBtn)
+        btnRow.addView(acceptBtn)
         container.addView(titleTv)
         container.addView(msgTv)
         container.addView(btnRow)
-        container.addView(highSecBtn)
 
         val dialog = AlertDialog.Builder(this)
             .setView(container)
-            .setCancelable(false)
+            .setCancelable(!isFirstLaunch)
             .create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        warpPsiphonPolicyDialog = dialog
 
-        var countdownRemaining = 10
-        val tickRunnable = object : Runnable {
-            override fun run() {
-                if (isFinishing || isDestroyed || !dialog.isShowing) return
-                if (countdownRemaining <= 0) {
-                    agreeBtn.isEnabled = true
-                    agreeBtn.alpha = 1.0f
-                    agreeBtn.setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
-                    agreeBtn.setTextColor(Color.WHITE)
-                    agreeBtn.text = "موافقت"
-                } else {
-                    agreeBtn.isEnabled = false
-                    agreeBtn.alpha = 0.42f
-                    agreeBtn.text = "موافقت (\${toPersianDigits(countdownRemaining)})"
-                    countdownRemaining--
-                    uiHandler.postDelayed(this, 1000L)
-                }
-            }
-        }
-
-        agreeBtn.setOnClickListener {
-            if (!agreeBtn.isEnabled) return@setOnClickListener
-            uiHandler.removeCallbacks(tickRunnable)
+        var handled = false
+        acceptBtn.setOnClickListener {
+            handled = true
+            appPrefs().edit()
+                .putBoolean(KEY_WARP_PSIPHON_POLICY_ACCEPTED, true)
+                .putBoolean(KEY_WARP_PSIPHON_FIRST_PROMPT_SHOWN, true)
+                .apply()
             dialog.dismiss()
-            onAgree()
+            warpPsiphonPolicyDialog = null
+            showInAppBanner("✓ موافقت با حریم خصوصی WARP و Psiphon ثبت شد.")
+            onAccepted?.invoke()
         }
         declineBtn.setOnClickListener {
-            uiHandler.removeCallbacks(tickRunnable)
+            handled = true
+            appPrefs().edit()
+                .putBoolean(KEY_WARP_PSIPHON_POLICY_ACCEPTED, false)
+                .putBoolean(KEY_WARP_PSIPHON_FIRST_PROMPT_SHOWN, true)
+                .apply()
             dialog.dismiss()
-            showInAppBanner("استفاده از مخزن رایگان لغو شد.")
-        }
-        highSecBtn.setOnClickListener {
-            showFreeHighSecurityInfoDialog {
-                uiHandler.removeCallbacks(tickRunnable)
-                freeHighSecurityEnabled = true
-                suppressSettingChangePrompt = true
-                try {
-                    if (::switchFreeHighSecurity.isInitialized) {
-                        switchFreeHighSecurity.isChecked = true
-                    }
-                } finally {
-                    suppressSettingChangePrompt = false
-                }
-                saveSelectionPrefs()
-                updateProtocolUI()
-                dialog.dismiss()
-                showInAppBanner("🛡️ امنیت بالا (WARP-in-WARP آلمان) فعال شد؛ در حال اتصال...")
-                onAgree()
-            }
+            warpPsiphonPolicyDialog = null
+            enforceWarpPsiphonDeclineLock()
+            showInAppBanner("بدون موافقت با حریم خصوصی WARP و Psiphon، دسترسی به این دو پروتکل غیرفعال است.", isError = true)
+            onDeclined?.invoke()
         }
         dialog.setOnDismissListener {
-            uiHandler.removeCallbacks(tickRunnable)
+            if (warpPsiphonPolicyDialog === dialog) warpPsiphonPolicyDialog = null
+            if (!handled && !isWarpPsiphonPrivacyAccepted()) {
+                appPrefs().edit().putBoolean(KEY_WARP_PSIPHON_FIRST_PROMPT_SHOWN, true).apply()
+                enforceWarpPsiphonDeclineLock()
+                onDeclined?.invoke()
+            }
         }
         dialog.show()
         animateDialogCardEntrance(container)
-        uiHandler.post(tickRunnable)
+    }
+
+    private fun showIkev2UriImportDialog() {
+        if (isFinishing || isDestroyed) return
+        try {
+            if (ikev2UriImportDialog?.isShowing == true) return
+        } catch (_: Throwable) {
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipText = try {
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = "وارد کردن سرور از طریق لینک ikev2://"
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#0369A1" else "#38BDF8"))
+            setPadding(0, 0, 0, dp(6))
+        }
+        val hintTv = TextView(this).apply {
+            text = "فرمت استاندارد: ikev2://user:pass@host:4500/?identity=...&autoca=true#Name"
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDayTheme) "#475569" else "#94A3B8"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        val uriInput = EditText(this).apply {
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_input_day else R.drawable.bg_input)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            hint = "ikev2://user:password@server.example.com:4500/#MyServer"
+            textSize = 12f
+            minLines = 2
+            maxLines = 4
+            textDirection = View.TEXT_DIRECTION_LTR
+            setTextColor(Color.parseColor(if (isDayTheme) "#0F172A" else "#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            if (clipText.startsWith("ikev2://", ignoreCase = true)) {
+                setText(clipText)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val errTv = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.parseColor("#F87171"))
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pasteBtn = Button(this).apply {
+            text = "چسباندن"
+            textSize = 11.5f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.9f).apply { marginEnd = dp(6) }
+        }
+        val importBtn = Button(this).apply {
+            text = "تایید و افزودن سرور"
+            textSize = 12f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.5f)
+        }
+        btnRow.addView(pasteBtn)
+        btnRow.addView(importBtn)
+        container.addView(titleTv)
+        container.addView(hintTv)
+        container.addView(uriInput)
+        container.addView(errTv)
+        container.addView(btnRow)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(container)
+            .setCancelable(true)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        ikev2UriImportDialog = dialog
+
+        pasteBtn.setOnClickListener {
+            val latest = try {
+                (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                    ?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            } catch (_: Throwable) {
+                ""
+            }
+            if (latest.isEmpty()) {
+                errTv.text = "کلیپ‌بورد خالی است."
+                errTv.visibility = View.VISIBLE
+            } else {
+                uriInput.setText(latest)
+                errTv.visibility = View.GONE
+            }
+        }
+        importBtn.setOnClickListener {
+            val raw = uriInput.text.toString().trim()
+            val (parsed, parseErr) = RamerConfigEngine.parseIkev2Uri(raw)
+            if (parseErr != null || parsed == null) {
+                errTv.text = parseErr ?: "لینک ikev2:// نامعتبر است."
+                errTv.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+            dialog.dismiss()
+            ikev2UriImportDialog = null
+            confirmApplyWhileConnected(
+                detail = "برای افزودن و انتخاب سرور «\${parsed.name}»، اتصال فعلی باید دوباره برقرار شود.",
+                onConfirmApply = {
+                    selectedIkev2Id = ""
+                    ikev2ServerNameInput.setText(parsed.name)
+                    legacyHostInput.setText(parsed.host)
+                    legacyPortInput.setText(parsed.port.toString())
+                    ikev2ServerIdentityInput.setText(parsed.serverIdentity)
+                    legacyUserInput.setText(parsed.user)
+                    legacyPskInput.setText(parsed.pass)
+                    suppressSettingChangePrompt = true
+                    switchIkev2AutoCa.isChecked = parsed.autoCa
+                    suppressSettingChangePrompt = false
+                    legacyErrorText.visibility = View.GONE
+                    val saved = upsertCurrentIkev2Server()
+                    selectedProtocol = "relay"
+                    currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
+                    saveSelectionPrefs()
+                    updateProtocolUI()
+                    updateRegimeUI()
+                    showInAppBanner("✓ سرور IKEv2 «\${saved.optString("name", parsed.name)}» از لینک وارد و ذخیره شد.")
+                }
+            )
+        }
+        dialog.setOnDismissListener {
+            if (ikev2UriImportDialog === dialog) ikev2UriImportDialog = null
+        }
+        dialog.show()
+        animateDialogCardEntrance(container)
     }
 
     private fun startIsolatedV2rayConnection(attemptId: Long) {
@@ -51602,15 +52401,7 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            val prefs = appPrefs()
-            if (prefs.getBoolean(KEY_FREE_V2RAY_CONSENT_ACCEPTED, false)) {
-                startIsolatedFreeV2rayConnection(attemptId, freeRepo)
-            } else {
-                showFreeV2rayWarningDialog(freeRepo.title) {
-                    prefs.edit().putBoolean(KEY_FREE_V2RAY_CONSENT_ACCEPTED, true).apply()
-                    startIsolatedFreeV2rayConnection(attemptId, freeRepo)
-                }
-            }
+            startIsolatedFreeV2rayConnection(attemptId, freeRepo)
             return
         }
 
@@ -51640,7 +52431,6 @@ class MainActivity : AppCompatActivity() {
         applyCustomSni: Boolean = true,
         isFreeRepoConnection: Boolean = false
     ) {
-        val useWarpShield = isFreeRepoConnection && freeHighSecurityEnabled
         val effectiveCustomSni = if (applyCustomSni) customSniInput.text.toString() else ""
         val xrayJson = RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
@@ -51651,7 +52441,7 @@ class MainActivity : AppCompatActivity() {
             resolvers = effectiveActiveResolvers(),
             adBlocker = chkAdBlocker.isChecked
         )
-        val effTimeoutSec = if (useWarpShield) connectTimeoutSec.coerceAtLeast(50) else connectTimeoutSec
+        val effTimeoutSec = connectTimeoutSec
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
             mode = parsed.scheme,
             regime = currentRegime,
@@ -51665,7 +52455,7 @@ class MainActivity : AppCompatActivity() {
             enforceE2E = true,
             antiAmp = true,
             connectTimeoutSec = effTimeoutSec,
-            warpCreds = if (useWarpShield) warpCreds else null,
+            warpCreds = null,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             xrayConfigJson = xrayJson,
@@ -51685,9 +52475,9 @@ class MainActivity : AppCompatActivity() {
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
             parsedWireguard = parsed,
-            masqueSni = if (useWarpShield) aetherMasqueSniValue() else "",
-            proxyViaWarpInWarp = useWarpShield,
-            warpLocationHint = "DE"
+            masqueSni = "",
+            proxyViaWarpInWarp = false,
+            warpLocationHint = ""
         )
         startVpnWithProfile(nativeJson)
     }
@@ -52526,24 +53316,24 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (withCelebrationPop) {
-            connectButton.scaleX = 0.90f
-            connectButton.scaleY = 0.90f
+            connectButton.scaleX = 0.88f
+            connectButton.scaleY = 0.88f
             connectButton.animate()
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(420L)
-                .setInterpolator(OvershootInterpolator(2.1f))
+                .setDuration(460L)
+                .setInterpolator(OvershootInterpolator(2.25f))
                 .start()
 
-            orbPulseRingOuter.scaleX = 0.90f
-            orbPulseRingOuter.scaleY = 0.90f
-            orbPulseRingOuter.alpha = 0.92f
+            orbPulseRingOuter.scaleX = 0.88f
+            orbPulseRingOuter.scaleY = 0.88f
+            orbPulseRingOuter.alpha = 0.96f
             orbPulseRingOuter.animate()
-                .scaleX(1.42f)
-                .scaleY(1.42f)
+                .scaleX(1.48f)
+                .scaleY(1.48f)
                 .alpha(0f)
-                .setDuration(680L)
-                .setInterpolator(AccelerateDecelerateInterpolator())
+                .setDuration(720L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
                 .start()
         }
 
@@ -53340,11 +54130,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (freeRepo != null) {
                     val hasRemembered = getFreeRepoLastUri(freeRepo.id).isNotEmpty()
-                    val secBadge = if (freeHighSecurityEnabled) " · 🛡️ امنیت بالا آلمان" else ""
                     homeProtocolSummaryText.text = if (hasRemembered) {
-                        "مخزن رایگان آماده: \${freeRepo.title}$secBadge (اول تست سرور ذخیره‌شده)"
+                        "مخزن رایگان آماده: \${freeRepo.title} (اول تست سرور ذخیره‌شده)"
                     } else {
-                        "مخزن رایگان آماده: \${freeRepo.title}$secBadge (یافتن خودکار بهترین سرور)"
+                        "مخزن رایگان آماده: \${freeRepo.title} (یافتن خودکار بهترین سرور)"
                     }
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                     btnHomeQuickAction.text = "تغییر"
@@ -54640,7 +55429,7 @@ class MainActivity : AppCompatActivity() {
                     btnSelectFastestV2ray, btnHomeV2raySubRefresh, btnHomeV2raySubManage, btnPasteV2raySub, btnImportV2raySubFile, btnImportV2raySubQr,
                     btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
-                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
@@ -54668,7 +55457,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
