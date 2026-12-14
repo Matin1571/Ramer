@@ -2815,6 +2815,7 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
 
   // 6. 60-minute V2Ray subscription auto-refresh & smoother animations
   assert.match(mainKt, /SUB_AUTO_REFRESH_INTERVAL_MS = 60L \* 60L \* 1000L/);
+  assert.match(mainKt, /private var lastSubAutoCheckElapsedMs = 0L/);
   assert.match(mainKt, /fun scheduleSubscriptionAutoRefresh\(/);
   assert.match(mainKt, /fun runDueSubscriptionsAutoRefresh\(/);
   assert.match(appTsx, /SUB_AUTO_REFRESH_INTERVAL_MS = 60 \* 60 \* 1000/);

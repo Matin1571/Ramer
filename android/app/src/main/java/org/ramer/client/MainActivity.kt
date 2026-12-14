@@ -255,6 +255,7 @@ class MainActivity : AppCompatActivity() {
     private var v2raySubFetchInFlight = false
     @Volatile
     private var subAutoRefreshInFlight = false
+    private var lastSubAutoCheckElapsedMs = 0L
     @Volatile
     private var freeRepoResolvingInFlight = false
     private var warpPsiphonPolicyDialog: AlertDialog? = null
