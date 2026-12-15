@@ -442,7 +442,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -654,7 +654,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
   assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
   assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
-  assert.match(appBuildGradle.content, /versionName '1\.1\.8'/);
+  assert.match(appBuildGradle.content, /versionName '1\.1\.9'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
@@ -1199,7 +1199,7 @@ test('parseProxyUri, buildHardenedProxyConfig, and templates support custom/code
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1576,7 +1576,7 @@ test('PQ VLESS encryption, full Xray v26 fields round-trip, AdBlocker & Kill Swi
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1610,7 +1610,7 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1647,7 +1647,7 @@ test('templates implement live Home ping, custom subscription name, cleared inpu
   assert.match(mainActivityKt.content, /val nextIdx = AtomicInteger\(0\)/);
   assert.match(mainActivityKt.content, /val workerCount = minOf\(3, queue\.size\)/);
   assert.match(mainActivityKt.content, /fun freeRepoTargetPoolSize/);
-  assert.match(mainActivityKt.content, /"homayoun", "anonymous", "xsparvin" -> 25/);
+  assert.match(mainActivityKt.content, /fun freeRepoTargetPoolSize\(@Suppress\("UNUSED_PARAMETER"\) repoId: String\): Int = 25/);
   assert.match(mainActivityKt.content, /\.take\(targetPoolSize\)/);
   assert.match(mainActivityKt.content, /val speedPool = Executors\.newFixedThreadPool\(4\)/);
 });
@@ -1658,7 +1658,7 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1766,7 +1766,7 @@ test('templates & disk implement reverted docked header, live-blurred Liquid Gla
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1827,7 +1827,7 @@ test('templates & disk enforce strongSwan IKEv2 stability, deep Iranian bypass, 
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -1882,7 +1882,7 @@ test('templates & disk enforce fast 20-worker multi-CDN Homayoun selection, dire
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2000,7 +2000,7 @@ test('parseDnsConfigUri, blackout DNS VPN, 2nd-connect stability, and paused lau
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2105,7 +2105,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2131,7 +2131,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(nativeKt, /external fun pingDnsConfig/);
   assert.match(cfgKt, /slipnet-enc:\/\//);
   assert.match(cfgKt, /slipnet-bundle-enc:\/\//);
-  assert.doesNotMatch(mainKt, /fun showFreeV2rayWarningDialog/);
+  assert.match(mainKt, /fun showFreeV2rayWarningDialog/);
   assert.match(mainKt, /import kotlin\.math\.roundToInt/);
   assert.match(mainKt, /import android\.text\.InputType/);
   assert.match(layoutXml, /id\/btnPingDnsConfig/);
@@ -2392,7 +2392,7 @@ Endpoint = 188.114.98.5:51820 # endpoint`);
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2545,10 +2545,9 @@ test('Recommended 25-server Free repos, list customization helpers, and 8 Androi
   assert.equal(isRecommendedFreeRepoId('homayoun'), true);
   assert.equal(isRecommendedFreeRepoId('anonymous'), true);
   assert.equal(isRecommendedFreeRepoId('xsparvin'), false);
-  assert.equal(getFreeRepoTargetPoolSize('homayoun'), 25);
-  assert.equal(getFreeRepoTargetPoolSize('anonymous'), 25);
-  assert.equal(getFreeRepoTargetPoolSize('xsparvin'), 25);
-  assert.equal(getFreeRepoTargetPoolSize('ebrasha-public'), 10);
+  for (const repo of FREE_V2RAY_REPOS) {
+    assert.equal(getFreeRepoTargetPoolSize(repo.id), 25);
+  }
 
   // 2. Pure ping parsing, failure detection, sorting, filtering, and dedupe helpers
   assert.equal(parsePingDelayMs('142 ms'), 142);
@@ -2630,9 +2629,9 @@ test('Recommended 25-server Free repos, list customization helpers, and 8 Androi
   assert.match(mainKt, /fun openDnsSearchCustomizationDialog\(/);
   assert.match(mainKt, /fun openSingleSearchResolverMenu\(/);
   assert.match(mainKt, /fun testAllSearchResolversOnServer\(/);
-  assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 25/);
-  assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 240/);
-  assert.match(mainKt, /"homayoun", "anonymous", "xsparvin" -> 200/);
+  assert.match(mainKt, /fun freeRepoTargetPoolSize\(@Suppress\("UNUSED_PARAMETER"\) repoId: String\): Int = 25/);
+  assert.match(mainKt, /val scanLimit = 240/);
+  assert.match(mainKt, /val candidateLimit = 200/);
   assert.match(mainKt, /h\.repoId == "homayoun" \|\| h\.repoId == "anonymous"/);
   assert.match(mainKt, /repo\.id == "homayoun" \|\| repo\.id == "anonymous"/);
   assert.doesNotMatch(cfgKt, /patterniha/);
@@ -2644,7 +2643,7 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.8',
+    version: '1.1.9',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2691,10 +2690,12 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
   assert.match(mainKt, /RamerSecurePrefs\.open\(this\)/);
   assert.match(vpnServiceKt, /RamerSecurePrefs\.open\(context\)/);
 
-  // 2. Free WARP-in-WARP and 10s warning modal cleanly removed on Android & Web (while nested Go transport remains intact)
+  // 2. Free WARP-in-WARP removed while 10s Free repo warning modal is restored on Android & Web
   assert.doesNotMatch(layoutXml, /switchFreeHighSecurity|cardFreeHighSecurityRow/);
-  assert.doesNotMatch(mainKt, /fun showFreeHighSecurityInfoDialog|fun showFreeV2rayWarningDialog|freeHighSecurityEnabled/);
-  assert.doesNotMatch(webHardener, /free-high-security-toggle|btn-free-high-security|free-german-layer-modal|free-repo-warning-modal/);
+  assert.doesNotMatch(mainKt, /fun showFreeHighSecurityInfoDialog|freeHighSecurityEnabled/);
+  assert.match(mainKt, /fun showFreeV2rayWarningDialog/);
+  assert.doesNotMatch(webHardener, /free-high-security-toggle|btn-free-high-security|free-german-layer-modal/);
+  assert.match(webHardener, /data-testid="free-repo-warning-modal"/);
   assert.match(engineGo, /ProxyViaWarpInWarp\s+bool\s+`json:"proxy_via_warp_in_warp"`/);
   assert.match(engineGo, /useWarpInWarp := isAetherMode\(e\.profile\.Mode\) \|\| \(!e\.isChildUpstream && e\.profile\.ProxyViaWarpInWarp\)/);
   assert.match(aetherGo, /xraycore "github\.com\/xtls\/xray-core\/core"/);
@@ -2756,9 +2757,9 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
   const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
-  // 1. Version 1.1.8 across Android & Web (default files without multi-ABI workflow edits yet)
-  assert.match(buildGradle, /versionName '1\.1\.8'/);
-  assert.match(appTsx, /version: '1\.1\.8'/);
+  // 1. Version 1.1.9 across Android & Web (default files without multi-ABI workflow edits yet)
+  assert.match(buildGradle, /versionName '1\.1\.9'/);
+  assert.match(appTsx, /version: '1\.1\.9'/);
   const generatedDefault = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -2769,7 +2770,7 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
     defaultRegime: 'auto',
   });
   const defaultGradle = generatedDefault.find((f) => f.path === 'android/app/build.gradle')!;
-  assert.match(defaultGradle.content, /versionName '1\.1\.8'/);
+  assert.match(defaultGradle.content, /versionName '1\.1\.9'/);
 
   // 2. WARP & Psiphon first-run + on-demand clickable privacy consent modal (blocks usage on decline)
   assert.match(mainKt, /fun maybeShowFirstRunWarpPsiphonPrivacyPrompt\(\)/);
@@ -2824,6 +2825,51 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
   assert.match(mainKt, /fun attachSubtleButtonSpring\(/);
   assert.match(mainKt, /fun startConnectedOrbAnimation\(/);
 });
+
+test('v1.1.9: Psiphon-via-Aether Stage 1->2 crash & reconnect fixes, 25-server pool for all Free repos, restored 10s notice, and smooth scroll', () => {
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const psiphonGo = fs.readFileSync('core/transport/psiphon_engine.go', 'utf8');
+  const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');
+  const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
+  const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
+  const webCss = fs.readFileSync('src/index.css', 'utf8');
+
+  // 1. Psiphon-via-Aether Stage 1->2 crash prevention + per-session isolation + no Psiphon last-connection cache
+  assert.match(psiphonGo, /func initPsiphonGlobalNoticeRouterOnce\(/);
+  assert.match(psiphonGo, /func prepareFreshPsiphonSessionDir\(/);
+  assert.match(psiphonGo, /psiphonActiveNoticeFn/);
+  assert.match(engineGo, /childProf\.BypassIran = &bypassOff/);
+  assert.match(engineGo, /viaAetherPassAttempts/);
+  assert.match(engineGo, /abortAndWaitGlobalPsiphon\(8 \* time\.Second\)/);
+  assert.match(aetherGo, /if e\.isChildUpstream \{/);
+  assert.match(engineTestGo, /prepareFreshPsiphonSessionDir\(/);
+
+  // 2. All 8 Free V2Ray repos target 25 stable servers
+  assert.equal(FREE_V2RAY_REPOS.length, 8);
+  for (const repo of FREE_V2RAY_REPOS) {
+    assert.equal(getFreeRepoTargetPoolSize(repo.id), 25);
+  }
+  assert.match(cfgKt, /تا ۲۵ سرور/);
+  assert.match(layoutXml, /همه مخازن رایگان تا ۲۵ سرور سالم و پایدار/);
+
+  // 3. Restored 10-second Free repo warning dialog (without WARP-in-WARP option)
+  assert.match(mainKt, /showFreeV2rayWarningDialog\(freeRepo\.title\)/);
+  assert.match(mainKt, /var remainingSec = 10/);
+  assert.match(hardenerTsx, /data-testid="free-repo-warning-modal"/);
+  assert.match(hardenerTsx, /data-testid="btn-free-repo-warning-cancel"/);
+  assert.match(hardenerTsx, /data-testid="btn-free-repo-warning-proceed"/);
+
+  // 4. Bottom-of-page scroll jump fixes on Android & Web
+  assert.match(mainKt, /private var lastDockBlurScrollY = -1/);
+  assert.match(mainKt, /if \(isUpdatingDockBlur\) return@addOnScrollChangedListener/);
+  assert.match(layoutXml, /android:overScrollMode="never"/);
+  assert.match(webCss, /overscroll-behavior-y:\s*none/);
+  assert.match(webCss, /scrollbar-gutter:\s*stable/);
+});
+
 
 
 

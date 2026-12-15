@@ -2716,7 +2716,11 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 			leg.consecutiveFails.Store(0)
 			break
 		}
-		if fails := leg.consecutiveFails.Add(1); fails >= 2 {
+		failThreshold := int32(2)
+		if e.isChildUpstream {
+			failThreshold = 6
+		}
+		if fails := leg.consecutiveFails.Add(1); fails >= failThreshold {
 			leg.penalize(15 * time.Second)
 			e.triggerMciStall()
 		}
@@ -4634,10 +4638,14 @@ func (e *Engine) mciSwarmSupervisor(
 		}
 	}
 
+	warmupDelay := 3 * time.Second
+	if e.isChildUpstream {
+		warmupDelay = 250 * time.Millisecond
+	}
 	select {
 	case <-e.stopCh:
 		return
-	case <-time.After(3 * time.Second):
+	case <-time.After(warmupDelay):
 	}
 	ensureMasqueCapacity()
 

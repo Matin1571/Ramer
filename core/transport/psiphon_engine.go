@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon"
 )
@@ -17,9 +20,84 @@ const (
 	psiphonRemoteServerListURL    = "https://s3.amazonaws.com/psiphon/web/mjr4-p23r-puwl/server_list_compressed"
 )
 
+type psiphonNoticeCallbackHolder struct {
+	fn func(evType string, data map[string]any)
+}
+
 var (
-	psiphonCtrlSem = make(chan struct{}, 1)
+	psiphonCtrlSem        = make(chan struct{}, 1)
+	psiphonNoticeInitOnce sync.Once
+	psiphonActiveNoticeFn atomic.Pointer[psiphonNoticeCallbackHolder]
+	psiphonSessionSeq     atomic.Uint64
 )
+
+// prepareFreshPsiphonDataDir clears Psiphon's persistent datastore, server list caches, and last-good hint
+// inside dataDir while psiphonCtrlSem is exclusively held so zero BoltDB mmap is open.
+func prepareFreshPsiphonDataDir(dataDir string) {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o700)
+	cacheEntries := []string{
+		"ramer_psiphon_last_good.json",
+		"ramer_psiphon_last_good.json.tmp",
+		"psiphon.boltdb",
+		"psiphon.boltdb.lock",
+		"psiphon.boltdb.tmp",
+		"remote_server_list",
+		"remote_server_list.etag",
+		"remote_server_list.part",
+		"server_list_compressed",
+		"server_list_compressed.part",
+		"datastore",
+	}
+	for _, name := range cacheEntries {
+		_ = os.RemoveAll(filepath.Join(dir, name))
+	}
+}
+
+// prepareFreshPsiphonSessionDir creates a brand-new isolated per-attempt directory under baseDir
+// and prunes old root caches/previous session directories safely while psiphonCtrlSem is held,
+// preventing BoltDB mmap reuse across sequential sessions in the same Android process.
+func prepareFreshPsiphonSessionDir(baseDir string, canPruneOld bool) string {
+	dir := strings.TrimSpace(baseDir)
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "ramvpn-psiphon")
+	}
+	prepareFreshPsiphonDataDir(dir)
+	if canPruneOld {
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() && strings.HasPrefix(ent.Name(), "sess-") {
+					_ = os.RemoveAll(filepath.Join(dir, ent.Name()))
+				}
+			}
+		}
+	}
+	sessDir := filepath.Join(dir, fmt.Sprintf("sess-%d-%d", psiphonSessionSeq.Add(1), time.Now().UnixNano()))
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		return dir
+	}
+	return sessDir
+}
+
+func initPsiphonGlobalNoticeRouterOnce() {
+	psiphonNoticeInitOnce.Do(func() {
+		psiphon.SetNoticeWriter(psiphon.NewNoticeReceiver(func(notice []byte) {
+			defer func() { _ = recover() }()
+			holder := psiphonActiveNoticeFn.Load()
+			if holder == nil || holder.fn == nil {
+				return
+			}
+			var ev psiphonNoticeEvent
+			if err := json.Unmarshal(notice, &ev); err != nil {
+				return
+			}
+			holder.fn(ev.Type, ev.Data)
+		}))
+	})
+}
 
 // psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
 func psiphonTunnelPoolSize(mode string) int {
@@ -288,8 +366,8 @@ func buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto str
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}
 			if len(initial) == 0 {
-				initial = []string{"TLS-OSSH", "FRONTED-MEEK-OSSH", "OSSH"}
-				initialCount = 6
+				initial = []string{"TLS-OSSH", "OSSH", "FRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH"}
+				initialCount = 8
 			}
 		}
 		h := strings.ToUpper(strings.TrimSpace(effHint))
@@ -618,6 +696,16 @@ func runDirectPsiphonControllerWithChainOptions(
 		return ctx.Err()
 	}
 
+	// Use an isolated per-attempt directory so psiphon.OpenDataStore NEVER reopens a previous
+	// session's BoltDB mmap inode inside the same Android process.
+	sessionDir := prepareFreshPsiphonSessionDir(dataDir, true)
+	defer func() {
+		defer func() { _ = recover() }()
+		if sessionDir != "" && sessionDir != strings.TrimSpace(dataDir) {
+			_ = os.RemoveAll(sessionDir)
+		}
+	}()
+
 	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, viaAether)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
@@ -639,6 +727,13 @@ func runDirectPsiphonControllerWithChainOptions(
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
 		workerPool = 12
+	} else if viaAether {
+		// Keep concurrent handshakes well balanced over the child Aether netstack leg so Stage 1->2 never saturates
+		if beastMode {
+			workerPool = 18
+		} else {
+			workerPool = 14
+		}
 	} else if beastMode {
 		workerPool = 50
 	}
@@ -669,29 +764,21 @@ func runDirectPsiphonControllerWithChainOptions(
 		UpgradeDownloadClientVersionHeader: "X-Psiphon-Client-Version",
 		DisableTunnels:                     false,
 		EmitBytesTransferred:               true,
-		DataRootDirectory:                  dataDir,
-		MigrateDataStoreDirectory:          dataDir,
-		MigrateObfuscatedServerListDownloadDirectory: dataDir,
-		MigrateRemoteServerListDownloadFilename:      filepath.Join(dataDir, "server_list_compressed"),
+		DataRootDirectory:                  sessionDir,
+		MigrateDataStoreDirectory:          sessionDir,
+		MigrateObfuscatedServerListDownloadDirectory: sessionDir,
+		MigrateRemoteServerListDownloadFilename:      filepath.Join(sessionDir, "server_list_compressed"),
 	}
 
 	if err := cfg.Commit(true); err != nil {
 		return fmt.Errorf("psiphon config commit failed: %w", err)
 	}
 
-	psiphon.SetNoticeWriter(psiphon.NewNoticeReceiver(func(notice []byte) {
-		defer func() { _ = recover() }()
-		var ev psiphonNoticeEvent
-		if err := json.Unmarshal(notice, &ev); err != nil {
-			return
-		}
-		if onNotice != nil {
-			onNotice(ev.Type, ev.Data)
-		}
-	}))
+	initPsiphonGlobalNoticeRouterOnce()
+	psiphonActiveNoticeFn.Store(&psiphonNoticeCallbackHolder{fn: onNotice})
 	defer func() {
 		defer func() { _ = recover() }()
-		psiphon.SetNoticeWriter(io.Discard)
+		psiphonActiveNoticeFn.Store(nil)
 	}()
 
 	if err := psiphon.OpenDataStore(&cfg); err != nil {

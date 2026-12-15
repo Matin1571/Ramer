@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   Check,
@@ -33,6 +34,7 @@ import {
   DEFAULT_PROXY_SETTINGS,
   extractMultipleProxyUris,
   FREE_V2RAY_REPOS,
+  FREE_V2RAY_WARNING_TEXT,
   isRecommendedFreeRepoId,
   normalizeRegimeForProtocol,
   parseIkev2ShareUri,
@@ -162,6 +164,11 @@ export function ProtocolHardener({
     }
   });
   const [freeRepoNotice, setFreeRepoNotice] = useState<string | null>(null);
+  const [pendingFreeRepoConfirm, setPendingFreeRepoConfirm] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [freeRepoWarningSeconds, setFreeRepoWarningSeconds] = useState<number>(10);
   const [manualConfigs, setManualConfigs] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
@@ -249,6 +256,14 @@ export function ProtocolHardener({
       // ignore storage errors
     }
   }, [selectedFreeRepoId]);
+
+  useEffect(() => {
+    if (!pendingFreeRepoConfirm || freeRepoWarningSeconds <= 0) return;
+    const timer = window.setTimeout(() => {
+      setFreeRepoWarningSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [pendingFreeRepoConfirm, freeRepoWarningSeconds]);
 
   useEffect(() => {
     const res = rawUri.trim() ? parseProxyUri(rawUri) : null;
@@ -678,14 +693,19 @@ export function ProtocolHardener({
     buildV2rayOutputForUri(uri, effectiveRegime);
   };
 
-  const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
+  const applyFreeRepoSelection = (repoId: string, repoTitle: string) => {
     setSelectedFreeRepoId(repoId);
     setSelectedNodeUri(null);
     setHardenedJson('');
     setV2rayError(null);
     setFreeRepoNotice(
-      `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و با زدن «اتصال» در صفحه اصلی اپلیکیشن، بهترین سرور خودکار انتخاب و در حافظه ذخیره می‌شود.`
+      `مخزن «${repoTitle}» انتخاب شد؛ سرورها مخفی می‌مانند و تا ۲۵ سرور سالم و پایدار با زدن «اتصال» در اپلیکیشن انتخاب و ذخیره می‌شود.`
     );
+  };
+
+  const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
+    setPendingFreeRepoConfirm({ id: repoId, title: repoTitle });
+    setFreeRepoWarningSeconds(10);
   };
 
   const regenerateOutputIfVisible = (nextInput: LegacyServerInput) => {
@@ -1464,7 +1484,7 @@ export function ProtocolHardener({
                       مخازن رایگان گیت‌هاب (Free)
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      هیچ‌کدام از سرورهای مخازن نمایش داده نمی‌شوند؛ برای «همایون»، «انونیموس» و «xsparvin» تا ۲۵ سرور سالم انتخاب و ذخیره می‌شود.
+                      هیچ‌کدام از سرورهای مخازن نمایش داده نمی‌شوند؛ برای همه مخازن تا ۲۵ سرور سالم و پایدار انتخاب و ذخیره می‌شود.
                     </p>
                   </div>
                   <ConfigMoreMenu
@@ -2796,6 +2816,60 @@ export function ProtocolHardener({
           </div>
         </div>
       )}
+      {pendingFreeRepoConfirm &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="free-repo-warning-modal"
+            className="ramer-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          >
+            <div className="ramer-modal-enter w-full max-w-md rounded-2xl border border-amber-200 bg-white p-5 shadow-xl space-y-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-amber-800">
+                  هشدار امنیت مخزن رایگان ({pendingFreeRepoConfirm.title})
+                </h3>
+                <p className="text-xs leading-6 whitespace-pre-line text-slate-700">
+                  {FREE_V2RAY_WARNING_TEXT}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  data-testid="btn-free-repo-warning-cancel"
+                  onClick={() => setPendingFreeRepoConfirm(null)}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                >
+                  لغو
+                </button>
+                <button
+                  type="button"
+                  data-testid="btn-free-repo-warning-proceed"
+                  disabled={freeRepoWarningSeconds > 0}
+                  onClick={() => {
+                    const chosen = pendingFreeRepoConfirm;
+                    setPendingFreeRepoConfirm(null);
+                    if (chosen) {
+                      applyFreeRepoSelection(chosen.id, chosen.title);
+                    }
+                  }}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold text-white ${
+                    freeRepoWarningSeconds > 0
+                      ? 'cursor-not-allowed bg-slate-400'
+                      : 'bg-teal-700 hover:bg-teal-800'
+                  }`}
+                >
+                  {freeRepoWarningSeconds > 0
+                    ? `ادامه انتخاب (${freeRepoWarningSeconds.toString().replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)])} ثانیه)`
+                    : 'ادامه انتخاب ✓'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
       <QrScannerModal
         open={Boolean(qrScannerTarget)}
         title={

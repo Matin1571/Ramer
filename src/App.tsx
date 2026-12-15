@@ -60,7 +60,7 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
-  version: '1.1.8',
+  version: '1.1.9',
   includeAndroidApk: true,
   defaultRegime: 'auto',
 };
@@ -169,8 +169,15 @@ export default function App() {
           parsed.buildConfig.version === '1.0.8' ||
             parsed.buildConfig.version === '1.0.9' ||
             parsed.buildConfig.version === '1.1.0' ||
-            parsed.buildConfig.version === '1.1.1'
-            ? '1.1.8'
+            parsed.buildConfig.version === '1.1.1' ||
+            parsed.buildConfig.version === '1.1.2' ||
+            parsed.buildConfig.version === '1.1.3' ||
+            parsed.buildConfig.version === '1.1.4' ||
+            parsed.buildConfig.version === '1.1.5' ||
+            parsed.buildConfig.version === '1.1.6' ||
+            parsed.buildConfig.version === '1.1.7' ||
+            parsed.buildConfig.version === '1.1.8'
+            ? '1.1.9'
             : parsed.buildConfig.version;
         const nextDefaultRegime =
           parsed.buildConfig.defaultRegime &&
@@ -294,6 +301,9 @@ export default function App() {
       setPendingPolicyTab(nextTab);
       setShowPrivacyModal(true);
       return;
+    }
+    if (nextTab !== activeTab && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
     setActiveTab(nextTab);
   };
@@ -426,7 +436,7 @@ export default function App() {
             <div
               role="radiogroup"
               aria-label="انتخاب حالت VPN یا Proxy"
-              className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 shrink-0"
+              className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1"
             >
               <button
                 type="button"

@@ -464,49 +464,49 @@ object RamerConfigEngine {
         FreeV2rayRepo(
             id = "homayoun",
             title = "Homayoun (همایون · پیشنهادی)",
-            subtitle = "مخزن پیشنهادی · تا ۲۵ سرور سالم و بروز گیت‌هاب از HomayounConfigs",
+            subtitle = "مخزن پیشنهادی · تا ۲۵ سرور سالم و پایدار گیت‌هاب از HomayounConfigs",
             url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "anonymous",
             title = "انونیموس (Anonymous · پیشنهادی)",
-            subtitle = "مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور (4n0nymou3)",
+            subtitle = "مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور پایدار (4n0nymou3)",
             url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
         ),
         FreeV2rayRepo(
             id = "ebrasha-public",
             title = "EbraSha (لیست عمومی اصلی)",
-            subtitle = "مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)",
+            subtitle = "مجموعه جامع کانفیگ‌های رایگان تا ۲۵ سرور پایدار (All_Configs_Sub)",
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
         ),
         FreeV2rayRepo(
             id = "mahsanet",
             title = "مهسانت (MahsaFreeConfig)",
-            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
+            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران تا ۲۵ سرور پایدار",
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
             id = "xsparvin",
             title = "xsparvin (اسپاروین)",
-            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور (xsparvin-config)",
+            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور پایدار (xsparvin-config)",
             url = "https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
             title = "0xRadikal (۱۰۰ کانفیگ برتر)",
-            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
+            subtitle = "تا ۲۵ سرور برگزیده و پایدار از ۱۰۰ کانفیگ برتر 0xRadikal / Free-v2ray-Configs",
             url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-all",
             title = "0xRadikal (کل کانفیگ‌ها / Base64)",
-            subtitle = "مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs",
+            subtitle = "کشف و ذخیره تا ۲۵ سرور پایدار از مخزن کامل Base64 / Free-v2ray-Configs",
             url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt"
         ),
         FreeV2rayRepo(
             id = "barry-far",
             title = "باری‌فار (Barry-Far)",
-            subtitle = "کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)",
+            subtitle = "کانفیگ‌های پرسرعت و متنوع تا ۲۵ سرور پایدار گیت‌هاب (Sub1)",
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt"
         )
     )

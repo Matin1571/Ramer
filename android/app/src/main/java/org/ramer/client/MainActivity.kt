@@ -260,6 +260,8 @@ class MainActivity : AppCompatActivity() {
     private var freeRepoResolvingInFlight = false
     private var warpPsiphonPolicyDialog: AlertDialog? = null
     private var ikev2UriImportDialog: AlertDialog? = null
+    private var freeV2rayWarningDialog: AlertDialog? = null
+    private var freeV2rayWarningTick: Runnable? = null
     @Volatile
     private var freeRepoPoolRefreshInFlight = false
     @Volatile
@@ -360,12 +362,14 @@ class MainActivity : AppCompatActivity() {
     private var v2raySubVisibleLimit = 60
     private var lastRenderedSubIdForLimit = ""
     private var dockBlurBitmap: Bitmap? = null
+    private var dockBlurAttachedBitmap: Bitmap? = null
     private var dockBlurCanvas: Canvas? = null
     private var dockBlurPixels: IntArray? = null
     private var dockBlurWork: IntArray? = null
     private var dockBlurScheduled = false
     private var isUpdatingDockBlur = false
     private var lastDockBlurAtMs = 0L
+    private var lastDockBlurScrollY = -1
     private var dockBlurTailRunnable: Runnable? = null
 
     // 5-Second Auto-Dismiss Launch Ad Overlay
@@ -848,10 +852,10 @@ class MainActivity : AppCompatActivity() {
                                 val lastErr = obj.optString("last_error", "")
                                 val xrayVer = obj.optString("xray_version", "")
 
-                                upTrafficText.text = formatTrafficBytes(bytesUp)
-                                downTrafficText.text = formatTrafficBytes(bytesDown)
+                                upTrafficText.setTextIfChanged(formatTrafficBytes(bytesUp))
+                                downTrafficText.setTextIfChanged(formatTrafficBytes(bytesDown))
                                 if (xrayVer.isNotEmpty()) {
-                                    coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+                                    coreVersionText.setTextIfChanged("Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a")
                                 }
 
                                 if (cstate == "failed") {
@@ -888,16 +892,18 @@ class MainActivity : AppCompatActivity() {
 
                                 if (connectionState == "connecting") {
                                     // Never show countdown timer or stale "قطع" while core is starting!
-                                    statusText.text = "در حال برقراری اتصال..."
-                                    connectionTimerText.visibility = View.GONE
+                                    statusText.setTextIfChanged("در حال برقراری اتصال...")
+                                    if (connectionTimerText.visibility != View.GONE) {
+                                        connectionTimerText.visibility = View.GONE
+                                    }
                                     updateHeroCountryBadge("")
                                     val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
                                         "در حال آماده‌سازی هسته اتصال..."
                                     } else {
                                         transport
                                     }
-                                    statsSubText.text = effTransport
-                                    transportChipText.text = "در حال اتصال"
+                                    statsSubText.setTextIfChanged(effTransport)
+                                    transportChipText.setTextIfChanged("در حال اتصال")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
                                     if (connectedSinceMs == 0L) {
@@ -908,15 +914,17 @@ class MainActivity : AppCompatActivity() {
                                     val hh = secTotal / 3600
                                     val mm = (secTotal % 3600) / 60
                                     val ss = secTotal % 60
-                                    connectionTimerText.visibility = View.VISIBLE
-                                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                                    if (connectionTimerText.visibility != View.VISIBLE) {
+                                        connectionTimerText.visibility = View.VISIBLE
+                                    }
+                                    connectionTimerText.setTextIfChanged(String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss))
                                     val cleanCc = countryCode.trim().uppercase(Locale.US)
                                     if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
                                         freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
                                     }
                                     updateHeroCountryBadge(countryCode)
-                                    statsSubText.text = sanitizeConnectedTransportLabel(transport)
-                                    transportChipText.text = "متصل"
+                                    statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
+                                    transportChipText.setTextIfChanged("متصل")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 }
                             } catch (_: Throwable) {
@@ -1439,13 +1447,17 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(launchAdDismissRunnable)
         uiHandler.removeCallbacks(launchAdTicker)
         uiHandler.removeCallbacks(subAutoRefreshRunnable)
+        freeV2rayWarningTick?.let { uiHandler.removeCallbacks(it) }
+        freeV2rayWarningTick = null
         try {
             warpPsiphonPolicyDialog?.dismiss()
             ikev2UriImportDialog?.dismiss()
+            freeV2rayWarningDialog?.dismiss()
         } catch (_: Throwable) {
         }
         warpPsiphonPolicyDialog = null
         ikev2UriImportDialog = null
+        freeV2rayWarningDialog = null
         try {
             launchAdWebView.stopLoading()
             launchAdWebView.destroy()
@@ -1458,6 +1470,7 @@ class MainActivity : AppCompatActivity() {
             dockBlurBitmap?.recycle()
         } catch (_: Throwable) {
         }
+        dockBlurAttachedBitmap = null
         dockBlurBitmap = null
         dockBlurCanvas = null
         try {
@@ -1473,6 +1486,12 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         super.onDestroy()
+    }
+
+    private fun TextView.setTextIfChanged(value: CharSequence) {
+        if (text?.toString() != value.toString()) {
+            text = value
+        }
     }
 
     private fun formatTrafficBytes(bytes: Long): String {
@@ -2360,25 +2379,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun animateTabIn(target: View) {
         target.animate().cancel()
+        target.scaleX = 1f
+        target.scaleY = 1f
         if (isDeviceWarmOrSaver()) {
             target.alpha = 1f
             target.translationY = 0f
-            target.scaleX = 1f
-            target.scaleY = 1f
             return
         }
         target.alpha = 0f
-        target.translationY = 26f
-        target.scaleX = 0.975f
-        target.scaleY = 0.975f
+        target.translationY = 14f
         target.animate()
             .alpha(1f)
             .translationY(0f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(290L)
-            .setInterpolator(DecelerateInterpolator(2.0f))
-            .withLayer()
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
             .start()
     }
 
@@ -2389,16 +2403,14 @@ class MainActivity : AppCompatActivity() {
             val child = container.getChildAt(i) ?: continue
             child.animate().cancel()
             child.alpha = 0f
-            child.translationY = 18f
-            child.scaleX = 0.985f
-            child.scaleY = 0.985f
+            child.translationY = 14f
+            child.scaleX = 1f
+            child.scaleY = 1f
             child.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(i * 32L)
-                .setDuration(235L)
+                .setStartDelay(i * 28L)
+                .setDuration(210L)
                 .setInterpolator(DecelerateInterpolator(1.8f))
                 .start()
         }
@@ -2465,6 +2477,9 @@ class MainActivity : AppCompatActivity() {
         tabSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
 
         if (tabChanged) {
+            if (::mainWorkspaceScroll.isInitialized) {
+                mainWorkspaceScroll.scrollTo(0, 0)
+            }
             val activeView = when (idx) {
                 0 -> tabConnect
                 1 -> tabConfigs
@@ -6859,10 +6874,7 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun freeRepoTargetPoolSize(repoId: String): Int = when (repoId) {
-        "homayoun", "anonymous", "xsparvin" -> 25
-        else -> 10
-    }
+    private fun freeRepoTargetPoolSize(@Suppress("UNUSED_PARAMETER") repoId: String): Int = 25
 
     private data class FreeDelayProbe(
         val ok: Boolean,
@@ -7008,10 +7020,7 @@ class MainActivity : AppCompatActivity() {
                     var stableAdded = 0
                     val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
-                        val scanLimit = when (snapshotRepo.id) {
-                            "homayoun", "anonymous", "xsparvin" -> 240
-                            else -> 120
-                        }
+                        val scanLimit = 240
                         val candidates = fetched.uris
                             .filter { it !in existingSet }
                             .shuffled()
@@ -9592,6 +9601,122 @@ class MainActivity : AppCompatActivity() {
         animateDialogCardEntrance(container)
     }
 
+    private fun showFreeV2rayWarningDialog(repoTitle: String, onProceed: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        try {
+            if (freeV2rayWarningDialog?.isShowing == true) return
+        } catch (_: Throwable) {
+        }
+        freeV2rayWarningTick?.let { uiHandler.removeCallbacks(it) }
+        freeV2rayWarningTick = null
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+        }
+        val titleTv = TextView(this).apply {
+            text = "هشدار امنیت مخزن رایگان ($repoTitle)"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#B45309" else "#FBBF24"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        val bodyTv = TextView(this).apply {
+            text = RamerConfigEngine.FREE_V2RAY_WARNING_TEXT
+            textSize = 12.5f
+            setLineSpacing(0f, 1.45f)
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
+            setPadding(0, 0, 0, dp(16))
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnCancel = Button(this).apply {
+            text = "لغو"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        }
+        var remainingSec = 10
+        val btnProceed = Button(this).apply {
+            text = "ادامه اتصال (${toPersianDigits(remainingSec)} ثانیه)"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#64748B" else "#94A3B8"))
+            isEnabled = false
+            alpha = 0.6f
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.55f).apply { marginStart = dp(6) }
+        }
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnProceed)
+        rootCard.addView(titleTv)
+        rootCard.addView(bodyTv)
+        rootCard.addView(btnRow)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(rootCard)
+            .setCancelable(true)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        freeV2rayWarningDialog = dialog
+
+        val countdownTask = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return
+                remainingSec--
+                if (remainingSec > 0) {
+                    btnProceed.text = "ادامه اتصال (${toPersianDigits(remainingSec)} ثانیه)"
+                    uiHandler.postDelayed(this, 1000L)
+                } else {
+                    freeV2rayWarningTick = null
+                    btnProceed.isEnabled = true
+                    btnProceed.alpha = 1f
+                    btnProceed.setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+                    btnProceed.setTextColor(Color.WHITE)
+                    btnProceed.text = "ادامه اتصال ✓"
+                }
+            }
+        }
+        freeV2rayWarningTick = countdownTask
+
+        btnCancel.setOnClickListener {
+            uiHandler.removeCallbacks(countdownTask)
+            freeV2rayWarningTick = null
+            dialog.dismiss()
+            if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
+        }
+        btnProceed.setOnClickListener {
+            if (!btnProceed.isEnabled) return@setOnClickListener
+            uiHandler.removeCallbacks(countdownTask)
+            freeV2rayWarningTick = null
+            dialog.dismiss()
+            if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
+            onProceed()
+        }
+        dialog.setOnDismissListener {
+            uiHandler.removeCallbacks(countdownTask)
+            if (freeV2rayWarningTick === countdownTask) freeV2rayWarningTick = null
+            if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
+        }
+        dialog.show()
+        animateDialogCardEntrance(rootCard)
+        uiHandler.postDelayed(countdownTask, 1000L)
+    }
+
     private fun startIsolatedV2rayConnection(attemptId: Long) {
         val freeRepo = if (activeFreeRepoId.isNotEmpty()) {
             RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId }
@@ -9599,7 +9724,9 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            showFreeV2rayWarningDialog(freeRepo.title) {
+                startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            }
             return
         }
 
@@ -9823,10 +9950,7 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
 
-                val candidateLimit = when (repo.id) {
-                    "homayoun", "anonymous", "xsparvin" -> 200
-                    else -> 120
-                }
+                val candidateLimit = 200
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
@@ -10602,20 +10726,24 @@ class MainActivity : AppCompatActivity() {
         val code = rawCode.trim().uppercase(Locale.US)
         if (connectionState != "connected" || code.length != 2) {
             lastCountryCode = ""
-            connectedCountryBadge.animate().cancel()
-            connectedCountryBadge.visibility = View.GONE
+            if (connectedCountryBadge.visibility != View.GONE) {
+                connectedCountryBadge.animate().cancel()
+                connectedCountryBadge.visibility = View.GONE
+            }
             return
         }
         val name = RamerConfigEngine.countryPersianName(code)
         val hasAsset = resolveFlagDrawableRes(code) != 0
         val emoji = RamerConfigEngine.countryFlagEmoji(code)
         if (name.isEmpty() || (!hasAsset && emoji.isEmpty())) {
-            connectedCountryBadge.animate().cancel()
-            connectedCountryBadge.visibility = View.GONE
+            if (connectedCountryBadge.visibility != View.GONE) {
+                connectedCountryBadge.animate().cancel()
+                connectedCountryBadge.visibility = View.GONE
+            }
             return
         }
         bindFlagToViews(code, connectedFlagImage, connectedFlagText)
-        connectedCountryNameText.text = name
+        connectedCountryNameText.setTextIfChanged(name)
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
             lastCountryCode = code
@@ -12017,13 +12145,22 @@ class MainActivity : AppCompatActivity() {
         bottomDockBlurBackdrop.clipToOutline = true
 
         mainWorkspaceScroll.viewTreeObserver.addOnScrollChangedListener {
-            scheduleBottomDockBlurUpdate()
+            if (isUpdatingDockBlur) return@addOnScrollChangedListener
+            val curY = mainWorkspaceScroll.scrollY
+            if (curY != lastDockBlurScrollY) {
+                lastDockBlurScrollY = curY
+                scheduleBottomDockBlurUpdate()
+            }
         }
-        mainWorkspaceScroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            scheduleBottomDockBlurUpdate()
+        mainWorkspaceScroll.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                scheduleBottomDockBlurUpdate()
+            }
         }
-        bottomDockGlassShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            scheduleBottomDockBlurUpdate()
+        bottomDockGlassShell.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                scheduleBottomDockBlurUpdate()
+            }
         }
         scheduleBottomDockBlurUpdate()
     }
@@ -12075,6 +12212,7 @@ class MainActivity : AppCompatActivity() {
             }
             bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             dockBlurBitmap = bmp
+            dockBlurAttachedBitmap = null
             dockBlurCanvas = Canvas(bmp)
         }
         val canvas = dockBlurCanvas ?: Canvas(bmp).also { dockBlurCanvas = it }
@@ -12091,8 +12229,12 @@ class MainActivity : AppCompatActivity() {
             canvas.restoreToCount(saveCount)
 
             fastSeparableBlur(bmp, radius = 9)
-            bottomDockBlurBackdrop.setImageBitmap(bmp)
-            bottomDockBlurBackdrop.invalidate()
+            if (dockBlurAttachedBitmap !== bmp) {
+                dockBlurAttachedBitmap = bmp
+                bottomDockBlurBackdrop.setImageBitmap(bmp)
+            } else {
+                bottomDockBlurBackdrop.invalidate()
+            }
         } catch (_: Throwable) {
         } finally {
             isUpdatingDockBlur = false

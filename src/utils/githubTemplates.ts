@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.1.8';
+  const safeVersion = cfg.version.trim() || '1.1.9';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -3240,7 +3240,11 @@ func (e *Engine) handleMciWarpStream(conn net.Conn, targetAddr string) {
 			leg.consecutiveFails.Store(0)
 			break
 		}
-		if fails := leg.consecutiveFails.Add(1); fails >= 2 {
+		failThreshold := int32(2)
+		if e.isChildUpstream {
+			failThreshold = 6
+		}
+		if fails := leg.consecutiveFails.Add(1); fails >= failThreshold {
 			leg.penalize(15 * time.Second)
 			e.triggerMciStall()
 		}
@@ -5158,10 +5162,14 @@ func (e *Engine) mciSwarmSupervisor(
 		}
 	}
 
+	warmupDelay := 3 * time.Second
+	if e.isChildUpstream {
+		warmupDelay = 250 * time.Millisecond
+	}
 	select {
 	case <-e.stopCh:
 		return
-	case <-time.After(3 * time.Second):
+	case <-time.After(warmupDelay):
 	}
 	ensureMasqueCapacity()
 
@@ -9492,11 +9500,15 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 		childTimeout = 180
 	}
 
+	bypassOff := false
 	childProf := e.profile
 	childProf.Mode = "aether"
 	childProf.Regime = mapPsiphonRegimeToAether(e.profile.Regime, e.profile.WarpDeepScan)
 	childProf.LocalSocksAddr = ap.String()
 	childProf.DomesticSuffixes = nil
+	childProf.BypassIran = &bypassOff
+	childProf.KillSwitch = false
+	childProf.AdBlocker = false
 	if childProf.WarpJunkCount < 0 || childProf.WarpJunkCount > 12 {
 		childProf.WarpJunkCount = 4
 	}
@@ -9540,7 +9552,7 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 
 	for e.running.Load() && time.Now().Before(deadline) {
 		cState, _ := child.connectState.Load().(string)
-		if cState == "connected" && child.warpReady.Load() {
+		if cState == "connected" && child.warpReady.Load() && (child.getActiveMciWgNet() != nil || child.getWgNet() != nil) {
 			return ap, child, nil
 		}
 		if cState == "failed" {
@@ -10684,6 +10696,17 @@ func updatePsiphonLastGoodRegion(baseDir, region string) {
 	_ = savePsiphonLastGood(baseDir, cfg)
 }
 
+func clearPsiphonSessionCache(baseDir string) {
+	dir := strings.TrimSpace(baseDir)
+	if dir == "" {
+		return
+	}
+	psiphonLastGoodMu.Lock()
+	defer psiphonLastGoodMu.Unlock()
+	_ = os.Remove(filepath.Join(dir, psiphonLastGoodFileName))
+	_ = os.Remove(filepath.Join(dir, psiphonLastGoodFileName+".tmp"))
+}
+
 func isPsiphonLastGoodCompatible(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion string, cfg psiphonLastGoodConfig) bool {
 	return isPsiphonLastGoodCompatibleWithChain(mode, directProto, cdnProvider, cdnProto, cdnHost, preferredRegion, false, cfg)
 }
@@ -10874,7 +10897,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		}
 	}
 
-	abortAndWaitGlobalPsiphon(6 * time.Second)
+	abortAndWaitGlobalPsiphon(8 * time.Second)
 
 	var bridge *psiphonSocksBridge
 	var bridgeAddrPort netip.AddrPort
@@ -10929,6 +10952,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		}
 		return
 	}
+	// Do not persist or replay Psiphon's last-connection cache so subsequent connects never stall on stale session state
+	clearPsiphonSessionCache(baseDir)
 
 	runControllerPass := func(
 		passAttempt int,
@@ -11046,7 +11071,6 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 										e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
 									}
 								}
-								updatePsiphonLastGoodRegion(baseDir, regUpper)
 							}
 						}
 					case "Tunnels":
@@ -11134,7 +11158,6 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 		markPassConnected := func(bannerText string) *psiphonActiveHandle {
 			saved := buildSavedConfig()
-			_ = savePsiphonLastGood(baseDir, saved)
 			if len(saved.ServerRegion) == 2 && saved.ServerRegion != "AUTO" {
 				e.activeCountry.Store(saved.ServerRegion)
 			}
@@ -11240,9 +11263,11 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 	if cdnProto == "" {
 		cdnProto = "auto"
 	}
-	prevLastGood, hasPrevLastGood := loadPsiphonLastGood(baseDir)
+	var prevLastGood psiphonLastGoodConfig
+	hasPrevLastGood := false
+	_ = prevLastGood
 	lastErrMsg := ""
-	tryLastGoodPhase0 := !viaAether
+	tryLastGoodPhase0 := false
 	activeDeadline := deadline
 	regionPasses := resolvePsiphonRegionPasses(e.profile.PsiphonRegion)
 	preferredCountry := regionPasses[0]
@@ -11251,6 +11276,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		workerTag = "Beast 50W"
 	}
 	preScanned := false
+	viaAetherPassAttempts := 0
 
 	for e.running.Load() {
 		var activeHandle *psiphonActiveHandle
@@ -11423,16 +11449,19 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 
 			remTotal := time.Until(activeDeadline)
+			passBudget := remTotal
+			if viaAether && viaAetherPassAttempts == 0 && remTotal > 75*time.Second {
+				// Bound Pass 1 over Aether to 45s so a sticky initial child leg cleanly rotates & recovers in Pass 2
+				passBudget = 45 * time.Second
+			}
 			passPrefix := fmt.Sprintf("Psiphon (%s)", modeLabel)
 			softHint := ""
 			if viaAether {
+				viaAetherPassAttempts++
 				passPrefix = fmt.Sprintf("مرحله ۲/۲ (Aether ← Psiphon %s)", modeLabel)
-				if hasPrevLastGood && isValidPsiphonTunnelProtocol(prevLastGood.TunnelProtocol) && !isPsiphonUdpOnlyProto(prevLastGood.TunnelProtocol) {
-					softHint = prevLastGood.TunnelProtocol
-				}
 			}
 			h, ok, errStr := runControllerPass(
-				1,
+				viaAetherPassAttempts,
 				activeDeadline,
 				mode,
 				directProto,
@@ -11442,7 +11471,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				country,
 				softHint,
 				false,
-				remTotal,
+				passBudget,
 				fmt.Sprintf("%s: %s...", passPrefix, stageDesc),
 			)
 			if ok && h != nil {
@@ -11453,6 +11482,18 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		}
 
 		if activeHandle == nil {
+			if viaAether && e.running.Load() && viaAetherPassAttempts < 2 && time.Until(activeDeadline) > 15*time.Second {
+				e.activeTransport.Store("مرحله ۱/۲ (Aether ← Psiphon): تعویض مسیر Aether و تلاش مجدد مرحله ۲...")
+				e.mu.Lock()
+				oldUp := e.aetherUpstream
+				e.aetherUpstream = nil
+				e.mu.Unlock()
+				if oldUp != nil {
+					oldUp.Stop()
+				}
+				e.psiphonDialTracker = newMciDialGuard()
+				continue
+			}
 			break
 		}
 
@@ -11509,9 +11550,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					}
 					latest.ViaAether = viaAether
 					latest.SavedAtUnix = time.Now().Unix()
-					_ = savePsiphonLastGood(baseDir, latest)
 					prevLastGood = latest
-					hasPrevLastGood = true
+					hasPrevLastGood = false
 				}
 			}
 
@@ -11531,9 +11571,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			return
 		}
 
-		if !stabilized && hasPrevLastGood {
-			_ = savePsiphonLastGood(baseDir, prevLastGood)
-		}
+		_ = hasPrevLastGood
 		if e.psiphonDialTracker != nil {
 			if activeHandle.edgeEndpoint != "" {
 				if eh, _, sErr := net.SplitHostPort(activeHandle.edgeEndpoint); sErr == nil && eh != "" {
@@ -12978,7 +13016,15 @@ func (e *Engine) Stop() {
 			pBridgeSrv.closeAllConns()
 		}
 		if aetherUp != nil {
-			aetherUp.closeAllClientConns()
+			aetherUp.closeTunAndInterruptFast()
+			aetherUp.mu.Lock()
+			upLn := aetherUp.listener
+			aetherUp.listener = nil
+			aetherUp.mu.Unlock()
+			if upLn != nil {
+				_ = upLn.Close()
+			}
+			aetherUp.closeAllMciLegs()
 		}
 		if ln != nil {
 			_ = ln.Close()
@@ -13052,21 +13098,24 @@ func (e *Engine) Stop() {
 			}()
 		}
 
-		// Wait for pDone (CloseDataStore) BEFORE tearing down child aetherUp completely if present, then stop aetherUp cleanly.
-		if pDone != nil || aetherUp != nil {
+		// Wait for pDone (CloseDataStore) cleanly so sequential Psiphon connects never overlap DataStore teardown.
+		if pDone != nil {
 			stopWg.Add(1)
 			go func() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
-				if pDone != nil {
-					select {
-					case <-pDone:
-					case <-time.After(3500 * time.Millisecond):
-					}
+				select {
+				case <-pDone:
+				case <-time.After(6500 * time.Millisecond):
 				}
-				if aetherUp != nil {
-					aetherUp.Stop()
-				}
+			}()
+		}
+		if aetherUp != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				aetherUp.Stop()
 			}()
 		}
 
@@ -13078,7 +13127,7 @@ func (e *Engine) Stop() {
 		}()
 		waitTimeout := 1800 * time.Millisecond
 		if pDone != nil || aetherUp != nil {
-			waitTimeout = 4500 * time.Millisecond
+			waitTimeout = 7500 * time.Millisecond
 		}
 		select {
 		case <-allDone:
@@ -20459,10 +20508,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon"
 )
@@ -20472,9 +20524,84 @@ const (
 	psiphonRemoteServerListURL    = "https://s3.amazonaws.com/psiphon/web/mjr4-p23r-puwl/server_list_compressed"
 )
 
+type psiphonNoticeCallbackHolder struct {
+	fn func(evType string, data map[string]any)
+}
+
 var (
-	psiphonCtrlSem = make(chan struct{}, 1)
+	psiphonCtrlSem        = make(chan struct{}, 1)
+	psiphonNoticeInitOnce sync.Once
+	psiphonActiveNoticeFn atomic.Pointer[psiphonNoticeCallbackHolder]
+	psiphonSessionSeq     atomic.Uint64
 )
+
+// prepareFreshPsiphonDataDir clears Psiphon's persistent datastore, server list caches, and last-good hint
+// inside dataDir while psiphonCtrlSem is exclusively held so zero BoltDB mmap is open.
+func prepareFreshPsiphonDataDir(dataDir string) {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return
+	}
+	_ = os.MkdirAll(dir, 0o700)
+	cacheEntries := []string{
+		"ramer_psiphon_last_good.json",
+		"ramer_psiphon_last_good.json.tmp",
+		"psiphon.boltdb",
+		"psiphon.boltdb.lock",
+		"psiphon.boltdb.tmp",
+		"remote_server_list",
+		"remote_server_list.etag",
+		"remote_server_list.part",
+		"server_list_compressed",
+		"server_list_compressed.part",
+		"datastore",
+	}
+	for _, name := range cacheEntries {
+		_ = os.RemoveAll(filepath.Join(dir, name))
+	}
+}
+
+// prepareFreshPsiphonSessionDir creates a brand-new isolated per-attempt directory under baseDir
+// and prunes old root caches/previous session directories safely while psiphonCtrlSem is held,
+// preventing BoltDB mmap reuse across sequential sessions in the same Android process.
+func prepareFreshPsiphonSessionDir(baseDir string, canPruneOld bool) string {
+	dir := strings.TrimSpace(baseDir)
+	if dir == "" {
+		dir = filepath.Join(os.TempDir(), "ramvpn-psiphon")
+	}
+	prepareFreshPsiphonDataDir(dir)
+	if canPruneOld {
+		if entries, err := os.ReadDir(dir); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() && strings.HasPrefix(ent.Name(), "sess-") {
+					_ = os.RemoveAll(filepath.Join(dir, ent.Name()))
+				}
+			}
+		}
+	}
+	sessDir := filepath.Join(dir, fmt.Sprintf("sess-%d-%d", psiphonSessionSeq.Add(1), time.Now().UnixNano()))
+	if err := os.MkdirAll(sessDir, 0o700); err != nil {
+		return dir
+	}
+	return sessDir
+}
+
+func initPsiphonGlobalNoticeRouterOnce() {
+	psiphonNoticeInitOnce.Do(func() {
+		psiphon.SetNoticeWriter(psiphon.NewNoticeReceiver(func(notice []byte) {
+			defer func() { _ = recover() }()
+			holder := psiphonActiveNoticeFn.Load()
+			if holder == nil || holder.fn == nil {
+				return
+			}
+			var ev psiphonNoticeEvent
+			if err := json.Unmarshal(notice, &ev); err != nil {
+				return
+			}
+			holder.fn(ev.Type, ev.Data)
+		}))
+	})
+}
 
 // psiphonTunnelPoolSize configures tunnel multiplexing; Auto uses 2 clean direct tunnels to avoid cellular congestion, while Turbo-Steady uses 4.
 func psiphonTunnelPoolSize(mode string) int {
@@ -20743,8 +20870,8 @@ func buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto str
 				"UNFRONTED-MEEK-SESSION-TICKET-OSSH",
 			}
 			if len(initial) == 0 {
-				initial = []string{"TLS-OSSH", "FRONTED-MEEK-OSSH", "OSSH"}
-				initialCount = 6
+				initial = []string{"TLS-OSSH", "OSSH", "FRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH"}
+				initialCount = 8
 			}
 		}
 		h := strings.ToUpper(strings.TrimSpace(effHint))
@@ -21073,6 +21200,16 @@ func runDirectPsiphonControllerWithChainOptions(
 		return ctx.Err()
 	}
 
+	// Use an isolated per-attempt directory so psiphon.OpenDataStore NEVER reopens a previous
+	// session's BoltDB mmap inode inside the same Android process.
+	sessionDir := prepareFreshPsiphonSessionDir(dataDir, true)
+	defer func() {
+		defer func() { _ = recover() }()
+		if sessionDir != "" && sessionDir != strings.TrimSpace(dataDir) {
+			_ = os.RemoveAll(sessionDir)
+		}
+	}()
+
 	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, viaAether)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
@@ -21094,6 +21231,13 @@ func runDirectPsiphonControllerWithChainOptions(
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
 		workerPool = 12
+	} else if viaAether {
+		// Keep concurrent handshakes well balanced over the child Aether netstack leg so Stage 1->2 never saturates
+		if beastMode {
+			workerPool = 18
+		} else {
+			workerPool = 14
+		}
 	} else if beastMode {
 		workerPool = 50
 	}
@@ -21124,29 +21268,21 @@ func runDirectPsiphonControllerWithChainOptions(
 		UpgradeDownloadClientVersionHeader: "X-Psiphon-Client-Version",
 		DisableTunnels:                     false,
 		EmitBytesTransferred:               true,
-		DataRootDirectory:                  dataDir,
-		MigrateDataStoreDirectory:          dataDir,
-		MigrateObfuscatedServerListDownloadDirectory: dataDir,
-		MigrateRemoteServerListDownloadFilename:      filepath.Join(dataDir, "server_list_compressed"),
+		DataRootDirectory:                  sessionDir,
+		MigrateDataStoreDirectory:          sessionDir,
+		MigrateObfuscatedServerListDownloadDirectory: sessionDir,
+		MigrateRemoteServerListDownloadFilename:      filepath.Join(sessionDir, "server_list_compressed"),
 	}
 
 	if err := cfg.Commit(true); err != nil {
 		return fmt.Errorf("psiphon config commit failed: %w", err)
 	}
 
-	psiphon.SetNoticeWriter(psiphon.NewNoticeReceiver(func(notice []byte) {
-		defer func() { _ = recover() }()
-		var ev psiphonNoticeEvent
-		if err := json.Unmarshal(notice, &ev); err != nil {
-			return
-		}
-		if onNotice != nil {
-			onNotice(ev.Type, ev.Data)
-		}
-	}))
+	initPsiphonGlobalNoticeRouterOnce()
+	psiphonActiveNoticeFn.Store(&psiphonNoticeCallbackHolder{fn: onNotice})
 	defer func() {
 		defer func() { _ = recover() }()
-		psiphon.SetNoticeWriter(io.Discard)
+		psiphonActiveNoticeFn.Store(nil)
 	}()
 
 	if err := psiphon.OpenDataStore(&cfg); err != nil {
@@ -28898,6 +29034,63 @@ func TestRankAetherMasqueSnisLowestPingFirst(t *testing.T) {
 	}
 }
 
+func TestPsiphonSessionCacheCleanup(t *testing.T) {
+	tmpDir := t.TempDir()
+	staleFiles := []string{
+		"ramer_psiphon_last_good.json",
+		"ramer_psiphon_last_good.json.tmp",
+		"psiphon.boltdb",
+		"psiphon.boltdb.lock",
+		"psiphon.boltdb.tmp",
+		"remote_server_list",
+		"remote_server_list.etag",
+		"server_list_compressed",
+	}
+	for _, f := range staleFiles {
+		if err := os.WriteFile(filepath.Join(tmpDir, f), []byte("stale"), 0o600); err != nil {
+			t.Fatalf("write stale file %s: %v", f, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "datastore"), 0o700); err != nil {
+		t.Fatalf("mkdir datastore: %v", err)
+	}
+
+	// Unrelated marker outside cacheEntries should survive if added in test
+	if err := os.WriteFile(filepath.Join(tmpDir, "custom_note.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write note: %v", err)
+	}
+
+	clearPsiphonSessionCache(tmpDir)
+	if _, err := os.Stat(filepath.Join(tmpDir, "ramer_psiphon_last_good.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected clearPsiphonSessionCache to remove last-good cache")
+	}
+
+	prepareFreshPsiphonDataDir(tmpDir)
+	for _, f := range staleFiles {
+		if _, err := os.Stat(filepath.Join(tmpDir, f)); !os.IsNotExist(err) {
+			t.Fatalf("expected prepareFreshPsiphonDataDir to remove %s", f)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "datastore")); !os.IsNotExist(err) {
+		t.Fatalf("expected prepareFreshPsiphonDataDir to remove datastore dir")
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "custom_note.txt")); err != nil {
+		t.Fatalf("expected unrelated files to stay intact: %v", err)
+	}
+
+	sess1 := prepareFreshPsiphonSessionDir(tmpDir, true)
+	sess2 := prepareFreshPsiphonSessionDir(tmpDir, true)
+	if sess1 == "" || sess2 == "" || sess1 == sess2 {
+		t.Fatalf("expected distinct isolated session dirs, got sess1=%q sess2=%q", sess1, sess2)
+	}
+	if _, err := os.Stat(sess1); !os.IsNotExist(err) {
+		t.Fatalf("expected old session dir %q to be pruned before new session", sess1)
+	}
+	if info, err := os.Stat(sess2); err != nil || !info.IsDir() {
+		t.Fatalf("expected active session dir %q to exist: %v", sess2, err)
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -30734,16 +30927,19 @@ dependencies {
         android:layout_height="match_parent"
         android:clipToPadding="false"
         android:fillViewport="true"
+        android:overScrollMode="never"
         android:scrollbars="none">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:descendantFocusability="beforeDescendants"
+            android:focusableInTouchMode="true"
             android:orientation="vertical"
             android:paddingStart="16dp"
             android:paddingTop="12dp"
             android:paddingEnd="16dp"
-            android:paddingBottom="100dp">
+            android:paddingBottom="116dp">
 
             <!-- ==================== TAB 0: DEDICATED CONNECT SCREEN ==================== -->
             <LinearLayout
@@ -32737,6 +32933,7 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
+                        android:overScrollMode="never"
                         android:scrollbars="none">
 
                         <LinearLayout
@@ -32885,7 +33082,7 @@ dependencies {
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="لیست سرورها مخفی است؛ مخازن پیشنهادی (همایون و انونیموس) و xsparvin تا ۲۵ سرور سالم کشف و ذخیره می‌کنند. مخزن دلخواه را انتخاب و در بخش «اتصال» متصل شوید."
+                            android:text="لیست سرورها مخفی است؛ همه مخازن رایگان تا ۲۵ سرور سالم و پایدار کشف و ذخیره می‌کنند. مخزن دلخواه را انتخاب و در بخش «اتصال» متصل شوید."
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
 
@@ -36232,13 +36429,16 @@ dependencies {
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:fillViewport="true"
+                android:overScrollMode="never"
                 android:scrollbars="vertical">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:descendantFocusability="beforeDescendants"
+                    android:focusableInTouchMode="true"
                     android:orientation="vertical"
-                    android:paddingBottom="10dp">
+                    android:paddingBottom="12dp">
 
                     <TextView
                         android:layout_width="match_parent"
@@ -37359,54 +37559,6 @@ dependencies {
 </FrameLayout>
 `;
 
-  const ramerNativeKt = `package ${safePkg}
-
-object RamerNative {
-    init {
-        System.loadLibrary("ramercore")
-    }
-
-    @JvmStatic
-    external fun startTunnel(tunFd: Int, profileJson: String): String
-
-    @JvmStatic
-    external fun stopTunnel()
-
-    @JvmStatic
-    external fun getStatsJson(): String
-
-    @JvmStatic
-    external fun registerWarp(): String
-
-    @JvmStatic
-    external fun scanWarpEndpoints(privKey: String, peerPubKey: String, deepScan: Boolean = false): String
-
-    @JvmStatic
-    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String, deepScan: Boolean = false): String
-
-    @JvmStatic
-    external fun testProxyDelay(profileJson: String): String
-
-    @JvmStatic
-    external fun measureLivePing(): String
-
-    @JvmStatic
-    external fun scanDnsResolvers(profileJson: String): String
-
-    @JvmStatic
-    external fun getDnsScanProgress(): String
-
-    @JvmStatic
-    external fun stopDnsScan()
-
-    @JvmStatic
-    external fun pingDnsConfig(profileJson: String): String
-
-    @JvmStatic
-    external fun version(): String
-}
-`;
-
   const ramerSecurePrefsKt = `package ${safePkg}
 
 import android.annotation.SuppressLint
@@ -37899,6 +38051,54 @@ class RamerSecurePrefs private constructor(
 }
 `;
 
+
+  const ramerNativeKt = `package ${safePkg}
+
+object RamerNative {
+    init {
+        System.loadLibrary("ramercore")
+    }
+
+    @JvmStatic
+    external fun startTunnel(tunFd: Int, profileJson: String): String
+
+    @JvmStatic
+    external fun stopTunnel()
+
+    @JvmStatic
+    external fun getStatsJson(): String
+
+    @JvmStatic
+    external fun registerWarp(): String
+
+    @JvmStatic
+    external fun scanWarpEndpoints(privKey: String, peerPubKey: String, deepScan: Boolean = false): String
+
+    @JvmStatic
+    external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String, deepScan: Boolean = false): String
+
+    @JvmStatic
+    external fun testProxyDelay(profileJson: String): String
+
+    @JvmStatic
+    external fun measureLivePing(): String
+
+    @JvmStatic
+    external fun scanDnsResolvers(profileJson: String): String
+
+    @JvmStatic
+    external fun getDnsScanProgress(): String
+
+    @JvmStatic
+    external fun stopDnsScan()
+
+    @JvmStatic
+    external fun pingDnsConfig(profileJson: String): String
+
+    @JvmStatic
+    external fun version(): String
+}
+`;
   const ramerConfigEngineKt = `package ${safePkg}
 
 import android.net.Uri
@@ -38365,49 +38565,49 @@ object RamerConfigEngine {
         FreeV2rayRepo(
             id = "homayoun",
             title = "Homayoun (همایون · پیشنهادی)",
-            subtitle = "مخزن پیشنهادی · تا ۲۵ سرور سالم و بروز گیت‌هاب از HomayounConfigs",
+            subtitle = "مخزن پیشنهادی · تا ۲۵ سرور سالم و پایدار گیت‌هاب از HomayounConfigs",
             url = "https://raw.githubusercontent.com/HnCgs/HomayounConfigs/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "anonymous",
             title = "انونیموس (Anonymous · پیشنهادی)",
-            subtitle = "مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور (4n0nymou3)",
+            subtitle = "مخزن پیشنهادی · تجمیع چندمنبعی پرسرعت تا ۲۵ سرور پایدار (4n0nymou3)",
             url = "https://raw.githubusercontent.com/4n0nymou3/multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
         ),
         FreeV2rayRepo(
             id = "ebrasha-public",
             title = "EbraSha (لیست عمومی اصلی)",
-            subtitle = "مجموعه جامع کانفیگ‌های رایگان و بروزرسانی‌شده (All_Configs_Sub)",
+            subtitle = "مجموعه جامع کانفیگ‌های رایگان تا ۲۵ سرور پایدار (All_Configs_Sub)",
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/All_Configs_Sub.txt"
         ),
         FreeV2rayRepo(
             id = "mahsanet",
             title = "مهسانت (MahsaFreeConfig)",
-            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران با پایداری بالا",
+            subtitle = "اشتراک بهینه‌شده ویژه اپراتورهای ایران تا ۲۵ سرور پایدار",
             url = "https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/refs/heads/main/mtn/sub_1.txt"
         ),
         FreeV2rayRepo(
             id = "xsparvin",
             title = "xsparvin (اسپاروین)",
-            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور (xsparvin-config)",
+            subtitle = "مجموعه کانفیگ‌های تست‌شده و پرسرعت تا ۲۵ سرور پایدار (xsparvin-config)",
             url = "https://raw.githubusercontent.com/xsparvin/xsparvin-config/main/configs.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-top100",
             title = "0xRadikal (۱۰۰ کانفیگ برتر)",
-            subtitle = "۱۰۰ کانفیگ برگزیده و تست‌شده از مخزن 0xRadikal / Free-v2ray-Configs",
+            subtitle = "تا ۲۵ سرور برگزیده و پایدار از ۱۰۰ کانفیگ برتر 0xRadikal / Free-v2ray-Configs",
             url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt"
         ),
         FreeV2rayRepo(
             id = "0xradikal-all",
             title = "0xRadikal (کل کانفیگ‌ها / Base64)",
-            subtitle = "مخزن کامل Base64 از تمامی کانفیگ‌های 0xRadikal / Free-v2ray-Configs",
+            subtitle = "کشف و ذخیره تا ۲۵ سرور پایدار از مخزن کامل Base64 / Free-v2ray-Configs",
             url = "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/all/configs_base64.txt"
         ),
         FreeV2rayRepo(
             id = "barry-far",
             title = "باری‌فار (Barry-Far)",
-            subtitle = "کانفیگ‌های پرسرعت و متنوع تجمیع‌شده گیت‌هاب (Sub1)",
+            subtitle = "کانفیگ‌های پرسرعت و متنوع تا ۲۵ سرور پایدار گیت‌هاب (Sub1)",
             url = "https://raw.githubusercontent.com/barry-far/V2ray-config/main/Sub1.txt"
         )
     )
@@ -43063,6 +43263,8 @@ class MainActivity : AppCompatActivity() {
     private var freeRepoResolvingInFlight = false
     private var warpPsiphonPolicyDialog: AlertDialog? = null
     private var ikev2UriImportDialog: AlertDialog? = null
+    private var freeV2rayWarningDialog: AlertDialog? = null
+    private var freeV2rayWarningTick: Runnable? = null
     @Volatile
     private var freeRepoPoolRefreshInFlight = false
     @Volatile
@@ -43163,12 +43365,14 @@ class MainActivity : AppCompatActivity() {
     private var v2raySubVisibleLimit = 60
     private var lastRenderedSubIdForLimit = ""
     private var dockBlurBitmap: Bitmap? = null
+    private var dockBlurAttachedBitmap: Bitmap? = null
     private var dockBlurCanvas: Canvas? = null
     private var dockBlurPixels: IntArray? = null
     private var dockBlurWork: IntArray? = null
     private var dockBlurScheduled = false
     private var isUpdatingDockBlur = false
     private var lastDockBlurAtMs = 0L
+    private var lastDockBlurScrollY = -1
     private var dockBlurTailRunnable: Runnable? = null
 
     // 5-Second Auto-Dismiss Launch Ad Overlay
@@ -43651,10 +43855,10 @@ class MainActivity : AppCompatActivity() {
                                 val lastErr = obj.optString("last_error", "")
                                 val xrayVer = obj.optString("xray_version", "")
 
-                                upTrafficText.text = formatTrafficBytes(bytesUp)
-                                downTrafficText.text = formatTrafficBytes(bytesDown)
+                                upTrafficText.setTextIfChanged(formatTrafficBytes(bytesUp))
+                                downTrafficText.setTextIfChanged(formatTrafficBytes(bytesDown))
                                 if (xrayVer.isNotEmpty()) {
-                                    coreVersionText.text = "Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a"
+                                    coreVersionText.setTextIfChanged("Go v$cachedCoreVersion · Xray v$xrayVer · Psiphon · arm64-v8a")
                                 }
 
                                 if (cstate == "failed") {
@@ -43691,16 +43895,18 @@ class MainActivity : AppCompatActivity() {
 
                                 if (connectionState == "connecting") {
                                     // Never show countdown timer or stale "قطع" while core is starting!
-                                    statusText.text = "در حال برقراری اتصال..."
-                                    connectionTimerText.visibility = View.GONE
+                                    statusText.setTextIfChanged("در حال برقراری اتصال...")
+                                    if (connectionTimerText.visibility != View.GONE) {
+                                        connectionTimerText.visibility = View.GONE
+                                    }
                                     updateHeroCountryBadge("")
                                     val effTransport = if (cstate == "idle" || transport.isEmpty() || transport == "قطع") {
                                         "در حال آماده‌سازی هسته اتصال..."
                                     } else {
                                         transport
                                     }
-                                    statsSubText.text = effTransport
-                                    transportChipText.text = "در حال اتصال"
+                                    statsSubText.setTextIfChanged(effTransport)
+                                    transportChipText.setTextIfChanged("در حال اتصال")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#D97706" else "#FBBF24"))
                                 } else if (connectionState == "connected") {
                                     if (connectedSinceMs == 0L) {
@@ -43711,15 +43917,17 @@ class MainActivity : AppCompatActivity() {
                                     val hh = secTotal / 3600
                                     val mm = (secTotal % 3600) / 60
                                     val ss = secTotal % 60
-                                    connectionTimerText.visibility = View.VISIBLE
-                                    connectionTimerText.text = String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss)
+                                    if (connectionTimerText.visibility != View.VISIBLE) {
+                                        connectionTimerText.visibility = View.VISIBLE
+                                    }
+                                    connectionTimerText.setTextIfChanged(String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss))
                                     val cleanCc = countryCode.trim().uppercase(Locale.US)
                                     if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
                                         freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
                                     }
                                     updateHeroCountryBadge(countryCode)
-                                    statsSubText.text = sanitizeConnectedTransportLabel(transport)
-                                    transportChipText.text = "متصل"
+                                    statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
+                                    transportChipText.setTextIfChanged("متصل")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
                                 }
                             } catch (_: Throwable) {
@@ -44242,13 +44450,17 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(launchAdDismissRunnable)
         uiHandler.removeCallbacks(launchAdTicker)
         uiHandler.removeCallbacks(subAutoRefreshRunnable)
+        freeV2rayWarningTick?.let { uiHandler.removeCallbacks(it) }
+        freeV2rayWarningTick = null
         try {
             warpPsiphonPolicyDialog?.dismiss()
             ikev2UriImportDialog?.dismiss()
+            freeV2rayWarningDialog?.dismiss()
         } catch (_: Throwable) {
         }
         warpPsiphonPolicyDialog = null
         ikev2UriImportDialog = null
+        freeV2rayWarningDialog = null
         try {
             launchAdWebView.stopLoading()
             launchAdWebView.destroy()
@@ -44261,6 +44473,7 @@ class MainActivity : AppCompatActivity() {
             dockBlurBitmap?.recycle()
         } catch (_: Throwable) {
         }
+        dockBlurAttachedBitmap = null
         dockBlurBitmap = null
         dockBlurCanvas = null
         try {
@@ -44276,6 +44489,12 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         super.onDestroy()
+    }
+
+    private fun TextView.setTextIfChanged(value: CharSequence) {
+        if (text?.toString() != value.toString()) {
+            text = value
+        }
     }
 
     private fun formatTrafficBytes(bytes: Long): String {
@@ -45163,25 +45382,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun animateTabIn(target: View) {
         target.animate().cancel()
+        target.scaleX = 1f
+        target.scaleY = 1f
         if (isDeviceWarmOrSaver()) {
             target.alpha = 1f
             target.translationY = 0f
-            target.scaleX = 1f
-            target.scaleY = 1f
             return
         }
         target.alpha = 0f
-        target.translationY = 26f
-        target.scaleX = 0.975f
-        target.scaleY = 0.975f
+        target.translationY = 14f
         target.animate()
             .alpha(1f)
             .translationY(0f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(290L)
-            .setInterpolator(DecelerateInterpolator(2.0f))
-            .withLayer()
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
             .start()
     }
 
@@ -45192,16 +45406,14 @@ class MainActivity : AppCompatActivity() {
             val child = container.getChildAt(i) ?: continue
             child.animate().cancel()
             child.alpha = 0f
-            child.translationY = 18f
-            child.scaleX = 0.985f
-            child.scaleY = 0.985f
+            child.translationY = 14f
+            child.scaleX = 1f
+            child.scaleY = 1f
             child.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(i * 32L)
-                .setDuration(235L)
+                .setStartDelay(i * 28L)
+                .setDuration(210L)
                 .setInterpolator(DecelerateInterpolator(1.8f))
                 .start()
         }
@@ -45268,6 +45480,9 @@ class MainActivity : AppCompatActivity() {
         tabSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
 
         if (tabChanged) {
+            if (::mainWorkspaceScroll.isInitialized) {
+                mainWorkspaceScroll.scrollTo(0, 0)
+            }
             val activeView = when (idx) {
                 0 -> tabConnect
                 1 -> tabConfigs
@@ -49662,10 +49877,7 @@ class MainActivity : AppCompatActivity() {
             .apply()
     }
 
-    private fun freeRepoTargetPoolSize(repoId: String): Int = when (repoId) {
-        "homayoun", "anonymous", "xsparvin" -> 25
-        else -> 10
-    }
+    private fun freeRepoTargetPoolSize(@Suppress("UNUSED_PARAMETER") repoId: String): Int = 25
 
     private data class FreeDelayProbe(
         val ok: Boolean,
@@ -49811,10 +50023,7 @@ class MainActivity : AppCompatActivity() {
                     var stableAdded = 0
                     val remainingNeeded = (targetPoolSize - existingSet.size).coerceAtLeast(0)
                     if (remainingNeeded > 0) {
-                        val scanLimit = when (snapshotRepo.id) {
-                            "homayoun", "anonymous", "xsparvin" -> 240
-                            else -> 120
-                        }
+                        val scanLimit = 240
                         val candidates = fetched.uris
                             .filter { it !in existingSet }
                             .shuffled()
@@ -52395,6 +52604,122 @@ class MainActivity : AppCompatActivity() {
         animateDialogCardEntrance(container)
     }
 
+    private fun showFreeV2rayWarningDialog(repoTitle: String, onProceed: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        try {
+            if (freeV2rayWarningDialog?.isShowing == true) return
+        } catch (_: Throwable) {
+        }
+        freeV2rayWarningTick?.let { uiHandler.removeCallbacks(it) }
+        freeV2rayWarningTick = null
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        val rootCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isDayTheme) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(20), dp(20), dp(20), dp(18))
+        }
+        val titleTv = TextView(this).apply {
+            text = "هشدار امنیت مخزن رایگان ($repoTitle)"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(if (isDayTheme) "#B45309" else "#FBBF24"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        val bodyTv = TextView(this).apply {
+            text = RamerConfigEngine.FREE_V2RAY_WARNING_TEXT
+            textSize = 12.5f
+            setLineSpacing(0f, 1.45f)
+            setTextColor(Color.parseColor(if (isDayTheme) "#1E293B" else "#E2E8F0"))
+            setPadding(0, 0, 0, dp(16))
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnCancel = Button(this).apply {
+            text = "لغو"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#DC2626" else "#F87171"))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        }
+        var remainingSec = 10
+        val btnProceed = Button(this).apply {
+            text = "ادامه اتصال (\${toPersianDigits(remainingSec)} ثانیه)"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(if (isDayTheme) "#64748B" else "#94A3B8"))
+            isEnabled = false
+            alpha = 0.6f
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.55f).apply { marginStart = dp(6) }
+        }
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnProceed)
+        rootCard.addView(titleTv)
+        rootCard.addView(bodyTv)
+        rootCard.addView(btnRow)
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(rootCard)
+            .setCancelable(true)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        freeV2rayWarningDialog = dialog
+
+        val countdownTask = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed || !dialog.isShowing) return
+                remainingSec--
+                if (remainingSec > 0) {
+                    btnProceed.text = "ادامه اتصال (\${toPersianDigits(remainingSec)} ثانیه)"
+                    uiHandler.postDelayed(this, 1000L)
+                } else {
+                    freeV2rayWarningTick = null
+                    btnProceed.isEnabled = true
+                    btnProceed.alpha = 1f
+                    btnProceed.setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+                    btnProceed.setTextColor(Color.WHITE)
+                    btnProceed.text = "ادامه اتصال ✓"
+                }
+            }
+        }
+        freeV2rayWarningTick = countdownTask
+
+        btnCancel.setOnClickListener {
+            uiHandler.removeCallbacks(countdownTask)
+            freeV2rayWarningTick = null
+            dialog.dismiss()
+            if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
+        }
+        btnProceed.setOnClickListener {
+            if (!btnProceed.isEnabled) return@setOnClickListener
+            uiHandler.removeCallbacks(countdownTask)
+            freeV2rayWarningTick = null
+            dialog.dismiss()
+            if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
+            onProceed()
+        }
+        dialog.setOnDismissListener {
+            uiHandler.removeCallbacks(countdownTask)
+            if (freeV2rayWarningTick === countdownTask) freeV2rayWarningTick = null
+            if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
+        }
+        dialog.show()
+        animateDialogCardEntrance(rootCard)
+        uiHandler.postDelayed(countdownTask, 1000L)
+    }
+
     private fun startIsolatedV2rayConnection(attemptId: Long) {
         val freeRepo = if (activeFreeRepoId.isNotEmpty()) {
             RamerConfigEngine.FREE_V2RAY_REPOS.firstOrNull { it.id == activeFreeRepoId }
@@ -52402,7 +52727,9 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            showFreeV2rayWarningDialog(freeRepo.title) {
+                startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            }
             return
         }
 
@@ -52626,10 +52953,7 @@ class MainActivity : AppCompatActivity() {
                     return@Thread
                 }
 
-                val candidateLimit = when (repo.id) {
-                    "homayoun", "anonymous", "xsparvin" -> 200
-                    else -> 120
-                }
+                val candidateLimit = 200
                 val candidates = fetched.uris
                     .filter { it != rememberedUri }
                     .shuffled()
@@ -53405,20 +53729,24 @@ class MainActivity : AppCompatActivity() {
         val code = rawCode.trim().uppercase(Locale.US)
         if (connectionState != "connected" || code.length != 2) {
             lastCountryCode = ""
-            connectedCountryBadge.animate().cancel()
-            connectedCountryBadge.visibility = View.GONE
+            if (connectedCountryBadge.visibility != View.GONE) {
+                connectedCountryBadge.animate().cancel()
+                connectedCountryBadge.visibility = View.GONE
+            }
             return
         }
         val name = RamerConfigEngine.countryPersianName(code)
         val hasAsset = resolveFlagDrawableRes(code) != 0
         val emoji = RamerConfigEngine.countryFlagEmoji(code)
         if (name.isEmpty() || (!hasAsset && emoji.isEmpty())) {
-            connectedCountryBadge.animate().cancel()
-            connectedCountryBadge.visibility = View.GONE
+            if (connectedCountryBadge.visibility != View.GONE) {
+                connectedCountryBadge.animate().cancel()
+                connectedCountryBadge.visibility = View.GONE
+            }
             return
         }
         bindFlagToViews(code, connectedFlagImage, connectedFlagText)
-        connectedCountryNameText.text = name
+        connectedCountryNameText.setTextIfChanged(name)
         val wasHidden = connectedCountryBadge.visibility != View.VISIBLE
         if (wasHidden || lastCountryCode != code) {
             lastCountryCode = code
@@ -54820,13 +55148,22 @@ class MainActivity : AppCompatActivity() {
         bottomDockBlurBackdrop.clipToOutline = true
 
         mainWorkspaceScroll.viewTreeObserver.addOnScrollChangedListener {
-            scheduleBottomDockBlurUpdate()
+            if (isUpdatingDockBlur) return@addOnScrollChangedListener
+            val curY = mainWorkspaceScroll.scrollY
+            if (curY != lastDockBlurScrollY) {
+                lastDockBlurScrollY = curY
+                scheduleBottomDockBlurUpdate()
+            }
         }
-        mainWorkspaceScroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            scheduleBottomDockBlurUpdate()
+        mainWorkspaceScroll.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                scheduleBottomDockBlurUpdate()
+            }
         }
-        bottomDockGlassShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            scheduleBottomDockBlurUpdate()
+        bottomDockGlassShell.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                scheduleBottomDockBlurUpdate()
+            }
         }
         scheduleBottomDockBlurUpdate()
     }
@@ -54878,6 +55215,7 @@ class MainActivity : AppCompatActivity() {
             }
             bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             dockBlurBitmap = bmp
+            dockBlurAttachedBitmap = null
             dockBlurCanvas = Canvas(bmp)
         }
         val canvas = dockBlurCanvas ?: Canvas(bmp).also { dockBlurCanvas = it }
@@ -54894,8 +55232,12 @@ class MainActivity : AppCompatActivity() {
             canvas.restoreToCount(saveCount)
 
             fastSeparableBlur(bmp, radius = 9)
-            bottomDockBlurBackdrop.setImageBitmap(bmp)
-            bottomDockBlurBackdrop.invalidate()
+            if (dockBlurAttachedBitmap !== bmp) {
+                dockBlurAttachedBitmap = bmp
+                bottomDockBlurBackdrop.setImageBitmap(bmp)
+            } else {
+                bottomDockBlurBackdrop.invalidate()
+            }
         } catch (_: Throwable) {
         } finally {
             isUpdatingDockBlur = false

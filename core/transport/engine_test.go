@@ -2322,3 +2322,60 @@ func TestRankAetherMasqueSnisLowestPingFirst(t *testing.T) {
 	}
 }
 
+func TestPsiphonSessionCacheCleanup(t *testing.T) {
+	tmpDir := t.TempDir()
+	staleFiles := []string{
+		"ramer_psiphon_last_good.json",
+		"ramer_psiphon_last_good.json.tmp",
+		"psiphon.boltdb",
+		"psiphon.boltdb.lock",
+		"psiphon.boltdb.tmp",
+		"remote_server_list",
+		"remote_server_list.etag",
+		"server_list_compressed",
+	}
+	for _, f := range staleFiles {
+		if err := os.WriteFile(filepath.Join(tmpDir, f), []byte("stale"), 0o600); err != nil {
+			t.Fatalf("write stale file %s: %v", f, err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(tmpDir, "datastore"), 0o700); err != nil {
+		t.Fatalf("mkdir datastore: %v", err)
+	}
+
+	// Unrelated marker outside cacheEntries should survive if added in test
+	if err := os.WriteFile(filepath.Join(tmpDir, "custom_note.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write note: %v", err)
+	}
+
+	clearPsiphonSessionCache(tmpDir)
+	if _, err := os.Stat(filepath.Join(tmpDir, "ramer_psiphon_last_good.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected clearPsiphonSessionCache to remove last-good cache")
+	}
+
+	prepareFreshPsiphonDataDir(tmpDir)
+	for _, f := range staleFiles {
+		if _, err := os.Stat(filepath.Join(tmpDir, f)); !os.IsNotExist(err) {
+			t.Fatalf("expected prepareFreshPsiphonDataDir to remove %s", f)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "datastore")); !os.IsNotExist(err) {
+		t.Fatalf("expected prepareFreshPsiphonDataDir to remove datastore dir")
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, "custom_note.txt")); err != nil {
+		t.Fatalf("expected unrelated files to stay intact: %v", err)
+	}
+
+	sess1 := prepareFreshPsiphonSessionDir(tmpDir, true)
+	sess2 := prepareFreshPsiphonSessionDir(tmpDir, true)
+	if sess1 == "" || sess2 == "" || sess1 == sess2 {
+		t.Fatalf("expected distinct isolated session dirs, got sess1=%q sess2=%q", sess1, sess2)
+	}
+	if _, err := os.Stat(sess1); !os.IsNotExist(err) {
+		t.Fatalf("expected old session dir %q to be pruned before new session", sess1)
+	}
+	if info, err := os.Stat(sess2); err != nil || !info.IsDir() {
+		t.Fatalf("expected active session dir %q to exist: %v", sess2, err)
+	}
+}
+
