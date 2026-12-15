@@ -2845,6 +2845,8 @@ test('v1.1.9: Psiphon-via-Aether Stage 1->2 crash & reconnect fixes, 25-server p
   assert.match(engineGo, /viaAetherPassAttempts/);
   assert.match(engineGo, /abortAndWaitGlobalPsiphon\(8 \* time\.Second\)/);
   assert.match(aetherGo, /if e\.isChildUpstream \{/);
+  assert.match(engineTestGo, /"os"/);
+  assert.match(engineTestGo, /"path\/filepath"/);
   assert.match(engineTestGo, /prepareFreshPsiphonSessionDir\(/);
 
   // 2. All 8 Free V2Ray repos target 25 stable servers
