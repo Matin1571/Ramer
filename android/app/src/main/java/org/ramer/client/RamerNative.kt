@@ -21,6 +21,14 @@ object RamerNative {
     external fun scanWarpEndpoints(privKey: String, peerPubKey: String, deepScan: Boolean = false): String
 
     @JvmStatic
+    external fun scanWarpEndpointsWithMode(
+        privKey: String,
+        peerPubKey: String,
+        deepScan: Boolean = false,
+        ipMode: String = "all"
+    ): String
+
+    @JvmStatic
     external fun scanPsiphonCdn(cdnProvider: String, cdnSni: String, deepScan: Boolean = false): String
 
     @JvmStatic

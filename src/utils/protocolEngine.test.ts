@@ -12,8 +12,10 @@ import {
   buildProxyUriFromParsed,
   buildPsiphonProfile,
   buildWarpMasqueConfig,
+  CLEAN_WARP_ENDPOINTS,
   computeMultiMillionPoolCapacity,
   computeSubscriptionMetrics,
+  CORE_MASQUE_WHITELIST_SNIS,
   createDefaultDnsServerProfile,
   customizeDnsSearchResults,
   decodeSubscriptionHeaderTitle,
@@ -1570,7 +1572,7 @@ test('PQ VLESS encryption, full Xray v26 fields round-trip, AdBlocker & Kill Swi
   const adDeviceSafety = adDnsBundle.device_safety as Record<string, unknown>;
   assert.equal(adDeviceSafety.ad_blocker, true);
 
-  // 5. Android templates & Go templates enforce AdBlocker + Kill Switch default OFF, domain-only AdBlocker (no geosite), full V2Ray fields UI, and persistent timer
+  // 5. Android templates & Go templates enforce Kill Switch default ON, AdBlocker default OFF, domain-only AdBlocker (no geosite), full V2Ray fields UI, and persistent timer
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -1585,14 +1587,14 @@ test('PQ VLESS encryption, full Xray v26 fields round-trip, AdBlocker & Kill Swi
   const ramerConfigKt = files.find((f) => f.path === 'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt')!;
   const transportGo = files.find((f) => f.path === 'core/transport/engine.go')!;
 
-  assert.match(layoutXml.content, /android:id="@\+id\/chkKillSwitch"[\s\S]{0,220}android:checked="false"/);
+  assert.match(layoutXml.content, /android:id="@\+id\/chkKillSwitch"[\s\S]{0,220}android:checked="true"/);
   assert.match(layoutXml.content, /android:id="@\+id\/chkAdBlocker"[\s\S]{0,220}android:checked="false"/);
   assert.match(layoutXml.content, /id\/btnToggleV2rayAdvancedFields/);
   assert.match(layoutXml.content, /id\/v2rayAdvancedFieldsBox/);
   assert.match(layoutXml.content, /id\/btnApplyAdvancedFieldsToUri/);
 
   assert.match(mainActivityKt.content, /KEY_AD_BLOCKER/);
-  assert.match(mainActivityKt.content, /KEY_GUARDRAILS_DEFAULT_OFF_V110/);
+  assert.match(mainActivityKt.content, /KEY_GUARDRAILS_DEFAULT_ON_V119/);
   assert.match(mainActivityKt.content, /populateV2rayAdvancedFields/);
   assert.match(mainActivityKt.content, /getConnectedSinceEpochMs/);
 
@@ -2157,6 +2159,11 @@ test('Go CI fixes, WireGuard/AmneziaWG/SOCKS, multi-config split, QR/Share URIs,
   assert.equal(MAX_QPS_PER_RESOLVER, 10);
   assert.ok(EXTENDED_OFFLINE_RESOLVERS.length >= 25);
   assert.equal(FREE_V2RAY_REPOS[0].id, 'homayoun');
+  assert.ok(MASQUE_WHITELIST_SNIS.length >= 1000, `Expected >= 1000 MASQUE SNIs, got ${MASQUE_WHITELIST_SNIS.length}`);
+  assert.equal(new Set(MASQUE_WHITELIST_SNIS).size, MASQUE_WHITELIST_SNIS.length);
+  for (const sni of MASQUE_WHITELIST_SNIS) {
+    assert.match(sni, /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/);
+  }
   assert.ok(MASQUE_WHITELIST_SNIS.includes('chatgpt.com'));
   assert.ok(MASQUE_WHITELIST_SNIS.includes('github.com'));
   assert.ok(!MASQUE_WHITELIST_SNIS.includes('www.cloudflare.com' as never));
@@ -2857,9 +2864,11 @@ test('v1.1.9: Psiphon-via-Aether Stage 1->2 crash & reconnect fixes, 25-server p
   assert.match(cfgKt, /تا ۲۵ سرور/);
   assert.match(layoutXml, /همه مخازن رایگان تا ۲۵ سرور سالم و پایدار/);
 
-  // 3. Restored 10-second Free repo warning dialog (without WARP-in-WARP option)
+  // 3. Restored 10-second Free repo warning dialog (shown once until acknowledged)
+  assert.match(mainKt, /KEY_FREE_V2RAY_WARNING_ACK/);
   assert.match(mainKt, /showFreeV2rayWarningDialog\(freeRepo\.title\)/);
   assert.match(mainKt, /var remainingSec = 10/);
+  assert.match(hardenerTsx, /FREE_V2RAY_WARNING_ACK_KEY/);
   assert.match(hardenerTsx, /data-testid="free-repo-warning-modal"/);
   assert.match(hardenerTsx, /data-testid="btn-free-repo-warning-cancel"/);
   assert.match(hardenerTsx, /data-testid="btn-free-repo-warning-proceed"/);
@@ -2871,6 +2880,160 @@ test('v1.1.9: Psiphon-via-Aether Stage 1->2 crash & reconnect fixes, 25-server p
   assert.match(webCss, /overscroll-behavior-y:\s*none/);
   assert.match(webCss, /scrollbar-gutter:\s*stable/);
 });
+
+test('1000+ MASQUE SNIs, wave probing, once-only Free V2Ray warning, and Kill Switch/DNS leak defaults stay aligned across Web/Android/Go', () => {
+  const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');
+  const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const svcKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
+  const safetyTsx = fs.readFileSync('src/components/BlackoutSafety.tsx', 'utf8');
+  const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
+
+  // 1. Go & Kotlin MASQUE whitelist count >= 1000 and wave prober enabled
+  const goSniMatch = aetherGo.match(/var defaultMasqueWhitelistSnis = \[\]string\{([\s\S]*?)\n\}/);
+  assert.ok(goSniMatch, 'Missing Go defaultMasqueWhitelistSnis');
+  const goSnis = Array.from(goSniMatch[1].matchAll(/"([^"]+)"/g)).map((m) => m[1]);
+  assert.ok(goSnis.length >= 1000, `Expected >= 1000 Go SNIs, got ${goSnis.length}`);
+  assert.equal(goSnis.length, MASQUE_WHITELIST_SNIS.length);
+  assert.match(aetherGo, /masqueGlobalGoodSnis/);
+  assert.match(aetherGo, /masqueProbeWaveSeq/);
+  assert.match(engineTestGo, /len\(candsEmpty\) < 1000/);
+
+  const ktSniMatch = cfgKt.match(/val MASQUE_WHITELIST_SNIS = listOf\(([\s\S]*?)\n    \)/);
+  assert.ok(ktSniMatch, 'Missing Kotlin MASQUE_WHITELIST_SNIS');
+  const ktSnis = Array.from(ktSniMatch[1].matchAll(/"([^"]+)"/g)).map((m) => m[1]);
+  assert.ok(ktSnis.length >= 1000, `Expected >= 1000 Kotlin SNIs, got ${ktSnis.length}`);
+  assert.equal(ktSnis.length, MASQUE_WHITELIST_SNIS.length);
+
+  // 2. Kill Switch & DNS leak default ON
+  assert.match(appTsx, /killSwitch:\s*true[\s\S]{0,120}dnsLeakProtection:\s*true/);
+  assert.match(appTsx, /GUARDRAILS_ON_MIGRATION_KEY/);
+  assert.match(safetyTsx, /Kill Switch و مسدودسازی نشت DNS:[\s\S]{0,120}پیش‌فرض روشن/);
+  assert.match(cfgKt, /val killSwitch: Boolean = true/);
+  assert.match(cfgKt, /val dnsLeakProtection: Boolean = true/);
+  assert.match(cfgKt, /killSwitch: Boolean = true/);
+  assert.match(svcKt, /optBoolean\("kill_switch",\s*true\)/);
+  assert.match(mainKt, /KEY_GUARDRAILS_DEFAULT_ON_V119/);
+
+  // 3. Free V2Ray 10s notice only persists after user acknowledges
+  assert.match(mainKt, /appPrefs\(\)\.edit\(\)\.putBoolean\(KEY_FREE_V2RAY_WARNING_ACK,\s*true\)\.apply\(\)/);
+  assert.match(hardenerTsx, /localStorage\.setItem\(FREE_V2RAY_WARNING_ACK_KEY,\s*'1'\)/);
+});
+
+test('v1.1.9 Batch B: H2 vs H3 real-data verification, dual-stack IPv4/IPv6 scanning, Deep MASQUE SNI toggle, and template parity', () => {
+  const jniGo = fs.readFileSync('core/ramer_jni.go', 'utf8');
+  const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
+  const nativeKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerNative.kt', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
+  const warpTsx = fs.readFileSync('src/components/WarpStudio.tsx', 'utf8');
+
+  // 1. Core vs Deep MASQUE SNI whitelist & Web config builder behavior
+  assert.equal(CORE_MASQUE_WHITELIST_SNIS.length, 23);
+  assert.ok(MASQUE_WHITELIST_SNIS.length >= 1000);
+  assert.ok(CLEAN_WARP_ENDPOINTS.some((ep) => ep.family === 'IPv6'));
+  assert.ok(CLEAN_WARP_ENDPOINTS.some((ep) => ep.family === 'IPv4'));
+
+  const sampleCreds = {
+    deviceId: 'dev_test',
+    privateKey: 'priv_test',
+    publicKey: 'pub_test',
+    ipv4: '172.16.0.2/32',
+    ipv6: '2606:4700:110::2/128',
+    peerPublicKey: 'peer_test',
+    registrationMode: 'local-x25519' as const,
+    statusNote: 'ok',
+  };
+
+  const baseReq = {
+    regime: 'auto' as const,
+    aetherProto: 'auto' as const,
+    aetherTransport: 'auto' as const,
+    endpointIp: '162.159.193.10',
+    endpointPort: 443,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256] as [number, number],
+    enableH2Fallback: true,
+    domesticSplitTunnel: true,
+  };
+
+  const defaultOut = (buildWarpMasqueConfig(sampleCreds, baseReq) as { outbounds: Array<Record<string, unknown>> }).outbounds[0];
+  const defaultTls = defaultOut.tls as { whitelist_snis: string[]; ipv6_fallback: boolean };
+  assert.equal(defaultOut.masque_deep_sni, false);
+  assert.equal(defaultTls.whitelist_snis.length, 23);
+  assert.equal(defaultOut.scan_ip_mode, 'all');
+  assert.equal(defaultTls.ipv6_fallback, true);
+
+  const deepIpv4Out = (
+    buildWarpMasqueConfig(sampleCreds, {
+      ...baseReq,
+      masqueDeepSni: true,
+      scanIpMode: 'ipv4',
+    }) as { outbounds: Array<Record<string, unknown>> }
+  ).outbounds[0];
+  const deepIpv4Tls = deepIpv4Out.tls as { whitelist_snis: string[]; ipv6_fallback: boolean };
+  assert.equal(deepIpv4Out.masque_deep_sni, true);
+  assert.equal(deepIpv4Tls.whitelist_snis.length, MASQUE_WHITELIST_SNIS.length);
+  assert.equal(deepIpv4Out.scan_ip_mode, 'ipv4');
+  assert.equal(deepIpv4Tls.ipv6_fallback, false);
+
+  const ipv6OnlyCfg = buildWarpMasqueConfig(sampleCreds, {
+    ...baseReq,
+    scanIpMode: 'ipv6',
+  }) as { dns: { strategy: string }; outbounds: Array<Record<string, unknown>> };
+  const ipv6OnlyOut = ipv6OnlyCfg.outbounds[0];
+  const ipv6OnlyTls = ipv6OnlyOut.tls as { ipv6_fallback: boolean };
+  assert.equal(ipv6OnlyOut.scan_ip_mode, 'ipv6');
+  assert.equal(ipv6OnlyTls.ipv6_fallback, true);
+  assert.equal(ipv6OnlyCfg.dns.strategy, 'prefer_ipv6');
+
+  // 2. Go core parity: H2/H3 real-data probe + dual-stack scanner + Deep SNI flag
+  assert.match(engineGo, /MasqueDeepSni\s+bool\s+`json:"masque_deep_sni"`/);
+  assert.match(jniGo, /Java_org_ramer_client_RamerNative_scanWarpEndpointsWithMode/);
+  assert.match(aetherGo, /func probeMciMasqueRealData\(/);
+  assert.match(aetherGo, /func selectBetterMasqueLeg\(/);
+  assert.match(aetherGo, /func ScanWarpEndpointsWithModeJSON\(/);
+  assert.match(aetherGo, /func resolveAetherMasqueSniCandidatesWithDeep\(/);
+  assert.match(aetherGo, /mciWarpIPv6Endpoints/);
+  assert.match(engineTestGo, /func TestAetherDualStackScannerAndH2H3Winner/);
+
+  // 3. Android & Web parity: IP mode selector, IPv6-safe parsing, and Deep MASQUE SNI switch
+  assert.match(nativeKt, /external fun scanWarpEndpointsWithMode\(/);
+  assert.match(cfgKt, /CLEAN_WARP_IPV6_ENDPOINTS/);
+  assert.match(cfgKt, /fun splitHostPortSafe\(/);
+  assert.match(cfgKt, /masqueDeepSni:\s*Boolean = false/);
+  assert.match(mainKt, /KEY_WARP_SCAN_IP_MODE/);
+  assert.match(mainKt, /KEY_WARP_MASQUE_DEEP_SNI/);
+  assert.match(layoutXml, /android:id="@\+id\/btnScanModeBoth"/);
+  assert.match(layoutXml, /android:id="@\+id\/switchWarpMasqueDeepSni"/);
+  assert.match(warpTsx, /data-testid="warp-masque-deep-sni-toggle"/);
+  assert.match(warpTsx, /data-testid=\{`warp-scan-ip-\$\{opt\.id\}`\}/);
+
+  // 4. GitHub template generator produces byte-identical core & Android files
+  const generatedFiles = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.1.9',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  for (const gen of generatedFiles) {
+    if (!gen.content || gen.isBase64) continue;
+    if (fs.existsSync(gen.path)) {
+      const disk = fs.readFileSync(gen.path, 'utf8');
+      assert.equal(gen.content, disk, `Template mismatch for ${gen.path}`);
+    }
+  }
+});
+
 
 
 

@@ -67,6 +67,7 @@ interface ProtocolHardenerProps {
 
 const MANUAL_V2RAY_STORAGE_KEY = 'ramer_manual_v2ray_configs_v1';
 const FREE_V2RAY_REPO_STORAGE_KEY = 'ramer_active_free_repo_v1';
+const FREE_V2RAY_WARNING_ACK_KEY = 'ramer_free_v2ray_warning_ack_v1';
 
 const SAMPLE_VLESS_URI =
   'vless://9f8c2a10-4b3e-4d91-a211-1234567890ab@188.114.97.3:443?security=tls&sni=edge.ramer-demo.org&type=ws&path=%2Fws#Ramer-Edge';
@@ -704,6 +705,14 @@ export function ProtocolHardener({
   };
 
   const handleSelectFreeRepo = (repoId: string, repoTitle: string) => {
+    try {
+      if (window.localStorage.getItem(FREE_V2RAY_WARNING_ACK_KEY) === '1') {
+        applyFreeRepoSelection(repoId, repoTitle);
+        return;
+      }
+    } catch {
+      // fallback to showing modal
+    }
     setPendingFreeRepoConfirm({ id: repoId, title: repoTitle });
     setFreeRepoWarningSeconds(10);
   };
@@ -2850,6 +2859,11 @@ export function ProtocolHardener({
                   onClick={() => {
                     const chosen = pendingFreeRepoConfirm;
                     setPendingFreeRepoConfirm(null);
+                    try {
+                      window.localStorage.setItem(FREE_V2RAY_WARNING_ACK_KEY, '1');
+                    } catch {
+                      // ignore storage error
+                    }
                     if (chosen) {
                       applyFreeRepoSelection(chosen.id, chosen.title);
                     }

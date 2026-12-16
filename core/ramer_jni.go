@@ -121,6 +121,34 @@ func Java_org_ramer_client_RamerNative_scanWarpEndpoints(env *C.JNIEnv, cls C.jc
 	return returnCStringToJava(env, transport.ScanWarpEndpointsDeepJSON(privStr, peerStr, deepJ != 0))
 }
 
+//export Java_org_ramer_client_RamerNative_scanWarpEndpointsWithMode
+func Java_org_ramer_client_RamerNative_scanWarpEndpointsWithMode(env *C.JNIEnv, cls C.jclass, privJ C.jstring, peerPubJ C.jstring, deepJ C.jboolean, ipModeJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"endpoints":[],"error":"native panic recovered"}`)
+		}
+	}()
+	privC := C.ramerJstrToC(env, privJ)
+	privStr := ""
+	if privC != nil {
+		privStr = C.GoString(privC)
+		C.ramerReleaseJstr(env, privJ, privC)
+	}
+	peerC := C.ramerJstrToC(env, peerPubJ)
+	peerStr := ""
+	if peerC != nil {
+		peerStr = C.GoString(peerC)
+		C.ramerReleaseJstr(env, peerPubJ, peerC)
+	}
+	modeC := C.ramerJstrToC(env, ipModeJ)
+	modeStr := "all"
+	if modeC != nil {
+		modeStr = C.GoString(modeC)
+		C.ramerReleaseJstr(env, ipModeJ, modeC)
+	}
+	return returnCStringToJava(env, transport.ScanWarpEndpointsWithModeJSON(privStr, peerStr, deepJ != 0, modeStr))
+}
+
 //export Java_org_ramer_client_RamerNative_testProxyDelay
 func Java_org_ramer_client_RamerNative_testProxyDelay(env *C.JNIEnv, cls C.jclass, profileJ C.jstring) (out C.jstring) {
 	defer func() {

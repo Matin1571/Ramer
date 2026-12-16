@@ -2637,6 +2637,57 @@
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnScanModeBoth"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="1.2"
+                                android:background="@drawable/bg_btn_tile_active_teal"
+                                android:stateListAnimator="@null"
+                                android:text="هر دو (IPv4 + IPv6)"
+                                android:textAllCaps="false"
+                                android:textColor="#FFFFFF"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanModeIpv4"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="4dp"
+                                android:layout_weight="0.9"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="فقط IPv4"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnScanModeIpv6"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_weight="0.9"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="فقط IPv6"
+                                android:textAllCaps="false"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_switch_card"
                             android:tag="bg_switch_card"
@@ -2666,13 +2717,57 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
-                                    android:text="جستجوی گسترده روی رنج‌های بیشتر و پورت‌های جایگزین کلودفلر"
+                                    android:text="جستجوی گسترده روی رنج‌های بیشتر IPv4/IPv6 و پورت‌های جایگزین"
                                     android:textColor="#94A3B8"
                                     android:textSize="10.5sp" />
                             </LinearLayout>
 
                             <androidx.appcompat.widget.SwitchCompat
                                 android:id="@+id/switchWarpDeepScan"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:checked="false" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_switch_card"
+                            android:tag="bg_switch_card"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="10dp"
+                            android:paddingEnd="12dp"
+                            android:paddingBottom="10dp">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="اسکن عمیق MASQUE SNI (۲۰۰۰+ دامنه)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="خاموش = ۲۳ دامنه سریع و منتخب · روشن = بررسی گسترده بیش از ۲۰۰۰ SNI ضد فیلتر"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchWarpMasqueDeepSni"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:checked="false" />
@@ -2686,7 +2781,7 @@
                             android:background="@drawable/bg_input"
                             android:tag="bg_input"
                             android:padding="10dp"
-                            android:text="اسکن واقعی با هندشیک Noise-IK روی IPها و پورت‌های تمیز کلودفلر انجام می‌شود."
+                            android:text="اسکن واقعی IPv4/IPv6 با تست همزمان MASQUE H2/H3 و Noise-IK روی اندپوینت‌های کلودفلر انجام می‌شود."
                             android:textColor="#CBD5E1"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -5293,7 +5388,7 @@
                             android:id="@+id/chkKillSwitch"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:checked="false"
+                            android:checked="true"
                             android:text="جلوگیری از نشت DNS و Kill Switch"
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />

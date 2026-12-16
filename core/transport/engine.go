@@ -56,6 +56,7 @@ type ClientProfile struct {
 	ConnectTimeoutSec  int      `json:"connect_timeout_sec"`
 	Sni                string   `json:"sni"`
 	MasqueSni          string   `json:"masque_sni"`
+	MasqueDeepSni      bool     `json:"masque_deep_sni"`
 	SharedSecret       string   `json:"shared_secret"`
 	MaxQPS             int      `json:"max_qps_per_resolver"`
 	Resolvers          []string `json:"resolvers"`

@@ -1128,10 +1128,14 @@ func TestDirectAetherMasqueCandidatePriorityAndPipe(t *testing.T) {
 		t.Fatalf("expected empty peer certs to fail SPKI pin check")
 	}
 
-	// 5b. Whitelisted MASQUE SNI rotation vs custom masque_sni override & IPv6 dial list
-	candsEmpty, isCustomEmpty := resolveAetherMasqueSniCandidates("", "")
-	if isCustomEmpty || len(candsEmpty) < 24 || candsEmpty[0] != "www.cloudflare.com" {
-		t.Fatalf("expected default + 23 whitelisted SNIs, got custom=%v len=%d cands=%v", isCustomEmpty, len(candsEmpty), candsEmpty)
+	// 5b. Core (23 SNIs) vs Deep MASQUE SNI (2000+) rotation vs custom masque_sni override & IPv6 dial list
+	candsCore, isCustomCore := resolveAetherMasqueSniCandidates("", "")
+	if isCustomCore || len(candsCore) < 24 || len(candsCore) >= 100 || candsCore[0] != "www.cloudflare.com" {
+		t.Fatalf("expected core ~25 SNIs when deepSni=false, got custom=%v len=%d", isCustomCore, len(candsCore))
+	}
+	candsEmpty, isCustomEmpty := resolveAetherMasqueSniCandidatesWithDeep("", "", true)
+	if isCustomEmpty || len(candsEmpty) < 1000 || candsEmpty[0] != "www.cloudflare.com" {
+		t.Fatalf("expected default + 1000+ whitelisted SNIs when deepSni=true, got custom=%v len=%d", isCustomEmpty, len(candsEmpty))
 	}
 	for _, mustDomain := range []string{"chatgpt.com", "speedtest.net", "npmjs.com", "github.com", "samsung.com", "qaraati.ir"} {
 		if !containsStringFold(candsEmpty, mustDomain) {
@@ -2322,6 +2326,32 @@ func TestRankAetherMasqueSnisLowestPingFirst(t *testing.T) {
 	if ranked[2] != cands[1] {
 		t.Fatalf("expected failed SNI %q ranked last, got %v", cands[1], ranked)
 	}
+
+	// Verify >1000-SNI wave probing when deepSni=true discovers fast SNIs past index 10
+	deepCands, _ := resolveAetherMasqueSniCandidatesWithDeep("", "www.cloudflare.com", true)
+	if len(deepCands) < 1000 {
+		t.Fatalf("expected >= 1000 SNI candidates when deepSni=true, got %d", len(deepCands))
+	}
+	largeLatencies := map[string]struct {
+		rtt time.Duration
+		ok  bool
+	}{
+		deepCands[35]: {rtt: 74 * time.Millisecond, ok: true},
+		deepCands[15]: {rtt: 19 * time.Millisecond, ok: true},
+	}
+	rankedLarge := rankAetherMasqueSnisByPing(context.Background(), deepCands, func(_ context.Context, sni string) (time.Duration, bool) {
+		res, exists := largeLatencies[sni]
+		if !exists {
+			return 0, false
+		}
+		return res.rtt, res.ok
+	})
+	if len(rankedLarge) != len(deepCands) {
+		t.Fatalf("expected %d ranked SNIs, got %d", len(deepCands), len(rankedLarge))
+	}
+	if rankedLarge[0] != deepCands[15] || rankedLarge[1] != deepCands[35] {
+		t.Fatalf("expected fast SNIs past index 10 (%q, %q) ranked first, got %v", deepCands[15], deepCands[35], rankedLarge[:4])
+	}
 }
 
 func TestPsiphonSessionCacheCleanup(t *testing.T) {
@@ -2381,3 +2411,61 @@ func TestPsiphonSessionCacheCleanup(t *testing.T) {
 	}
 }
 
+func TestAetherDualStackScannerAndH2H3Winner(t *testing.T) {
+	// 1. selectBetterMasqueLeg prefers higher verified payload throughput over marginally faster stale leg
+	h2Leg := &mciSwarmLeg{id: "leg-h2", subProto: "h2"}
+	h2Leg.lastSpeedBps.Store(24 * 1024)
+	h2Leg.probeLatencyMs.Store(80)
+
+	h3Leg := &mciSwarmLeg{id: "leg-h3", subProto: "h3"}
+	h3Leg.lastSpeedBps.Store(320 * 1024)
+	h3Leg.probeLatencyMs.Store(95)
+
+	win, lose := selectBetterMasqueLeg(h2Leg, h3Leg)
+	if win != h3Leg || lose != h2Leg {
+		t.Fatalf("expected higher-throughput H3 leg to win, got win=%v lose=%v", win, lose)
+	}
+
+	// Tie within 15% resolves by lower verified RTT
+	h3Tie := &mciSwarmLeg{id: "leg-h3-tie", subProto: "h3"}
+	h3Tie.lastSpeedBps.Store(250 * 1024)
+	h3Tie.probeLatencyMs.Store(140)
+	h2Tie := &mciSwarmLeg{id: "leg-h2-tie", subProto: "h2"}
+	h2Tie.lastSpeedBps.Store(240 * 1024)
+	h2Tie.probeLatencyMs.Store(52)
+	winTie, _ := selectBetterMasqueLeg(h3Tie, h2Tie)
+	if winTie != h2Tie {
+		t.Fatalf("expected lower-latency tiebreaker H2 leg to win, got %v", winTie)
+	}
+
+	// 2. Dual-stack IPv4/IPv6 scanner candidate sets honor ipMode cleanly
+	mAll, wAll := buildWarpScanCandidateSets(false, "all")
+	hasMasqueV4, hasMasqueV6 := false, false
+	for _, ep := range mAll {
+		if isIPv6MaskEndpoint(ep) {
+			hasMasqueV6 = true
+		} else {
+			hasMasqueV4 = true
+		}
+	}
+	if !hasMasqueV4 || !hasMasqueV6 || len(wAll) == 0 {
+		t.Fatalf("expected 'all' mode to include both IPv4 (%v) and IPv6 (%v) MASQUE + WG (%d)", hasMasqueV4, hasMasqueV6, len(wAll))
+	}
+
+	mV4, wV4 := buildWarpScanCandidateSets(false, "ipv4")
+	for _, ep := range append(append([]string(nil), mV4...), wV4...) {
+		if isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected 'ipv4' mode to exclude IPv6 endpoint %s", ep)
+		}
+	}
+
+	mV6, wV6 := buildWarpScanCandidateSets(false, "ipv6")
+	if len(mV6) == 0 || len(wV6) == 0 {
+		t.Fatalf("expected 'ipv6' mode to include IPv6 MASQUE (%d) and WG (%d)", len(mV6), len(wV6))
+	}
+	for _, ep := range append(append([]string(nil), mV6...), wV6...) {
+		if !isIPv6MaskEndpoint(ep) {
+			t.Fatalf("expected 'ipv6' mode to exclude IPv4 endpoint %s", ep)
+		}
+	}
+}

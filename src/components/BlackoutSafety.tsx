@@ -1543,7 +1543,7 @@ export function BlackoutSafety({
                 className="mt-1 h-4 w-4 accent-teal-700 rounded"
               />
               <span className="text-xs leading-relaxed text-slate-700">
-                <strong className="font-semibold text-slate-900">Kill Switch و مسدودسازی نشت DNS:</strong> قطع فوری مسیر ناامن در زمان ناپایداری تونل (پیش‌فرض خاموش).
+                <strong className="font-semibold text-slate-900">Kill Switch و مسدودسازی نشت DNS:</strong> قطع فوری مسیر ناامن در زمان ناپایداری تونل (پیش‌فرض روشن).
               </span>
             </label>
 

@@ -122,10 +122,20 @@ var warpDeepScanExtraEndpoints = []string{
 	"8.6.112.1:2408",
 }
 
+var mciWarpIPv6Endpoints = []string{
+	"[2606:4700:d0::a29f:c001]:2408",
+	"[2606:4700:d0::a29f:c101]:500",
+	"[2606:4700:d1::a29f:c001]:4500",
+	"[2606:4700:d0::a29f:c6b7]:894",
+	"[2606:4700:d0::a29f:c7b7]:2408",
+	"[2606:4700:d0::a29f:c772]:854",
+}
+
 const (
-	defaultMasqueSni  = "www.cloudflare.com"
-	fallbackMasqueSni = "consumer-masque.cloudflareclient.com"
-	masqueSendBatchSz = 32 * 1024
+	defaultMasqueSni          = "www.cloudflare.com"
+	fallbackMasqueSni         = "consumer-masque.cloudflareclient.com"
+	defaultCoreMasqueSniCount = 23
+	masqueSendBatchSz         = 32 * 1024
 )
 
 // Whitelisted SNIs verified to bypass IPv4 MASQUE-H2 SNI filtering when www.cloudflare.com is blocked.
@@ -153,15 +163,2079 @@ var defaultMasqueWhitelistSnis = []string{
 	"tandfonline.com",
 	"yahoo.com",
 	"samsung.com",
+	"speed.cloudflare.com",
+	"one.one.one.one",
+	"cloudflare-ipfs.com",
+	"workers.dev",
+	"pages.dev",
+	"r2.dev",
+	"trycloudflare.com",
+	"challenges.cloudflare.com",
+	"cdnjs.cloudflare.com",
+	"radar.cloudflare.com",
+	"developers.cloudflare.com",
+	"blog.cloudflare.com",
+	"dash.cloudflare.com",
+	"pages.cloudflare.com",
+	"cloudflarestatus.com",
+	"imagedelivery.net",
+	"cf-ipfs.com",
+	"cloudflare.net",
+	"jsdelivr.net",
+	"cdn.jsdelivr.net",
+	"unpkg.com",
+	"cdnjs.com",
+	"esm.sh",
+	"skypack.dev",
+	"fastly.net",
+	"akamai.com",
+	"akamaized.net",
+	"edgekey.net",
+	"edgesuite.net",
+	"gcore.com",
+	"bunny.net",
+	"bunnycdn.com",
+	"keycdn.com",
+	"stackpath.com",
+	"fast.com",
+	"nperf.com",
+	"ookla.com",
+	"speedsmart.net",
+	"testmy.net",
+	"openspeedtest.com",
+	"librespeed.org",
+	"measurementlab.net",
+	"turnstile.com",
+	"arkoselabs.com",
+	"geetest.com",
+	"friendlycaptcha.com",
+	"mcaptcha.org",
+	"datadome.co",
+	"perimeterx.com",
+	"imperva.com",
+	"incapsula.com",
+	"sucuri.net",
+	"quad9.net",
+	"nextdns.io",
+	"controld.com",
+	"adguard-dns.io",
+	"cleanbrowsing.org",
+	"openai.com",
+	"platform.openai.com",
+	"cdn.openai.com",
+	"claude.ai",
+	"anthropic.com",
+	"perplexity.ai",
+	"poe.com",
+	"you.com",
+	"huggingface.co",
+	"replicate.com",
+	"groq.com",
+	"together.ai",
+	"mistral.ai",
+	"cohere.com",
+	"stability.ai",
+	"runwayml.com",
+	"elevenlabs.io",
+	"deepseek.com",
+	"qwen.ai",
+	"x.ai",
+	"cursor.com",
+	"replit.com",
+	"vercel.com",
+	"netlify.com",
+	"render.com",
+	"fly.io",
+	"railway.app",
+	"supabase.com",
+	"appwrite.io",
+	"neon.tech",
+	"planetscale.com",
+	"turso.tech",
+	"upstash.com",
+	"convex.dev",
+	"deno.land",
+	"deno.com",
+	"jsr.io",
+	"bun.sh",
+	"val.town",
+	"glitch.com",
+	"codepen.io",
+	"jsfiddle.net",
+	"codesandbox.io",
+	"stackblitz.com",
+	"observablehq.com",
+	"kaggle.com",
+	"colab.research.google.com",
+	"hubspot.com",
+	"hsforms.com",
+	"intercom.com",
+	"zendesk.com",
+	"freshdesk.com",
+	"crisp.chat",
+	"tawk.to",
+	"drift.com",
+	"smallpdf.com",
+	"pdf24.org",
+	"sejda.com",
+	"pdfcandy.com",
+	"docupub.com",
+	"sodapdf.com",
+	"foxit.com",
+	"nitro.com",
+	"pdfgear.com",
+	"tinypng.com",
+	"squoosh.app",
+	"remove.bg",
+	"photopea.com",
+	"canva.com",
+	"figma.com",
+	"miro.com",
+	"notion.so",
+	"notion.site",
+	"airtable.com",
+	"coda.io",
+	"clickup.com",
+	"trello.com",
+	"asana.com",
+	"monday.com",
+	"linear.app",
+	"atlassian.com",
+	"bitbucket.org",
+	"gitlab.com",
+	"gitea.com",
+	"codeberg.org",
+	"sourceforge.net",
+	"launchpad.net",
+	"savannah.gnu.org",
+	"sr.ht",
+	"fossies.org",
+	"git-scm.com",
+	"github.io",
+	"pages.github.com",
+	"raw.githubusercontent.com",
+	"api.github.com",
+	"gist.github.com",
+	"githubstatus.com",
+	"statuspage.io",
+	"uptime.com",
+	"uptimerobot.com",
+	"betterstack.com",
+	"sentry.io",
+	"datadoghq.com",
+	"newrelic.com",
+	"dynatrace.com",
+	"splunk.com",
+	"elastic.co",
+	"grafana.com",
+	"prometheus.io",
+	"postman.com",
+	"insomnia.rest",
+	"swagger.io",
+	"openapi.org",
+	"graphql.org",
+	"apollographql.com",
+	"prisma.io",
+	"drizzle.team",
+	"typeorm.io",
+	"sequelize.org",
+	"sqlalchemy.org",
+	"hibernate.org",
+	"djangoproject.com",
+	"palletsprojects.com",
+	"fastapi.tiangolo.com",
+	"flask.palletsprojects.com",
+	"rubyonrails.org",
+	"laravel.com",
+	"symfony.com",
+	"spring.io",
+	"quarkus.io",
+	"micronaut.io",
+	"vertx.io",
+	"ktor.io",
+	"phoenixframework.org",
+	"elixir-lang.org",
+	"erlang.org",
+	"nestjs.com",
+	"expressjs.com",
+	"fastify.dev",
+	"hono.dev",
+	"trpc.io",
+	"zod.dev",
+	"tanstack.com",
+	"redux.js.org",
+	"zustand-demo.pmnd.rs",
+	"mobx.js.org",
+	"pinia.vuejs.org",
+	"pypi.org",
+	"files.pythonhosted.org",
+	"crates.io",
+	"static.crates.io",
+	"rubygems.org",
+	"packagist.org",
+	"nuget.org",
+	"pkg.go.dev",
+	"proxy.golang.org",
+	"sum.golang.org",
+	"nodejs.org",
+	"python.org",
+	"rust-lang.org",
+	"golang.org",
+	"go.dev",
+	"typescriptlang.org",
+	"kotlinlang.org",
+	"swift.org",
+	"dart.dev",
+	"flutter.dev",
+	"react.dev",
+	"vuejs.org",
+	"angular.dev",
+	"svelte.dev",
+	"nextjs.org",
+	"nuxt.com",
+	"astro.build",
+	"vitejs.dev",
+	"webpack.js.org",
+	"rollupjs.org",
+	"esbuild.github.io",
+	"parceljs.org",
+	"turborepo.com",
+	"nx.dev",
+	"pnpm.io",
+	"yarnpkg.com",
+	"npmjs.org",
+	"bower.io",
+	"gradle.org",
+	"maven.apache.org",
+	"mvnrepository.com",
+	"jitpack.io",
+	"clojars.org",
+	"hex.pm",
+	"hackage.haskell.org",
+	"haskell.org",
+	"scala-lang.org",
+	"ocaml.org",
+	"opam.ocaml.org",
+	"cpan.org",
+	"metacpan.org",
+	"ctan.org",
+	"lua.org",
+	"luarocks.org",
+	"ziglang.org",
+	"nim-lang.org",
+	"crystal-lang.org",
+	"dlang.org",
+	"fortran-lang.org",
+	"julialang.org",
+	"r-project.org",
+	"posit.co",
+	"anaconda.com",
+	"conda.io",
+	"conda-forge.org",
+	"jupyter.org",
+	"tensorflow.org",
+	"pytorch.org",
+	"scikit-learn.org",
+	"keras.io",
+	"numpy.org",
+	"pandas.pydata.org",
+	"scipy.org",
+	"matplotlib.org",
+	"plotly.com",
+	"bokeh.org",
+	"streamlit.io",
+	"gradio.app",
+	"langchain.com",
+	"llamaindex.ai",
+	"pinecone.io",
+	"weaviate.io",
+	"qdrant.tech",
+	"milvus.io",
+	"trychroma.com",
+	"tailwindcss.com",
+	"getbootstrap.com",
+	"jquery.com",
+	"fontawesome.com",
+	"lucide.dev",
+	"iconify.design",
+	"heroicons.com",
+	"radix-ui.com",
+	"ui.shadcn.com",
+	"mui.com",
+	"ant.design",
+	"chakra-ui.com",
+	"mantine.dev",
+	"daisyui.com",
+	"headlessui.com",
+	"docker.com",
+	"hub.docker.com",
+	"ghcr.io",
+	"quay.io",
+	"kubernetes.io",
+	"helm.sh",
+	"terraform.io",
+	"opentofu.org",
+	"ansible.com",
+	"vagrantup.com",
+	"packer.io",
+	"consul.io",
+	"vaultproject.io",
+	"nomadproject.io",
+	"hashicorp.com",
+	"pulumi.com",
+	"crossplane.io",
+	"argo-cd.readthedocs.io",
+	"fluxcd.io",
+	"istio.io",
+	"linkerd.io",
+	"cilium.io",
+	"calicoproject.org",
+	"rancher.com",
+	"portainer.io",
+	"openshift.com",
+	"nixos.org",
+	"nixos.wiki",
+	"guix.gnu.org",
+	"brew.sh",
+	"chocolatey.org",
+	"scoop.sh",
+	"snapcraft.io",
+	"flathub.org",
+	"appimage.org",
+	"ubuntu.com",
+	"debian.org",
+	"fedoraproject.org",
+	"archlinux.org",
+	"opensuse.org",
+	"alpinelinux.org",
+	"gentoo.org",
+	"manjaro.org",
+	"rockylinux.org",
+	"almalinux.org",
+	"kernel.org",
+	"gnu.org",
+	"fsf.org",
+	"apache.org",
+	"nginx.org",
+	"haproxy.org",
+	"caddyserver.com",
+	"traefik.io",
+	"envoyproxy.io",
+	"openssl.org",
+	"letsencrypt.org",
+	"certbot.eff.org",
+	"icann.org",
+	"iana.org",
+	"ietf.org",
+	"w3.org",
+	"unicode.org",
+	"iso.org",
+	"ieee.org",
+	"acm.org",
+	"stackoverflow.com",
+	"stackexchange.com",
+	"superuser.com",
+	"serverfault.com",
+	"askubuntu.com",
+	"mathoverflow.net",
+	"developer.mozilla.org",
+	"developer.apple.com",
+	"developer.android.com",
+	"learn.microsoft.com",
+	"dotnet.microsoft.com",
+	"code.visualstudio.com",
+	"jetbrains.com",
+	"sublimetext.com",
+	"neovim.io",
+	"vim.org",
+	"emacs.org",
+	"eclipse.org",
+	"redis.io",
+	"valkey.io",
+	"memcached.org",
+	"mongodb.com",
+	"postgresql.org",
+	"mysql.com",
+	"mariadb.org",
+	"sqlite.org",
+	"cockroachlabs.com",
+	"yugabyte.com",
+	"pingcap.com",
+	"clickhouse.com",
+	"duckdb.org",
+	"scylladb.com",
+	"neo4j.com",
+	"influxdata.com",
+	"timescale.com",
+	"questdb.io",
+	"victoriametrics.com",
+	"minio.io",
+	"ceph.io",
+	"longhorn.io",
+	"sonarqube.org",
+	"sonarsource.com",
+	"snyk.io",
+	"codecov.io",
+	"coveralls.io",
+	"codacy.com",
+	"codeclimate.com",
+	"circleci.com",
+	"buildkite.com",
+	"cypress.io",
+	"playwright.dev",
+	"selenium.dev",
+	"puppeteer.dev",
+	"k6.io",
+	"locust.io",
+	"jmeter.apache.org",
+	"gatling.io",
+	"web.dev",
+	"caniuse.com",
+	"css-tricks.com",
+	"smashingmagazine.com",
+	"alistapart.com",
+	"refactoring.guru",
+	"martinfowler.com",
+	"leetcode.com",
+	"hackerrank.com",
+	"codeforces.com",
+	"atcoder.jp",
+	"exercism.org",
+	"freecodecamp.org",
+	"w3schools.com",
+	"geeksforgeeks.org",
+	"tutorialspoint.com",
+	"javatpoint.com",
+	"baeldung.com",
+	"realpython.com",
+	"digitalocean.com",
+	"linode.com",
+	"vultr.com",
+	"hetzner.com",
+	"ovhcloud.com",
+	"scaleway.com",
+	"upcloud.com",
+	"ionos.com",
+	"contabo.com",
+	"namecheap.com",
+	"porkbun.com",
+	"godaddy.com",
+	"gandi.net",
+	"hover.com",
+	"dynadot.com",
+	"whois.com",
+	"dnschecker.org",
+	"whatsmydns.net",
+	"mxtoolbox.com",
+	"ssllabs.com",
+	"crt.sh",
+	"bgp.he.net",
+	"shodan.io",
+	"censys.io",
+	"ipinfo.io",
+	"ipapi.co",
+	"ipify.org",
+	"ifconfig.me",
+	"icanhazip.com",
+	"browserleaks.com",
+	"ipleak.net",
+	"dnsleaktest.com",
+	"springer.com",
+	"link.springer.com",
+	"nature.com",
+	"science.org",
+	"sciencemag.org",
+	"pnas.org",
+	"cell.com",
+	"thelancet.com",
+	"nejm.org",
+	"jamanetwork.com",
+	"bmj.com",
+	"wiley.com",
+	"onlinelibrary.wiley.com",
+	"sagepub.com",
+	"journals.sagepub.com",
+	"oup.com",
+	"academic.oup.com",
+	"cambridge.org",
+	"mitpress.mit.edu",
+	"jstor.org",
+	"proquest.com",
+	"ebsco.com",
+	"gale.com",
+	"mdpi.com",
+	"frontiersin.org",
+	"plos.org",
+	"journals.plos.org",
+	"biomedcentral.com",
+	"degruyter.com",
+	"brill.com",
+	"worldscientific.com",
+	"iopscience.iop.org",
+	"iop.org",
+	"aps.org",
+	"aip.org",
+	"acs.org",
+	"pubs.acs.org",
+	"rsc.org",
+	"pubs.rsc.org",
+	"asme.org",
+	"asce.org",
+	"siam.org",
+	"ams.org",
+	"aaas.org",
+	"royalsocietypublishing.org",
+	"royalsociety.org",
+	"arxiv.org",
+	"biorxiv.org",
+	"medrxiv.org",
+	"ssrn.com",
+	"zenodo.org",
+	"figshare.com",
+	"osf.io",
+	"orcid.org",
+	"crossref.org",
+	"doi.org",
+	"pubmed.ncbi.nlm.nih.gov",
+	"ncbi.nlm.nih.gov",
+	"nih.gov",
+	"cdc.gov",
+	"who.int",
+	"unesco.org",
+	"semanticscholar.org",
+	"connectedpapers.com",
+	"scholar.google.com",
+	"webofscience.com",
+	"clarivate.com",
+	"openreview.net",
+	"neurips.cc",
+	"icml.cc",
+	"iclr.cc",
+	"cvpr.thecvf.com",
+	"aclanthology.org",
+	"dblp.org",
+	"citeseerx.ist.psu.edu",
+	"core.ac.uk",
+	"doaj.org",
+	"base-search.net",
+	"scielo.org",
+	"harvard.edu",
+	"stanford.edu",
+	"mit.edu",
+	"berkeley.edu",
+	"caltech.edu",
+	"princeton.edu",
+	"yale.edu",
+	"columbia.edu",
+	"cornell.edu",
+	"upenn.edu",
+	"uchicago.edu",
+	"nyu.edu",
+	"ucla.edu",
+	"umich.edu",
+	"utexas.edu",
+	"washington.edu",
+	"wisc.edu",
+	"illinois.edu",
+	"gatech.edu",
+	"cmu.edu",
+	"purdue.edu",
+	"osu.edu",
+	"psu.edu",
+	"umd.edu",
+	"unc.edu",
+	"duke.edu",
+	"jhu.edu",
+	"northwestern.edu",
+	"brown.edu",
+	"dartmouth.edu",
+	"rice.edu",
+	"vanderbilt.edu",
+	"emory.edu",
+	"usc.edu",
+	"ucsd.edu",
+	"ucdavis.edu",
+	"ucsb.edu",
+	"uci.edu",
+	"ucsc.edu",
+	"umn.edu",
+	"ufl.edu",
+	"bu.edu",
+	"tufts.edu",
+	"northeastern.edu",
+	"nyit.edu",
+	"rit.edu",
+	"rpi.edu",
+	"wpi.edu",
+	"vt.edu",
+	"ncsu.edu",
+	"tamu.edu",
+	"ox.ac.uk",
+	"cam.ac.uk",
+	"imperial.ac.uk",
+	"ucl.ac.uk",
+	"ed.ac.uk",
+	"kcl.ac.uk",
+	"manchester.ac.uk",
+	"lse.ac.uk",
+	"warwick.ac.uk",
+	"bristol.ac.uk",
+	"glasgow.ac.uk",
+	"birmingham.ac.uk",
+	"leeds.ac.uk",
+	"sheffield.ac.uk",
+	"nottingham.ac.uk",
+	"southampton.ac.uk",
+	"ethz.ch",
+	"epfl.ch",
+	"unizh.ch",
+	"unige.ch",
+	"unibas.ch",
+	"tum.de",
+	"lmu.de",
+	"rwth-aachen.de",
+	"kit.edu",
+	"uni-heidelberg.de",
+	"hu-berlin.de",
+	"fu-berlin.de",
+	"tu-berlin.de",
+	"tu-dresden.de",
+	"uni-bonn.de",
+	"uni-freiburg.de",
+	"mpg.de",
+	"cern.ch",
+	"desy.de",
+	"sorbonne-universite.fr",
+	"polytechnique.fr",
+	"ens.psl.eu",
+	"universite-paris-saclay.fr",
+	"cnrs.fr",
+	"inria.fr",
+	"kuleuven.be",
+	"ugent.be",
+	"tudelft.nl",
+	"uva.nl",
+	"uu.nl",
+	"leidenuniv.nl",
+	"tue.nl",
+	"wur.nl",
+	"rug.nl",
+	"ku.dk",
+	"dtu.dk",
+	"kth.se",
+	"chalmers.se",
+	"lu.se",
+	"uu.se",
+	"uio.no",
+	"ntnu.no",
+	"aalto.fi",
+	"helsinki.fi",
+	"polimi.it",
+	"unibo.it",
+	"uniroma1.it",
+	"upm.es",
+	"upc.edu",
+	"ub.edu",
+	"tecnico.ulisboa.pt",
+	"tcd.ie",
+	"ucd.ie",
+	"u-tokyo.ac.jp",
+	"kyoto-u.ac.jp",
+	"titech.ac.jp",
+	"osaka-u.ac.jp",
+	"tohoku.ac.jp",
+	"nagoya-u.ac.jp",
+	"kyushu-u.ac.jp",
+	"keio.ac.jp",
+	"waseda.jp",
+	"snu.ac.kr",
+	"kaist.ac.kr",
+	"postech.ac.kr",
+	"yonsei.ac.kr",
+	"korea.ac.kr",
+	"nus.edu.sg",
+	"ntu.edu.sg",
+	"smu.edu.sg",
+	"hku.hk",
+	"ust.hk",
+	"cuhk.edu.hk",
+	"tsinghua.edu.cn",
+	"pku.edu.cn",
+	"fudan.edu.cn",
+	"sjtu.edu.cn",
+	"zju.edu.cn",
+	"ustc.edu.cn",
+	"nju.edu.cn",
+	"utoronto.ca",
+	"ubc.ca",
+	"mcgill.ca",
+	"uwaterloo.ca",
+	"ualberta.ca",
+	"umontreal.ca",
+	"mcmaster.ca",
+	"queensu.ca",
+	"unimelb.edu.au",
+	"sydney.edu.au",
+	"anu.edu.au",
+	"unsw.edu.au",
+	"uq.edu.au",
+	"monash.edu",
+	"uwa.edu.au",
+	"adelaide.edu.au",
+	"auckland.ac.nz",
+	"otago.ac.nz",
+	"metu.edu.tr",
+	"itu.edu.tr",
+	"boun.edu.tr",
+	"bilkent.edu.tr",
+	"kfupm.edu.sa",
+	"kaust.edu.sa",
+	"ku.ac.ae",
+	"nyuad.nyu.edu",
+	"technion.ac.il",
+	"weizmann.ac.il",
+	"iitb.ac.in",
+	"iitd.ac.in",
+	"iisc.ac.in",
+	"usp.br",
+	"unicamp.br",
+	"unam.mx",
+	"tec.mx",
+	"uct.ac.za",
+	"wits.ac.za",
+	"aparat.com",
+	"digikala.com",
+	"divar.ir",
+	"sheypoor.com",
+	"snapp.ir",
+	"snappfood.ir",
+	"tapsi.ir",
+	"torob.com",
+	"emalls.ir",
+	"basalam.com",
+	"fidibo.com",
+	"taaghche.com",
+	"cafebazaar.ir",
+	"myket.ir",
+	"sibapp.ir",
+	"sibche.com",
+	"anardoni.com",
+	"filimo.com",
+	"namava.ir",
+	"telewebion.com",
+	"lenz.ir",
+	"rubika.ir",
+	"eitaa.com",
+	"bale.ai",
+	"soroushplus.ir",
+	"gap.im",
+	"igap.net",
+	"virgool.io",
+	"jobinja.ir",
+	"jobvision.ir",
+	"karboom.io",
+	"ponisha.ir",
+	"karlancer.com",
+	"shaparak.ir",
+	"bmi.ir",
+	"bankmellat.ir",
+	"tejaratbank.ir",
+	"bsi.ir",
+	"banksepah.ir",
+	"bki.ir",
+	"bank-maskan.ir",
+	"sb24.ir",
+	"parsian-bank.ir",
+	"bpi.ir",
+	"bankpasargad.com",
+	"enbank.ir",
+	"sinabank.ir",
+	"postbank.ir",
+	"tourismbank.ir",
+	"izbank.ir",
+	"rb24.ir",
+	"day24.ir",
+	"karafarinbank.ir",
+	"hibank24.ir",
+	"blubank.com",
+	"wepod.ir",
+	"blu.bank",
+	"zarinpal.com",
+	"idpay.ir",
+	"zibal.ir",
+	"payping.ir",
+	"nextpay.org",
+	"vandar.io",
+	"jibit.ir",
+	"sizpay.ir",
+	"nobitex.ir",
+	"wallex.ir",
+	"ramzinex.com",
+	"bitpin.ir",
+	"abantether.com",
+	"tetherland.com",
+	"ompfinex.com",
+	"faradars.org",
+	"maktabkhooneh.org",
+	"quera.org",
+	"daneshjooyar.com",
+	"roocket.ir",
+	"sabzlearn.ir",
+	"toplearn.com",
+	"7learn.com",
+	"ut.ac.ir",
+	"sharif.edu",
+	"sharif.ir",
+	"aut.ac.ir",
+	"iust.ac.ir",
+	"sbu.ac.ir",
+	"atu.ac.ir",
+	"kntu.ac.ir",
+	"modares.ac.ir",
+	"tums.ac.ir",
+	"sbmu.ac.ir",
+	"iums.ac.ir",
+	"um.ac.ir",
+	"ui.ac.ir",
+	"iut.ac.ir",
+	"shirazu.ac.ir",
+	"tabrizu.ac.ir",
+	"iau.ac.ir",
+	"pnu.ac.ir",
+	"tvu.ac.ir",
+	"uok.ac.ir",
+	"guilan.ac.ir",
+	"umz.ac.ir",
+	"scu.ac.ir",
+	"uk.ac.ir",
+	"semnan.ac.ir",
+	"qut.ac.ir",
+	"yazd.ac.ir",
+	"razi.ac.ir",
+	"basu.ac.ir",
+	"birjand.ac.ir",
+	"du.ac.ir",
+	"nit.ac.ir",
+	"sut.ac.ir",
+	"shahroodut.ac.ir",
+	"znu.ac.ir",
+	"kashanu.ac.ir",
+	"buqa.ac.ir",
+	"hsu.ac.ir",
+	"usb.ac.ir",
+	"irna.ir",
+	"isna.ir",
+	"tasnimnews.com",
+	"farsnews.ir",
+	"mehrnews.com",
+	"yjc.ir",
+	"khabaronline.ir",
+	"tabnak.ir",
+	"asriran.com",
+	"entekhab.ir",
+	"fararu.com",
+	"varzesh3.com",
+	"zoomit.ir",
+	"digiato.com",
+	"sakhtafzarmag.com",
+	"gadgetnews.net",
+	"soft98.ir",
+	"yasdl.com",
+	"downloadha.com",
+	"p30download.ir",
+	"sarzamindownload.com",
+	"patoghu.com",
+	"blogfa.com",
+	"persianblog.ir",
+	"ninisite.com",
+	"beytoote.com",
+	"namnak.com",
+	"setare.com",
+	"kojaro.com",
+	"alibaba.ir",
+	"flightio.com",
+	"snapptrip.com",
+	"jabama.com",
+	"jajiga.com",
+	"otaghak.com",
+	"mrbilit.com",
+	"safarmarket.com",
+	"raja.ir",
+	"iranair.com",
+	"mahan.aero",
+	"kishair.aero",
+	"mci.ir",
+	"irancell.ir",
+	"rightel.ir",
+	"shatel.ir",
+	"asiatech.ir",
+	"parsonline.com",
+	"hiweb.ir",
+	"mokhaberat.ir",
+	"zi-tel.com",
+	"mbn.ir",
+	"pishgaman.net",
+	"afranet.ir",
+	"arvancloud.ir",
+	"arvancloud.com",
+	"parspack.com",
+	"hostiran.net",
+	"iranhost.com",
+	"bertina.ir",
+	"limoo.host",
+	"mizbanfa.net",
+	"time.ir",
+	"bahesab.ir",
+	"kitset.ir",
+	"sid.ir",
+	"magiran.com",
+	"noormags.ir",
+	"ensani.ir",
+	"civilica.com",
+	"elmnet.ir",
+	"irandoc.ac.ir",
+	"sanad.iau.ir",
+	"sanjesh.org",
+	"azmoon.org",
+	"medu.ir",
+	"shad.ir",
+	"my.gov.ir",
+	"adliran.ir",
+	"tax.gov.ir",
+	"epolice.ir",
+	"ssaa.ir",
+	"tamin.ir",
+	"tsetmc.com",
+	"codal.ir",
+	"fipiran.com",
+	"seo.ir",
+	"cbi.ir",
+	"sci.org.ir",
+	"esam.ir",
+	"technolife.ir",
+	"kalatik.com",
+	"meghdadit.com",
+	"lioncomputer.com",
+	"fafait.net",
+	"banimode.com",
+	"khanoumi.com",
+	"modiseh.com",
+	"okala.com",
+	"digikala.ir",
+	"snapp.market",
+	"pinwork.ir",
+	"achareh.co",
+	"ostadkar.ir",
+	"kilid.com",
+	"shabesh.com",
+	"bama.ir",
+	"hamrah-mechanic.com",
+	"khodro45.com",
+	"ikco.ir",
+	"saipacorp.com",
+	"irankhodro.ir",
+	"snappdoctor.ir",
+	"doctoreto.com",
+	"paziresh24.com",
+	"nobat.ir",
+	"darmankade.com",
+	"tebna.ir",
+	"irannovin.ir",
+	"shecan.ir",
+	"403.online",
+	"radar.game",
+	"begzar.ir",
+	"electro.ir",
+	"403.ir",
+	"dns.ir",
+	"nic.ir",
+	"irnic.ir",
+	"ito.gov.ir",
+	"apple.com",
+	"icloud.com",
+	"microsoft.com",
+	"office.com",
+	"live.com",
+	"outlook.com",
+	"bing.com",
+	"xbox.com",
+	"google.com",
+	"gstatic.com",
+	"googleapis.com",
+	"android.com",
+	"chromebook.com",
+	"withgoogle.com",
+	"lg.com",
+	"sony.com",
+	"panasonic.com",
+	"toshiba.com",
+	"sharp.jp",
+	"hitachi.com",
+	"fujitsu.com",
+	"nec.com",
+	"asus.com",
+	"acer.com",
+	"lenovo.com",
+	"dell.com",
+	"hp.com",
+	"hpe.com",
+	"msi.com",
+	"gigabyte.com",
+	"asrock.com",
+	"razer.com",
+	"corsair.com",
+	"logitech.com",
+	"steelseries.com",
+	"hyperx.com",
+	"kingston.com",
+	"crucial.com",
+	"sandisk.com",
+	"westerndigital.com",
+	"seagate.com",
+	"micron.com",
+	"skhynix.com",
+	"intel.com",
+	"amd.com",
+	"nvidia.com",
+	"qualcomm.com",
+	"mediatek.com",
+	"arm.com",
+	"broadcom.com",
+	"marvell.com",
+	"ti.com",
+	"nxp.com",
+	"st.com",
+	"infineon.com",
+	"analog.com",
+	"microchip.com",
+	"renesas.com",
+	"onsemi.com",
+	"nordicsemi.com",
+	"espressif.com",
+	"arduino.cc",
+	"raspberrypi.com",
+	"xiaomi.com",
+	"mi.com",
+	"oppo.com",
+	"vivo.com",
+	"oneplus.com",
+	"realme.com",
+	"huawei.com",
+	"honor.com",
+	"motorola.com",
+	"nokia.com",
+	"nothing.tech",
+	"fairphone.com",
+	"garmin.com",
+	"fitbit.com",
+	"canon.com",
+	"nikon.com",
+	"fujifilm.com",
+	"olympus-global.com",
+	"leica-camera.com",
+	"gopro.com",
+	"dji.com",
+	"insta360.com",
+	"bose.com",
+	"sennheiser.com",
+	"jbl.com",
+	"harman.com",
+	"sonos.com",
+	"bang-olufsen.com",
+	"audio-technica.com",
+	"shure.com",
+	"cisco.com",
+	"juniper.net",
+	"arista.com",
+	"fortinet.com",
+	"paloaltonetworks.com",
+	"checkpoint.com",
+	"ubiquiti.com",
+	"ui.com",
+	"mikrotik.com",
+	"tp-link.com",
+	"netgear.com",
+	"dlink.com",
+	"linksys.com",
+	"synology.com",
+	"qnap.com",
+	"asustor.com",
+	"philips.com",
+	"siemens.com",
+	"bosch.com",
+	"ge.com",
+	"honeywell.com",
+	"schneider-electric.com",
+	"abb.com",
+	"eaton.com",
+	"emerson.com",
+	"rockwellautomation.com",
+	"3m.com",
+	"dow.com",
+	"dupont.com",
+	"basf.com",
+	"bayer.com",
+	"pfizer.com",
+	"novartis.com",
+	"roche.com",
+	"merck.com",
+	"sanofi.com",
+	"astrazeneca.com",
+	"gsk.com",
+	"jnj.com",
+	"abbott.com",
+	"medtronic.com",
+	"siemens-healthineers.com",
+	"zeiss.com",
+	"leica-microsystems.com",
+	"thermofisher.com",
+	"agilent.com",
+	"waters.com",
+	"shimadzu.com",
+	"keysight.com",
+	"tek.com",
+	"rohde-schwarz.com",
+	"ni.com",
+	"fluke.com",
+	"omron.com",
+	"fanuc.com",
+	"yaskawa.com",
+	"mitsubishielectric.com",
+	"kuka.com",
+	"universal-robots.com",
+	"bostondynamics.com",
+	"asml.com",
+	"tsmc.com",
+	"umc.com",
+	"globalfoundries.com",
+	"smics.com",
+	"appliedmaterials.com",
+	"lamresearch.com",
+	"kla.com",
+	"synopsys.com",
+	"cadence.com",
+	"mentor.com",
+	"ansys.com",
+	"altair.com",
+	"dassaultsystemes.com",
+	"3ds.com",
+	"ptc.com",
+	"autodesk.com",
+	"hexagon.com",
+	"trimble.com",
+	"bentley.com",
+	"nemetschek.com",
+	"digikey.com",
+	"mouser.com",
+	"newark.com",
+	"rs-online.com",
+	"farnell.com",
+	"jlcpcb.com",
+	"pcbway.com",
+	"seeedstudio.com",
+	"adafruit.com",
+	"sparkfun.com",
+	"pololu.com",
+	"robotshop.com",
+	"mcmaster.com",
+	"grainger.com",
+	"fastenal.com",
+	"misumi-ec.com",
+	"toyota.com",
+	"honda.com",
+	"nissanusa.com",
+	"nissan-global.com",
+	"mazda.com",
+	"subaru.com",
+	"suzuki.com",
+	"mitsubishi-motors.com",
+	"kia.com",
+	"genesis.com",
+	"ford.com",
+	"chevrolet.com",
+	"gm.com",
+	"gmc.com",
+	"cadillac.com",
+	"buick.com",
+	"chrysler.com",
+	"dodge.com",
+	"jeep.com",
+	"ramtrucks.com",
+	"tesla.com",
+	"rivian.com",
+	"lucidmotors.com",
+	"polestar.com",
+	"volvocars.com",
+	"volkswagen.com",
+	"vw.com",
+	"audi.com",
+	"bmw.com",
+	"mercedes-benz.com",
+	"porsche.com",
+	"opel.com",
+	"skoda-auto.com",
+	"seat.com",
+	"cupraofficial.com",
+	"peugeot.com",
+	"renault.com",
+	"citroen.com",
+	"fiat.com",
+	"alfaromeo.com",
+	"maserati.com",
+	"ferrari.com",
+	"lamborghini.com",
+	"mclaren.com",
+	"astonmartin.com",
+	"rolls-roycemotorcars.com",
+	"jaguar.com",
+	"landrover.com",
+	"yamaha-motor.com",
+	"kawasaki.com",
+	"ducati.com",
+	"harley-davidson.com",
+	"triumphmotorcycles.com",
+	"ktm.com",
+	"aprilia.com",
+	"michelin.com",
+	"bridgestone.com",
+	"goodyear.com",
+	"continental.com",
+	"pirelli.com",
+	"hankooktire.com",
+	"yokohama-online.com",
+	"toyo.com",
+	"denso.com",
+	"zf.com",
+	"magna.com",
+	"valeo.com",
+	"borgwarner.com",
+	"aptiv.com",
+	"lear.com",
+	"faurecia.com",
+	"boeing.com",
+	"airbus.com",
+	"lockheedmartin.com",
+	"northropgrumman.com",
+	"spacex.com",
+	"nasa.gov",
+	"esa.int",
+	"jaxa.jp",
+	"dhl.com",
+	"fedex.com",
+	"ups.com",
+	"usps.com",
+	"royalmail.com",
+	"dpd.com",
+	"aramex.com",
+	"maersk.com",
+	"msc.com",
+	"cma-cgm.com",
+	"hapag-lloyd.com",
+	"cat.com",
+	"deere.com",
+	"komatsu.com",
+	"hitachicm.com",
+	"volvoce.com",
+	"liebherr.com",
+	"scania.com",
+	"volvotrucks.com",
+	"daimlertruck.com",
+	"man.eu",
+	"iveco.com",
+	"paccar.com",
+	"cummins.com",
+	"att.com",
+	"t-mobile.com",
+	"vodafone.com",
+	"orange.com",
+	"telefonica.com",
+	"deutschetelekom.com",
+	"telekom.com",
+	"bt.com",
+	"ee.co.uk",
+	"o2.co.uk",
+	"three.co.uk",
+	"virginmedia.com",
+	"comcast.com",
+	"xfinity.com",
+	"charter.com",
+	"spectrum.com",
+	"cox.com",
+	"centurylink.com",
+	"lumen.com",
+	"frontier.com",
+	"bell.ca",
+	"rogers.com",
+	"telus.com",
+	"shaw.ca",
+	"telstra.com.au",
+	"optus.com.au",
+	"docomo.ne.jp",
+	"softbank.jp",
+	"kddi.com",
+	"au.com",
+	"sktelecom.com",
+	"kt.com",
+	"chinamobileltd.com",
+	"singtel.com",
+	"starhub.com",
+	"m1.com.sg",
+	"ais.th",
+	"truecorp.co.th",
+	"telkomsel.com",
+	"globe.com.ph",
+	"airtel.in",
+	"jio.com",
+	"etisalat.ae",
+	"du.ae",
+	"ooredoo.com",
+	"stc.com.sa",
+	"zain.com",
+	"turkcell.com.tr",
+	"turktelekom.com.tr",
+	"swisscom.ch",
+	"sunrise.ch",
+	"salt.ch",
+	"kpn.com",
+	"telenet.be",
+	"bouyguestelecom.fr",
+	"sfr.fr",
+	"free.fr",
+	"tim.it",
+	"windtre.it",
+	"fastweb.it",
+	"movistar.es",
+	"masmovil.es",
+	"ericsson.com",
+	"salesforce.com",
+	"oracle.com",
+	"sap.com",
+	"ibm.com",
+	"workday.com",
+	"servicenow.com",
+	"snowflake.com",
+	"databricks.com",
+	"twilio.com",
+	"sendgrid.com",
+	"mailchimp.com",
+	"klaviyo.com",
+	"convertkit.com",
+	"activecampaign.com",
+	"postmarkapp.com",
+	"mailgun.com",
+	"zoho.com",
+	"box.com",
+	"dropbox.com",
+	"sync.com",
+	"1password.com",
+	"bitwarden.com",
+	"dashlane.com",
+	"lastpass.com",
+	"okta.com",
+	"auth0.com",
+	"onelogin.com",
+	"duo.com",
+	"yubico.com",
+	"pagerduty.com",
+	"opsgenie.com",
+	"pingdom.com",
+	"gtmetrix.com",
+	"webpagetest.org",
+	"browserstack.com",
+	"saucelabs.com",
+	"typeform.com",
+	"surveymonkey.com",
+	"jotform.com",
+	"tally.so",
+	"calendly.com",
+	"cal.com",
+	"doodle.com",
+	"loom.com",
+	"whimsical.com",
+	"lucidchart.com",
+	"draw.io",
+	"diagrams.net",
+	"excalidraw.com",
+	"obsidian.md",
+	"evernote.com",
+	"todoist.com",
+	"ticktick.com",
+	"any.do",
+	"basecamp.com",
+	"harvest.com",
+	"toggl.com",
+	"clockify.me",
+	"zapier.com",
+	"make.com",
+	"ifttt.com",
+	"n8n.io",
+	"segment.com",
+	"mixpanel.com",
+	"amplitude.com",
+	"posthog.com",
+	"plausible.io",
+	"fathom.com",
+	"matomo.org",
+	"hotjar.com",
+	"clarity.microsoft.com",
+	"fullstory.com",
+	"adobe.com",
+	"sketch.com",
+	"zeplin.io",
+	"lottiefiles.com",
+	"rive.app",
+	"unity.com",
+	"unrealengine.com",
+	"godotengine.org",
+	"blender.org",
+	"gimp.org",
+	"krita.org",
+	"inkscape.org",
+	"audacityteam.org",
+	"obsproject.com",
+	"videolan.org",
+	"kodi.tv",
+	"handbrake.fr",
+	"ffmpeg.org",
+	"7-zip.org",
+	"notepad-plus-plus.org",
+	"mozilla.org",
+	"firefox.com",
+	"thunderbird.net",
+	"visa.com",
+	"mastercard.com",
+	"americanexpress.com",
+	"discover.com",
+	"paypal.com",
+	"stripe.com",
+	"squareup.com",
+	"adyen.com",
+	"wise.com",
+	"revolut.com",
+	"monzo.com",
+	"n26.com",
+	"klarna.com",
+	"affirm.com",
+	"plaid.com",
+	"tradingview.com",
+	"investing.com",
+	"morningstar.com",
+	"nasdaq.com",
+	"nyse.com",
+	"londonstockexchange.com",
+	"euronext.com",
+	"jpmorganchase.com",
+	"bankofamerica.com",
+	"wellsfargo.com",
+	"citigroup.com",
+	"goldmansachs.com",
+	"morganstanley.com",
+	"blackrock.com",
+	"vanguard.com",
+	"fidelity.com",
+	"schwab.com",
+	"hsbc.com",
+	"barclays.co.uk",
+	"lloydsbank.com",
+	"natwest.com",
+	"ubs.com",
+	"db.com",
+	"bnpparibas.com",
+	"ing.com",
+	"santander.com",
+	"bbva.com",
+	"allianz.com",
+	"axa.com",
+	"zurich.com",
+	"prudential.com",
+	"metlife.com",
+	"aig.com",
+	"amazon.com",
+	"ebay.com",
+	"walmart.com",
+	"target.com",
+	"bestbuy.com",
+	"costco.com",
+	"homedepot.com",
+	"lowes.com",
+	"ikea.com",
+	"wayfair.com",
+	"etsy.com",
+	"aliexpress.com",
+	"alibaba.com",
+	"asos.com",
+	"zalando.com",
+	"zara.com",
+	"hm.com",
+	"uniqlo.com",
+	"nike.com",
+	"adidas.com",
+	"puma.com",
+	"underarmour.com",
+	"newbalance.com",
+	"asics.com",
+	"reebok.com",
+	"lululemon.com",
+	"patagonia.com",
+	"thenorthface.com",
+	"columbia.com",
+	"levi.com",
+	"gap.com",
+	"macys.com",
+	"nordstrom.com",
+	"sephora.com",
+	"tesco.com",
+	"carrefour.com",
+	"aldi.com",
+	"lidl.com",
+	"rakuten.co.jp",
+	"mercadolibre.com",
+	"booking.com",
+	"airbnb.com",
+	"expedia.com",
+	"hotels.com",
+	"agoda.com",
+	"tripadvisor.com",
+	"trivago.com",
+	"kayak.com",
+	"skyscanner.net",
+	"marriott.com",
+	"hilton.com",
+	"hyatt.com",
+	"ihg.com",
+	"accor.com",
+	"wyndhamhotels.com",
+	"fourseasons.com",
+	"delta.com",
+	"united.com",
+	"aa.com",
+	"southwest.com",
+	"lufthansa.com",
+	"britishairways.com",
+	"airfrance.com",
+	"klm.com",
+	"emirates.com",
+	"qatarairways.com",
+	"etihad.com",
+	"turkishairlines.com",
+	"singaporeair.com",
+	"ana.co.jp",
+	"jal.co.jp",
+	"cathaypacific.com",
+	"qantas.com",
+	"ryanair.com",
+	"easyjet.com",
+	"uber.com",
+	"starbucks.com",
+	"mcdonalds.com",
+	"kfc.com",
+	"dominos.com",
+	"britannica.com",
+	"wikipedia.org",
+	"wikimedia.org",
+	"wiktionary.org",
+	"wikidata.org",
+	"wikisource.org",
+	"archive.org",
+	"gutenberg.org",
+	"openlibrary.org",
+	"worldcat.org",
+	"loc.gov",
+	"bl.uk",
+	"bnf.fr",
+	"europeana.eu",
+	"dp.la",
+	"coursera.org",
+	"edx.org",
+	"udemy.com",
+	"khanacademy.org",
+	"udacity.com",
+	"pluralsight.com",
+	"codecademy.com",
+	"datacamp.com",
+	"brilliant.org",
+	"duolingo.com",
+	"quizlet.com",
+	"chegg.com",
+	"overleaf.com",
+	"mathworks.com",
+	"wolframalpha.com",
+	"wolfram.com",
+	"desmos.com",
+	"geogebra.org",
+	"symbolab.com",
+	"photomath.com",
+	"mathway.com",
+	"weather.com",
+	"accuweather.com",
+	"windy.com",
+	"ventusky.com",
+	"yr.no",
+	"timeanddate.com",
+	"worldometers.info",
+	"flightradar24.com",
+	"flightaware.com",
+	"marinetraffic.com",
+	"openstreetmap.org",
+	"mapbox.com",
+	"carto.com",
+	"esri.com",
+	"here.com",
+	"tomtom.com",
+	"strava.com",
+	"komoot.com",
+	"alltrails.com",
+	"myfitnesspal.com",
+	"webmd.com",
+	"mayoclinic.org",
+	"healthline.com",
+	"clevelandclinic.org",
+	"hopkinsmedicine.org",
+	"medlineplus.gov",
+	"un.org",
+	"worldbank.org",
+	"imf.org",
+	"oecd.org",
+	"weforum.org",
+	"noaa.gov",
+	"usgs.gov",
+	"nist.gov",
+	"usa.gov",
+	"gov.uk",
+	"europa.eu",
+	"canada.ca",
+	"australia.gov.au",
+	"japan.go.jp",
+	"gov.sg",
+	"tradingeconomics.com",
+	"statista.com",
+	"ourworldindata.org",
+	"gapminder.org",
+	"numbeo.com",
+	"xe.com",
+	"oanda.com",
+	"deepl.com",
+	"translate.google.com",
+	"grammarly.com",
+	"quillbot.com",
+	"linguee.com",
+	"reverso.net",
+	"wordreference.com",
+	"merriam-webster.com",
+	"dictionary.com",
+	"oxfordlearnersdictionaries.com",
+	"thesaurus.com",
+	"fonts.google.com",
+	"fonts.googleapis.com",
+	"fonts.gstatic.com",
+	"use.typekit.net",
+	"typekit.com",
+	"fontshare.com",
+	"dafont.com",
+	"fontsquirrel.com",
+	"unsplash.com",
+	"pexels.com",
+	"pixabay.com",
+	"freepik.com",
+	"flaticon.com",
+	"thenounproject.com",
+	"svgrepo.com",
+	"undraw.co",
+	"behance.net",
+	"dribbble.com",
+	"awwwards.com",
+	"producthunt.com",
+	"news.ycombinator.com",
+	"ycombinator.com",
+	"crunchbase.com",
+	"angel.co",
+	"wellfound.com",
+	"glassdoor.com",
+	"indeed.com",
+	"monster.com",
+	"fiverr.com",
+	"upwork.com",
+	"toptal.com",
+	"freelancer.com",
+	"lichess.org",
+	"chess24.com",
+	"formula1.com",
+	"motogp.com",
+	"fifa.com",
+	"uefa.com",
+	"olympics.com",
+	"nba.com",
+	"nfl.com",
+	"mlb.com",
+	"nhl.com",
+	"espn.com",
+	"transfermarkt.com",
+	"sofascore.com",
+	"flashscore.com",
+	"livescore.com",
+	"gsmarena.com",
+	"notebookcheck.net",
+	"rtings.com",
+	"ifixit.com",
+	"tomshardware.com",
+	"anandtech.com",
+	"pcmag.com",
+	"techradar.com",
+	"tomsguide.com",
+	"cnet.com",
+	"zdnet.com",
+	"howtogeek.com",
+	"makeuseof.com",
+	"hackaday.com",
+	"instructables.com",
+	"thingiverse.com",
+	"printables.com",
+	"makerworld.com",
+	"newegg.com",
+	"microcenter.com",
+	"bhphotovideo.com",
+	"adorama.com",
+	"thomann.de",
+	"discogs.com",
+	"last.fm",
+	"musescore.com",
+	"allmusic.com",
+	"imdb.com",
+	"letterboxd.com",
+	"goodreads.com",
+	"themoviedb.org",
+	"thetvdb.com",
+	"shopify.com",
+	"woocommerce.com",
+	"magento.com",
+	"prestashop.com",
+	"opencart.com",
+	"bigcommerce.com",
+	"wix.com",
+	"squarespace.com",
+	"webflow.com",
+	"framer.com",
+	"carrd.co",
+	"ghost.org",
+	"wordpress.org",
+	"wordpress.com",
+	"substack.com",
+	"medium.com",
+	"dev.to",
+	"hashnode.com",
+	"readthedocs.io",
+	"readthedocs.org",
+	"gitbook.com",
+	"mintlify.com",
+	"docusaurus.io",
+	"mkdocs.org",
+	"sphinx-doc.org",
+	"doxygen.nl",
+	"javadoc.io",
+	"typedoc.org",
+	"rustdoc.org",
+	"pkg.dev",
+	"docs.rs",
+	"docs.python.org",
+	"docs.github.com",
+	"docs.docker.com",
+	"docs.oracle.com",
+	"docs.aws.amazon.com",
+	"cloud.google.com",
+	"azure.microsoft.com",
+	"aws.amazon.com",
+	"dns.google",
+	"dns.quad9.net",
+	"doh.opendns.com",
+	"whois.icann.org",
+	"rdap.org",
+	"arin.net",
+	"ripe.net",
+	"apnic.net",
+	"lacnic.net",
+	"afrinic.net",
+	"peeringdb.com",
+	"pch.net",
+	"root-servers.org",
+	"verisign.com",
+	"pir.org",
+	"sentry-cdn.com",
+	"algolia.com",
+	"algolianet.com",
+	"meilisearch.com",
+	"typesense.org",
+	"opensearch.org",
+	"grafana.net",
+	"kibana.org",
+	"fluentd.org",
+	"fluentbit.io",
+	"logstash.net",
+	"jaegertracing.io",
+	"opentelemetry.io",
+	"zipkin.io",
+	"keycloak.org",
+	"dexidp.io",
+	"ory.sh",
+	"supertokens.com",
+	"clerk.com",
+	"stytch.com",
+	"descope.com",
+	"workos.com",
+	"frontegg.com",
+	"fusionauth.io",
+	"launchdarkly.com",
+	"split.io",
+	"flagsmith.com",
+	"unleash.io",
+	"statsig.com",
+	"growthbook.io",
+	"configcat.com",
+	"appconfig.io",
+	"retool.com",
+	"appsmith.com",
+	"tooljet.com",
+	"budibase.com",
+	"nocodb.com",
+	"baserow.io",
+	"directus.io",
+	"strapi.io",
+	"sanity.io",
+	"contentful.com",
+	"prismic.io",
+	"storyblok.com",
+	"hygraph.com",
+	"datocms.com",
+	"payloadcms.com",
+	"medusajs.com",
+	"saleor.io",
+	"vendure.io",
+	"bagisto.com",
+	"sylius.com",
+	"spreecommerce.org",
+	"shopware.com",
+	"vtiger.com",
+	"odoo.com",
+	"erpnext.com",
+	"frappe.io",
+	"metabase.com",
+	"superset.apache.org",
+	"redash.io",
+	"lightdash.com",
+	"looker.com",
+	"tableau.com",
+	"powerbi.microsoft.com",
+	"qlik.com",
+	"domo.com",
+	"sisense.com",
+	"thoughtspot.com",
+	"hex.tech",
+	"deepnote.com",
+	"observable.com",
+	"prefect.io",
+	"airflow.apache.org",
+	"dagster.io",
+	"luigi.readthedocs.io",
+	"temporal.io",
+	"cadenceworkflow.io",
+	"ray.io",
+	"dask.org",
+	"spark.apache.org",
+	"flink.apache.org",
+	"kafka.apache.org",
+	"rabbitmq.com",
+	"nats.io",
+	"zeromq.org",
+	"nanomsg.org",
+	"grpc.io",
+	"protobuf.dev",
+	"thrift.apache.org",
+	"avro.apache.org",
+	"parquet.apache.org",
+	"arrow.apache.org",
+	"iceberg.apache.org",
+	"delta.io",
+	"hudi.apache.org",
+	"trino.io",
+	"prestodb.io",
+	"starrocks.io",
+	"doris.apache.org",
+	"pinot.apache.org",
+	"druid.apache.org",
+	"greenplum.org",
+	"timescaledb.com",
+	"citusdata.com",
+	"vitess.io",
+	"tidb.io",
+	"ydb.tech",
+	"tarantool.io",
+	"foundationdb.org",
+	"etcd.io",
+	"zookeeper.apache.org",
+	"rocksdb.org",
+	"leveldb.org",
+	"lmdb.tech",
+	"badgerdb.io",
+	"bbolt.io",
+	"pebble.io",
+	"tikv.org",
+	"caddy.community",
+	"konghq.com",
+	"tyk.io",
+	"krakend.io",
+	"apisix.apache.org",
+	"traefik.com",
+	"haproxy.com",
+	"varnish-cache.org",
+	"squid-cache.org",
+	"ats.apache.org",
+	"trafficserver.apache.org",
+	"coredns.io",
+	"unbound.net",
+	"bind9.net",
+	"powerdns.com",
+	"knot-dns.cz",
+	"openssh.com",
+	"dropbear.nl",
+	"putty.org",
+	"winscp.net",
+	"filezilla-project.org",
+	"cyberduck.io",
+	"rclone.org",
+	"restic.net",
+	"borgbackup.org",
+	"duplicati.com",
+	"syncthing.net",
+	"nextcloud.com",
+	"owncloud.com",
+	"seafile.com",
+	"immich.app",
+	"photoprism.app",
+	"jellyfin.org",
+	"plex.tv",
+	"emby.media",
+	"navidrome.org",
+	"home-assistant.io",
+	"openhab.org",
+	"domoticz.com",
+	"esphome.io",
+	"tasmota.github.io",
+	"zigbee2mqtt.io",
+	"mosquitto.org",
+	"emqx.io",
+	"hivemq.com",
+	"vernemq.com",
+	"nodered.org",
+	"grafana.org",
+	"zabbix.com",
+	"nagios.org",
+	"icinga.com",
+	"librenms.org",
+	"observium.org",
+	"netdata.cloud",
+	"checkmk.com",
+	"prtg.paessler.com",
+	"solarwinds.com",
+	"manageengine.com",
+	"teamviewer.com",
+	"anydesk.com",
+	"rustdesk.com",
+	"parsec.app",
+	"moonlight-stream.org",
+	"nomachine.com",
+	"realvnc.com",
+	"tightvnc.com",
+	"tigervnc.org",
+	"xrdp.org",
+	"virtualbox.org",
+	"vmware.com",
+	"proxmox.com",
+	"xcp-ng.org",
+	"qemu.org",
+	"kvm-project.org",
+	"libvirt.org",
+	"lxc.linuxcontainers.org",
+	"canonical.com",
+	"redhat.com",
+	"suse.com",
+	"oraclelinux.com",
+	"freebsd.org",
+	"openbsd.org",
+	"netbsd.org",
+	"dragonflybsd.org",
+	"truenas.com",
+	"unraid.net",
+	"openmediavault.org",
+	"opnsense.org",
+	"pfsense.org",
+	"openwrt.org",
+	"vyos.io",
+	"frrouting.org",
+	"bird.network.cz",
+	"gobgp.org",
+	"exabgp.org",
+	"netboxlabs.com",
+	"nautobot.com",
+	"ipfabric.io",
+	"nmap.org",
+	"wireshark.org",
+	"tcpdump.org",
+	"zeek.org",
+	"suricata.io",
+	"snort.org",
+	"wazuh.com",
+	"ossec.net",
+	"falco.org",
+	"trivy.dev",
+	"aquasec.com",
+	"anchore.com",
+	"clair.io",
+	"crowdstrike.com",
+	"sentinelone.com",
+	"sophos.com",
+	"eset.com",
+	"kaspersky.com",
+	"bitdefender.com",
+	"malwarebytes.com",
+	"avast.com",
+	"avg.com",
+	"clamav.net",
+	"virustotal.com",
+	"hybrid-analysis.com",
+	"any.run",
+	"urlscan.io",
+	"phishtank.org",
+	"spamhaus.org",
+	"abuseipdb.com",
+	"greynoise.io",
+	"recordedfuture.com",
+	"rapid7.com",
+	"tenable.com",
+	"qualys.com",
+	"nessus.org",
+	"metasploit.com",
+	"kali.org",
+	"parrotsec.org",
+	"tails.net",
+	"whonix.org",
+	"qubes-os.org",
+	"grapheneos.org",
+	"calyxos.org",
+	"lineageos.org",
+	"f-droid.org",
 }
 
-// Verified Cloudflare MASQUE IPv6 anycast seeds (IPv6 MASQUE-H2 is unaffected by IPv4 SNI blocks).
+// Verified Cloudflare MASQUE IPv6 anycast seeds (H2 & H3 over IPv6 bypass IPv4 SNI blocks on many mobile carriers).
 var mciMasqueIPv6Subnets = []string{
 	"2606:4700:d0::a29f:c6b7",
 	"2606:4700:d0::a29f:c001",
 	"2606:4700:d1::a29f:c001",
 	"2606:4700:d0::a29f:c101",
 	"2606:4700:103::1",
+	"2606:4700:d0::a29f:c7b7",
+	"2606:4700:d0::a29f:c772",
+	"2606:4700:d1::a29f:c101",
+	"2606:4700:103::2",
+	"2606:4700:103::3",
 }
 
 var aetherMasquePins = []string{
@@ -334,10 +2408,14 @@ func isIPv6MaskEndpoint(epAddr string) bool {
 	return ip != nil && ip.To4() == nil
 }
 
-// resolveAetherMasqueSniCandidates returns the SNI test list for Aether MASQUE.
-// When custom masque_sni is provided, only the user's SNI(s) are used (custom override).
-// When empty, it tests default + fallback + the whitelisted SNIs.
+// resolveAetherMasqueSniCandidates returns the core 23 whitelisted SNIs + defaults when no custom masque_sni is set.
 func resolveAetherMasqueSniCandidates(masqueSni, profileSni string) (candidates []string, isCustom bool) {
+	return resolveAetherMasqueSniCandidatesWithDeep(masqueSni, profileSni, false)
+}
+
+// resolveAetherMasqueSniCandidatesWithDeep returns either the fast 23 core SNIs (deepSni=false)
+// or the full 2,000+ MASQUE SNI whitelist (deepSni=true) unless custom masque_sni overrides it.
+func resolveAetherMasqueSniCandidatesWithDeep(masqueSni, profileSni string, deepSni bool) (candidates []string, isCustom bool) {
 	trimmed := strings.TrimSpace(masqueSni)
 	if trimmed != "" {
 		fields := strings.FieldsFunc(trimmed, func(r rune) bool {
@@ -361,8 +2439,13 @@ func resolveAetherMasqueSniCandidates(masqueSni, profileSni string) (candidates 
 		}
 	}
 
-	seen := make(map[string]bool, len(defaultMasqueWhitelistSnis)+4)
-	out := make([]string, 0, len(defaultMasqueWhitelistSnis)+4)
+	whitelist := defaultMasqueWhitelistSnis
+	if !deepSni && len(whitelist) > defaultCoreMasqueSniCount {
+		whitelist = whitelist[:defaultCoreMasqueSniCount]
+	}
+
+	seen := make(map[string]bool, len(whitelist)+4)
+	out := make([]string, 0, len(whitelist)+4)
 	add := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" {
@@ -380,7 +2463,7 @@ func resolveAetherMasqueSniCandidates(masqueSni, profileSni string) (candidates 
 		add(primary)
 	}
 	add(defaultMasqueSni)
-	for _, ws := range defaultMasqueWhitelistSnis {
+	for _, ws := range whitelist {
 		add(ws)
 	}
 	add(fallbackMasqueSni)
@@ -410,7 +2493,81 @@ func verifyMasquePeerSpki(rawCerts [][]byte, expectedPub *ecdsa.PublicKey) error
 	return errors.New("masque peer spki mismatch")
 }
 
-const masqueSniRankTTL = 4 * time.Minute
+const (
+	masqueSniRankTTL     = 4 * time.Minute
+	masqueSniRankFailTTL = 12 * time.Second
+)
+
+var (
+	masqueGlobalGoodSnisMu sync.Mutex
+	masqueGlobalGoodSnis   []string
+	masqueProbeWaveSeq     atomic.Uint64
+)
+
+func recordMasqueWorkingSni(snis ...string) {
+	if len(snis) == 0 {
+		return
+	}
+	masqueGlobalGoodSnisMu.Lock()
+	defer masqueGlobalGoodSnisMu.Unlock()
+
+	seen := make(map[string]bool, len(masqueGlobalGoodSnis)+len(snis))
+	next := make([]string, 0, 32)
+	for _, s := range snis {
+		clean := strings.TrimSpace(s)
+		if clean == "" {
+			continue
+		}
+		key := strings.ToLower(clean)
+		if !seen[key] {
+			seen[key] = true
+			next = append(next, clean)
+		}
+	}
+	for _, existing := range masqueGlobalGoodSnis {
+		if len(next) >= 32 {
+			break
+		}
+		key := strings.ToLower(existing)
+		if !seen[key] {
+			seen[key] = true
+			next = append(next, existing)
+		}
+	}
+	masqueGlobalGoodSnis = next
+}
+
+func prependWorkingMasqueSnis(candidates []string) []string {
+	masqueGlobalGoodSnisMu.Lock()
+	goodCopy := append([]string(nil), masqueGlobalGoodSnis...)
+	masqueGlobalGoodSnisMu.Unlock()
+	if len(goodCopy) == 0 || len(candidates) <= 1 {
+		return append([]string(nil), candidates...)
+	}
+
+	candSet := make(map[string]string, len(candidates))
+	for _, c := range candidates {
+		candSet[strings.ToLower(c)] = c
+	}
+
+	out := make([]string, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for _, g := range goodCopy {
+		key := strings.ToLower(g)
+		if orig, ok := candSet[key]; ok && !seen[key] {
+			seen[key] = true
+			out = append(out, orig)
+		}
+	}
+	for _, c := range candidates {
+		key := strings.ToLower(c)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 type masqueSniRankEntry struct {
 	ranked    []string
@@ -418,15 +2575,15 @@ type masqueSniRankEntry struct {
 }
 
 type masqueSniProbeResult struct {
-	sni string
-	idx int
-	rtt time.Duration
-	ok  bool
+	sni    string
+	origIx int
+	rtt    time.Duration
+	ok     bool
 }
 
 // rankAetherMasqueSnisByPing concurrently probes candidate SNIs via probeFn
-// and returns reachable SNIs sorted strictly by lowest handshake ping (RTT) first,
-// followed by unreachable/unprobed candidates in their original priority order.
+// across up to 240 strided/wave-rotated candidates (when pool > 24) and returns
+// reachable SNIs sorted strictly by lowest handshake ping (RTT) first.
 func rankAetherMasqueSnisByPing(
 	ctx context.Context,
 	candidates []string,
@@ -435,35 +2592,124 @@ func rankAetherMasqueSnisByPing(
 	if len(candidates) <= 1 || probeFn == nil {
 		return append([]string(nil), candidates...)
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 1650*time.Millisecond)
-	defer cancel()
 
-	maxProbe := len(candidates)
-	if maxProbe > 10 {
-		maxProbe = 10
+	var probeIndices []int
+	var probeTimeout time.Duration
+	var workers int
+	var earlyStopMinProbes int32
+	var earlyStopMinOk int32
+
+	if len(candidates) <= 32 {
+		probeIndices = make([]int, len(candidates))
+		for i := range candidates {
+			probeIndices[i] = i
+		}
+		probeTimeout = 1650 * time.Millisecond
+		workers = len(candidates)
+		earlyStopMinProbes = int32(len(candidates) + 1)
+		earlyStopMinOk = int32(len(candidates) + 1)
+	} else {
+		const maxProbe = 240
+		const priorityHead = 40
+		selected := make([]bool, len(candidates))
+		probeIndices = make([]int, 0, maxProbe)
+
+		headLimit := priorityHead
+		if headLimit > len(candidates) {
+			headLimit = len(candidates)
+		}
+		for i := 0; i < headLimit; i++ {
+			selected[i] = true
+			probeIndices = append(probeIndices, i)
+		}
+
+		tailLen := len(candidates) - headLimit
+		remainingBudget := maxProbe - len(probeIndices)
+		if tailLen > 0 && remainingBudget > 0 {
+			if tailLen <= remainingBudget {
+				for i := headLimit; i < len(candidates); i++ {
+					selected[i] = true
+					probeIndices = append(probeIndices, i)
+				}
+			} else {
+				stride := tailLen / remainingBudget
+				if stride < 1 {
+					stride = 1
+				}
+				waveOffset := int(masqueProbeWaveSeq.Add(1)-1) % stride
+				for pos := headLimit + waveOffset; pos < len(candidates) && len(probeIndices) < maxProbe; pos += stride {
+					if !selected[pos] {
+						selected[pos] = true
+						probeIndices = append(probeIndices, pos)
+					}
+				}
+				for i := headLimit; i < len(candidates) && len(probeIndices) < maxProbe; i++ {
+					if !selected[i] {
+						selected[i] = true
+						probeIndices = append(probeIndices, i)
+					}
+				}
+			}
+		}
+		probeTimeout = 2600 * time.Millisecond
+		workers = 28
+		if workers > len(probeIndices) {
+			workers = len(probeIndices)
+		}
+		earlyStopMinProbes = 48
+		earlyStopMinOk = 8
 	}
 
-	results := make([]masqueSniProbeResult, maxProbe)
+	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+
+	results := make([]masqueSniProbeResult, len(probeIndices))
+	for i, origIx := range probeIndices {
+		results[i] = masqueSniProbeResult{
+			sni:    candidates[origIx],
+			origIx: origIx,
+		}
+	}
+
+	var nextJob atomic.Int32
+	var probedCount atomic.Int32
+	var okCount atomic.Int32
 	var wg sync.WaitGroup
-	for i := 0; i < maxProbe; i++ {
+	for w := 0; w < workers; w++ {
 		wg.Add(1)
-		go func(slot int, sni string) {
+		go func() {
 			defer func() { _ = recover() }()
 			defer wg.Done()
-			rtt, ok := probeFn(probeCtx, sni)
-			results[slot] = masqueSniProbeResult{
-				sni: sni,
-				idx: slot,
-				rtt: rtt,
-				ok:  ok,
+			for {
+				if probeCtx.Err() != nil {
+					return
+				}
+				slot := int(nextJob.Add(1) - 1)
+				if slot >= len(probeIndices) {
+					return
+				}
+				sni := results[slot].sni
+				rtt, ok := probeFn(probeCtx, sni)
+				results[slot].rtt = rtt
+				results[slot].ok = ok
+				doneN := probedCount.Add(1)
+				if ok {
+					okN := okCount.Add(1)
+					if okN >= earlyStopMinOk && doneN >= earlyStopMinProbes {
+						cancel()
+						return
+					}
+				}
 			}
-		}(i, candidates[i])
+		}()
 	}
 	wg.Wait()
 
-	reachable := make([]masqueSniProbeResult, 0, maxProbe)
-	failed := make([]masqueSniProbeResult, 0, maxProbe)
+	probedFlags := make([]bool, len(candidates))
+	reachable := make([]masqueSniProbeResult, 0, len(probeIndices))
+	failed := make([]masqueSniProbeResult, 0, len(probeIndices))
 	for _, r := range results {
+		probedFlags[r.origIx] = true
 		if r.ok {
 			if r.rtt <= 0 {
 				r.rtt = time.Millisecond
@@ -478,10 +2724,10 @@ func rankAetherMasqueSnisByPing(
 		if reachable[i].rtt != reachable[j].rtt {
 			return reachable[i].rtt < reachable[j].rtt
 		}
-		return reachable[i].idx < reachable[j].idx
+		return reachable[i].origIx < reachable[j].origIx
 	})
 	sort.SliceStable(failed, func(i, j int) bool {
-		return failed[i].idx < failed[j].idx
+		return failed[i].origIx < failed[j].origIx
 	})
 
 	if len(reachable) == 0 {
@@ -489,14 +2735,21 @@ func rankAetherMasqueSnisByPing(
 	}
 
 	ranked := make([]string, 0, len(candidates))
+	goodSnis := make([]string, 0, len(reachable))
 	for _, r := range reachable {
 		ranked = append(ranked, r.sni)
+		goodSnis = append(goodSnis, r.sni)
+	}
+	if len(candidates) > 10 {
+		recordMasqueWorkingSni(goodSnis...)
 	}
 	for _, f := range failed {
 		ranked = append(ranked, f.sni)
 	}
-	if maxProbe < len(candidates) {
-		ranked = append(ranked, candidates[maxProbe:]...)
+	for i, c := range candidates {
+		if !probedFlags[i] {
+			ranked = append(ranked, c)
+		}
 	}
 	return ranked
 }
@@ -512,7 +2765,15 @@ func (e *Engine) getRankedMasqueSnis(
 		return candidates
 	}
 	normEp := normalizeAetherMaskEndpoint(epAddr)
-	cacheKey := proto + "|" + normEp + "|" + strings.ToLower(strings.Join(candidates, ","))
+	prioritized := prependWorkingMasqueSnis(candidates)
+	cacheKey := fmt.Sprintf(
+		"%s|%s|%d|%s|%s",
+		proto,
+		normEp,
+		len(prioritized),
+		strings.ToLower(prioritized[0]),
+		strings.ToLower(prioritized[len(prioritized)-1]),
+	)
 	now := time.Now()
 
 	e.masqueSniRankMu.Lock()
@@ -525,11 +2786,12 @@ func (e *Engine) getRankedMasqueSnis(
 	}
 	e.masqueSniRankMu.Unlock()
 
+	var foundReachable atomic.Bool
 	var probeFn func(pCtx context.Context, sni string) (time.Duration, bool)
 	if proto == "h3" {
 		rAddr, rErr := net.ResolveUDPAddr("udp", normEp)
 		if rErr != nil {
-			return candidates
+			return prioritized
 		}
 		udpNet := "udp4"
 		if rAddr.IP != nil && rAddr.IP.To4() == nil {
@@ -566,11 +2828,12 @@ func (e *Engine) getRankedMasqueSnis(
 			}
 			rtt := time.Since(t0)
 			_ = qc.CloseWithError(0, "sni-ping")
+			foundReachable.Store(true)
 			return rtt, true
 		}
 	} else {
 		probeFn = func(pCtx context.Context, sni string) (time.Duration, bool) {
-			d := &net.Dialer{Timeout: 1500 * time.Millisecond}
+			d := &net.Dialer{Timeout: 1150 * time.Millisecond}
 			rawConn, dErr := d.DialContext(pCtx, "tcp", normEp)
 			if dErr != nil {
 				return 0, false
@@ -592,18 +2855,23 @@ func (e *Engine) getRankedMasqueSnis(
 			if hErr != nil {
 				return 0, false
 			}
+			foundReachable.Store(true)
 			return time.Since(t0), true
 		}
 	}
 
-	ranked := rankAetherMasqueSnisByPing(ctx, candidates, probeFn)
+	ranked := rankAetherMasqueSnisByPing(ctx, prioritized, probeFn)
+	ttl := masqueSniRankFailTTL
+	if foundReachable.Load() {
+		ttl = masqueSniRankTTL
+	}
 	e.masqueSniRankMu.Lock()
 	if e.masqueSniRankCache == nil {
 		e.masqueSniRankCache = make(map[string]masqueSniRankEntry)
 	}
 	e.masqueSniRankCache[cacheKey] = masqueSniRankEntry{
 		ranked:    append([]string(nil), ranked...),
-		expiresAt: time.Now().Add(masqueSniRankTTL),
+		expiresAt: time.Now().Add(ttl),
 	}
 	e.masqueSniRankMu.Unlock()
 	return ranked
@@ -2009,10 +4277,21 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 			_ = tConn.SetDeadline(dl)
 			req := "GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n"
 			if _, wErr := tConn.Write([]byte(req)); wErr == nil {
-				var rbuf [128]byte
-				if rn, _ := tConn.Read(rbuf[:]); rn > 0 && bytes.Contains(rbuf[:rn], []byte("HTTP/")) {
-					_ = tConn.Close()
-					return nil
+				acc := make([]byte, 0, 2048)
+				var rbuf [1024]byte
+				for len(acc) < 2048 {
+					rn, rErr := tConn.Read(rbuf[:])
+					if rn > 0 {
+						acc = append(acc, rbuf[:rn]...)
+						if bytes.Contains(acc, []byte("ip=")) &&
+							(bytes.Contains(acc, []byte("ts=")) || bytes.Contains(acc, []byte("loc=")) || bytes.Contains(acc, []byte("colo="))) {
+							_ = tConn.Close()
+							return nil
+						}
+					}
+					if rErr != nil {
+						break
+					}
 				}
 			}
 		}
@@ -2022,28 +4301,71 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	c2, dErr2 := tnet.DialContext(ctx, "tcp", "1.0.0.1:80")
+	c2, dErr2 := tnet.DialContext(ctx, "tcp", "1.0.0.1:443")
 	if dErr2 != nil {
 		if dErr != nil {
 			return dErr
 		}
 		return dErr2
 	}
-	defer c2.Close()
-	if ctxDl, ok := ctx.Deadline(); ok {
-		_ = c2.SetDeadline(ctxDl)
-	} else {
-		_ = c2.SetDeadline(time.Now().Add(3 * time.Second))
+	tConn2 := tls.Client(c2, &tls.Config{
+		ServerName:         "1.0.0.1",
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true,
+	})
+	defer tConn2.Close()
+	if hErr2 := tConn2.HandshakeContext(ctx); hErr2 != nil {
+		return hErr2
 	}
-	httpReq := "HEAD /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\nConnection: close\r\n\r\n"
-	if _, wErr := c2.Write([]byte(httpReq)); wErr != nil {
-		return wErr
+	dl2 := time.Now().Add(3200 * time.Millisecond)
+	if ctxDl, ok := ctx.Deadline(); ok && ctxDl.Before(dl2) {
+		dl2 = ctxDl
 	}
-	var head [16]byte
-	if rn, rErr := c2.Read(head[:]); rErr != nil || rn < 8 || !bytes.HasPrefix(head[:rn], []byte("HTTP/")) {
-		return errors.New("mci http probe invalid response")
+	_ = tConn2.SetDeadline(dl2)
+	req2 := "GET /cdn-cgi/trace HTTP/1.1\r\nHost: 1.0.0.1\r\nConnection: close\r\n\r\n"
+	if _, wErr2 := tConn2.Write([]byte(req2)); wErr2 != nil {
+		return wErr2
 	}
-	return nil
+	acc2 := make([]byte, 0, 2048)
+	var rbuf2 [1024]byte
+	for len(acc2) < 2048 {
+		rn2, rErr2 := tConn2.Read(rbuf2[:])
+		if rn2 > 0 {
+			acc2 = append(acc2, rbuf2[:rn2]...)
+			if bytes.Contains(acc2, []byte("ip=")) &&
+				(bytes.Contains(acc2, []byte("ts=")) || bytes.Contains(acc2, []byte("loc=")) || bytes.Contains(acc2, []byte("colo="))) {
+				return nil
+			}
+		}
+		if rErr2 != nil {
+			break
+		}
+	}
+	return errors.New("mci http trace body empty (no bidirectional data)")
+}
+
+// probeMciMasqueRealData confirms genuine bidirectional payload transfer (TLS trace body + sustained download)
+// so broken MASQUE H2 tunnels that complete handshake/CONNECT with zero data are immediately rejected.
+func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int64, error) {
+	if tnet == nil {
+		return 0, 0, errors.New("nil netstack")
+	}
+	t0 := time.Now()
+	if err := probeMciHTTPData(ctx, tnet); err != nil {
+		return 0, 0, err
+	}
+	rttMs := time.Since(t0).Milliseconds()
+	if rttMs < 1 {
+		rttMs = 1
+	}
+
+	speedCtx, speedCancel := context.WithTimeout(ctx, 2600*time.Millisecond)
+	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 12288, 1024)
+	speedCancel()
+	if sErr != nil {
+		return 0, rttMs, fmt.Errorf("masque connected without real payload data: %w", sErr)
+	}
+	return bps, rttMs, nil
 }
 
 type mciSpeedProbeTarget struct {
@@ -2255,6 +4577,7 @@ type mciSwarmLeg struct {
 	cancel           context.CancelFunc
 	createdAt        time.Time
 	lastSpeedBps     atomic.Int64
+	probeLatencyMs   atomic.Int64
 	lastHealthyNano  atomic.Int64
 	penaltyUntilNano atomic.Int64
 	activeConns      atomic.Int32
@@ -3303,6 +5626,29 @@ func (e *Engine) dialMciMasqueLeg(ctx context.Context, id *mciMasqueIdentity, ep
 	return e.dialMciMasqueLegWithDialer(ctx, id, epAddr, legID, nil, e.mciNetMTU(), nil)
 }
 
+func selectBetterMasqueLeg(a, b *mciSwarmLeg) (winner, loser *mciSwarmLeg) {
+	if a == nil {
+		return b, nil
+	}
+	if b == nil {
+		return a, nil
+	}
+	aBps := a.lastSpeedBps.Load()
+	bBps := b.lastSpeedBps.Load()
+	if bBps > aBps*115/100 {
+		return b, a
+	}
+	if aBps > bBps*115/100 {
+		return a, b
+	}
+	aRtt := a.probeLatencyMs.Load()
+	bRtt := b.probeLatencyMs.Load()
+	if bRtt > 0 && (aRtt <= 0 || bRtt < aRtt) {
+		return b, a
+	}
+	return a, b
+}
+
 func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity, epAddr, legID string, plan aetherExecutionPlan) (*mciSwarmLeg, error) {
 	if plan.PreferH3 && !plan.PreferH2 {
 		return e.dialMciMasqueH3Leg(ctx, id, epAddr, legID)
@@ -3312,8 +5658,7 @@ func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity
 	}
 
 	raceCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	winCh := make(chan *mciSwarmLeg, 2)
+	resCh := make(chan *mciSwarmLeg, 2)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -3321,11 +5666,7 @@ func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity
 		defer wg.Done()
 		leg, err := e.dialMciMasqueH3Leg(raceCtx, id, epAddr, legID+"-h3")
 		if err == nil && leg != nil {
-			select {
-			case winCh <- leg:
-			default:
-				leg.closeNow()
-			}
+			resCh <- leg
 		}
 	}()
 	go func() {
@@ -3333,35 +5674,57 @@ func (e *Engine) dialMciMasqueAutoLeg(ctx context.Context, id *mciMasqueIdentity
 		defer wg.Done()
 		leg, err := e.dialMciMasqueLeg(raceCtx, id, epAddr, legID+"-h2")
 		if err == nil && leg != nil {
-			select {
-			case winCh <- leg:
-			default:
-				leg.closeNow()
-			}
+			resCh <- leg
 		}
 	}()
 	go func() {
 		defer func() { _ = recover() }()
 		wg.Wait()
-		close(winCh)
+		close(resCh)
 	}()
 
-	select {
-	case leg, ok := <-winCh:
-		if ok && leg != nil {
-			cancel()
-			go func() {
-				defer func() { _ = recover() }()
-				for extra := range winCh {
-					if extra != nil {
-						extra.closeNow()
-					}
+	drainAndCancel := func() {
+		cancel()
+		go func() {
+			defer func() { _ = recover() }()
+			for extra := range resCh {
+				if extra != nil {
+					extra.closeNow()
 				}
-			}()
-			return leg, nil
+			}
+		}()
+	}
+
+	select {
+	case first, ok := <-resCh:
+		if !ok || first == nil {
+			cancel()
+			return nil, errors.New("masque h3/h2 race failed (no verified data path)")
 		}
-		return nil, errors.New("masque h3/h2 race failed")
+		// Briefly allow the sibling (H2 or H3) to finish its real-data test (~650ms) so
+		// if both work we choose the protocol carrying faster real bidirectional traffic.
+		graceTimer := time.NewTimer(650 * time.Millisecond)
+		defer graceTimer.Stop()
+		var second *mciSwarmLeg
+		select {
+		case s, ok2 := <-resCh:
+			if ok2 {
+				second = s
+			}
+		case <-graceTimer.C:
+		case <-ctx.Done():
+		}
+		drainAndCancel()
+		if second != nil {
+			winner, loser := selectBetterMasqueLeg(first, second)
+			if loser != nil {
+				loser.closeNow()
+			}
+			return winner, nil
+		}
+		return first, nil
 	case <-ctx.Done():
+		drainAndCancel()
 		return nil, ctx.Err()
 	}
 }
@@ -3397,7 +5760,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		_, _ = udpConn.WriteToUDP(mPkt, rAddr)
 	}
 
-	sniCands, isCustomSni := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+	sniCands, isCustomSni := resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 	if len(sniCands) > 1 {
 		sniCands = e.getRankedMasqueSnis(ctx, "h3", id, epAddr, sniCands)
 	}
@@ -3423,8 +5786,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		KeepAlivePeriod: 15 * time.Second,
 	}
 	maxH3Tries := len(sniCands)
-	if !isCustomSni && maxH3Tries > 5 {
-		maxH3Tries = 5
+	if !isCustomSni && maxH3Tries > 10 {
+		maxH3Tries = 10
 	}
 	var qConn *quic.Conn
 	var qErr error
@@ -3437,6 +5800,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		tlsCfg.ServerName = candSni
 		qConn, qErr = qtr.Dial(ctx, rAddr, tlsCfg, quicConf)
 		if qErr == nil {
+			recordMasqueWorkingSni(candSni)
 			break
 		}
 	}
@@ -3601,12 +5965,15 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		}
 	}()
 
-	probeCtx, probeCancel := context.WithTimeout(ctx, 3200*time.Millisecond)
-	pErr := probeMciHTTPData(probeCtx, tnet)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 4800*time.Millisecond)
+	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
 		closeSession()
 		return nil, pErr
+	}
+	if spdBps <= 0 {
+		spdBps = 192 * 1024
 	}
 
 	leg := &mciSwarmLeg{
@@ -3618,7 +5985,8 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		masqueClose: closeSession,
 		createdAt:   time.Now(),
 	}
-	leg.lastSpeedBps.Store(192 * 1024)
+	leg.lastSpeedBps.Store(spdBps)
+	leg.probeLatencyMs.Store(rttMs)
 	leg.touchHealthy()
 	return leg, nil
 }
@@ -3671,7 +6039,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			}
 		}
 		if strings.TrimSpace(e.profile.MasqueSni) != "" {
-			explicitCands, _ := resolveAetherMasqueSniCandidates(e.profile.MasqueSni, "")
+			explicitCands, _ := resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, "", false)
 			for _, cs := range explicitCands {
 				addCleanSni(cs)
 			}
@@ -3682,7 +6050,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		addCleanSni("cloudflareaccess.com")
 		addCleanSni("zero-trust-client.cloudflareclient.com")
 	} else {
-		sniCands, isCustomSni = resolveAetherMasqueSniCandidates(e.profile.MasqueSni, e.profile.Sni)
+		sniCands, isCustomSni = resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 		if len(sniCands) > 1 {
 			sniCands = e.getRankedMasqueSnis(ctx, "h2", id, epAddr, sniCands)
 		}
@@ -3750,8 +6118,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			maxTries := len(sniCands)
 			if customDialFn != nil && maxTries > 3 {
 				maxTries = 3
-			} else if !isCustomSni && maxTries > 6 {
-				maxTries = 6
+			} else if !isCustomSni && maxTries > 12 {
+				maxTries = 12
 			}
 			var tConn, rawConn net.Conn
 			var err error
@@ -3763,6 +6131,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 				useFrag := customDialFn == nil && tryIdx > 0
 				tConn, rawConn, err = dialSingleTLS(dCtx, candSni, useFrag)
 				if err == nil {
+					recordMasqueWorkingSni(candSni)
 					break
 				}
 			}
@@ -3974,16 +6343,19 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		}
 	}()
 
-	probeTimeout := 3200 * time.Millisecond
+	probeTimeout := 4800 * time.Millisecond
 	if customDialFn != nil {
-		probeTimeout = 4500 * time.Millisecond
+		probeTimeout = 5800 * time.Millisecond
 	}
 	probeCtx, probeCancel := context.WithTimeout(ctx, probeTimeout)
-	pErr := probeMciHTTPData(probeCtx, tnet)
+	spdBps, rttMs, pErr := probeMciMasqueRealData(probeCtx, tnet)
 	probeCancel()
 	if pErr != nil {
 		closeSession()
 		return nil, pErr
+	}
+	if spdBps <= 0 {
+		spdBps = 128 * 1024
 	}
 
 	leg := &mciSwarmLeg{
@@ -3995,7 +6367,8 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		masqueClose: closeSession,
 		createdAt:   time.Now(),
 	}
-	leg.lastSpeedBps.Store(128 * 1024)
+	leg.lastSpeedBps.Store(spdBps)
+	leg.probeLatencyMs.Store(rttMs)
 	leg.touchHealthy()
 	return leg, nil
 }
@@ -4081,8 +6454,9 @@ func (e *Engine) startMciWarpSession(
 	_ = baseJunk
 	plan := resolveAetherPlan(e.profile.Regime, e.profile.AetherProto, e.profile.AetherTransport)
 
-	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
-	wgCandidates := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
+	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
+	wgV4Pool := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
+	wgV6Pool := make([]string, 0, len(mciWarpIPv6Endpoints)+4)
 	addWg := func(raw string) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.Contains(trimmed, "->") {
@@ -4096,7 +6470,11 @@ func (e *Engine) startMciWarpSession(
 		nep := normalizeAetherUdpEndpoint(trimmed)
 		if nep != "" && !seen[nep] {
 			seen[nep] = true
-			wgCandidates = append(wgCandidates, nep)
+			if isIPv6MaskEndpoint(nep) {
+				wgV6Pool = append(wgV6Pool, nep)
+			} else {
+				wgV4Pool = append(wgV4Pool, nep)
+			}
 		}
 	}
 	addWg(e.profile.Endpoint)
@@ -4109,6 +6487,25 @@ func (e *Engine) startMciWarpSession(
 	}
 	for _, def := range defaultWarpFallbackEndpoints {
 		addWg(def)
+	}
+	for _, ep6 := range mciWarpIPv6Endpoints {
+		addWg(ep6)
+	}
+
+	wgCandidates := make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
+	w4, w6 := 0, 0
+	for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
+		for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
+			wgCandidates = append(wgCandidates, wgV4Pool[w4])
+			w4++
+		}
+		if w6 < len(wgV6Pool) {
+			wgCandidates = append(wgCandidates, wgV6Pool[w6])
+			w6++
+		} else if w4 < len(wgV4Pool) {
+			wgCandidates = append(wgCandidates, wgV4Pool[w4])
+			w4++
+		}
 	}
 
 	switch plan.Proto {
@@ -4194,7 +6591,7 @@ func (e *Engine) startMciWarpSession(
 						end = len(dialList)
 					}
 					batch := dialList[i:end]
-					bCtx, bCancel := context.WithTimeout(masqueCtx, 6500*time.Millisecond)
+					bCtx, bCancel := context.WithTimeout(masqueCtx, 10500*time.Millisecond)
 					gotCh := make(chan *mciSwarmLeg, len(batch))
 					var bwg sync.WaitGroup
 					for j, ep := range batch {
@@ -4619,16 +7016,23 @@ func (e *Engine) mciSwarmSupervisor(
 		idCtx, idCancel := e.contextWithStopTimeout(5 * time.Second)
 		id, err := e.getOrEnrollMciMasque(idCtx)
 		idCancel()
-		if err != nil || id == nil || len(id.endpoints) == 0 {
+		if err != nil || id == nil {
 			return
 		}
-		picks := selectDistinctMciMasqueCandidates(id.endpoints, legs, needed+2)
+		masquePool := e.buildAetherMaskDialList(id, e.profile.SavedWarpEndpoint)
+		if len(masquePool) == 0 {
+			masquePool = id.endpoints
+		}
+		if len(masquePool) == 0 {
+			return
+		}
+		picks := selectDistinctMciMasqueCandidates(masquePool, legs, needed+2)
 		added := 0
 		for _, ep := range picks {
 			if !e.running.Load() || added >= needed {
 				break
 			}
-			dCtx, dCancel := e.contextWithStopTimeout(5200 * time.Millisecond)
+			dCtx, dCancel := e.contextWithStopTimeout(8500 * time.Millisecond)
 			leg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-ch-%d", time.Now().UnixNano()), plan)
 			dCancel()
 			if dErr == nil && leg != nil {
@@ -4715,27 +7119,33 @@ func (e *Engine) mciSwarmSupervisor(
 				idCtx, idCancel := e.contextWithStopTimeout(5 * time.Second)
 				id, idErr := e.getOrEnrollMciMasque(idCtx)
 				idCancel()
-				if idErr == nil && id != nil && len(id.endpoints) > 0 {
-					picks := selectDistinctMciMasqueCandidates(id.endpoints, e.snapshotMciLegs(), 3)
-					if len(picks) == 0 {
-						for k := 0; k < 3; k++ {
-							picks = append(picks, id.endpoints[(masqueCursor+k)%len(id.endpoints)])
-						}
-						masqueCursor += 3
+				if idErr == nil && id != nil {
+					masquePool := e.buildAetherMaskDialList(id, e.profile.SavedWarpEndpoint)
+					if len(masquePool) == 0 {
+						masquePool = id.endpoints
 					}
-					for _, ep := range picks {
-						if !e.running.Load() {
-							break
+					if len(masquePool) > 0 {
+						picks := selectDistinctMciMasqueCandidates(masquePool, e.snapshotMciLegs(), 3)
+						if len(picks) == 0 {
+							for k := 0; k < 3; k++ {
+								picks = append(picks, masquePool[(masqueCursor+k)%len(masquePool)])
+							}
+							masqueCursor += 3
 						}
-						dCtx, dCancel := e.contextWithStopTimeout(5500 * time.Millisecond)
-						newLeg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()), plan)
-						dCancel()
-						if dErr == nil && newLeg != nil {
-							e.addMciSwarmLeg(newLeg)
-							e.retireMciLeg(leg)
-							recovered = true
-							healthyCount++
-							break
+						for _, ep := range picks {
+							if !e.running.Load() {
+								break
+							}
+							dCtx, dCancel := e.contextWithStopTimeout(8500 * time.Millisecond)
+							newLeg, dErr := e.dialMciMasqueAutoLeg(dCtx, id, ep, fmt.Sprintf("masque-rot-%d", time.Now().UnixNano()), plan)
+							dCancel()
+							if dErr == nil && newLeg != nil {
+								e.addMciSwarmLeg(newLeg)
+								e.retireMciLeg(leg)
+								recovered = true
+								healthyCount++
+								break
+							}
 						}
 					}
 				}
@@ -4854,6 +7264,8 @@ type WarpScannedEndpoint struct {
 	Endpoint  string `json:"endpoint"`
 	LatencyMs int64  `json:"latency_ms"`
 	Ok        bool   `json:"ok"`
+	Proto     string `json:"proto,omitempty"`
+	IPFamily  string `json:"ip_family,omitempty"`
 }
 
 type warpScanResponse struct {
@@ -4865,7 +7277,12 @@ type warpScanResponse struct {
 
 // ScanWarpEndpointsJSON probes candidate Cloudflare WARP endpoints and returns reachable ones sorted by latency.
 func ScanWarpEndpointsJSON(privB64, peerPubB64 string) string {
-	return ScanWarpEndpointsDeepJSON(privB64, peerPubB64, false)
+	return ScanWarpEndpointsWithModeJSON(privB64, peerPubB64, false, "all")
+}
+
+// ScanWarpEndpointsDeepJSON probes dual-stack IPv4+IPv6 MASQUE (H2+H3) and WireGuard UDP endpoints.
+func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string {
+	return ScanWarpEndpointsWithModeJSON(privB64, peerPubB64, deepScan, "all")
 }
 
 func probeMasqueTlsLatencyMs(ctx context.Context, ep string) (int64, bool) {
@@ -4900,9 +7317,149 @@ func probeMasqueTlsLatencyMs(ctx context.Context, ep string) (int64, bool) {
 	return ms, true
 }
 
-// ScanWarpEndpointsDeepJSON probes both Cloudflare MASQUE (TLS/SPKI-pinned) and WireGuard UDP
-// endpoints concurrently and returns strictly verified results sorted by real latency.
-func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string {
+func probeMasqueH3LatencyMs(ctx context.Context, ep string) (int64, bool) {
+	normEp := normalizeAetherMaskEndpoint(ep)
+	if normEp == "" {
+		return 0, false
+	}
+	rAddr, rErr := net.ResolveUDPAddr("udp", normEp)
+	if rErr != nil {
+		return 0, false
+	}
+	udpNet := "udp4"
+	if rAddr.IP != nil && rAddr.IP.To4() == nil {
+		udpNet = "udp6"
+	}
+	uConn, uErr := net.ListenUDP(udpNet, nil)
+	if uErr != nil {
+		return 0, false
+	}
+	qtr := &quic.Transport{Conn: uConn, ConnectionIDLength: 16}
+	defer func() {
+		_ = qtr.Close()
+		_ = uConn.Close()
+	}()
+	t0 := time.Now()
+	qConn, qErr := qtr.Dial(ctx, rAddr, &tls.Config{
+		ServerName:         defaultMasqueSni,
+		NextProtos:         []string{"h3"},
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return verifyMasquePeerSpki(rawCerts, nil)
+		},
+	}, &quic.Config{
+		EnableDatagrams: true,
+		MaxIdleTimeout:  3 * time.Second,
+	})
+	if qErr != nil {
+		return 0, false
+	}
+	ms := time.Since(t0).Milliseconds()
+	_ = qConn.CloseWithError(0, "scan-h3")
+	if ms < 1 {
+		ms = 1
+	}
+	return ms, true
+}
+
+func normalizeWarpScanIPMode(ipMode string) string {
+	switch strings.ToLower(strings.TrimSpace(ipMode)) {
+	case "ipv4", "v4", "4":
+		return "ipv4"
+	case "ipv6", "v6", "6":
+		return "ipv6"
+	default:
+		return "all"
+	}
+}
+
+func buildWarpScanCandidateSets(deepScan bool, ipMode string) (masqueCandidates, wgCandidates []string) {
+	normMode := normalizeWarpScanIPMode(ipMode)
+	allowV4 := normMode != "ipv6"
+	allowV6 := normMode != "ipv4"
+
+	masqueSeen := make(map[string]bool, 48)
+	masqueCandidates = make([]string, 0, 48)
+	addMasque := func(raw string) {
+		norm := normalizeAetherMaskEndpoint(raw)
+		if norm == "" {
+			return
+		}
+		isV6 := isIPv6MaskEndpoint(norm)
+		if (isV6 && !allowV6) || (!isV6 && !allowV4) {
+			return
+		}
+		if !masqueSeen[norm] {
+			masqueSeen[norm] = true
+			masqueCandidates = append(masqueCandidates, norm)
+		}
+	}
+	if allowV4 {
+		for _, ep := range mciMasqueEndpoints {
+			addMasque(ep)
+		}
+		if deepScan {
+			for _, sub := range mciMasqueSubnets {
+				addMasque(net.JoinHostPort(sub, "443"))
+				addMasque(net.JoinHostPort(sub, "8443"))
+			}
+		}
+	}
+	if allowV6 {
+		for _, sub6 := range mciMasqueIPv6Subnets {
+			addMasque(net.JoinHostPort(sub6, "443"))
+			addMasque(net.JoinHostPort(sub6, "8443"))
+			if deepScan {
+				addMasque(net.JoinHostPort(sub6, "4443"))
+			}
+		}
+	}
+
+	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints) + len(mciWarpIPv6Endpoints)
+	if deepScan {
+		capHint += len(warpDeepScanExtraEndpoints)
+	}
+	wgCandidates = make([]string, 0, capHint)
+	seen := make(map[string]bool, capHint)
+	addCand := func(raw string) {
+		nep := normalizeAetherUdpEndpoint(raw)
+		if nep == "" {
+			return
+		}
+		isV6 := isIPv6MaskEndpoint(nep)
+		if (isV6 && !allowV6) || (!isV6 && !allowV4) {
+			return
+		}
+		if !seen[nep] {
+			seen[nep] = true
+			wgCandidates = append(wgCandidates, nep)
+		}
+	}
+	if allowV4 {
+		for _, ep := range defaultWarpFallbackEndpoints {
+			addCand(ep)
+		}
+		for _, ep := range mciWarpExtraEndpoints {
+			addCand(ep)
+		}
+		if deepScan {
+			for _, ep := range warpDeepScanExtraEndpoints {
+				addCand(ep)
+			}
+		}
+	}
+	if allowV6 {
+		for _, ep6 := range mciWarpIPv6Endpoints {
+			addCand(ep6)
+		}
+	}
+	return masqueCandidates, wgCandidates
+}
+
+// ScanWarpEndpointsWithModeJSON probes Cloudflare MASQUE (H2 TCP & H3 QUIC) and WireGuard UDP endpoints
+// across IPv4, IPv6, or both ("all") concurrently and returns strictly verified results sorted by latency.
+func ScanWarpEndpointsWithModeJSON(privB64, peerPubB64 string, deepScan bool, ipMode string) string {
 	encodeScan := func(resp warpScanResponse) string {
 		if resp.Endpoints == nil {
 			resp.Endpoints = []WarpScannedEndpoint{}
@@ -4940,56 +7497,13 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 	peerHex := hex.EncodeToString(peerRaw)
 	localAddr := netip.MustParseAddr("172.16.0.2")
 
-	// Build MASQUE H2/H3 TLS candidate list + WireGuard UDP candidate list
-	masqueSeen := make(map[string]bool, 32)
-	masqueCandidates := make([]string, 0, 32)
-	addMasque := func(raw string) {
-		norm := normalizeAetherMaskEndpoint(raw)
-		if norm != "" && !masqueSeen[norm] {
-			masqueSeen[norm] = true
-			masqueCandidates = append(masqueCandidates, norm)
-		}
-	}
-	for _, ep := range mciMasqueEndpoints {
-		addMasque(ep)
-	}
-	if deepScan {
-		for _, sub := range mciMasqueSubnets {
-			addMasque(net.JoinHostPort(sub, "443"))
-			addMasque(net.JoinHostPort(sub, "8443"))
-		}
-	}
+	masqueCandidates, wgCandidates := buildWarpScanCandidateSets(deepScan, ipMode)
 
-	capHint := len(defaultWarpFallbackEndpoints) + len(mciWarpExtraEndpoints)
+	budget := 8500 * time.Millisecond
+	workers := 10
 	if deepScan {
-		capHint += len(warpDeepScanExtraEndpoints)
-	}
-	wgCandidates := make([]string, 0, capHint)
-	seen := make(map[string]bool, capHint)
-	addCand := func(raw string) {
-		nep := normalizeAetherUdpEndpoint(raw)
-		if nep != "" && !seen[nep] {
-			seen[nep] = true
-			wgCandidates = append(wgCandidates, nep)
-		}
-	}
-	for _, ep := range defaultWarpFallbackEndpoints {
-		addCand(ep)
-	}
-	for _, ep := range mciWarpExtraEndpoints {
-		addCand(ep)
-	}
-	if deepScan {
-		for _, ep := range warpDeepScanExtraEndpoints {
-			addCand(ep)
-		}
-	}
-
-	budget := 7 * time.Second
-	workers := 8
-	if deepScan {
-		budget = 11 * time.Second
-		workers = 12
+		budget = 12 * time.Second
+		workers = 14
 	}
 	scanCtx, scanCancel := context.WithTimeout(context.Background(), budget)
 	defer scanCancel()
@@ -5002,12 +7516,31 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 	}
 
 	var mu sync.Mutex
-	results := make([]WarpScannedEndpoint, 0, len(masqueCandidates)+len(wgCandidates))
+	bestByEp := make(map[string]WarpScannedEndpoint, len(masqueCandidates)+len(wgCandidates))
+	recordResult := func(ep string, ms int64, proto string) {
+		fam := "ipv4"
+		if isIPv6MaskEndpoint(ep) {
+			fam = "ipv6"
+		}
+		mu.Lock()
+		prev, exists := bestByEp[ep]
+		if !exists || ms < prev.LatencyMs {
+			bestByEp[ep] = WarpScannedEndpoint{
+				Endpoint:  ep,
+				LatencyMs: ms,
+				Ok:        true,
+				Proto:     proto,
+				IPFamily:  fam,
+			}
+		}
+		mu.Unlock()
+	}
+
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 
-	// 1. Scan MASQUE TLS/SPKI-pinned endpoints (highest success rate on MCI / blocked UDP)
-	for _, ep := range masqueCandidates {
+	// 1. Scan MASQUE H2 (TCP TLS/SPKI-pinned) & MASQUE H3 (QUIC TLS/SPKI-pinned) on IPv4 + IPv6
+	for idx, ep := range masqueCandidates {
 		if scanCtx.Err() != nil {
 			break
 		}
@@ -5026,18 +7559,33 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 			ms, ok := probeMasqueTlsLatencyMs(epCtx, candidate)
 			epCancel()
 			if ok {
-				mu.Lock()
-				results = append(results, WarpScannedEndpoint{
-					Endpoint:  candidate,
-					LatencyMs: ms,
-					Ok:        true,
-				})
-				mu.Unlock()
+				recordResult(candidate, ms, "masque-h2")
 			}
 		}(ep)
+
+		if deepScan || idx < 16 || isIPv6MaskEndpoint(ep) {
+			wg.Add(1)
+			go func(candidate string) {
+				defer func() { _ = recover() }()
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-scanCtx.Done():
+					return
+				}
+				defer func() { <-sem }()
+
+				epCtx, epCancel := context.WithTimeout(scanCtx, 2800*time.Millisecond)
+				ms, ok := probeMasqueH3LatencyMs(epCtx, candidate)
+				epCancel()
+				if ok {
+					recordResult(candidate, ms, "masque-h3")
+				}
+			}(ep)
+		}
 	}
 
-	// 2. Scan WireGuard UDP endpoints with genuine Noise handshake + netstack TLS verification
+	// 2. Scan WireGuard UDP endpoints (IPv4 + IPv6) with genuine Noise handshake + netstack verification
 	for _, ep := range wgCandidates {
 		if scanCtx.Err() != nil {
 			break
@@ -5065,20 +7613,21 @@ func ScanWarpEndpointsDeepJSON(privB64, peerPubB64 string, deepScan bool) string
 				if win.dev != nil {
 					win.dev.Close()
 				}
-				mu.Lock()
-				results = append(results, WarpScannedEndpoint{
-					Endpoint:  win.ep,
-					LatencyMs: ms,
-					Ok:        true,
-				})
-				mu.Unlock()
+				recordResult(win.ep, ms, "wireguard")
 			}
 		}(ep)
 	}
 	wg.Wait()
 
+	results := make([]WarpScannedEndpoint, 0, len(bestByEp))
+	for _, r := range bestByEp {
+		results = append(results, r)
+	}
 	sort.Slice(results, func(i, j int) bool {
-		return results[i].LatencyMs < results[j].LatencyMs
+		if results[i].LatencyMs != results[j].LatencyMs {
+			return results[i].LatencyMs < results[j].LatencyMs
+		}
+		return results[i].Endpoint < results[j].Endpoint
 	})
 
 	if len(results) == 0 {

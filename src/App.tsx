@@ -37,7 +37,7 @@ interface PersistedState {
 
 import { ExternalLink, ShieldCheck } from 'lucide-react';
 
-const GUARDRAILS_OFF_MIGRATION_KEY = 'ramer_guardrails_default_off_v110';
+const GUARDRAILS_ON_MIGRATION_KEY = 'ramer_guardrails_default_on_v119b';
 const WARP_PSIPHON_POLICY_ACCEPTED_KEY = 'ramer_warp_psiphon_policy_accepted_v1';
 const WARP_PSIPHON_FIRST_PROMPT_KEY = 'ramer_warp_psiphon_first_prompt_v1';
 const SUB_AUTO_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
@@ -49,10 +49,10 @@ const DEFAULT_GUARDRAILS: SafetyGuardrails = {
   batterySafeQpsCap: 10,
   enforceE2eEncryption: true,
   nonRootVpnService: true,
-  killSwitch: false,
+  killSwitch: true,
   adBlocker: false,
   antiAmplification: true,
-  dnsLeakProtection: false,
+  dnsLeakProtection: true,
 };
 
 const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
@@ -123,15 +123,14 @@ export default function App() {
       }
       if (parsed.credentials) setCredentials(parsed.credentials);
       if (parsed.guardrails) {
-        const migratedOff = localStorage.getItem(GUARDRAILS_OFF_MIGRATION_KEY) === '1';
-        if (!migratedOff) {
-          localStorage.setItem(GUARDRAILS_OFF_MIGRATION_KEY, '1');
+        const migratedOn = localStorage.getItem(GUARDRAILS_ON_MIGRATION_KEY) === '1';
+        if (!migratedOn) {
+          localStorage.setItem(GUARDRAILS_ON_MIGRATION_KEY, '1');
           setGuardrails({
             ...DEFAULT_GUARDRAILS,
             ...parsed.guardrails,
-            killSwitch: false,
-            adBlocker: false,
-            dnsLeakProtection: false,
+            killSwitch: true,
+            dnsLeakProtection: true,
           });
         } else {
           setGuardrails({
@@ -140,7 +139,7 @@ export default function App() {
           });
         }
       } else {
-        localStorage.setItem(GUARDRAILS_OFF_MIGRATION_KEY, '1');
+        localStorage.setItem(GUARDRAILS_ON_MIGRATION_KEY, '1');
       }
       if (Array.isArray(parsed.v2raySubscriptions)) {
         setV2raySubscriptions(parsed.v2raySubscriptions);

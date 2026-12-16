@@ -271,7 +271,7 @@ class RamerVpnService : VpnService() {
         var localHttpAddr = "127.0.0.1:10809"
         var psiphonViaAether = true
         var ikev2ViaAether = false
-        var killSwitch = false
+        var killSwitch = true
         var bypassIran = true
         var splitTunnelMode = "all"
         val splitTunnelPackages = LinkedHashSet<String>()
@@ -288,7 +288,7 @@ class RamerVpnService : VpnService() {
             localHttpAddr = obj.optString("local_http_addr", "127.0.0.1:10809")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
-            killSwitch = obj.optBoolean("kill_switch", false)
+            killSwitch = obj.optBoolean("kill_switch", true)
             val domArr = obj.optJSONArray("domestic_suffixes")
             bypassIran = obj.optBoolean("bypass_iran", domArr == null || domArr.length() > 0)
             splitTunnelMode = obj.optString("split_tunnel_mode", "all").lowercase(java.util.Locale.US)

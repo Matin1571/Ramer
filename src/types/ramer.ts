@@ -14,6 +14,7 @@ export type ThreatRegime =
 export type AetherProto = 'auto' | 'masque' | 'wireguard' | 'warp-in-masque' | 'warp-in-warp' | 'masque-in-masque';
 export type AetherTransport = 'auto' | 'h2' | 'h3';
 export type WarpTransportProtocol = 'warp' | AetherProto;
+export type WarpScanIpMode = 'all' | 'ipv4' | 'ipv6';
 
 export type WorkspaceTab = 'warp' | 'psiphon' | 'hardener' | 'blackout' | 'github';
 
@@ -25,11 +26,13 @@ export interface WarpProfileRequest {
   endpointIp: string;
   endpointPort: number;
   preferIpv6: boolean;
+  scanIpMode?: WarpScanIpMode;
   enableCryptoSplit: boolean;
   paddingRange: [number, number];
   enableH2Fallback: boolean;
   domesticSplitTunnel: boolean;
   deepScan?: boolean;
+  masqueDeepSni?: boolean;
   masqueSni?: string;
 }
 

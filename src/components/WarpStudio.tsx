@@ -8,11 +8,13 @@ import type {
   ThreatRegime,
   WarpAccountCredentials,
   WarpProfileRequest,
+  WarpScanIpMode,
 } from '../types/ramer';
 import {
   allowedRegimesForProtocol,
   buildWarpMasqueConfig,
   CLEAN_WARP_ENDPOINTS,
+  CORE_MASQUE_WHITELIST_SNIS,
   DEFAULT_PROXY_SETTINGS,
   MASQUE_WHITELIST_SNIS,
   normalizeRegimeForProtocol,
@@ -59,10 +61,12 @@ export function WarpStudio({
   const [aetherTransport, setAetherTransport] = useState<AetherTransport>('auto');
   const [masqueSni, setMasqueSni] = useState<string>('');
   const [preferIpv6, setPreferIpv6] = useState<boolean>(false);
+  const [scanIpMode, setScanIpMode] = useState<WarpScanIpMode>('all');
   const [enableCryptoSplit, setEnableCryptoSplit] = useState<boolean>(true);
   const [enableH2Fallback, setEnableH2Fallback] = useState<boolean>(true);
   const [domesticSplitTunnel, setDomesticSplitTunnel] = useState<boolean>(true);
   const [deepScan, setDeepScan] = useState<boolean>(false);
+  const [masqueDeepSni, setMasqueDeepSni] = useState<boolean>(false);
   const [paddingMin, setPaddingMin] = useState<number>(64);
   const [paddingMax, setPaddingMax] = useState<number>(256);
   const [copied, setCopied] = useState<boolean>(false);
@@ -70,6 +74,12 @@ export function WarpStudio({
 
   const warpRegimes = allowedRegimesForProtocol('aether');
   const effectiveRegime = normalizeRegimeForProtocol('aether', regime);
+  const activeWhitelistSnis = masqueDeepSni ? MASQUE_WHITELIST_SNIS : CORE_MASQUE_WHITELIST_SNIS;
+  const visibleEndpoints = useMemo(() => {
+    if (scanIpMode === 'ipv4') return CLEAN_WARP_ENDPOINTS.filter((ep) => ep.family === 'IPv4');
+    if (scanIpMode === 'ipv6') return CLEAN_WARP_ENDPOINTS.filter((ep) => ep.family === 'IPv6');
+    return CLEAN_WARP_ENDPOINTS;
+  }, [scanIpMode]);
 
   const warpConfigJson = useMemo(() => {
     if (!credentials) return '';
@@ -79,12 +89,14 @@ export function WarpStudio({
       aetherTransport,
       endpointIp,
       endpointPort,
-      preferIpv6,
+      preferIpv6: preferIpv6 || scanIpMode === 'ipv6',
+      scanIpMode,
       enableCryptoSplit,
       paddingRange: [paddingMin, Math.max(paddingMin, paddingMax)],
       enableH2Fallback,
       domesticSplitTunnel,
       deepScan,
+      masqueDeepSni,
       masqueSni: masqueSni.trim() || undefined,
     };
     return JSON.stringify(buildWarpMasqueConfig(credentials, req, proxySettings), null, 2);
@@ -96,12 +108,14 @@ export function WarpStudio({
     endpointIp,
     endpointPort,
     preferIpv6,
+    scanIpMode,
     enableCryptoSplit,
     paddingMin,
     paddingMax,
     enableH2Fallback,
     domesticSplitTunnel,
     deepScan,
+    masqueDeepSni,
     masqueSni,
     proxySettings,
   ]);
@@ -280,10 +294,12 @@ export function WarpStudio({
                     setEndpointPort(443);
                     setMasqueSni('');
                     setPreferIpv6(false);
+                    setScanIpMode('all');
                     setEnableCryptoSplit(true);
                     setEnableH2Fallback(true);
                     setDomesticSplitTunnel(true);
                     setDeepScan(false);
+                    setMasqueDeepSni(false);
                     setPaddingMin(64);
                     setPaddingMax(256);
                     setWarpNotice('تنظیمات Aether به مقادیر پیش‌فرض بازگردانی شد.');
@@ -330,6 +346,40 @@ export function WarpStudio({
             </div>
           </div>
 
+          <div className="space-y-2 border-t border-slate-100 pt-3">
+            <span className="block text-xs font-medium text-slate-700">حالت اسکن و اتصال IP تمیز (IPv4 / IPv6)</span>
+            <div className="grid grid-cols-3 gap-2" role="group" aria-label="حالت اسکن IP">
+              {(
+                [
+                  { id: 'all', label: 'هر دو (IPv4 + IPv6)' },
+                  { id: 'ipv4', label: 'فقط IPv4' },
+                  { id: 'ipv6', label: 'فقط IPv6' },
+                ] as const
+              ).map((opt) => {
+                const active = scanIpMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`warp-scan-ip-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setScanIpMode(opt.id);
+                      setPreferIpv6(opt.id === 'ipv6');
+                    }}
+                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'border-teal-700 bg-teal-700 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="space-y-3">
             <label htmlFor="warp-endpoint" className="block text-xs font-medium text-slate-700">
               نقطه پایانی تمیز (Clean Cloudflare / MASQUE Anycast)
@@ -348,12 +398,12 @@ export function WarpStudio({
               }}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 font-mono tabular-nums focus:border-teal-600 focus:outline-none"
             >
-              {CLEAN_WARP_ENDPOINTS.map((ep) => (
+              {visibleEndpoints.map((ep) => (
                 <option key={`${ep.ip}:${ep.port}`} value={ep.ip}>
                   {ep.ip}:{ep.port} — {ep.family} ({ep.label})
                 </option>
               ))}
-              <option value="">خودکار هوشمند (رقابت رنج‌های تمیز کلودفلر)</option>
+              <option value="">خودکار هوشمند (رقابت همزمان IPv4 + IPv6 و H2/H3)</option>
             </select>
 
             <div className="grid grid-cols-2 gap-3">
@@ -392,17 +442,18 @@ export function WarpStudio({
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div>
                   <label htmlFor="warp-masque-sni-preset" className="block text-xs font-medium text-slate-700 mb-1">
-                    SNIهای سالم MASQUE-H2 (ضد بلاک IPv4)
+                    SNIهای سالم MASQUE H2/H3 ({activeWhitelistSnis.length} دامنه فعال)
                   </label>
                   <select
                     id="warp-masque-sni-preset"
+                    data-testid="warp-masque-sni-preset"
                     dir="ltr"
-                    value={MASQUE_WHITELIST_SNIS.includes(masqueSni as (typeof MASQUE_WHITELIST_SNIS)[number]) ? masqueSni : ''}
+                    value={activeWhitelistSnis.includes(masqueSni as (typeof MASQUE_WHITELIST_SNIS)[number]) ? masqueSni : ''}
                     onChange={(e) => setMasqueSni(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
                   >
                     <option value="">Auto Whitelist Rotation (IPv4 + IPv6 fallback)</option>
-                    {MASQUE_WHITELIST_SNIS.map((domain) => (
+                    {activeWhitelistSnis.map((domain) => (
                       <option key={domain} value={domain}>
                         {domain}
                       </option>
@@ -512,7 +563,20 @@ export function WarpStudio({
                 className="mt-1 h-4 w-4 accent-teal-700 rounded"
               />
               <span className="text-xs leading-relaxed text-slate-700">
-                <strong className="font-semibold text-slate-900">Deep Scan (اسکن عمیق رنج IP و پورت‌های Aether):</strong> بررسی رنج‌های گسترده 162.159 و 188.114 همراه پورت‌های جایگزین (پیش‌فرض خاموش).
+                <strong className="font-semibold text-slate-900">Deep Scan (اسکن عمیق رنج IP و پورت‌های Aether):</strong> بررسی رنج‌های گسترده 162.159 و 188.114 همراه IPv6 و پورت‌های جایگزین (پیش‌فرض خاموش).
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 cursor-pointer hover:border-teal-400 transition-colors">
+              <input
+                type="checkbox"
+                data-testid="warp-masque-deep-sni-toggle"
+                checked={masqueDeepSni}
+                onChange={(e) => setMasqueDeepSni(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-teal-700 rounded"
+              />
+              <span className="text-xs leading-relaxed text-slate-700">
+                <strong className="font-semibold text-slate-900">اسکن عمیق MASQUE SNI ({MASQUE_WHITELIST_SNIS.length} دامنه):</strong> خاموش = ۲۳ دامنه سریع و منتخب · روشن = بررسی گسترده تمام دامنه‌های ضد فیلتر MASQUE H2/H3 (پیش‌فرض خاموش).
               </span>
             </label>
           </div>

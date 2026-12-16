@@ -116,9 +116,12 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_ACTIVE_FREE_REPO_ID = "active_v2ray_free_repo_id"
         private const val KEY_FREE_REPO_LAST_PREFIX = "free_v2ray_last_uri_"
         private const val KEY_FREE_REPO_POOL_PREFIX = "free_v2ray_pool_uris_"
+        private const val KEY_FREE_V2RAY_WARNING_ACK = "free_v2ray_warning_ack_v1"
         private const val KEY_V2RAY_FRAG = "opt_v2ray_frag"
         private const val KEY_WARP_JUNK = "opt_warp_junk"
         private const val KEY_WARP_DEEP_SCAN = "opt_warp_deep_scan"
+        private const val KEY_WARP_MASQUE_DEEP_SNI = "opt_warp_masque_deep_sni"
+        private const val KEY_WARP_SCAN_IP_MODE = "warp_scan_ip_mode"
         private const val KEY_AETHER_PROTO = "aether_proto"
         private const val KEY_AETHER_TRANSPORT = "aether_transport"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
@@ -126,7 +129,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SPLIT_TUNNEL_PACKAGES = "opt_split_tunnel_packages"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_AD_BLOCKER = "opt_ad_blocker"
-        private const val KEY_GUARDRAILS_DEFAULT_OFF_V110 = "opt_guardrails_default_off_v110"
+        private const val KEY_GUARDRAILS_DEFAULT_ON_V119 = "opt_guardrails_default_on_v119"
         private const val KEY_LEGACY_HOST = "legacy_host"
         private const val KEY_LEGACY_PORT = "legacy_port"
         private const val KEY_LEGACY_USER = "legacy_user"
@@ -236,6 +239,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
+    private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
     private var pendingFileImportTarget = "v2ray" // "v2ray_sub" | "v2ray" | "dns"
@@ -570,7 +574,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnClearSavedWarpIp: Button
     private lateinit var btnGenerateWarp: Button
     private lateinit var btnScanIps: Button
+    private lateinit var btnScanModeBoth: Button
+    private lateinit var btnScanModeIpv4: Button
+    private lateinit var btnScanModeIpv6: Button
     private lateinit var switchWarpDeepScan: SwitchCompat
+    private lateinit var switchWarpMasqueDeepSni: SwitchCompat
     private lateinit var scanResultsText: TextView
     private lateinit var aetherProtoPickerBtn: LinearLayout
     private lateinit var aetherProtoValueText: TextView
@@ -1347,6 +1355,7 @@ class MainActivity : AppCompatActivity() {
 
             currentRegime = RamerConfigEngine.normalizeRegimeForProtocol(selectedProtocol, currentRegime)
             updatePickerValueLabels()
+            updateWarpScanIpModeUI()
             updateProxyModeUI()
             updateProtocolUI()
             updateRegimeUI()
@@ -1675,7 +1684,11 @@ class MainActivity : AppCompatActivity() {
         btnClearSavedWarpIp = findViewById(R.id.btnClearSavedWarpIp)
         btnGenerateWarp = findViewById(R.id.btnGenerateWarp)
         btnScanIps = findViewById(R.id.btnScanIps)
+        btnScanModeBoth = findViewById(R.id.btnScanModeBoth)
+        btnScanModeIpv4 = findViewById(R.id.btnScanModeIpv4)
+        btnScanModeIpv6 = findViewById(R.id.btnScanModeIpv6)
         switchWarpDeepScan = findViewById(R.id.switchWarpDeepScan)
+        switchWarpMasqueDeepSni = findViewById(R.id.switchWarpMasqueDeepSni)
         scanResultsText = findViewById(R.id.scanResultsText)
         aetherProtoPickerBtn = findViewById(R.id.aetherProtoPickerBtn)
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
@@ -1901,6 +1914,9 @@ class MainActivity : AppCompatActivity() {
         chkV2rayFragment.isChecked = prefs.getBoolean(KEY_V2RAY_FRAG, false)
         chkWarpJunk.isChecked = prefs.getBoolean(KEY_WARP_JUNK, true)
         switchWarpDeepScan.isChecked = prefs.getBoolean(KEY_WARP_DEEP_SCAN, false)
+        switchWarpMasqueDeepSni.isChecked = prefs.getBoolean(KEY_WARP_MASQUE_DEEP_SNI, false)
+        val rawScanIpMode = (prefs.getString(KEY_WARP_SCAN_IP_MODE, "all") ?: "all").lowercase(Locale.US)
+        warpScanIpMode = if (rawScanIpMode in listOf("all", "ipv4", "ipv6")) rawScanIpMode else "all"
         chkDomesticSplit.isChecked = prefs.getBoolean(KEY_DOMESTIC_SPLIT, true)
         val rawSplitMode = (prefs.getString(KEY_SPLIT_TUNNEL_MODE, "all") ?: "all").lowercase(Locale.US)
         splitTunnelMode = if (rawSplitMode in listOf("all", "include", "exclude")) rawSplitMode else "all"
@@ -1915,16 +1931,15 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (_: Throwable) {
         }
-        if (!prefs.getBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, false)) {
+        if (!prefs.getBoolean(KEY_GUARDRAILS_DEFAULT_ON_V119, false)) {
             prefs.edit()
-                .putBoolean(KEY_KILL_SWITCH, false)
-                .putBoolean(KEY_AD_BLOCKER, false)
-                .putBoolean(KEY_GUARDRAILS_DEFAULT_OFF_V110, true)
+                .putBoolean(KEY_KILL_SWITCH, true)
+                .putBoolean(KEY_GUARDRAILS_DEFAULT_ON_V119, true)
                 .apply()
-            chkKillSwitch.isChecked = false
-            chkAdBlocker.isChecked = false
+            chkKillSwitch.isChecked = true
+            chkAdBlocker.isChecked = prefs.getBoolean(KEY_AD_BLOCKER, false)
         } else {
-            chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, false)
+            chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
             chkAdBlocker.isChecked = prefs.getBoolean(KEY_AD_BLOCKER, false)
         }
 
@@ -2000,12 +2015,11 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().remove(KEY_SAVED_WARP_EP).apply()
         }
         // Only prefill manual UDP inputs if savedWarpEndpoint is an explicit non-MASQUE WireGuard UDP port
-        if (savedWarpEndpoint.contains(":")) {
-            val parts = savedWarpEndpoint.split(":")
-            val portNum = parts.getOrNull(1)?.toIntOrNull()
-            if (parts.size == 2 && portNum != null && portNum !in listOf(443, 8443, 4443, 8095)) {
-                warpIpInput.setText(parts[0])
-                warpPortInput.setText(parts[1])
+        if (savedWarpEndpoint.isNotEmpty()) {
+            val (hostStr, portNum) = RamerConfigEngine.splitHostPortSafe(savedWarpEndpoint)
+            if (hostStr.isNotEmpty() && portNum != null && portNum !in listOf(443, 8443, 4443, 8095)) {
+                warpIpInput.setText(hostStr)
+                warpPortInput.setText(portNum.toString())
             }
         }
 
@@ -2226,6 +2240,8 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_V2RAY_FRAG, chkV2rayFragment.isChecked)
             .putBoolean(KEY_WARP_JUNK, chkWarpJunk.isChecked)
             .putBoolean(KEY_WARP_DEEP_SCAN, switchWarpDeepScan.isChecked)
+            .putBoolean(KEY_WARP_MASQUE_DEEP_SNI, switchWarpMasqueDeepSni.isChecked)
+            .putString(KEY_WARP_SCAN_IP_MODE, warpScanIpMode)
             .putBoolean(KEY_DOMESTIC_SPLIT, chkDomesticSplit.isChecked)
             .putString(KEY_SPLIT_TUNNEL_MODE, splitTunnelMode)
             .putString(KEY_SPLIT_TUNNEL_PACKAGES, splitPkgJson)
@@ -3256,18 +3272,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         warpEndpointPickerBtn.setOnClickListener {
-            val items = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.map {
-                "${it.ip}:${it.port}" to "${it.ip}:${it.port} · ${it.label}"
+            val allPickerEndpoints = RamerConfigEngine.CLEAN_WARP_ENDPOINTS + RamerConfigEngine.CLEAN_WARP_IPV6_ENDPOINTS
+            val items = allPickerEndpoints.map {
+                val epKey = RamerConfigEngine.formatEndpoint(it.ip, it.port)
+                epKey to "$epKey · ${it.label}"
             }
-            val currentEp = "${warpIpInput.text.toString().trim()}:${warpPortInput.text.toString().trim()}"
+            val curIp = warpIpInput.text.toString().trim()
+            val curPort = warpPortInput.text.toString().trim().toIntOrNull()
+            val currentEp = RamerConfigEngine.formatEndpoint(curIp, curPort)
             showOptionPickerDialog(
-                title = "انتخاب آی‌پی تمیز کلودفلر (Aether / MASQUE)",
+                title = "انتخاب آی‌پی تمیز کلودفلر IPv4/IPv6 (Aether / MASQUE)",
                 options = items,
                 selectedKey = currentEp,
                 searchable = true
             ) { idx, _ ->
-                if (idx in RamerConfigEngine.CLEAN_WARP_ENDPOINTS.indices) {
-                    val chosen = RamerConfigEngine.CLEAN_WARP_ENDPOINTS[idx]
+                if (idx in allPickerEndpoints.indices) {
+                    val chosen = allPickerEndpoints[idx]
                     confirmApplyWhileConnected(
                         detail = "برای تغییر آی‌پی کلودفلر Aether باید اتصال دوباره برقرار شود.",
                         onConfirmApply = {
@@ -3321,6 +3341,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val selectScanIpMode = { mode: String ->
+            if (warpScanIpMode != mode) {
+                warpScanIpMode = mode
+                updateWarpScanIpModeUI()
+                saveSelectionPrefs()
+            }
+        }
+        btnScanModeBoth.setOnClickListener { selectScanIpMode("all") }
+        btnScanModeIpv4.setOnClickListener { selectScanIpMode("ipv4") }
+        btnScanModeIpv6.setOnClickListener { selectScanIpMode("ipv6") }
+
         switchWarpDeepScan.setOnCheckedChangeListener { _, isChecked ->
             if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
             confirmApplyWhileConnected(
@@ -3334,32 +3365,52 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        switchWarpMasqueDeepSni.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر اسکن عمیق MASQUE SNI باید اتصال دوباره برقرار شود.",
+                onConfirmApply = { saveSelectionPrefs() },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchWarpMasqueDeepSni.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                }
+            )
+        }
+
         btnScanIps.setOnClickListener {
             ensureWarpPsiphonPrivacyAccepted {
                 val isDeep = switchWarpDeepScan.isChecked
+                val scanIpMode = warpScanIpMode
+                val modeDesc = when (scanIpMode) {
+                    "ipv4" -> "IPv4"
+                    "ipv6" -> "IPv6"
+                    else -> "IPv4 + IPv6"
+                }
                 btnScanIps.isEnabled = false
                 scanResultsText.text = if (isDeep) {
-                    "در حال اجرای Deep Scan روی رنج‌های گسترده کلودفلر..."
+                    "در حال اجرای Deep Scan ($modeDesc) روی MASQUE H2/H3 و UDP..."
                 } else {
-                    "در حال تست پینگ آی‌پی‌های تمیز کلودفلر (MASQUE / UDP)..."
+                    "در حال تست پینگ ($modeDesc) روی MASQUE H2/H3 و کلودفلر..."
                 }
                 val privKey = warpCreds?.privateKey ?: ""
                 val peerPub = warpCreds?.peerPublicKey ?: ""
                 Thread({
-                    val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub)
+                    val results = RamerConfigEngine.scanCleanEndpoints(isDeep, privKey, peerPub, scanIpMode)
                     val top3 = results.take(3).joinToString(" | ") { r ->
-                        if (r.reachable) "${r.endpoint.ip}:${r.endpoint.port} (${r.latencyMs}ms)" else "${r.endpoint.ip} (بسته)"
+                        val epFmt = RamerConfigEngine.formatEndpoint(r.endpoint.ip, r.endpoint.port)
+                        if (r.reachable) "$epFmt [${r.endpoint.family}] (${r.latencyMs}ms)" else "$epFmt (بسته)"
                     }
                     val best = results.firstOrNull { it.reachable }
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         btnScanIps.isEnabled = true
                         if (best != null) {
-                            val bestEp = "${best.endpoint.ip}:${best.endpoint.port}"
+                            val bestEp = RamerConfigEngine.formatEndpoint(best.endpoint.ip, best.endpoint.port)
                             saveWorkingWarpEndpoint(bestEp)
-                            scanResultsText.text = "سریع‌ترین انتخاب و ذخیره شد: $bestEp (${best.latencyMs}ms)\n$top3"
+                            scanResultsText.text = "سریع‌ترین انتخاب و ذخیره شد ($modeDesc): $bestEp (${best.endpoint.family} · ${best.latencyMs}ms)\n$top3"
                         } else {
-                            scanResultsText.text = "نتیجه تست: پورت‌ها محدودند (چرخش موازی حین اتصال فعال است)"
+                            scanResultsText.text = "نتیجه تست ($modeDesc): پورت‌ها محدودند (چرخش موازی حین اتصال فعال است)"
                         }
                     }
                 }, "ramvpn-warp-scan").start()
@@ -3411,18 +3462,20 @@ class MainActivity : AppCompatActivity() {
                         aetherTransport = "h2"
                         suppressSettingChangePrompt = true
                         switchWarpDeepScan.isChecked = true
+                        switchWarpMasqueDeepSni.isChecked = true
                         chkWarpJunk.isChecked = true
                         suppressSettingChangePrompt = false
                         saveSelectionPrefs()
                         updatePickerValueLabels()
                         updateProtocolUI()
-                        showInAppBanner("✓ حالت ضد DPI (MASQUE HTTP/2 + Deep Scan) اعمال شد.")
+                        showInAppBanner("✓ حالت ضد DPI (MASQUE HTTP/2 + Deep Scan + Deep SNI) اعمال شد.")
                     }
                     "preset-auto" -> {
                         aetherProto = "auto"
                         aetherTransport = "auto"
                         suppressSettingChangePrompt = true
                         switchWarpDeepScan.isChecked = false
+                        switchWarpMasqueDeepSni.isChecked = false
                         suppressSettingChangePrompt = false
                         saveSelectionPrefs()
                         updatePickerValueLabels()
@@ -3448,8 +3501,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     "copy-json" -> {
                         val manualIp = warpIpInput.text.toString().trim()
-                        val manualPort = warpPortInput.text.toString().trim()
-                        val ep = if (manualIp.isNotEmpty() && manualPort.isNotEmpty()) "$manualIp:$manualPort" else manualIp
+                        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()
+                        val ep = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
                         val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
                             mode = "aether",
                             regime = currentRegime,
@@ -3479,13 +3532,15 @@ class MainActivity : AppCompatActivity() {
                             localHttpPort = proxyHttpPortValue(),
                             proxyAuthUser = proxyAuthUserValue(),
                             proxyAuthPass = proxyAuthPassValue(),
-                            masqueSni = aetherMasqueSniValue()
+                            masqueSni = aetherMasqueSniValue(),
+                            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
                         )
                         copyToClipboard("Aether Config JSON", jsonStr)
                     }
                     "reset-defaults" -> {
                         aetherProto = "auto"
                         aetherTransport = "auto"
+                        warpScanIpMode = "all"
                         savedWarpEndpoint = ""
                         isSyncingProxyFields = true
                         try {
@@ -3497,10 +3552,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         suppressSettingChangePrompt = true
                         switchWarpDeepScan.isChecked = false
+                        switchWarpMasqueDeepSni.isChecked = false
                         suppressSettingChangePrompt = false
                         appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
                         updatePickerValueLabels()
+                        updateWarpScanIpModeUI()
                         updateSavedWarpBanner()
                         updateProtocolUI()
                         showInAppBanner("✓ تنظیمات Aether به حالت پیش‌فرض بازگردانی شد.")
@@ -9115,11 +9172,7 @@ class MainActivity : AppCompatActivity() {
         val manualIp = warpIpInput.text.toString().trim()
         val manualPortStr = warpPortInput.text.toString().trim()
         val manualPort = manualPortStr.toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = when {
-            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
-            manualIp.isNotEmpty() -> manualIp
-            else -> ""
-        }
+        val manualEp = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
         // Strict manual override: typed/picked IP+Port ALWAYS wins over any previously saved endpoint;
         // blank IP leaves endpoint empty so Aether core races all diversified subnets concurrently.
         val primaryEp = manualEp
@@ -9163,7 +9216,8 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = aetherMasqueSniValue()
+            masqueSni = aetherMasqueSniValue(),
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -9180,11 +9234,7 @@ class MainActivity : AppCompatActivity() {
         val viaAether = switchPsiphonViaAether.isChecked
         val manualIp = warpIpInput.text.toString().trim()
         val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = when {
-            manualIp.isNotEmpty() && manualPort != null -> "$manualIp:$manualPort"
-            manualIp.isNotEmpty() -> manualIp
-            else -> ""
-        }
+        val manualEp = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
         val junkCount = if (chkWarpJunk.isChecked) 6 else 0
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
@@ -9229,7 +9279,8 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = aetherMasqueSniValue()
+            masqueSni = aetherMasqueSniValue(),
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
         )
         startVpnWithProfile(nativeJson)
     }
@@ -9703,6 +9754,7 @@ class MainActivity : AppCompatActivity() {
             if (!btnProceed.isEnabled) return@setOnClickListener
             uiHandler.removeCallbacks(countdownTask)
             freeV2rayWarningTick = null
+            appPrefs().edit().putBoolean(KEY_FREE_V2RAY_WARNING_ACK, true).apply()
             dialog.dismiss()
             if (freeV2rayWarningDialog === dialog) freeV2rayWarningDialog = null
             onProceed()
@@ -9724,8 +9776,12 @@ class MainActivity : AppCompatActivity() {
             null
         }
         if (freeRepo != null) {
-            showFreeV2rayWarningDialog(freeRepo.title) {
+            if (appPrefs().getBoolean(KEY_FREE_V2RAY_WARNING_ACK, false)) {
                 startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+            } else {
+                showFreeV2rayWarningDialog(freeRepo.title) {
+                    startIsolatedFreeV2rayConnection(attemptId, freeRepo)
+                }
             }
             return
         }
@@ -12316,12 +12372,15 @@ class MainActivity : AppCompatActivity() {
         if (curIp.isEmpty() && curPort.isEmpty()) {
             warpEndpointValueText.text = "خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
         } else {
-            val currentEp = "$curIp:$curPort"
-            val matchedEp = RamerConfigEngine.CLEAN_WARP_ENDPOINTS.firstOrNull { "${it.ip}:${it.port}" == currentEp }
+            val currentEp = RamerConfigEngine.formatEndpoint(curIp, curPort.toIntOrNull())
+            val allEndpoints = RamerConfigEngine.CLEAN_WARP_ENDPOINTS + RamerConfigEngine.CLEAN_WARP_IPV6_ENDPOINTS
+            val matchedEp = allEndpoints.firstOrNull {
+                RamerConfigEngine.formatEndpoint(it.ip, it.port) == currentEp
+            }
             warpEndpointValueText.text = if (matchedEp != null) {
-                "${matchedEp.ip}:${matchedEp.port} · ${matchedEp.label}"
+                "$currentEp · ${matchedEp.label}"
             } else {
-                "دستی: ${if (curPort.isNotEmpty()) currentEp else curIp}"
+                "دستی: $currentEp"
             }
         }
 
@@ -12350,6 +12409,23 @@ class MainActivity : AppCompatActivity() {
             bgRes = if (isDayTheme) R.drawable.bg_btn_tile_active_sky else idleTileBgRes(),
             textColorHex = if (isDayTheme) "#FFFFFF" else idleTileTextHex()
         )
+    }
+
+    private fun updateWarpScanIpModeUI() {
+        if (!::btnScanModeBoth.isInitialized) return
+        val items = listOf(
+            btnScanModeBoth to "all",
+            btnScanModeIpv4 to "ipv4",
+            btnScanModeIpv6 to "ipv6"
+        )
+        items.forEach { (btn, modeKey) ->
+            val active = warpScanIpMode == modeKey
+            applyLayeredTileStyle(
+                btn = btn,
+                bgRes = if (active) R.drawable.bg_btn_tile_active_teal else idleTileBgRes(),
+                textColorHex = if (active) "#FFFFFF" else idleTileTextHex()
+            )
+        }
     }
 
     private fun updateProxyModeUI() {
@@ -12825,6 +12901,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateThemeButtonsUI()
+        updateWarpScanIpModeUI()
         updateProxyModeUI()
         switchConfigSubTab(selectedProtocol)
         updateProtocolUI()
