@@ -435,7 +435,7 @@ class RamerSecurePrefs private constructor(
                 return true
             }
 
-            val persistTask = {
+            fun persistTask(): Boolean {
                 val ed = backing.edit()
                 if (doClear) {
                     ed.clear()
@@ -445,10 +445,10 @@ class RamerSecurePrefs private constructor(
                     ed.remove(rk)
                 }
                 for ((pk, typedVal) in dirtyPuts) {
-                    val enc = encryptPayload(typedVal) ?: return@persistTask false
+                    val enc = encryptPayload(typedVal) ?: return false
                     ed.putString(pk, enc)
                 }
-                ed.commit()
+                return ed.commit()
             }
 
             val ok = if (synchronous) {

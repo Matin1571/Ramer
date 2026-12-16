@@ -469,7 +469,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /max-page-size=16384/);
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
-  assert.match(workflow.content, /gradle testReleaseUnitTest assembleRelease bundleRelease --no-daemon/);
+  assert.match(workflow.content, /gradle testReleaseUnitTest assembleRelease --no-daemon/);
+  assert.match(workflow.content, /gradle bundleRelease --no-daemon/);
   assert.doesNotMatch(workflow.content, /-PunsignedBuild/);
   assert.match(workflow.content, /apksigner" verify/);
   assert.match(workflow.content, /--min-sdk-version 24/);

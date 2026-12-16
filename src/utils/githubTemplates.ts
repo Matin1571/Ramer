@@ -46,9 +46,9 @@ jobs:
           set -euo pipefail
           if [ -f "package.json" ] && [ -f "src/utils/protocolEngine.test.ts" ]; then
             if [ -f "package-lock.json" ]; then
-              npm ci
+              npm ci --no-audit --no-fund --legacy-peer-deps
             else
-              npm install --no-audit --no-fund
+              npm install --no-audit --no-fund --legacy-peer-deps
             fi
             npx tsx --test src/utils/protocolEngine.test.ts
             npm run lint
@@ -167,7 +167,10 @@ jobs:
         run: |
           set -o pipefail
           rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release
-          gradle testReleaseUnitTest assembleRelease bundleRelease --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
+          (
+            gradle testReleaseUnitTest assembleRelease --no-daemon --console=plain &&
+            gradle bundleRelease --no-daemon --console=plain
+          ) 2>&1 | tee /tmp/gradle-build.log || {
             echo "=== KOTLIN COMPILER ERRORS ==="
             grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
             echo "=== GRADLE BUILD TAIL ==="
@@ -41024,7 +41027,7 @@ class RamerSecurePrefs private constructor(
                 return true
             }
 
-            val persistTask = {
+            fun persistTask(): Boolean {
                 val ed = backing.edit()
                 if (doClear) {
                     ed.clear()
@@ -41034,10 +41037,10 @@ class RamerSecurePrefs private constructor(
                     ed.remove(rk)
                 }
                 for ((pk, typedVal) in dirtyPuts) {
-                    val enc = encryptPayload(typedVal) ?: return@persistTask false
+                    val enc = encryptPayload(typedVal) ?: return false
                     ed.putString(pk, enc)
                 }
-                ed.commit()
+                return ed.commit()
             }
 
             val ok = if (synchronous) {
