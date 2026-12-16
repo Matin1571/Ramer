@@ -22,15 +22,22 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install & Run Frontend/Security Tests
         run: |
           set -euo pipefail
-          npm ci
-          npx tsx --test src/utils/protocolEngine.test.ts
-          npm run lint
-          npm run build
+          if [ -f "package.json" ] && [ -f "src/utils/protocolEngine.test.ts" ]; then
+            if [ -f "package-lock.json" ]; then
+              npm ci
+            else
+              npm install --no-audit --no-fund
+            fi
+            npx tsx --test src/utils/protocolEngine.test.ts
+            npm run lint
+            npm run build
+          else
+            echo "Android/Go-only repository layout detected; skipping frontend tests."
+          fi
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5

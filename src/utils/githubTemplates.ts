@@ -40,15 +40,22 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Install & Run Frontend/Security Tests
         run: |
           set -euo pipefail
-          npm ci
-          npx tsx --test src/utils/protocolEngine.test.ts
-          npm run lint
-          npm run build
+          if [ -f "package.json" ] && [ -f "src/utils/protocolEngine.test.ts" ]; then
+            if [ -f "package-lock.json" ]; then
+              npm ci
+            else
+              npm install --no-audit --no-fund
+            fi
+            npx tsx --test src/utils/protocolEngine.test.ts
+            npm run lint
+            npm run build
+          else
+            echo "Android/Go-only repository layout detected; skipping frontend tests."
+          fi
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5
@@ -42638,6 +42645,11 @@ object RamerConfigEngine {
 
     private fun probeTlsMasqueEndpointMs(ip: String, port: Int, timeoutMs: Int): Int? {
         return try {
+            val cleanIp = ip.trim().removePrefix("[").removeSuffix("]")
+            if (!isPublicRoutableIp(cleanIp)) return null
+            val targetHost = "www.cloudflare.com"
+            val rawAddr = InetAddress.getByName(cleanIp)
+            val pinnedAddr = InetAddress.getByAddress(targetHost, rawAddr.address)
             val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
                 init(null as KeyStore?)
             }
@@ -42648,12 +42660,15 @@ object RamerConfigEngine {
             rawSock.use { ssl ->
                 ssl.soTimeout = timeoutMs
                 val params = ssl.sslParameters
-                params.serverNames = listOf(SNIHostName("www.cloudflare.com"))
+                params.serverNames = listOf(SNIHostName(targetHost))
                 params.applicationProtocols = arrayOf("h2", "http/1.1")
                 params.endpointIdentificationAlgorithm = "HTTPS"
                 ssl.sslParameters = params
-                ssl.connect(InetSocketAddress(ip.removePrefix("[").removeSuffix("]"), port), timeoutMs)
+                ssl.connect(InetSocketAddress(pinnedAddr, port), timeoutMs)
                 ssl.startHandshake()
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(targetHost, ssl.session)) {
+                    return null
+                }
                 val rtt = (System.currentTimeMillis() - start).toInt()
                 max(1, rtt)
             }

@@ -1511,6 +1511,11 @@ object RamerConfigEngine {
 
     private fun probeTlsMasqueEndpointMs(ip: String, port: Int, timeoutMs: Int): Int? {
         return try {
+            val cleanIp = ip.trim().removePrefix("[").removeSuffix("]")
+            if (!isPublicRoutableIp(cleanIp)) return null
+            val targetHost = "www.cloudflare.com"
+            val rawAddr = InetAddress.getByName(cleanIp)
+            val pinnedAddr = InetAddress.getByAddress(targetHost, rawAddr.address)
             val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
                 init(null as KeyStore?)
             }
@@ -1521,12 +1526,15 @@ object RamerConfigEngine {
             rawSock.use { ssl ->
                 ssl.soTimeout = timeoutMs
                 val params = ssl.sslParameters
-                params.serverNames = listOf(SNIHostName("www.cloudflare.com"))
+                params.serverNames = listOf(SNIHostName(targetHost))
                 params.applicationProtocols = arrayOf("h2", "http/1.1")
                 params.endpointIdentificationAlgorithm = "HTTPS"
                 ssl.sslParameters = params
-                ssl.connect(InetSocketAddress(ip.removePrefix("[").removeSuffix("]"), port), timeoutMs)
+                ssl.connect(InetSocketAddress(pinnedAddr, port), timeoutMs)
                 ssl.startHandshake()
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(targetHost, ssl.session)) {
+                    return null
+                }
                 val rtt = (System.currentTimeMillis() - start).toInt()
                 max(1, rtt)
             }
