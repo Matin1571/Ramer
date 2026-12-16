@@ -1217,9 +1217,9 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	defer rawConn.Close()
 	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
 	tConn := tls.Client(rawConn, &tls.Config{
-		ServerName:         "1.1.1.1",
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
+		ServerName: "1.1.1.1",
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	if err := tConn.Handshake(); err != nil {
 		_ = tConn.Close()
@@ -6315,9 +6315,9 @@ func probeSocks5TargetWithAuth(socksAddr, host string, port uint16, sni, usernam
 		serverName = host
 	}
 	tConn := tls.Client(c, &tls.Config{
-		ServerName:         serverName,
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS12,
+		ServerName: serverName,
+		RootCAs:    getRamerVerifiedRootCAs(),
+		MinVersion: tls.VersionTLS12,
 	})
 	hCtx, hCancel := context.WithTimeout(context.Background(), timeout)
 	defer hCancel()

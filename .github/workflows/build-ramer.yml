@@ -1,4 +1,4 @@
-name: Build Ramer Android APK
+name: Build & Release Ramer Android (Multi-ABI)
 
 on:
   push:
@@ -9,14 +9,28 @@ permissions:
   contents: write
 
 jobs:
-  build-android-apk:
-    name: Build Android APK
+  build-android-release:
+    name: Test, Build Multi-ABI Release APKs & AAB
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 15
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install & Run Frontend/Security Tests
+        run: |
+          set -euo pipefail
+          npm ci
+          npx tsx --test src/utils/protocolEngine.test.ts
+          npm run lint
+          npm run build
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5
@@ -30,14 +44,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Resolve & Verify Go Core Dependencies
+      - name: Resolve & Test Go Core
         working-directory: core
         run: |
+          set -euo pipefail
           go mod tidy
           go mod download
           go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport
 
-      - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)
+      - name: Build Go Ramer Core Multi-ABI (.so via NDK Clang)
         working-directory: core
         run: |
           set -euo pipefail
@@ -52,29 +67,82 @@ jobs:
           fi
           echo "Using Android NDK: $NDK_DIR"
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CLANG="$TOOLCHAIN/aarch64-linux-android24-clang"
-          ls -l "$CLANG"
-          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CLANG" \
-            CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-            go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \
-            -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \
-            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .
-          "$TOOLCHAIN/llvm-objdump" -p ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so | grep LOAD || true
-          rm -f ../android/app/src/main/jniLibs/arm64-v8a/*.h
+
+          build_abi() {
+            local ABI="$1"
+            local GOARCH="$2"
+            local GOARM_VAL="$3"
+            local CC_BIN="$TOOLCHAIN/$4"
+            echo "=== Building libramercore.so for $ABI (GOARCH=$GOARCH) ==="
+            ls -l "$CC_BIN"
+            mkdir -p "../android/app/src/main/jniLibs/$ABI"
+            if [ -n "$GOARM_VAL" ]; then
+              CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \
+                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+                go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \
+                -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
+            else
+              CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \
+                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+                go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \
+                -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
+            fi
+            "$TOOLCHAIN/llvm-objdump" -p "../android/app/src/main/jniLibs/$ABI/libramercore.so" | grep LOAD
+            rm -f "../android/app/src/main/jniLibs/$ABI"/*.h
+          }
+
+          build_abi "arm64-v8a" "arm64" "" "aarch64-linux-android24-clang"
+          build_abi "armeabi-v7a" "arm" "7" "armv7a-linux-androideabi24-clang"
+          build_abi "x86_64" "amd64" "" "x86_64-linux-android24-clang"
+
+          SUPPORTED_ABIS="arm64-v8a,armeabi-v7a,x86_64"
+          if build_abi "x86" "386" "" "i686-linux-android24-clang"; then
+            SUPPORTED_ABIS="$SUPPORTED_ABIS,x86"
+          else
+            echo "WARNING: 32-bit x86 Go/CGO build unsupported by upstream deps; building 64-bit & ARMv7 ABIs only."
+            rm -rf "../android/app/src/main/jniLibs/x86"
+          fi
+          echo "RAMER_SUPPORTED_ABIS=$SUPPORTED_ABIS" >> "$GITHUB_ENV"
+
+      - name: Prepare Release Keystore from GitHub Secrets
+        env:
+          RAMER_KEYSTORE_BASE64: ${{ secrets.RAMER_KEYSTORE_BASE64 }}
+          RAMER_KEYSTORE_PASSWORD: ${{ secrets.RAMER_KEYSTORE_PASSWORD }}
+          RAMER_KEY_ALIAS: ${{ secrets.RAMER_KEY_ALIAS }}
+          RAMER_KEY_PASSWORD: ${{ secrets.RAMER_KEY_PASSWORD }}
+          RAMER_KEYSTORE_TYPE: ${{ secrets.RAMER_KEYSTORE_TYPE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RAMER_KEYSTORE_BASE64:-}" ] || [ -z "${RAMER_KEYSTORE_PASSWORD:-}" ] || [ -z "${RAMER_KEY_ALIAS:-}" ] || [ -z "${RAMER_KEY_PASSWORD:-}" ]; then
+            echo "ERROR: Missing required Release signing secrets (RAMER_KEYSTORE_BASE64, RAMER_KEYSTORE_PASSWORD, RAMER_KEY_ALIAS, RAMER_KEY_PASSWORD)."
+            echo "Refusing to sign a Release build with the debug keystore."
+            exit 1
+          fi
+          KS_PATH="$RUNNER_TEMP/ramer-release.p12"
+          printf '%s' "$RAMER_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+          KS_TYPE="${RAMER_KEYSTORE_TYPE:-PKCS12}"
+          keytool -list -keystore "$KS_PATH" -storepass "$RAMER_KEYSTORE_PASSWORD" -storetype "$KS_TYPE" -alias "$RAMER_KEY_ALIAS" >/dev/null
+          echo "RAMER_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "RAMER_KEYSTORE_TYPE=$KS_TYPE" >> "$GITHUB_ENV"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify Keystore & Build Android Debug APK
+      - name: Build & R8-Obfuscate Release APKs and AAB
         working-directory: android
+        env:
+          RAMER_KEYSTORE_PASSWORD: ${{ secrets.RAMER_KEYSTORE_PASSWORD }}
+          RAMER_KEY_ALIAS: ${{ secrets.RAMER_KEY_ALIAS }}
+          RAMER_KEY_PASSWORD: ${{ secrets.RAMER_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null
-          rm -rf app/build/outputs/apk/debug
-          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
+          rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release
+          gradle testReleaseUnitTest assembleRelease bundleRelease --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
             echo "=== KOTLIN COMPILER ERRORS ==="
             grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
             echo "=== GRADLE BUILD TAIL ==="
@@ -82,16 +150,9 @@ jobs:
             exit 1
           }
 
-      - name: Verify & Export Signed Flat Android APK
+      - name: Verify Signed Release APKs, AAB & Generate SHA-256 Checksums
         run: |
           set -euo pipefail
-          find android/app/build/outputs/apk -maxdepth 4 -type f -name '*.apk' -ls || true
-          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)
-          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-            echo "ERROR: No signed debug APK produced under android/app/build/outputs/apk/debug"
-            exit 1
-          fi
-          echo "Selected APK_SRC=$APK_SRC"
           BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr | head -n 1 || true)
           if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
@@ -99,79 +160,136 @@ jobs:
             BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
-          rm -f "Ramer-Android-Debug.apk" "Ramer-Android-Debug.apk.idsig"
-          cp -f "$APK_SRC" "Ramer-Android-Debug.apk"
-          "$BUILD_TOOLS/zipalign" -c -v 4 "Ramer-Android-Debug.apk"
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "Ramer-Android-Debug.apk"
-          if [ -x "$BUILD_TOOLS/aapt2" ]; then
-            "$BUILD_TOOLS/aapt2" dump badging "Ramer-Android-Debug.apk" >/tmp/aapt2-badging.txt
-            head -n 25 /tmp/aapt2-badging.txt
-          fi
-          python3 -c '
-          import struct, zipfile
-          apk_path = "Ramer-Android-Debug.apk"
+
+          rm -rf release-outputs
+          mkdir -p release-outputs
+
+          find android/app/build/outputs -maxdepth 4 -type f \( -name '*.apk' -o -name '*.aab' \) -ls
+
+          verify_apk() {
+            local SRC="$1"
+            local DEST="release-outputs/$2"
+            local EXPECTED_ABIS="$3"
+            cp -f "$SRC" "$DEST"
+            "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST"
+            if [ -x "$BUILD_TOOLS/aapt2" ]; then
+              "$BUILD_TOOLS/aapt2" dump badging "$DEST" > /tmp/aapt2-badging.txt
+              if grep -q "application-debuggable" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST has application-debuggable enabled!"
+                exit 1
+              fi
+            fi
+            python3 - "$DEST" "$EXPECTED_ABIS" <<'PYEOF'
+          import struct, sys, zipfile
+          apk_path, expected_csv = sys.argv[1], sys.argv[2]
+          expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
           with open(apk_path, "rb") as fp:
               apk_bytes = fp.read()
           with zipfile.ZipFile(apk_path, "r") as zf:
               bad = zf.testzip()
               assert bad is None, f"Corrupt zip entry: {bad}"
-              so = [i for i in zf.infolist() if i.filename.endswith(".so")]
-              assert so, "Missing native .so in APK"
-              for i in so:
-                  print(f"Verified native .so: {i.filename} (compress={i.compress_type}, size={i.file_size}, compressed={i.compress_size})")
+              names = set(zf.namelist())
+              for abi in expected_abis:
+                  so_path = f"lib/{abi}/libramercore.so"
+                  assert so_path in names, f"Missing {so_path} in {apk_path}"
               arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
               assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"
               sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])
               assert sig == b"PK\x03\x04", "Bad LFH sig for resources.arsc"
               arsc_off = arsc.header_offset + 30 + fn_len + ex_len
               assert arsc_off % 4 == 0, f"resources.arsc offset {arsc_off} is not 4-byte aligned"
-              names = set(zf.namelist())
               assert "AndroidManifest.xml" in names, "Missing AndroidManifest.xml"
               assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "Missing classes.dex"
-          '
-          sha256sum "Ramer-Android-Debug.apk" | tee ramer-android.sha256
+              print(f"Verified APK structure OK: {apk_path} (ABIs: {expected_abis})")
+          PYEOF
+          }
 
-      - name: Upload Android APK Artifact
+          IFS=',' read -ra ABI_ARRAY <<< "${RAMER_SUPPORTED_ABIS}"
+          for ABI in "${ABI_ARRAY[@]}"; do
+            ABI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name "*-${ABI}-release*.apk" ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+            if [ -z "$ABI_APK" ] || [ ! -f "$ABI_APK" ]; then
+              echo "ERROR: Missing Release APK for ABI=$ABI"
+              exit 1
+            fi
+            verify_apk "$ABI_APK" "Ramer-Android-${ABI}-Release.apk" "$ABI"
+          done
+
+          UNI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name '*-universal-release*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+          if [ -z "$UNI_APK" ] || [ ! -f "$UNI_APK" ]; then
+            echo "ERROR: Missing Universal Release APK"
+            exit 1
+          fi
+          verify_apk "$UNI_APK" "Ramer-Android-Universal-Release.apk" "${RAMER_SUPPORTED_ABIS}"
+
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
+          if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
+            echo "ERROR: Missing signed Release AAB"
+            exit 1
+          fi
+          cp -f "$AAB_SRC" "release-outputs/Ramer-Android-Release.aab"
+          jarsigner -verify -verbose -certs "release-outputs/Ramer-Android-Release.aab" | tail -n 15
+          python3 - "release-outputs/Ramer-Android-Release.aab" "${RAMER_SUPPORTED_ABIS}" <<'PYEOF'
+          import sys, zipfile
+          aab_path, expected_csv = sys.argv[1], sys.argv[2]
+          expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
+          with zipfile.ZipFile(aab_path, "r") as zf:
+              bad = zf.testzip()
+              assert bad is None, f"Corrupt AAB entry: {bad}"
+              names = set(zf.namelist())
+              for abi in expected_abis:
+                  so_path = f"base/lib/{abi}/libramercore.so"
+                  assert so_path in names, f"Missing {so_path} in AAB"
+              print(f"Verified AAB native libs OK: {expected_abis}")
+          PYEOF
+
+          (cd release-outputs && sha256sum Ramer-Android-*.apk Ramer-Android-Release.aab | tee ramer-release.sha256)
+
+      - name: Cleanup Temporary Release Keystore
+        if: always()
+        run: |
+          if [ -n "${RAMER_KEYSTORE_PATH:-}" ] && [ -f "$RAMER_KEYSTORE_PATH" ]; then
+            rm -f "$RAMER_KEYSTORE_PATH"
+          fi
+
+      - name: Upload Release Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: Ramer-Android-Debug.apk
-          path: Ramer-Android-Debug.apk
-          archive: false
+          name: Ramer-Android-Release-Bundle
+          path: release-outputs/
+          retention-days: 30
 
       - name: Prepare Release Tag & Release Notes
         id: release_meta
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.1.1}"
+          APP_VERSION="${APP_VERSION:-1.1.9}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
             RELEASE_TAG="v${APP_VERSION}-b${GITHUB_RUN_NUMBER}"
           fi
-          APK_SHA=$(awk '{print $1}' ramer-android.sha256 || echo "unavailable")
-          APK_SIZE=$(du -h "Ramer-Android-Debug.apk" | awk '{print $1}')
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## Ramer ${RELEASE_TAG} — Android APK"
+            echo "## Ramer ${RELEASE_TAG} — Signed Release APKs & Play App Bundle"
             echo ""
             echo "- **Build:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` on \`${GITHUB_REF_NAME:-main}\`)"
-            echo "- **APK File:** \`Ramer-Android-Debug.apk\` (${APK_SIZE})"
-            echo "- **SHA-256:** \`${APK_SHA}\`"
+            echo "- **Supported ABIs:** \`${RAMER_SUPPORTED_ABIS}\`"
+            echo "- **Signing & Hardening:** Dedicated Release Keystore (no debug fallback), R8/ProGuard obfuscation, \`debuggable=false\`, strict AndroidKeyStore AES-256-GCM vault, RFC 7748 X25519 keys, Verified TLS & Kill Switch IPv6 enforcement"
             echo ""
-            echo "### Highlights"
-            echo "- On-device AES-256-GCM encrypted preferences backed by Android Keystore (\`RamerSecurePrefs\`)"
-            echo "- Free repositories High-Security layer (**WARP-in-WARP Germany**) toggle + 10s shield confirmation"
-            echo "- Thermal & battery protection with Go GC/memory limits, adaptive EAGAIN backoff, and Android PowerManager scaling"
-            echo "- Smooth GPU-composited animations across tabs, dialogs, and connect/disconnect transitions"
+            echo "### Artifacts & SHA-256 Checksums"
+            echo "\`\`\`"
+            cat release-outputs/ramer-release.sha256
+            echo "\`\`\`"
             echo ""
             echo "### Recent Commits"
             git log -n 8 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG (Android APK)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG (Signed Release)" >> "$GITHUB_OUTPUT"
 
-      - name: Publish Version to GitHub Releases
+      - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.release_meta.outputs.tag }}
@@ -179,7 +297,8 @@ jobs:
           body_path: RELEASE_NOTES.md
           make_latest: true
           files: |
-            Ramer-Android-Debug.apk
-            ramer-android.sha256
+            release-outputs/*.apk
+            release-outputs/*.aab
+            release-outputs/ramer-release.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

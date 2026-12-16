@@ -1169,14 +1169,15 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 val payload = RamerConfigEngine.fetchLaunchAdPayload() ?: return@Thread
                 var loadedBmp: Bitmap? = null
-                if (payload.imageUrl.startsWith("http://", ignoreCase = true) ||
-                    payload.imageUrl.startsWith("https://", ignoreCase = true)
+                if (payload.imageUrl.startsWith("https://", ignoreCase = true) &&
+                    RamerConfigEngine.validatePublicSubscriptionUrl(payload.imageUrl) == null
                 ) {
-                    var imgConn: HttpURLConnection? = null
+                    var imgConn: javax.net.ssl.HttpsURLConnection? = null
                     try {
-                        imgConn = (URL(payload.imageUrl).openConnection() as HttpURLConnection).apply {
+                        imgConn = (URL(payload.imageUrl).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
                             connectTimeout = 1800
                             readTimeout = 1800
+                            instanceFollowRedirects = false
                         }
                         if (imgConn.responseCode in 200..299) {
                             imgConn.inputStream.use { input ->
@@ -1197,9 +1198,7 @@ class MainActivity : AppCompatActivity() {
                     if (payload.title.isNotEmpty()) launchAdTitleText.text = payload.title
                     if (payload.description.isNotEmpty()) launchAdDescText.text = payload.description
                     val clickUrl = payload.clickUrl
-                    if (clickUrl.startsWith("https://", ignoreCase = true) ||
-                        clickUrl.startsWith("http://", ignoreCase = true)
-                    ) {
+                    if (clickUrl.startsWith("https://", ignoreCase = true)) {
                         launchAdCtaText.text = payload.ctaText
                         launchAdCtaText.visibility = View.VISIBLE
                         launchAdCardContainer.setOnClickListener {
@@ -1211,10 +1210,12 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     when {
-                        payload.htmlContent.isNotEmpty() || payload.htmlUrl.startsWith("http", ignoreCase = true) -> {
+                        payload.htmlContent.isNotEmpty() || payload.htmlUrl.startsWith("https://", ignoreCase = true) -> {
                             try {
                                 launchAdWebView.settings.javaScriptEnabled = true
                                 launchAdWebView.settings.domStorageEnabled = true
+                                launchAdWebView.settings.allowFileAccess = false
+                                launchAdWebView.settings.allowContentAccess = false
                                 launchAdWebView.settings.cacheMode = WebSettings.LOAD_DEFAULT
                                 launchAdWebView.setBackgroundColor(Color.TRANSPARENT)
                                 launchAdWebView.webViewClient = object : WebViewClient() {
@@ -1229,19 +1230,19 @@ class MainActivity : AppCompatActivity() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val target = request?.url ?: return false
                                         val s = target.toString()
-                                        if (s.startsWith("https://", ignoreCase = true) || s.startsWith("http://", ignoreCase = true)) {
+                                        if (s.startsWith("https://", ignoreCase = true)) {
                                             try {
                                                 startActivity(Intent(Intent.ACTION_VIEW, target))
                                             } catch (_: Throwable) {
                                             }
                                             return true
                                         }
-                                        return false
+                                        return true
                                     }
                                 }
                                 if (payload.htmlContent.isNotEmpty()) {
                                     launchAdWebView.loadDataWithBaseURL("https://ramer.org/", payload.htmlContent, "text/html", "UTF-8", null)
-                                } else {
+                                } else if (RamerConfigEngine.validatePublicSubscriptionUrl(payload.htmlUrl) == null) {
                                     launchAdWebView.loadUrl(payload.htmlUrl)
                                 }
                             } catch (_: Throwable) {
@@ -11326,32 +11327,32 @@ class MainActivity : AppCompatActivity() {
                         } catch (_: Throwable) {
                             ""
                         }
-                        if (resolvedIp.isNotEmpty() && resolvedIp.contains('.') && !RamerConfigEngine.isAnycastCdnIp(resolvedIp)) {
+                        if (resolvedIp.isNotEmpty() && RamerConfigEngine.isPublicRoutableIp(resolvedIp) && !RamerConfigEngine.isAnycastCdnIp(resolvedIp)) {
                             ipToUris.getOrPut(resolvedIp) { mutableListOf() }.add(u)
                         }
                     }
                     if (ipToUris.isNotEmpty() && !isFinishing && !isDestroyed) {
-                        val ips = ipToUris.keys.take(25).toList()
-                        val reqArr = JSONArray().apply { ips.forEach { put(it) } }
-                        val conn = (URL("http://ip-api.com/batch?fields=query,status,countryCode").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "POST"
-                            doOutput = true
-                            connectTimeout = 3500
-                            readTimeout = 4000
-                            setRequestProperty("Content-Type", "application/json")
-                        }
-                        conn.outputStream.use { it.write(reqArr.toString().toByteArray(Charsets.UTF_8)) }
-                        if (conn.responseCode in 200..299) {
-                            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            val arr = JSONArray(body)
-                            var updated = false
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                if (item.optString("status") == "success") {
-                                    val q = item.optString("query").trim()
-                                    val cc = item.optString("countryCode").trim().uppercase(Locale.US)
+                        val ips = ipToUris.keys.take(15).toList()
+                        var updated = false
+                        for (ip in ips) {
+                            if (isFinishing || isDestroyed || !dialog.isShowing || freeRepoModalBatchId != modalBatch) break
+                            if (!RamerConfigEngine.isPublicRoutableIp(ip)) continue
+                            var conn: javax.net.ssl.HttpsURLConnection? = null
+                            try {
+                                val encodedIp = java.net.URLEncoder.encode(ip, "UTF-8")
+                                conn = (URL("https://api.country.is/$encodedIp").openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                                    requestMethod = "GET"
+                                    instanceFollowRedirects = false
+                                    connectTimeout = 2500
+                                    readTimeout = 2500
+                                    setRequestProperty("Accept", "application/json")
+                                }
+                                if (conn.responseCode in 200..299) {
+                                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                    val obj = JSONObject(body)
+                                    val cc = obj.optString("country", "").trim().uppercase(Locale.US)
                                     if (cc.length == 2 && cc != "XX" && cc != "T1") {
-                                        ipToUris[q]?.forEach { targetU ->
+                                        ipToUris[ip]?.forEach { targetU ->
                                             if (freeRepoCountryCache[targetU] != cc) {
                                                 freeRepoCountryCache[targetU] = cc
                                                 updated = true
@@ -11359,16 +11360,21 @@ class MainActivity : AppCompatActivity() {
                                         }
                                     }
                                 }
-                            }
-                            if (updated) {
-                                runOnUiThread {
-                                    if (!isFinishing && !isDestroyed && dialog.isShowing && freeRepoModalBatchId >= modalBatch) {
-                                        activeFreeServerSwitcherRefreshUi?.invoke()
-                                    }
+                            } catch (_: Throwable) {
+                            } finally {
+                                try {
+                                    conn?.disconnect()
+                                } catch (_: Throwable) {
                                 }
                             }
                         }
-                        conn.disconnect()
+                        if (updated) {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed && dialog.isShowing && freeRepoModalBatchId >= modalBatch) {
+                                    activeFreeServerSwitcherRefreshUi?.invoke()
+                                }
+                            }
+                        }
                     }
                 } catch (_: Throwable) {
                 }

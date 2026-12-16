@@ -3,7 +3,7 @@ import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import tls from 'node:tls';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -14,11 +14,90 @@ import type {
 } from './src/types/ramer';
 import { generateGithubRepoFiles } from './src/utils/githubTemplates';
 import { parseV2raySubscriptionPayload } from './src/utils/protocolEngine';
+import {
+  ConcurrencyGuard,
+  SlidingWindowLimiter,
+  checkTlsIpOrHostnameIdentity,
+  fetchWithPinnedDns,
+  isCrossSiteRequest,
+  isDisallowedHostname,
+  isDisallowedIpAddress,
+  mintSessionToken,
+  safeCompareBearer,
+  verifySessionToken,
+} from './src/utils/serverSecurity';
 import { buildZipArchive } from './src/utils/zipBuilder';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLOUDFLARE_WARP_PEER_PUB = 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=';
 const GITHUB_SLUG_RE = /^[a-zA-Z0-9._-]{1,100}$/;
+const DNS_DOMAIN_RE = /^[a-zA-Z0-9._-]{1,253}$/;
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
+
+const sessionLimiter = new SlidingWindowLimiter(60_000, 40);
+const warpLimiter = new SlidingWindowLimiter(60_000, 6);
+const subLimiter = new SlidingWindowLimiter(60_000, 12);
+const tcpingLimiter = new SlidingWindowLimiter(60_000, 45);
+const dnsPingLimiter = new SlidingWindowLimiter(60_000, 60);
+const githubLimiter = new SlidingWindowLimiter(60_000, 20);
+const exportLimiter = new SlidingWindowLimiter(60_000, 8);
+
+const subConcurrency = new ConcurrencyGuard(4);
+const tcpingConcurrency = new ConcurrencyGuard(8);
+const dnsPingConcurrency = new ConcurrencyGuard(10);
+
+function getClientIp(req: Request): string {
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+function createRateLimitMiddleware(limiter: SlidingWindowLimiter) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const verdict = limiter.consume(`${req.path}:${getClientIp(req)}`);
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.retryAfterSec));
+      res.status(429).json({
+        error: 'تعداد درخواست‌ها بیش از حد مجاز است؛ لطفاً چند ثانیه صبر کنید.',
+      });
+      return;
+    }
+    next();
+  };
+}
+
+function requireApiAuth(req: Request, res: Response, next: NextFunction) {
+  if (
+    isCrossSiteRequest({
+      secFetchSite: req.get('sec-fetch-site'),
+      origin: req.get('origin'),
+      host: req.get('host'),
+    })
+  ) {
+    res.status(403).json({ error: 'درخواست بین‌دامنه‌ای غیرمجاز مسدود شد.' });
+    return;
+  }
+
+  const configuredApiKey = (process.env.RAMER_API_KEY || '').trim();
+  const requireKeyOnly = (process.env.RAMER_REQUIRE_API_KEY || '').trim().toLowerCase() === 'true';
+  const authHeader = req.get('authorization');
+
+  if (configuredApiKey && safeCompareBearer(authHeader, configuredApiKey)) {
+    next();
+    return;
+  }
+
+  if (requireKeyOnly) {
+    res.status(401).json({ error: 'احراز هویت Bearer API Key الزامی است.' });
+    return;
+  }
+
+  const sessionToken = (req.get('x-ramer-token') || '').trim();
+  if (verifySessionToken(EPHEMERAL_SESSION_SECRET, sessionToken)) {
+    next();
+    return;
+  }
+
+  res.status(401).json({ error: 'نشست معتبر نیست؛ لطفاً صفحه را تازه‌سازی کنید.' });
+}
 
 function generateX25519Keypair(): { privateKey: string; publicKey: string } {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('x25519');
@@ -211,41 +290,6 @@ async function fetchGithubActionsStatus(owner: string, repo: string): Promise<Gi
   }
 }
 
-const ALLOWLISTED_IR_DNS_IPS = new Set([
-  '10.202.10.202',
-  '10.202.10.102',
-  '10.202.10.10',
-  '10.202.10.11',
-]);
-
-function isDisallowedIpAddress(ip: string, allowIrPublicDns = false): boolean {
-  const clean = ip.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
-  if (allowIrPublicDns && ALLOWLISTED_IR_DNS_IPS.has(clean)) {
-    return false;
-  }
-  if (net.isIPv4(clean)) {
-    const parts = clean.split('.').map((p) => Number(p));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-    return false;
-  }
-  if (net.isIPv6(clean)) {
-    if (clean === '::' || clean === '::1') return true;
-    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
-    if (clean.startsWith('::ffff:')) {
-      return isDisallowedIpAddress(clean.slice('::ffff:'.length), allowIrPublicDns);
-    }
-    return false;
-  }
-  return true;
-}
-
 const DNS_QTYPE_MAP: Record<string, number> = {
   A: 1,
   NS: 2,
@@ -260,10 +304,11 @@ const DNS_QTYPE_MAP: Record<string, number> = {
 
 function buildDnsWireQuery(domain: string, recordType: string): { id: number; packet: Buffer } {
   const id = crypto.randomInt(1, 65535);
-  const cleanDomain = (domain || 'example.com')
-    .trim()
-    .replace(/^\.+|\.+$/g, '')
-    .toLowerCase() || 'example.com';
+  const cleanDomain =
+    (domain || 'example.com')
+      .trim()
+      .replace(/^\.+|\.+$/g, '')
+      .toLowerCase() || 'example.com';
   const labels = cleanDomain.split('.').filter(Boolean);
   const qnameParts: Buffer[] = [];
   for (const label of labels) {
@@ -288,7 +333,7 @@ function buildDnsWireQuery(domain: string, recordType: string): { id: number; pa
 
 function parseResolverHostPort(rawResolver: string, defaultPort: number): { host: string; port: number } | null {
   const clean = rawResolver.trim().replace(/\/.*$/, '');
-  if (!clean) return null;
+  if (!clean || clean.length > 255) return null;
   if (clean.startsWith('[')) {
     const m = clean.match(/^\[([^\]]+)\](?::(\d{1,5}))?$/);
     if (!m) return null;
@@ -304,116 +349,81 @@ function parseResolverHostPort(rawResolver: string, defaultPort: number): { host
   return { host: clean, port: defaultPort };
 }
 
-async function validatePublicHttpUrl(rawUrl: string): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error('فرمت آدرس لینک اشتراک معتبر نیست.');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('لینک اشتراک باید با http:// یا https:// شروع شود.');
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error('آدرس‌های داخلی یا لوکال برای لینک اشتراک مجاز نیستند.');
-  }
-  if (net.isIP(host)) {
-    if (isDisallowedIpAddress(host)) {
-      throw new Error('آی‌پی خصوصی یا محلی برای دریافت اشتراک مجاز نیست.');
-    }
-    return parsed;
-  }
-  const resolved = await dns.lookup(host, { all: true });
-  if (!resolved || resolved.length === 0) {
-    throw new Error('دامنه لینک اشتراک قابل شناسایی نیست.');
-  }
-  for (const rec of resolved) {
-    if (isDisallowedIpAddress(rec.address)) {
-      throw new Error('دامنه اشتراک به آی‌پی داخلی اشاره دارد.');
-    }
-  }
-  return parsed;
-}
-
 async function fetchSafeSubscriptionUrl(initialUrl: string, customTitle?: string) {
-  let currentUrl = await validatePublicHttpUrl(initialUrl);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 16000);
-  try {
-    let response: Response | null = null;
-    for (let hop = 0; hop <= 3; hop++) {
-      response = await fetch(currentUrl.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'v2rayNG/1.9.16',
-          Accept: 'text/plain, */*',
-        },
-      });
-      if (response.status >= 300 && response.status < 400) {
-        const loc = response.headers.get('location');
-        if (!loc) break;
-        currentUrl = await validatePublicHttpUrl(new URL(loc, currentUrl).toString());
-        continue;
-      }
-      break;
-    }
-    if (!response || !response.ok) {
-      throw new Error(`سرور اشتراک خطای HTTP ${response?.status || 'نامشخص'} برگرداند.`);
-    }
-    const maxBytes = 12 * 1024 * 1024;
-    const contentLen = Number(response.headers.get('content-length') || '0');
-    if (Number.isFinite(contentLen) && contentLen > maxBytes) {
-      throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز (۱۲ مگابایت) است.');
-    }
-    const text = await response.text();
-    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-      throw new Error('حجم پاسخ لینک اشتراک بیش از حد مجاز است.');
-    }
-    const parsed = parseV2raySubscriptionPayload({
-      url: initialUrl,
-      body: text,
-      customTitle,
-      userinfoHeader: response.headers.get('subscription-userinfo'),
-      profileTitleHeader: response.headers.get('profile-title'),
-      updateIntervalHeader: response.headers.get('profile-update-interval'),
-      contentDispositionHeader: response.headers.get('content-disposition'),
-    });
-    if (!parsed.ok) {
-      throw new Error(parsed.error);
-    }
-    return {
-      ok: true,
-      skippedCount: parsed.skippedCount,
-      subscription: parsed.subscription,
-    };
-  } finally {
-    clearTimeout(timeout);
+  const result = await fetchWithPinnedDns(initialUrl, {
+    method: 'GET',
+    headers: {
+      'User-Agent': 'v2rayNG/1.9.16',
+      Accept: 'text/plain, */*',
+    },
+    timeoutMs: 16000,
+    maxBytes: 12 * 1024 * 1024,
+    maxRedirects: 3,
+  });
+
+  if (result.status < 200 || result.status >= 300) {
+    throw new Error(`سرور اشتراک خطای HTTP ${result.status || 'نامشخص'} برگرداند.`);
   }
+
+  const text = result.body.toString('utf8');
+  const parsed = parseV2raySubscriptionPayload({
+    url: initialUrl,
+    body: text,
+    customTitle,
+    userinfoHeader: result.headers['subscription-userinfo'] ?? null,
+    profileTitleHeader: result.headers['profile-title'] ?? null,
+    updateIntervalHeader: result.headers['profile-update-interval'] ?? null,
+    contentDispositionHeader: result.headers['content-disposition'] ?? null,
+  });
+  if (!parsed.ok) {
+    throw new Error(parsed.error);
+  }
+  return {
+    ok: true,
+    skippedCount: parsed.skippedCount,
+    subscription: parsed.subscription,
+  };
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.disable('x-powered-by');
+  app.set('trust proxy', 'loopback');
+  app.use(express.json({ limit: '32kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'ramer-workbench' });
   });
 
-  app.post('/api/warp/register', async (_req, res) => {
+  app.get('/api/session', createRateLimitMiddleware(sessionLimiter), (req, res) => {
+    if (
+      isCrossSiteRequest({
+        secFetchSite: req.get('sec-fetch-site'),
+        origin: req.get('origin'),
+        host: req.get('host'),
+      })
+    ) {
+      res.status(403).json({ error: 'درخواست بین‌دامنه‌ای مجاز نیست.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      token: mintSessionToken(EPHEMERAL_SESSION_SECRET),
+    });
+  });
+
+  app.post('/api/warp/register', requireApiAuth, createRateLimitMiddleware(warpLimiter), async (_req, res) => {
     try {
       const creds = await registerWarpAccount();
       res.json(creds);
-    } catch (err) {
+    } catch {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'خطا در ساخت کلید Aether',
+        error: 'خطا در ساخت کلید Aether',
       });
     }
   });
 
-  app.get('/api/github/actions', async (req, res) => {
+  app.get('/api/github/actions', requireApiAuth, createRateLimitMiddleware(githubLimiter), async (req, res) => {
     const owner = String(req.query.owner || '').trim();
     const repo = String(req.query.repo || '').trim();
     if (!GITHUB_SLUG_RE.test(owner) || !GITHUB_SLUG_RE.test(repo)) {
@@ -426,12 +436,16 @@ async function startServer() {
     res.json(status);
   });
 
-  app.post('/api/subscription/fetch', async (req, res) => {
+  app.post('/api/subscription/fetch', requireApiAuth, createRateLimitMiddleware(subLimiter), async (req, res) => {
     const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
     const customTitle =
       typeof req.body?.customTitle === 'string' ? req.body.customTitle.trim().slice(0, 80) : '';
     if (!rawUrl || rawUrl.length > 2048) {
       res.status(400).json({ error: 'لینک اشتراک (Subscription URL) معتبر نیست.' });
+      return;
+    }
+    if (!subConcurrency.acquire()) {
+      res.status(429).json({ error: 'درخواست‌های دریافت اشتراک در صف هستند؛ کمی بعد تلاش کنید.' });
       return;
     }
     try {
@@ -440,242 +454,270 @@ async function startServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'خطا در دریافت لینک اشتراک';
       res.status(400).json({ error: msg });
+    } finally {
+      subConcurrency.release();
     }
   });
 
-  app.post('/api/proxy/tcping', async (req, res) => {
+  app.post('/api/proxy/tcping', requireApiAuth, createRateLimitMiddleware(tcpingLimiter), async (req, res) => {
     const rawHost = typeof req.body?.host === 'string' ? req.body.host.trim() : '';
     const host = rawHost.replace(/^\[|\]$/g, '');
     const port = Math.trunc(Number(req.body?.port || 0));
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-      res.json({ ok: false, delayMs: -1, error: 'آدرس نامعتبر' });
+    if (!host || host.length > 253 || !Number.isInteger(port) || port < 1 || port > 65535) {
+      res.status(400).json({ ok: false, delayMs: -1, error: 'آدرس نامعتبر' });
       return;
     }
-    const lower = host.toLowerCase();
-    if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local') || lower.endsWith('.internal')) {
-      res.json({ ok: false, delayMs: -1, error: 'آدرس داخلی' });
+    if (isDisallowedHostname(host)) {
+      res.status(400).json({ ok: false, delayMs: -1, error: 'آدرس داخلی' });
       return;
     }
-    let connectIp = host;
-    if (net.isIP(host)) {
-      if (isDisallowedIpAddress(host)) {
-        res.json({ ok: false, delayMs: -1, error: 'آی‌پی خصوصی' });
-        return;
-      }
-    } else {
-      try {
-        const resolved = await dns.lookup(host, { all: true });
-        const allowed = resolved.find((r) => !isDisallowedIpAddress(r.address));
-        if (!allowed) {
-          res.json({ ok: false, delayMs: -1, error: 'مسدود' });
+    if (!tcpingConcurrency.acquire()) {
+      res.status(429).json({ ok: false, delayMs: -1, error: 'محدودیت همزمانی تست پینگ' });
+      return;
+    }
+    try {
+      let connectIp = host;
+      if (net.isIP(host)) {
+        if (isDisallowedIpAddress(host)) {
+          res.status(400).json({ ok: false, delayMs: -1, error: 'آی‌پی خصوصی' });
           return;
         }
-        connectIp = allowed.address;
-      } catch {
-        res.json({ ok: false, delayMs: -1, error: 'خطای DNS' });
-        return;
+      } else {
+        try {
+          const resolved = await dns.lookup(host, { all: true });
+          const allowed = resolved.find((r) => !isDisallowedIpAddress(r.address));
+          if (!allowed) {
+            res.status(400).json({ ok: false, delayMs: -1, error: 'مسدود' });
+            return;
+          }
+          connectIp = allowed.address;
+        } catch {
+          res.json({ ok: false, delayMs: -1, error: 'خطای DNS' });
+          return;
+        }
       }
-    }
 
-    await new Promise<void>((resolve) => {
-      const startedAt = Date.now();
-      const socket = net.createConnection({ host: connectIp, port });
-      let finished = false;
-      const done = (ok: boolean, error?: string) => {
-        if (finished) return;
-        finished = true;
-        socket.destroy();
-        res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, error });
-        resolve();
-      };
-      socket.setTimeout(3200);
-      socket.once('connect', () => done(true));
-      socket.once('timeout', () => done(false, 'تایم‌اوت'));
-      socket.once('error', () => done(false, 'خطا'));
-    });
+      await new Promise<void>((resolve) => {
+        const startedAt = Date.now();
+        const socket = net.createConnection({ host: connectIp, port });
+        let finished = false;
+        const done = (ok: boolean, error?: string) => {
+          if (finished) return;
+          finished = true;
+          socket.destroy();
+          res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, error });
+          resolve();
+        };
+        socket.setTimeout(3200);
+        socket.once('connect', () => done(true));
+        socket.once('timeout', () => done(false, 'تایم‌اوت'));
+        socket.once('error', () => done(false, 'خطا'));
+      });
+    } finally {
+      tcpingConcurrency.release();
+    }
   });
 
-  app.post('/api/dns/ping', async (req, res) => {
+  app.post('/api/dns/ping', requireApiAuth, createRateLimitMiddleware(dnsPingLimiter), async (req, res) => {
     const rawResolver = typeof req.body?.resolver === 'string' ? req.body.resolver.trim() : '';
-    const domain =
+    const domainRaw =
       typeof req.body?.domain === 'string' && req.body.domain.trim()
         ? req.body.domain.trim()
         : 'google.com';
+    if (!DNS_DOMAIN_RE.test(domainRaw)) {
+      res.status(400).json({ ok: false, delayMs: -1, error: 'نام دامنه تست نامعتبر است.' });
+      return;
+    }
     const recordType =
       typeof req.body?.recordType === 'string' && req.body.recordType.trim()
         ? req.body.recordType.trim().toUpperCase()
         : 'TXT';
+    if (!Object.prototype.hasOwnProperty.call(DNS_QTYPE_MAP, recordType)) {
+      res.status(400).json({ ok: false, delayMs: -1, error: 'نوع رکورد DNS مجاز نیست.' });
+      return;
+    }
     const transportRaw =
       typeof req.body?.transport === 'string' ? req.body.transport.trim().toLowerCase() : 'udp';
     const transport = transportRaw === 'doh' || transportRaw === 'dot' || transportRaw === 'tcp' ? transportRaw : 'udp';
     const dohUrl = typeof req.body?.dohUrl === 'string' ? req.body.dohUrl.trim() : '';
-
-    const probeLabel = `p${crypto.randomInt(1000, 9999)}.${domain.replace(/^\.+|\.+$/g, '')}`;
-    const { id, packet } = buildDnsWireQuery(probeLabel, recordType);
-
-    if (transport === 'doh') {
-      const targetUrl = dohUrl || 'https://1.1.1.1/dns-query';
-      let validated: URL;
-      try {
-        validated = await validatePublicHttpUrl(targetUrl);
-        if (validated.protocol !== 'https:') {
-          throw new Error('سرور DoH باید https:// باشد.');
-        }
-      } catch (err) {
-        res.json({ ok: false, delayMs: -1, transport: 'doh', error: err instanceof Error ? err.message : 'آدرس DoH نامعتبر' });
-        return;
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const startedAt = Date.now();
-      try {
-        const dohRes = await fetch(validated.toString(), {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/dns-message',
-            Accept: 'application/dns-message',
-          },
-          body: new Uint8Array(packet),
-        });
-        if (!dohRes.ok) {
-          res.json({ ok: false, delayMs: -1, transport: 'doh', error: `HTTP ${dohRes.status}` });
-          return;
-        }
-        const buf = Buffer.from(await dohRes.arrayBuffer());
-        if (buf.length < 12) {
-          res.json({ ok: false, delayMs: -1, transport: 'doh', error: 'پاسخ ناقص' });
-          return;
-        }
-        const rcode = buf.readUInt16BE(2) & 0x0f;
-        res.json({ ok: true, delayMs: Math.max(1, Date.now() - startedAt), transport: 'doh', rcode });
-      } catch {
-        res.json({ ok: false, delayMs: -1, transport: 'doh', error: 'تایم‌اوت DoH' });
-      } finally {
-        clearTimeout(timer);
-      }
+    if (dohUrl.length > 1024) {
+      res.status(400).json({ ok: false, delayMs: -1, transport: 'doh', error: 'آدرس DoH طولانی است.' });
       return;
     }
 
-    const defaultPort = transport === 'dot' ? 853 : 53;
-    const target = parseResolverHostPort(rawResolver || '1.1.1.1', defaultPort);
-    if (!target) {
-      res.json({ ok: false, delayMs: -1, transport, error: 'آدرس ریزالور نامعتبر' });
+    if (!dnsPingConcurrency.acquire()) {
+      res.status(429).json({ ok: false, delayMs: -1, transport, error: 'محدودیت همزمانی تست DNS' });
       return;
-    }
-    const lowerHost = target.host.toLowerCase();
-    if (lowerHost === 'localhost' || lowerHost.endsWith('.localhost') || lowerHost.endsWith('.local') || lowerHost.endsWith('.internal')) {
-      res.json({ ok: false, delayMs: -1, transport, error: 'آدرس داخلی' });
-      return;
-    }
-    let resolverIp = target.host;
-    if (net.isIP(resolverIp)) {
-      if (isDisallowedIpAddress(resolverIp, true)) {
-        res.json({ ok: false, delayMs: -1, transport, error: 'آی‌پی خصوصی' });
-        return;
-      }
-    } else {
-      try {
-        const resolved = await dns.lookup(resolverIp, { all: true });
-        const allowed = resolved.find((r) => !isDisallowedIpAddress(r.address, true));
-        if (!allowed) {
-          res.json({ ok: false, delayMs: -1, transport, error: 'مسدود' });
-          return;
-        }
-        resolverIp = allowed.address;
-      } catch {
-        res.json({ ok: false, delayMs: -1, transport, error: 'خطای DNS' });
-        return;
-      }
     }
 
-    if (transport === 'dot' || transport === 'tcp') {
-      await new Promise<void>((resolve) => {
+    try {
+      const probeLabel = `p${crypto.randomInt(1000, 9999)}.${domainRaw.replace(/^\.+|\.+$/g, '')}`;
+      const { id, packet } = buildDnsWireQuery(probeLabel, recordType);
+
+      if (transport === 'doh') {
+        const targetUrl = dohUrl || 'https://1.1.1.1/dns-query';
         const startedAt = Date.now();
-        const framed = Buffer.alloc(2 + packet.length);
-        framed.writeUInt16BE(packet.length, 0);
-        packet.copy(framed, 2);
-        const sock =
-          transport === 'dot'
-            ? tls.connect({ host: resolverIp, port: target.port, servername: net.isIP(target.host) ? undefined : target.host, rejectUnauthorized: false })
-            : net.createConnection({ host: resolverIp, port: target.port });
+        try {
+          const dohRes = await fetchWithPinnedDns(targetUrl, {
+            method: 'POST',
+            requireHttps: true,
+            timeoutMs: 3500,
+            maxBytes: 64 * 1024,
+            maxRedirects: 0,
+            headers: {
+              'Content-Type': 'application/dns-message',
+              Accept: 'application/dns-message',
+            },
+            body: packet,
+          });
+          if (dohRes.status < 200 || dohRes.status >= 300) {
+            res.json({ ok: false, delayMs: -1, transport: 'doh', error: `HTTP ${dohRes.status}` });
+            return;
+          }
+          if (dohRes.body.length < 12) {
+            res.json({ ok: false, delayMs: -1, transport: 'doh', error: 'پاسخ ناقص' });
+            return;
+          }
+          const rcode = dohRes.body.readUInt16BE(2) & 0x0f;
+          res.json({ ok: true, delayMs: Math.max(1, Date.now() - startedAt), transport: 'doh', rcode });
+        } catch (err) {
+          res.json({
+            ok: false,
+            delayMs: -1,
+            transport: 'doh',
+            error: err instanceof Error ? err.message : 'تایم‌اوت DoH',
+          });
+        }
+        return;
+      }
+
+      const defaultPort = transport === 'dot' ? 853 : 53;
+      const target = parseResolverHostPort(rawResolver || '1.1.1.1', defaultPort);
+      if (!target) {
+        res.status(400).json({ ok: false, delayMs: -1, transport, error: 'آدرس ریزالور نامعتبر' });
+        return;
+      }
+      if (isDisallowedHostname(target.host)) {
+        res.status(400).json({ ok: false, delayMs: -1, transport, error: 'آدرس داخلی' });
+        return;
+      }
+      let resolverIp = target.host;
+      if (net.isIP(resolverIp)) {
+        if (isDisallowedIpAddress(resolverIp, true)) {
+          res.status(400).json({ ok: false, delayMs: -1, transport, error: 'آی‌پی خصوصی' });
+          return;
+        }
+      } else {
+        try {
+          const resolved = await dns.lookup(resolverIp, { all: true });
+          const allowed = resolved.find((r) => !isDisallowedIpAddress(r.address, true));
+          if (!allowed) {
+            res.status(400).json({ ok: false, delayMs: -1, transport, error: 'مسدود' });
+            return;
+          }
+          resolverIp = allowed.address;
+        } catch {
+          res.json({ ok: false, delayMs: -1, transport, error: 'خطای DNS' });
+          return;
+        }
+      }
+
+      if (transport === 'dot' || transport === 'tcp') {
+        await new Promise<void>((resolve) => {
+          const startedAt = Date.now();
+          const framed = Buffer.alloc(2 + packet.length);
+          framed.writeUInt16BE(packet.length, 0);
+          packet.copy(framed, 2);
+          const sock =
+            transport === 'dot'
+              ? tls.connect({
+                  host: resolverIp,
+                  port: target.port,
+                  servername: net.isIP(target.host) ? undefined : target.host,
+                  rejectUnauthorized: true,
+                  checkServerIdentity: (_host, cert) => checkTlsIpOrHostnameIdentity(target.host, cert),
+                })
+              : net.createConnection({ host: resolverIp, port: target.port });
+          let finished = false;
+          const chunks: Buffer[] = [];
+          const finish = (ok: boolean, rcode = -1, error?: string) => {
+            if (finished) return;
+            finished = true;
+            sock.destroy();
+            res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, transport, rcode, error });
+            resolve();
+          };
+          sock.setTimeout(3200);
+          sock.once(transport === 'dot' ? 'secureConnect' : 'connect', () => {
+            sock.write(framed);
+          });
+          sock.on('data', (chunk) => {
+            chunks.push(chunk);
+            const merged = Buffer.concat(chunks);
+            if (merged.length >= 14) {
+              const respId = merged.readUInt16BE(2);
+              const rcode = merged.readUInt16BE(4) & 0x0f;
+              if (respId === id || merged.length >= 14) {
+                finish(true, rcode);
+              }
+            }
+          });
+          sock.once('timeout', () => finish(false, -1, 'تایم‌اوت'));
+          sock.once('error', () => finish(false, -1, 'خطای اتصال'));
+        });
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        const sock = dgram.createSocket(net.isIPv6(resolverIp) ? 'udp6' : 'udp4');
         let finished = false;
-        let chunks: Buffer[] = [];
+        const startedAt = Date.now();
         const finish = (ok: boolean, rcode = -1, error?: string) => {
           if (finished) return;
           finished = true;
-          sock.destroy();
-          res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, transport, rcode, error });
+          clearTimeout(timer);
+          try {
+            sock.close();
+          } catch {
+            // ignore
+          }
+          res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, transport: 'udp', rcode, error });
           resolve();
         };
-        sock.setTimeout(3200);
-        sock.once(transport === 'dot' ? 'secureConnect' : 'connect', () => {
-          sock.write(framed);
-        });
-        sock.on('data', (chunk) => {
-          chunks.push(chunk);
-          const merged = Buffer.concat(chunks);
-          if (merged.length >= 14) {
-            const respId = merged.readUInt16BE(2);
-            const rcode = merged.readUInt16BE(4) & 0x0f;
-            if (respId === id || merged.length >= 14) {
-              finish(true, rcode);
-            }
+        const timer = setTimeout(() => finish(false, -1, 'تایم‌اوت'), 3000);
+        sock.once('error', () => finish(false, -1, 'خطای UDP'));
+        sock.on('message', (msg) => {
+          if (msg.length >= 12 && msg.readUInt16BE(0) === id) {
+            const rcode = msg.readUInt16BE(2) & 0x0f;
+            finish(true, rcode);
           }
         });
-        sock.once('timeout', () => finish(false, -1, 'تایم‌اوت'));
-        sock.once('error', () => finish(false, -1, 'خطای اتصال'));
+        sock.send(packet, target.port, resolverIp, (err) => {
+          if (err) finish(false, -1, 'خطای ارسال');
+        });
       });
-      return;
+    } finally {
+      dnsPingConcurrency.release();
     }
-
-    await new Promise<void>((resolve) => {
-      const sock = dgram.createSocket(net.isIPv6(resolverIp) ? 'udp6' : 'udp4');
-      let finished = false;
-      const startedAt = Date.now();
-      const finish = (ok: boolean, rcode = -1, error?: string) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
-        try {
-          sock.close();
-        } catch {
-          // ignore
-        }
-        res.json({ ok, delayMs: ok ? Math.max(1, Date.now() - startedAt) : -1, transport: 'udp', rcode, error });
-        resolve();
-      };
-      const timer = setTimeout(() => finish(false, -1, 'تایم‌اوت'), 3000);
-      sock.once('error', () => finish(false, -1, 'خطای UDP'));
-      sock.on('message', (msg) => {
-        if (msg.length >= 12 && msg.readUInt16BE(0) === id) {
-          const rcode = msg.readUInt16BE(2) & 0x0f;
-          finish(true, rcode);
-        }
-      });
-      sock.send(packet, target.port, resolverIp, (err) => {
-        if (err) finish(false, -1, 'خطای ارسال');
-      });
-    });
   });
 
-  app.post('/api/export-repo', (req, res) => {
+  app.post('/api/export-repo', requireApiAuth, createRateLimitMiddleware(exportLimiter), (req, res) => {
     const body = (req.body || {}) as Partial<GithubBuildConfig>;
     const config: GithubBuildConfig = {
       githubOwner:
         typeof body.githubOwner === 'string' && body.githubOwner.trim()
-          ? body.githubOwner.trim()
+          ? body.githubOwner.trim().slice(0, 100)
           : 'your-username',
       githubRepo:
         typeof body.githubRepo === 'string' && body.githubRepo.trim()
-          ? body.githubRepo.trim()
+          ? body.githubRepo.trim().slice(0, 100)
           : 'ramer',
-      appName: typeof body.appName === 'string' && body.appName.trim() ? body.appName.trim() : 'Ramer',
+      appName: typeof body.appName === 'string' && body.appName.trim() ? body.appName.trim().slice(0, 64) : 'Ramer',
       packageId:
         typeof body.packageId === 'string' && body.packageId.trim()
-          ? body.packageId.trim()
+          ? body.packageId.trim().slice(0, 128)
           : 'org.ramer.client',
-      version: typeof body.version === 'string' && body.version.trim() ? body.version.trim() : '1.0.0',
+      version: typeof body.version === 'string' && body.version.trim() ? body.version.trim().slice(0, 32) : '1.0.0',
       includeAndroidApk: body.includeAndroidApk !== false,
       defaultRegime:
         body.defaultRegime === 'masque' ||

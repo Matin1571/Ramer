@@ -1456,6 +1456,11 @@ func loadIkev2SystemRoots() (*x509.CertPool, [][]byte) {
 	return ikev2SystemPool, ikev2SystemHashes
 }
 
+func getRamerVerifiedRootCAs() *x509.CertPool {
+	pool, _ := loadIkev2SystemRoots()
+	return pool
+}
+
 func parseCertificatesFromPEMBytes(data []byte) ([]*x509.Certificate, error) {
 	const begin = "-----BEGIN CERTIFICATE-----"
 	const end = "-----END CERTIFICATE-----"

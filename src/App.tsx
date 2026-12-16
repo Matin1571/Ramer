@@ -13,6 +13,7 @@ import {
   TRON_DONATE_ADDRESS,
   X_CHANNEL_URL,
 } from './utils/protocolEngine';
+import { apiFetch } from './utils/apiClient';
 import type {
   GithubBuildConfig,
   ProxyModeSettings,
@@ -247,7 +248,7 @@ export default function App() {
     setRefreshingSubId(sub.id);
     setSourceNotice(null);
     try {
-      const res = await fetch('/api/subscription/fetch', {
+      const res = await apiFetch('/api/subscription/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -348,7 +349,7 @@ export default function App() {
     setIsGeneratingWarp(true);
     setWarpError(null);
     try {
-      const res = await fetch('/api/warp/register', { method: 'POST' });
+      const res = await apiFetch('/api/warp/register', { method: 'POST' });
       if (!res.ok) {
         throw new Error('خطا در ارتباط با سرور برای تولید کلید Aether');
       }
@@ -365,7 +366,7 @@ export default function App() {
     setIsExportingSource(true);
     setSourceNotice(null);
     try {
-      const res = await fetch('/api/export-repo', {
+      const res = await apiFetch('/api/export-repo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(buildConfig),

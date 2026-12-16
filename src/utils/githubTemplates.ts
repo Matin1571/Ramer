@@ -16,7 +16,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
     .map((seg) => seg.replace(/_/g, '_1'))
     .join('_');
 
-  const workflowYaml = `name: Build ${safeName} Android APK
+  const workflowYaml = `name: Build & Release ${safeName} Android (Multi-ABI)
 
 on:
   push:
@@ -27,14 +27,28 @@ permissions:
   contents: write
 
 jobs:
-  build-android-apk:
-    name: Build Android APK
+  build-android-release:
+    name: Test, Build Multi-ABI Release APKs & AAB
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 15
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install & Run Frontend/Security Tests
+        run: |
+          set -euo pipefail
+          npm ci
+          npx tsx --test src/utils/protocolEngine.test.ts
+          npm run lint
+          npm run build
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5
@@ -48,14 +62,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Resolve & Verify Go Core Dependencies
+      - name: Resolve & Test Go Core
         working-directory: core
         run: |
+          set -euo pipefail
           go mod tidy
           go mod download
           go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" ./transport
 
-      - name: Build Go Ramer Core (arm64-v8a .so via NDK Clang)
+      - name: Build Go Ramer Core Multi-ABI (.so via NDK Clang)
         working-directory: core
         run: |
           set -euo pipefail
@@ -70,29 +85,82 @@ jobs:
           fi
           echo "Using Android NDK: $NDK_DIR"
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CLANG="$TOOLCHAIN/aarch64-linux-android24-clang"
-          ls -l "$CLANG"
-          mkdir -p ../android/app/src/main/jniLibs/arm64-v8a
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$CLANG" \\
-            CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
-            go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
-            -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
-            -o ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so .
-          "$TOOLCHAIN/llvm-objdump" -p ../android/app/src/main/jniLibs/arm64-v8a/libramercore.so | grep LOAD || true
-          rm -f ../android/app/src/main/jniLibs/arm64-v8a/*.h
+
+          build_abi() {
+            local ABI="$1"
+            local GOARCH="$2"
+            local GOARM_VAL="$3"
+            local CC_BIN="$TOOLCHAIN/$4"
+            echo "=== Building libramercore.so for $ABI (GOARCH=$GOARCH) ==="
+            ls -l "$CC_BIN"
+            mkdir -p "../android/app/src/main/jniLibs/$ABI"
+            if [ -n "$GOARM_VAL" ]; then
+              CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
+            else
+              CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
+            fi
+            "$TOOLCHAIN/llvm-objdump" -p "../android/app/src/main/jniLibs/$ABI/libramercore.so" | grep LOAD
+            rm -f "../android/app/src/main/jniLibs/$ABI"/*.h
+          }
+
+          build_abi "arm64-v8a" "arm64" "" "aarch64-linux-android24-clang"
+          build_abi "armeabi-v7a" "arm" "7" "armv7a-linux-androideabi24-clang"
+          build_abi "x86_64" "amd64" "" "x86_64-linux-android24-clang"
+
+          SUPPORTED_ABIS="arm64-v8a,armeabi-v7a,x86_64"
+          if build_abi "x86" "386" "" "i686-linux-android24-clang"; then
+            SUPPORTED_ABIS="$SUPPORTED_ABIS,x86"
+          else
+            echo "WARNING: 32-bit x86 Go/CGO build unsupported by upstream deps; building 64-bit & ARMv7 ABIs only."
+            rm -rf "../android/app/src/main/jniLibs/x86"
+          fi
+          echo "RAMER_SUPPORTED_ABIS=$SUPPORTED_ABIS" >> "$GITHUB_ENV"
+
+      - name: Prepare Release Keystore from GitHub Secrets
+        env:
+          RAMER_KEYSTORE_BASE64: \${{ secrets.RAMER_KEYSTORE_BASE64 }}
+          RAMER_KEYSTORE_PASSWORD: \${{ secrets.RAMER_KEYSTORE_PASSWORD }}
+          RAMER_KEY_ALIAS: \${{ secrets.RAMER_KEY_ALIAS }}
+          RAMER_KEY_PASSWORD: \${{ secrets.RAMER_KEY_PASSWORD }}
+          RAMER_KEYSTORE_TYPE: \${{ secrets.RAMER_KEYSTORE_TYPE }}
+        run: |
+          set -euo pipefail
+          if [ -z "\${RAMER_KEYSTORE_BASE64:-}" ] || [ -z "\${RAMER_KEYSTORE_PASSWORD:-}" ] || [ -z "\${RAMER_KEY_ALIAS:-}" ] || [ -z "\${RAMER_KEY_PASSWORD:-}" ]; then
+            echo "ERROR: Missing required Release signing secrets (RAMER_KEYSTORE_BASE64, RAMER_KEYSTORE_PASSWORD, RAMER_KEY_ALIAS, RAMER_KEY_PASSWORD)."
+            echo "Refusing to sign a Release build with the debug keystore."
+            exit 1
+          fi
+          KS_PATH="$RUNNER_TEMP/ramer-release.p12"
+          printf '%s' "$RAMER_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+          KS_TYPE="\${RAMER_KEYSTORE_TYPE:-PKCS12}"
+          keytool -list -keystore "$KS_PATH" -storepass "$RAMER_KEYSTORE_PASSWORD" -storetype "$KS_TYPE" -alias "$RAMER_KEY_ALIAS" >/dev/null
+          echo "RAMER_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "RAMER_KEYSTORE_TYPE=$KS_TYPE" >> "$GITHUB_ENV"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Verify Keystore & Build Android Debug APK
+      - name: Build & R8-Obfuscate Release APKs and AAB
         working-directory: android
+        env:
+          RAMER_KEYSTORE_PASSWORD: \${{ secrets.RAMER_KEYSTORE_PASSWORD }}
+          RAMER_KEY_ALIAS: \${{ secrets.RAMER_KEY_ALIAS }}
+          RAMER_KEY_PASSWORD: \${{ secrets.RAMER_KEY_PASSWORD }}
         run: |
           set -o pipefail
-          keytool -list -keystore app/ramer-debug.p12 -storepass android -storetype PKCS12 >/dev/null
-          rm -rf app/build/outputs/apk/debug
-          gradle assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
+          rm -rf app/build/outputs/apk/release app/build/outputs/bundle/release
+          gradle testReleaseUnitTest assembleRelease bundleRelease --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log || {
             echo "=== KOTLIN COMPILER ERRORS ==="
             grep -nE "^e:|Unresolved reference|Type mismatch|Cannot find a parameter" /tmp/gradle-build.log | head -n 45 || true
             echo "=== GRADLE BUILD TAIL ==="
@@ -100,16 +168,9 @@ jobs:
             exit 1
           }
 
-      - name: Verify & Export Signed Flat Android APK
+      - name: Verify Signed Release APKs, AAB & Generate SHA-256 Checksums
         run: |
           set -euo pipefail
-          find android/app/build/outputs/apk -maxdepth 4 -type f -name '*.apk' -ls || true
-          APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' ! -name '*-unsigned.apk' 2>/dev/null | sort | head -n 1 || true)
-          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
-            echo "ERROR: No signed debug APK produced under android/app/build/outputs/apk/debug"
-            exit 1
-          fi
-          echo "Selected APK_SRC=$APK_SRC"
           BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | grep -v -- '-rc' | sort -Vr | head -n 1 || true)
           if [ -z "$BUILD_TOOLS" ] || [ ! -x "$BUILD_TOOLS/zipalign" ] || [ ! -x "$BUILD_TOOLS/apksigner" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
@@ -117,79 +178,136 @@ jobs:
             BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           fi
           echo "Using Android build-tools: $BUILD_TOOLS"
-          rm -f "${safeName}-Android-Debug.apk" "${safeName}-Android-Debug.apk.idsig"
-          cp -f "$APK_SRC" "${safeName}-Android-Debug.apk"
-          "$BUILD_TOOLS/zipalign" -c -v 4 "${safeName}-Android-Debug.apk"
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "${safeName}-Android-Debug.apk"
-          if [ -x "$BUILD_TOOLS/aapt2" ]; then
-            "$BUILD_TOOLS/aapt2" dump badging "${safeName}-Android-Debug.apk" >/tmp/aapt2-badging.txt
-            head -n 25 /tmp/aapt2-badging.txt
-          fi
-          python3 -c '
-          import struct, zipfile
-          apk_path = "${safeName}-Android-Debug.apk"
+
+          rm -rf release-outputs
+          mkdir -p release-outputs
+
+          find android/app/build/outputs -maxdepth 4 -type f \\( -name '*.apk' -o -name '*.aab' \\) -ls
+
+          verify_apk() {
+            local SRC="$1"
+            local DEST="release-outputs/$2"
+            local EXPECTED_ABIS="$3"
+            cp -f "$SRC" "$DEST"
+            "$BUILD_TOOLS/zipalign" -c -v 4 "$DEST"
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$DEST"
+            if [ -x "$BUILD_TOOLS/aapt2" ]; then
+              "$BUILD_TOOLS/aapt2" dump badging "$DEST" > /tmp/aapt2-badging.txt
+              if grep -q "application-debuggable" /tmp/aapt2-badging.txt; then
+                echo "ERROR: $DEST has application-debuggable enabled!"
+                exit 1
+              fi
+            fi
+            python3 - "$DEST" "$EXPECTED_ABIS" <<'PYEOF'
+          import struct, sys, zipfile
+          apk_path, expected_csv = sys.argv[1], sys.argv[2]
+          expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
           with open(apk_path, "rb") as fp:
               apk_bytes = fp.read()
           with zipfile.ZipFile(apk_path, "r") as zf:
               bad = zf.testzip()
               assert bad is None, f"Corrupt zip entry: {bad}"
-              so = [i for i in zf.infolist() if i.filename.endswith(".so")]
-              assert so, "Missing native .so in APK"
-              for i in so:
-                  print(f"Verified native .so: {i.filename} (compress={i.compress_type}, size={i.file_size}, compressed={i.compress_size})")
+              names = set(zf.namelist())
+              for abi in expected_abis:
+                  so_path = f"lib/{abi}/libramercore.so"
+                  assert so_path in names, f"Missing {so_path} in {apk_path}"
               arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
               assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"
               sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])
               assert sig == b"PK\\x03\\x04", "Bad LFH sig for resources.arsc"
               arsc_off = arsc.header_offset + 30 + fn_len + ex_len
               assert arsc_off % 4 == 0, f"resources.arsc offset {arsc_off} is not 4-byte aligned"
-              names = set(zf.namelist())
               assert "AndroidManifest.xml" in names, "Missing AndroidManifest.xml"
               assert any(n.startswith("classes") and n.endswith(".dex") for n in names), "Missing classes.dex"
-          '
-          sha256sum "${safeName}-Android-Debug.apk" | tee ramer-android.sha256
+              print(f"Verified APK structure OK: {apk_path} (ABIs: {expected_abis})")
+          PYEOF
+          }
 
-      - name: Upload Android APK Artifact
+          IFS=',' read -ra ABI_ARRAY <<< "\${RAMER_SUPPORTED_ABIS}"
+          for ABI in "\${ABI_ARRAY[@]}"; do
+            ABI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name "*-\${ABI}-release*.apk" ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+            if [ -z "$ABI_APK" ] || [ ! -f "$ABI_APK" ]; then
+              echo "ERROR: Missing Release APK for ABI=$ABI"
+              exit 1
+            fi
+            verify_apk "$ABI_APK" "${safeName}-Android-\${ABI}-Release.apk" "$ABI"
+          done
+
+          UNI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name '*-universal-release*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
+          if [ -z "$UNI_APK" ] || [ ! -f "$UNI_APK" ]; then
+            echo "ERROR: Missing Universal Release APK"
+            exit 1
+          fi
+          verify_apk "$UNI_APK" "${safeName}-Android-Universal-Release.apk" "\${RAMER_SUPPORTED_ABIS}"
+
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
+          if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
+            echo "ERROR: Missing signed Release AAB"
+            exit 1
+          fi
+          cp -f "$AAB_SRC" "release-outputs/${safeName}-Android-Release.aab"
+          jarsigner -verify -verbose -certs "release-outputs/${safeName}-Android-Release.aab" | tail -n 15
+          python3 - "release-outputs/${safeName}-Android-Release.aab" "\${RAMER_SUPPORTED_ABIS}" <<'PYEOF'
+          import sys, zipfile
+          aab_path, expected_csv = sys.argv[1], sys.argv[2]
+          expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
+          with zipfile.ZipFile(aab_path, "r") as zf:
+              bad = zf.testzip()
+              assert bad is None, f"Corrupt AAB entry: {bad}"
+              names = set(zf.namelist())
+              for abi in expected_abis:
+                  so_path = f"base/lib/{abi}/libramercore.so"
+                  assert so_path in names, f"Missing {so_path} in AAB"
+              print(f"Verified AAB native libs OK: {expected_abis}")
+          PYEOF
+
+          (cd release-outputs && sha256sum ${safeName}-Android-*.apk ${safeName}-Android-Release.aab | tee ramer-release.sha256)
+
+      - name: Cleanup Temporary Release Keystore
+        if: always()
+        run: |
+          if [ -n "\${RAMER_KEYSTORE_PATH:-}" ] && [ -f "$RAMER_KEYSTORE_PATH" ]; then
+            rm -f "$RAMER_KEYSTORE_PATH"
+          fi
+
+      - name: Upload Release Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${safeName}-Android-Debug.apk
-          path: ${safeName}-Android-Debug.apk
-          archive: false
+          name: ${safeName}-Android-Release-Bundle
+          path: release-outputs/
+          retention-days: 30
 
       - name: Prepare Release Tag & Release Notes
         id: release_meta
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.1.1}"
+          APP_VERSION="\${APP_VERSION:-1.1.9}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
             RELEASE_TAG="v\${APP_VERSION}-b\${GITHUB_RUN_NUMBER}"
           fi
-          APK_SHA=$(awk '{print $1}' ramer-android.sha256 || echo "unavailable")
-          APK_SIZE=$(du -h "${safeName}-Android-Debug.apk" | awk '{print $1}')
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## ${safeName} \${RELEASE_TAG} — Android APK"
+            echo "## ${safeName} \${RELEASE_TAG} — Signed Release APKs & Play App Bundle"
             echo ""
             echo "- **Build:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` on \\\`\${GITHUB_REF_NAME:-main}\\\`)"
-            echo "- **APK File:** \\\`${safeName}-Android-Debug.apk\\\` (\${APK_SIZE})"
-            echo "- **SHA-256:** \\\`\${APK_SHA}\\\`"
+            echo "- **Supported ABIs:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
+            echo "- **Signing & Hardening:** Dedicated Release Keystore (no debug fallback), R8/ProGuard obfuscation, \\\`debuggable=false\\\`, strict AndroidKeyStore AES-256-GCM vault, RFC 7748 X25519 keys, Verified TLS & Kill Switch IPv6 enforcement"
             echo ""
-            echo "### Highlights"
-            echo "- On-device AES-256-GCM encrypted preferences backed by Android Keystore (\\\`RamerSecurePrefs\\\`)"
-            echo "- Free repositories High-Security layer (**WARP-in-WARP Germany**) toggle + 10s shield confirmation"
-            echo "- Thermal & battery protection with Go GC/memory limits, adaptive EAGAIN backoff, and Android PowerManager scaling"
-            echo "- Smooth GPU-composited animations across tabs, dialogs, and connect/disconnect transitions"
+            echo "### Artifacts & SHA-256 Checksums"
+            echo "\\\`\\\`\\\`"
+            cat release-outputs/ramer-release.sha256
+            echo "\\\`\\\`\\\`"
             echo ""
             echo "### Recent Commits"
             git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=${safeName} $RELEASE_TAG (Android APK)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG (Signed Release)" >> "$GITHUB_OUTPUT"
 
-      - name: Publish Version to GitHub Releases
+      - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
           tag_name: \${{ steps.release_meta.outputs.tag }}
@@ -197,8 +315,9 @@ jobs:
           body_path: RELEASE_NOTES.md
           make_latest: true
           files: |
-            ${safeName}-Android-Debug.apk
-            ramer-android.sha256
+            release-outputs/*.apk
+            release-outputs/*.aab
+            release-outputs/ramer-release.sha256
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
 `;
@@ -4183,9 +4302,9 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 			continue
 		}
 		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "cloudflare-dns.com",
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true,
+			ServerName: "cloudflare-dns.com",
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
 		})
 		hErr := tConn.HandshakeContext(ctx)
 		_ = tConn.Close()
@@ -4817,9 +4936,9 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	c, dErr := tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
 	if dErr == nil {
 		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "cloudflare-dns.com",
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true,
+			ServerName: "cloudflare-dns.com",
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
 		})
 		if hErr := tConn.HandshakeContext(ctx); hErr == nil {
 			dl := time.Now().Add(3800 * time.Millisecond)
@@ -4861,9 +4980,9 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 		return dErr2
 	}
 	tConn2 := tls.Client(c2, &tls.Config{
-		ServerName:         "1.0.0.1",
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
+		ServerName: "1.0.0.1",
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	defer tConn2.Close()
 	if hErr2 := tConn2.HandshakeContext(ctx); hErr2 != nil {
@@ -4938,9 +5057,9 @@ func measureMciConnSpeed(ctx context.Context, raw net.Conn, pr mciSpeedProbeTarg
 		minBytes = mciProbeTargetBytes
 	}
 	tConn := tls.Client(raw, &tls.Config{
-		ServerName:         pr.sni,
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
+		ServerName: pr.sni,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	if hErr := tConn.HandshakeContext(ctx); hErr != nil {
 		_ = tConn.Close()
@@ -9971,9 +10090,9 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	defer rawConn.Close()
 	_ = rawConn.SetDeadline(time.Now().Add(4 * time.Second))
 	tConn := tls.Client(rawConn, &tls.Config{
-		ServerName:         "1.1.1.1",
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
+		ServerName: "1.1.1.1",
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	if err := tConn.Handshake(); err != nil {
 		_ = tConn.Close()
@@ -15069,9 +15188,9 @@ func probeSocks5TargetWithAuth(socksAddr, host string, port uint16, sni, usernam
 		serverName = host
 	}
 	tConn := tls.Client(c, &tls.Config{
-		ServerName:         serverName,
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS12,
+		ServerName: serverName,
+		RootCAs:    getRamerVerifiedRootCAs(),
+		MinVersion: tls.VersionTLS12,
 	})
 	hCtx, hCancel := context.WithTimeout(context.Background(), timeout)
 	defer hCancel()
@@ -18804,6 +18923,11 @@ func loadIkev2SystemRoots() (*x509.CertPool, [][]byte) {
 		ikev2SystemHashes = hashes
 	})
 	return ikev2SystemPool, ikev2SystemHashes
+}
+
+func getRamerVerifiedRootCAs() *x509.CertPool {
+	pool, _ := loadIkev2SystemRoots()
+	return pool
 }
 
 func parseCertificatesFromPEMBytes(data []byte) ([]*x509.Certificate, error) {
@@ -22731,9 +22855,9 @@ func probeWgTlsTarget(ctx context.Context, sess *amneziaWireguardSession, addrPo
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 	}
 	tConn := tls.Client(c, &tls.Config{
-		ServerName:         sni,
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS12,
+		ServerName: sni,
+		RootCAs:    getRamerVerifiedRootCAs(),
+		MinVersion: tls.VersionTLS12,
 	})
 	if hErr := tConn.HandshakeContext(ctx); hErr != nil {
 		return -1, hErr
@@ -31797,6 +31921,36 @@ android.injected.testOnly=false
     id 'org.jetbrains.kotlin.android'
 }
 
+def taskNamesLower = gradle.startParameter.taskNames.collect { it.toLowerCase(Locale.ROOT) }
+def isReleaseTask = taskNamesLower.any { it.contains('release') || it.contains('bundle') }
+def isBundleTask = taskNamesLower.any { it.contains('bundle') }
+
+def configuredAbisRaw = (System.getenv('RAMER_SUPPORTED_ABIS') ?: project.findProperty('RAMER_SUPPORTED_ABIS') ?: '').toString().trim()
+def detectedJniAbis = file('src/main/jniLibs').exists()
+    ? (file('src/main/jniLibs').listFiles()?.findAll { it.isDirectory() && new File(it, 'libramercore.so').isFile() }?.collect { it.name } ?: [])
+    : []
+def activeAbis = configuredAbisRaw
+    ? configuredAbisRaw.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+    : (detectedJniAbis.isEmpty() ? ['arm64-v8a'] : detectedJniAbis)
+
+def releaseKeystorePath = (System.getenv('RAMER_KEYSTORE_PATH') ?: project.findProperty('RAMER_KEYSTORE_PATH') ?: '').toString().trim()
+def releaseKeystorePassword = (System.getenv('RAMER_KEYSTORE_PASSWORD') ?: project.findProperty('RAMER_KEYSTORE_PASSWORD') ?: '').toString().trim()
+def releaseKeyAlias = (System.getenv('RAMER_KEY_ALIAS') ?: project.findProperty('RAMER_KEY_ALIAS') ?: '').toString().trim()
+def releaseKeyPassword = (System.getenv('RAMER_KEY_PASSWORD') ?: project.findProperty('RAMER_KEY_PASSWORD') ?: '').toString().trim()
+def releaseStoreType = (System.getenv('RAMER_KEYSTORE_TYPE') ?: project.findProperty('RAMER_KEYSTORE_TYPE') ?: 'PKCS12').toString().trim()
+
+def hasValidReleaseSigning = !releaseKeystorePath.isEmpty() &&
+    !releaseKeystorePassword.isEmpty() &&
+    !releaseKeyAlias.isEmpty() &&
+    !releaseKeyPassword.isEmpty() &&
+    file(releaseKeystorePath).isFile()
+
+if (isReleaseTask && !hasValidReleaseSigning) {
+    throw new GradleException(
+        "SECURITY ERROR: Release build requires a valid release keystore via RAMER_KEYSTORE_PATH, RAMER_KEYSTORE_PASSWORD, RAMER_KEY_ALIAS, and RAMER_KEY_PASSWORD. Debug keystore fallback is strictly forbidden."
+    )
+}
+
 android {
     namespace '${safePkg}'
     compileSdk 34
@@ -31811,7 +31965,7 @@ android {
         versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
         versionName '${safeVersion}'
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters(*activeAbis)
         }
     }
 
@@ -31826,16 +31980,51 @@ android {
             enableV2Signing true
             enableV3Signing true
         }
+        release {
+            if (hasValidReleaseSigning) {
+                storeFile file(releaseKeystorePath)
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                storeType releaseStoreType
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
     }
 
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            debuggable true
             minifyEnabled false
+            shrinkResources false
         }
         release {
-            signingConfig signingConfigs.debug
-            minifyEnabled false
+            if (hasValidReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            debuggable false
+            jniDebuggable false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    splits {
+        abi {
+            enable (isReleaseTask && !isBundleTask && activeAbis.size() > 0)
+            reset()
+            include(*activeAbis)
+            universalApk true
+        }
+    }
+
+    bundle {
+        abi {
+            enableSplit = true
         }
     }
 
@@ -31867,6 +32056,65 @@ dependencies {
 }
 `;
 
+  const proguardRulesPro = `# R8 / ProGuard Rules for RAM VPN (Ramer) Release Build
+
+# Preserve line numbers and stack attributes for crash diagnostics without exposing secrets
+-keepattributes SourceFile,LineNumberTable,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault,Signature,InnerClasses,EnclosingMethod
+
+# Keep Kotlin Metadata & Reflection runtime intact
+-keep class kotlin.Metadata { *; }
+-dontwarn kotlin.reflect.**
+-dontwarn java.lang.invoke.StringConcatFactory
+
+# CRITICAL: Preserve JNI Native Bridge & native methods untouched
+-keep class ${safePkg}.RamerNative {
+    *;
+}
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+
+# Preserve AndroidManifest entry points (Activity & VpnService)
+-keep public class ${safePkg}.MainActivity { *; }
+-keep public class ${safePkg}.RamerVpnService { *; }
+
+# Keep data structures serialized/deserialized or passed across JNI/JSON boundaries
+-keep class ${safePkg}.CleanEndpoint { *; }
+-keep class ${safePkg}.EndpointScanResult { *; }
+-keep class ${safePkg}.WarpCredentials { *; }
+-keep class ${safePkg}.ParsedProxyUri { *; }
+-keep class ${safePkg}.PsiphonCdnScanResult { *; }
+-keep class ${safePkg}.V2raySubscriptionData { *; }
+-keep class ${safePkg}.DnsServerProfile { *; }
+-keep class ${safePkg}.LegacyIkev2Server { *; }
+-keep class ${safePkg}.InstalledAppEntry { *; }
+
+# Strip verbose/debug logs in Release builds
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+}
+
+# Keep ZXing QR generation classes
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
+
+# AndroidX core & appcompat
+-keepclassmembers class * extends androidx.appcompat.app.AppCompatActivity { *; }
+-dontwarn androidx.**
+`;
+
+  const networkSecurityConfigXml = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+`;
+
   const manifestLabel = safeName === 'Ramer' ? 'RAM VPN' : safeName;
   const androidManifest = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -31875,17 +32123,27 @@ dependencies {
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Core VPN functionality: required for per-app Split Tunneling (include/exclude) and automatic domestic banking app bypass -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${manifestLabel}"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:testOnly="false"
-        android:theme="@style/Theme.Ramer.Launch">
+        android:theme="@style/Theme.Ramer.Launch"
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"
@@ -40324,17 +40582,14 @@ dependencies {
 
   const ramerSecurePrefsKt = `package ${safePkg}
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
@@ -40343,7 +40598,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * RamerSecurePrefs
@@ -40381,7 +40635,7 @@ class RamerSecurePrefs private constructor(
                 instance?.let { return it }
                 val appCtx = context.applicationContext ?: context
                 val backing = appCtx.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
-                val key = resolveOrCreateVaultKey(appCtx)
+                val key = resolveOrCreateVaultKey()
                 val vault = RamerSecurePrefs(appCtx, backing, key)
                 vault.migrateLegacyIfNeeded()
                 instance = vault
@@ -40389,40 +40643,43 @@ class RamerSecurePrefs private constructor(
             }
         }
 
-        private fun resolveOrCreateVaultKey(context: Context): SecretKey {
-            try {
-                val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
-                ks.load(null)
-                val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
-                if (existing != null) return existing
+        private fun resolveOrCreateVaultKey(): SecretKey {
+            var lastError: Throwable? = null
+            for (attempt in 0..1) {
+                try {
+                    val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+                    ks.load(null)
+                    if (attempt == 1 && ks.containsAlias(KEYSTORE_ALIAS)) {
+                        try {
+                            ks.deleteEntry(KEYSTORE_ALIAS)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+                    if (existing != null) {
+                        Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, existing)
+                        return existing
+                    }
 
-                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-                val spec = KeyGenParameterSpec.Builder(
-                    KEYSTORE_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setRandomizedEncryptionRequired(true)
-                    .build()
-                keyGen.init(spec)
-                return keyGen.generateKey()
-            } catch (_: Throwable) {
-                return deriveDeviceFallbackKey(context)
+                    val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                    val spec = KeyGenParameterSpec.Builder(
+                        KEYSTORE_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .setRandomizedEncryptionRequired(true)
+                        .build()
+                    keyGen.init(spec)
+                    val generated = keyGen.generateKey()
+                    Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, generated)
+                    return generated
+                } catch (t: Throwable) {
+                    lastError = t
+                }
             }
-        }
-
-        @SuppressLint("HardwareIds")
-        private fun deriveDeviceFallbackKey(context: Context): SecretKey {
-            val androidId = try {
-                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
-            } catch (_: Throwable) {
-                ""
-            }
-            val seed = "\${context.packageName}|\${Build.FINGERPRINT}|\${Build.BOARD}|$androidId|ramvpn-vault-v1"
-            val hash = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
-            return SecretKeySpec(hash, "AES")
+            throw SecurityException("AndroidKeyStore AES-256-GCM unavailable; refusing insecure fallback", lastError)
         }
     }
 
@@ -40770,10 +41027,8 @@ class RamerSecurePrefs private constructor(
                     ed.remove(rk)
                 }
                 for ((pk, typedVal) in dirtyPuts) {
-                    val enc = encryptPayload(typedVal)
-                    if (enc != null) {
-                        ed.putString(pk, enc)
-                    }
+                    val enc = encryptPayload(typedVal) ?: return@persistTask false
+                    ed.putString(pk, enc)
                 }
                 ed.commit()
             }
@@ -40877,7 +41132,11 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URL
 import java.net.URLDecoder
@@ -40885,7 +41144,6 @@ import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.Inflater
@@ -40894,10 +41152,10 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.math.ceil
@@ -42294,29 +42552,97 @@ object RamerConfigEngine {
         rng.nextBytes(priv)
         priv[0] = (priv[0].toInt() and 248).toByte()
         priv[31] = ((priv[31].toInt() and 127) or 64).toByte()
-        val b64 = Base64.encodeToString(priv, Base64.NO_WRAP)
+        val pub = x25519Basepoint(priv)
+        val privB64 = Base64.encodeToString(priv, Base64.NO_WRAP)
+        val pubB64 = Base64.encodeToString(pub, Base64.NO_WRAP)
         return WarpCredentials(
             deviceId = UUID.randomUUID().toString(),
-            privateKey = b64,
-            publicKey = b64,
+            privateKey = privB64,
+            publicKey = pubB64,
             ipv4 = "172.16.0.2/32",
             ipv6 = "2606:4700:110::2/128",
             peerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
             reserved = listOf(0, 0, 0),
-            registrationMode = "local-fallback",
-            statusNote = "کلید موقت ساخته شد؛ هنگام اتصال ثبت‌نام کلودفلر تکمیل می‌شود."
+            registrationMode = "local-x25519",
+            statusNote = "کلید واقعی X25519 ساخته شد؛ هنگام اتصال ثبت‌نام کلودفلر تکمیل می‌شود."
         )
+    }
+
+    /**
+     * Pure Kotlin RFC 7748 Curve25519 / X25519 basepoint scalar multiplication (u = 9).
+     */
+    fun x25519Basepoint(rawScalar: ByteArray): ByteArray {
+        val k = rawScalar.copyOf(32)
+        k[0] = (k[0].toInt() and 248).toByte()
+        k[31] = ((k[31].toInt() and 127) or 64).toByte()
+
+        val p = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19L))
+        val a24 = BigInteger.valueOf(121665L)
+
+        var scalar = BigInteger.ZERO
+        for (i in 31 downTo 0) {
+            scalar = scalar.shiftLeft(8).or(BigInteger.valueOf((k[i].toInt() and 0xFF).toLong()))
+        }
+
+        val u = BigInteger.valueOf(9L)
+        val x1 = u
+        var x2 = BigInteger.ONE
+        var z2 = BigInteger.ZERO
+        var x3 = u
+        var z3 = BigInteger.ONE
+        var swap = 0
+
+        for (t in 254 downTo 0) {
+            val kt = if (scalar.testBit(t)) 1 else 0
+            swap = swap xor kt
+            if (swap == 1) {
+                val tx = x2; x2 = x3; x3 = tx
+                val tz = z2; z2 = z3; z3 = tz
+            }
+            swap = kt
+
+            val a = x2.add(z2).mod(p)
+            val aa = a.multiply(a).mod(p)
+            val b = x2.subtract(z2).mod(p)
+            val bb = b.multiply(b).mod(p)
+            val e = aa.subtract(bb).mod(p)
+            val c = x3.add(z3).mod(p)
+            val d = x3.subtract(z3).mod(p)
+            val da = d.multiply(a).mod(p)
+            val cb = c.multiply(b).mod(p)
+            val daPlusCb = da.add(cb).mod(p)
+            val daMinusCb = da.subtract(cb).mod(p)
+
+            x3 = daPlusCb.multiply(daPlusCb).mod(p)
+            z3 = x1.multiply(daMinusCb.multiply(daMinusCb).mod(p)).mod(p)
+            x2 = aa.multiply(bb).mod(p)
+            z2 = e.multiply(aa.add(a24.multiply(e).mod(p)).mod(p)).mod(p)
+        }
+
+        if (swap == 1) {
+            x2 = x3
+            z2 = z3
+        }
+
+        val invZ2 = z2.modPow(p.subtract(BigInteger.valueOf(2L)), p)
+        val res = x2.multiply(invZ2).mod(p)
+        val out = ByteArray(32)
+        var tmp = res
+        val mask = BigInteger.valueOf(0xFFL)
+        for (i in 0 until 32) {
+            out[i] = tmp.and(mask).toInt().toByte()
+            tmp = tmp.shiftRight(8)
+        }
+        return out
     }
 
     private fun probeTlsMasqueEndpointMs(ip: String, port: Int, timeoutMs: Int): Int? {
         return try {
-            val tm = arrayOf<TrustManager>(object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-                override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            })
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(null as KeyStore?)
+            }
             val sslCtx = SSLContext.getInstance("TLS")
-            sslCtx.init(null, tm, SecureRandom())
+            sslCtx.init(null, tmf.trustManagers, SecureRandom())
             val start = System.currentTimeMillis()
             val rawSock = sslCtx.socketFactory.createSocket() as SSLSocket
             rawSock.use { ssl ->
@@ -42324,6 +42650,7 @@ object RamerConfigEngine {
                 val params = ssl.sslParameters
                 params.serverNames = listOf(SNIHostName("www.cloudflare.com"))
                 params.applicationProtocols = arrayOf("h2", "http/1.1")
+                params.endpointIdentificationAlgorithm = "HTTPS"
                 ssl.sslParameters = params
                 ssl.connect(InetSocketAddress(ip.removePrefix("[").removeSuffix("]"), port), timeoutMs)
                 ssl.startHandshake()
@@ -45313,15 +45640,115 @@ object RamerConfigEngine {
         return (h and 0x7FFFFFFFL).toString(36)
     }
 
+    fun isPublicRoutableIp(rawIp: String): Boolean {
+        val clean = rawIp.trim().removePrefix("[").removeSuffix("]").substringBefore('%')
+        if (clean.isEmpty()) return false
+        return try {
+            val addr = InetAddress.getByName(clean)
+            isPublicInetAddress(addr)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isPublicInetAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return false
+        }
+        val b = addr.address
+        if (addr is Inet4Address && b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 10 || b0 == 127) return false
+            if (b0 == 100 && b1 in 64..127) return false // CGNAT & Alibaba metadata 100.100.100.200
+            if (b0 == 169 && b1 == 254) return false // Link-local & AWS/GCP/Azure/ECS metadata
+            if (b0 == 172 && b1 in 16..31) return false
+            if (b0 == 192 && b1 == 168) return false
+            if (b0 == 192 && b1 == 0 && (b[2].toInt() and 0xFF) == 0) return false
+            if (b0 == 192 && b1 == 0 && (b[2].toInt() and 0xFF) == 2) return false
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return false
+            if (b0 == 198 && b1 == 51 && (b[2].toInt() and 0xFF) == 100) return false
+            if (b0 == 203 && b1 == 0 && (b[2].toInt() and 0xFF) == 113) return false
+            if (b0 >= 224) return false
+            return true
+        }
+        if (addr is Inet6Address && b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            // :: and ::1
+            val allZeroPrefix = (0 until 15).all { b[it].toInt() == 0 }
+            if (allZeroPrefix && ((b[15].toInt() and 0xFF) == 0 || (b[15].toInt() and 0xFF) == 1)) return false
+            // ::ffff:0:0/96 IPv4-mapped
+            if ((0 until 10).all { b[it].toInt() == 0 } && (b[10].toInt() and 0xFF) == 0xFF && (b[11].toInt() and 0xFF) == 0xFF) {
+                val mappedV4 = InetAddress.getByAddress(b.copyOfRange(12, 16))
+                return isPublicInetAddress(mappedV4)
+            }
+            if ((b0 and 0xFE) == 0xFC) return false // ULA fc00::/7
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false // fe80::/10 link-local
+            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return false // fec0::/10 deprecated site-local
+            if (b0 == 0xFF) return false // ff00::/8 multicast
+            // 64:ff9b::/96 NAT64
+            if (b0 == 0x00 && b1 == 0x64 && (b[2].toInt() and 0xFF) == 0xFF && (b[3].toInt() and 0xFF) == 0x9B) return false
+            // 2001:db8::/32 doc
+            if (b0 == 0x20 && b1 == 0x01 && (b[2].toInt() and 0xFF) == 0x0D && (b[3].toInt() and 0xFF) == 0xB8) return false
+            return true
+        }
+        return false
+    }
+
+    fun validatePublicSubscriptionUrl(rawUrl: String): String? {
+        val clean = rawUrl.trim()
+        val uri = try {
+            URL(clean)
+        } catch (_: Throwable) {
+            return "لینک نامعتبر است."
+        }
+        val scheme = uri.protocol.lowercase(Locale.US)
+        if (scheme != "https" && scheme != "http") {
+            return "آدرس لینک اشتراک باید با https:// یا http:// شروع شود."
+        }
+        if (!uri.userInfo.isNullOrEmpty()) {
+            return "استفاده از نام کاربری یا رمز عبور در آدرس مجاز نیست."
+        }
+        val host = uri.host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.US)
+        if (host.isEmpty()) {
+            return "هاست لینک نامعتبر است."
+        }
+        if (host == "localhost" || host == "metadata" || host == "metadata.google.internal" ||
+            host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".arpa")
+        ) {
+            return "آدرس‌های داخلی یا لوکال مجاز نیستند."
+        }
+        val port = uri.port
+        if (port != -1 && port != 80 && port != 443 && port < 1024) {
+            return "پورت مقصد در آدرس اشتراک مجاز نیست."
+        }
+        return try {
+            val addrs = InetAddress.getAllByName(host)
+            if (addrs.isEmpty() || addrs.any { !isPublicInetAddress(it) }) {
+                "دسترسی به آدرس‌های خصوصی، لوکال یا متادیتا مسدود شده است."
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            "نام دامنه قابل حل نبود."
+        }
+    }
+
     fun fetchV2raySubscription(rawUrl: String, customTitle: String? = null): Pair<V2raySubscriptionData?, String?> {
         val cleanUrl = rawUrl.trim()
-        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
-            return Pair(null, "آدرس لینک اشتراک باید با https:// یا http:// شروع شود.")
+        validatePublicSubscriptionUrl(cleanUrl)?.let { errMsg ->
+            return Pair(null, errMsg)
         }
 
         var currentUrl = cleanUrl
         var redirects = 0
         while (redirects <= 3) {
+            validatePublicSubscriptionUrl(currentUrl)?.let { errMsg ->
+                return Pair(null, errMsg)
+            }
             var conn: HttpURLConnection? = null
             try {
                 val urlObj = URL(currentUrl)
@@ -45340,8 +45767,8 @@ object RamerConfigEngine {
                         return Pair(null, "ریدایرکت نامعتبر از سرور اشتراک.")
                     }
                     val resolved = URL(urlObj, loc).toString()
-                    if (!resolved.startsWith("http://", ignoreCase = true) && !resolved.startsWith("https://", ignoreCase = true)) {
-                        return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک.")
+                    validatePublicSubscriptionUrl(resolved)?.let { errMsg ->
+                        return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک: $errMsg")
                     }
                     currentUrl = resolved
                     redirects++
@@ -46149,14 +46576,18 @@ object RamerConfigEngine {
 
     fun fetchLaunchAdPayload(configUrl: String = LAUNCH_AD_CONFIG_URL): LaunchAdPayload? {
         val cleanUrl = configUrl.trim()
-        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        var conn: HttpURLConnection? = null
+        if (validatePublicSubscriptionUrl(cleanUrl) != null) {
+            return null
+        }
+        var conn: HttpsURLConnection? = null
         return try {
-            conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+            conn = (URL(cleanUrl).openConnection() as HttpsURLConnection).apply {
                 connectTimeout = 1500
                 readTimeout = 1500
+                instanceFollowRedirects = false
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "RAMVPN-AdLoader/1.0")
@@ -47357,14 +47788,15 @@ class MainActivity : AppCompatActivity() {
             Thread({
                 val payload = RamerConfigEngine.fetchLaunchAdPayload() ?: return@Thread
                 var loadedBmp: Bitmap? = null
-                if (payload.imageUrl.startsWith("http://", ignoreCase = true) ||
-                    payload.imageUrl.startsWith("https://", ignoreCase = true)
+                if (payload.imageUrl.startsWith("https://", ignoreCase = true) &&
+                    RamerConfigEngine.validatePublicSubscriptionUrl(payload.imageUrl) == null
                 ) {
-                    var imgConn: HttpURLConnection? = null
+                    var imgConn: javax.net.ssl.HttpsURLConnection? = null
                     try {
-                        imgConn = (URL(payload.imageUrl).openConnection() as HttpURLConnection).apply {
+                        imgConn = (URL(payload.imageUrl).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
                             connectTimeout = 1800
                             readTimeout = 1800
+                            instanceFollowRedirects = false
                         }
                         if (imgConn.responseCode in 200..299) {
                             imgConn.inputStream.use { input ->
@@ -47385,9 +47817,7 @@ class MainActivity : AppCompatActivity() {
                     if (payload.title.isNotEmpty()) launchAdTitleText.text = payload.title
                     if (payload.description.isNotEmpty()) launchAdDescText.text = payload.description
                     val clickUrl = payload.clickUrl
-                    if (clickUrl.startsWith("https://", ignoreCase = true) ||
-                        clickUrl.startsWith("http://", ignoreCase = true)
-                    ) {
+                    if (clickUrl.startsWith("https://", ignoreCase = true)) {
                         launchAdCtaText.text = payload.ctaText
                         launchAdCtaText.visibility = View.VISIBLE
                         launchAdCardContainer.setOnClickListener {
@@ -47399,10 +47829,12 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     when {
-                        payload.htmlContent.isNotEmpty() || payload.htmlUrl.startsWith("http", ignoreCase = true) -> {
+                        payload.htmlContent.isNotEmpty() || payload.htmlUrl.startsWith("https://", ignoreCase = true) -> {
                             try {
                                 launchAdWebView.settings.javaScriptEnabled = true
                                 launchAdWebView.settings.domStorageEnabled = true
+                                launchAdWebView.settings.allowFileAccess = false
+                                launchAdWebView.settings.allowContentAccess = false
                                 launchAdWebView.settings.cacheMode = WebSettings.LOAD_DEFAULT
                                 launchAdWebView.setBackgroundColor(Color.TRANSPARENT)
                                 launchAdWebView.webViewClient = object : WebViewClient() {
@@ -47417,19 +47849,19 @@ class MainActivity : AppCompatActivity() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val target = request?.url ?: return false
                                         val s = target.toString()
-                                        if (s.startsWith("https://", ignoreCase = true) || s.startsWith("http://", ignoreCase = true)) {
+                                        if (s.startsWith("https://", ignoreCase = true)) {
                                             try {
                                                 startActivity(Intent(Intent.ACTION_VIEW, target))
                                             } catch (_: Throwable) {
                                             }
                                             return true
                                         }
-                                        return false
+                                        return true
                                     }
                                 }
                                 if (payload.htmlContent.isNotEmpty()) {
                                     launchAdWebView.loadDataWithBaseURL("https://ramer.org/", payload.htmlContent, "text/html", "UTF-8", null)
-                                } else {
+                                } else if (RamerConfigEngine.validatePublicSubscriptionUrl(payload.htmlUrl) == null) {
                                     launchAdWebView.loadUrl(payload.htmlUrl)
                                 }
                             } catch (_: Throwable) {
@@ -57514,32 +57946,32 @@ class MainActivity : AppCompatActivity() {
                         } catch (_: Throwable) {
                             ""
                         }
-                        if (resolvedIp.isNotEmpty() && resolvedIp.contains('.') && !RamerConfigEngine.isAnycastCdnIp(resolvedIp)) {
+                        if (resolvedIp.isNotEmpty() && RamerConfigEngine.isPublicRoutableIp(resolvedIp) && !RamerConfigEngine.isAnycastCdnIp(resolvedIp)) {
                             ipToUris.getOrPut(resolvedIp) { mutableListOf() }.add(u)
                         }
                     }
                     if (ipToUris.isNotEmpty() && !isFinishing && !isDestroyed) {
-                        val ips = ipToUris.keys.take(25).toList()
-                        val reqArr = JSONArray().apply { ips.forEach { put(it) } }
-                        val conn = (URL("http://ip-api.com/batch?fields=query,status,countryCode").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "POST"
-                            doOutput = true
-                            connectTimeout = 3500
-                            readTimeout = 4000
-                            setRequestProperty("Content-Type", "application/json")
-                        }
-                        conn.outputStream.use { it.write(reqArr.toString().toByteArray(Charsets.UTF_8)) }
-                        if (conn.responseCode in 200..299) {
-                            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            val arr = JSONArray(body)
-                            var updated = false
-                            for (i in 0 until arr.length()) {
-                                val item = arr.optJSONObject(i) ?: continue
-                                if (item.optString("status") == "success") {
-                                    val q = item.optString("query").trim()
-                                    val cc = item.optString("countryCode").trim().uppercase(Locale.US)
+                        val ips = ipToUris.keys.take(15).toList()
+                        var updated = false
+                        for (ip in ips) {
+                            if (isFinishing || isDestroyed || !dialog.isShowing || freeRepoModalBatchId != modalBatch) break
+                            if (!RamerConfigEngine.isPublicRoutableIp(ip)) continue
+                            var conn: javax.net.ssl.HttpsURLConnection? = null
+                            try {
+                                val encodedIp = java.net.URLEncoder.encode(ip, "UTF-8")
+                                conn = (URL("https://api.country.is/$encodedIp").openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                                    requestMethod = "GET"
+                                    instanceFollowRedirects = false
+                                    connectTimeout = 2500
+                                    readTimeout = 2500
+                                    setRequestProperty("Accept", "application/json")
+                                }
+                                if (conn.responseCode in 200..299) {
+                                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                                    val obj = JSONObject(body)
+                                    val cc = obj.optString("country", "").trim().uppercase(Locale.US)
                                     if (cc.length == 2 && cc != "XX" && cc != "T1") {
-                                        ipToUris[q]?.forEach { targetU ->
+                                        ipToUris[ip]?.forEach { targetU ->
                                             if (freeRepoCountryCache[targetU] != cc) {
                                                 freeRepoCountryCache[targetU] = cc
                                                 updated = true
@@ -57547,16 +57979,21 @@ class MainActivity : AppCompatActivity() {
                                         }
                                     }
                                 }
-                            }
-                            if (updated) {
-                                runOnUiThread {
-                                    if (!isFinishing && !isDestroyed && dialog.isShowing && freeRepoModalBatchId >= modalBatch) {
-                                        activeFreeServerSwitcherRefreshUi?.invoke()
-                                    }
+                            } catch (_: Throwable) {
+                            } finally {
+                                try {
+                                    conn?.disconnect()
+                                } catch (_: Throwable) {
                                 }
                             }
                         }
-                        conn.disconnect()
+                        if (updated) {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed && dialog.isShowing && freeRepoModalBatchId >= modalBatch) {
+                                    activeFreeServerSwitcherRefreshUi?.invoke()
+                                }
+                            }
+                        }
                     }
                 } catch (_: Throwable) {
                 }
@@ -59240,6 +59677,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -59421,6 +59862,11 @@ class RamerVpnService : VpnService() {
 
     private var notifReceiverRegistered: Boolean = false
 
+    private val networkCallbackLock = Any()
+
+    @Volatile
+    private var underlyingNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
     private val notifDisconnectReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_NOTIF_DISCONNECT && !serviceDestroyed) {
@@ -59431,6 +59877,74 @@ class RamerVpnService : VpnService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun registerUnderlyingNetworkCallback() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        unregisterUnderlyingNetworkCallback()
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!serviceDestroyed && isServiceRunning) {
+                    try {
+                        setUnderlyingNetworks(arrayOf(network))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (!serviceDestroyed && isServiceRunning &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    try {
+                        setUnderlyingNetworks(arrayOf(network))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (!serviceDestroyed && isServiceRunning) {
+                    try {
+                        val active = cm.activeNetwork
+                        if (active != null && active != network) {
+                            val caps = cm.getNetworkCapabilities(active)
+                            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                                setUnderlyingNetworks(arrayOf(active))
+                                return
+                            }
+                        }
+                        setUnderlyingNetworks(null)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        synchronized(networkCallbackLock) {
+            try {
+                cm.registerNetworkCallback(request, cb)
+                underlyingNetworkCallback = cb
+            } catch (_: Throwable) {
+                underlyingNetworkCallback = null
+            }
+        }
+    }
+
+    private fun unregisterUnderlyingNetworkCallback() {
+        val cb = synchronized(networkCallbackLock) {
+            val existing = underlyingNetworkCallback
+            underlyingNetworkCallback = null
+            existing
+        } ?: return
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
 
     fun triggerUiDisconnect() {
         cancelledBeforeStart = false
@@ -59594,14 +60108,34 @@ class RamerVpnService : VpnService() {
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
                 .addRoute("0.0.0.0", 0)
-            if (killSwitch) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
-                    builder.addRoute("::", 0)
+                    builder.setMetered(false)
                 } catch (_: Throwable) {
                 }
+            }
+
+            var ipv6AndBlockingConfigured = true
+            try {
+                builder.addAddress("fdfe:dcba:9876::1", 128)
+                builder.addDnsServer("2606:4700:4700::1111")
+                builder.addRoute("::", 0)
+            } catch (_: Throwable) {
+                ipv6AndBlockingConfigured = false
+            }
+
+            if (killSwitch) {
                 try {
                     builder.setBlocking(true)
                 } catch (_: Throwable) {
+                    ipv6AndBlockingConfigured = false
+                }
+                if (!ipv6AndBlockingConfigured) {
+                    shutdownTunnelAndService(
+                        "پیکربندی Kill Switch و حفاظت IPv6 ناموفق بود؛ اتصال برای جلوگیری از نشت ترافیک متوقف شد.",
+                        "failed"
+                    )
+                    return START_NOT_STICKY
                 }
             }
 
@@ -59659,6 +60193,9 @@ class RamerVpnService : VpnService() {
             synchronized(pendingPfdLock) {
                 pendingEstablishedPfd = established
             }
+            registerUnderlyingNetworkCallback()
+        } else {
+            unregisterUnderlyingNetworkCallback()
         }
 
         isServiceRunning = true
@@ -59873,6 +60410,7 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        unregisterUnderlyingNetworkCallback()
         watchdogThread?.interrupt()
         watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
@@ -59915,6 +60453,7 @@ class RamerVpnService : VpnService() {
 
     private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
         val targetStartId = latestStartId
+        unregisterUnderlyingNetworkCallback()
         closePendingPfdSafely()
         fastInterruptNativeTunnelAsync()
 
@@ -60274,16 +60813,17 @@ class RamerVpnService : VpnService() {
 
 پروژه **${safeName}** یک کلاینت واقعی اندروید (بدون نیاز به روت) همراه با موتور شبکه به زبان **Go** (مبتنی بر \`tun2socks\`، تقطیع ClientHello در TLS و DoH) برای عبور از فیلترینگ است.
 
-## دانلود مستقیم اپلیکیشن اندروید از GitHub Actions
+## خروجی‌های رسمی Release در GitHub Actions / Releases
+- بخش **Releases**: [https://github.com/${safeOwner}/${safeRepo}/releases](https://github.com/${safeOwner}/${safeRepo}/releases)
 - بخش **Actions**: [https://github.com/${safeOwner}/${safeRepo}/actions](https://github.com/${safeOwner}/${safeRepo}/actions)
-- وارد آخرین اجرای سبز **Build Android APK** شوید و فایل **${safeName}-Android-Debug** را از بخش **Artifacts** دانلود کنید.
+- خروجی‌های امضاشده با Release Keystore شامل APKهای تفکیک‌شده (\`arm64-v8a\`، \`armeabi-v7a\`، \`x86_64\` و \`Universal\`) و بسته Play App Bundle (\`.aab\`) به همراه چک‌سام \`ramer-release.sha256\` منتشر می‌شوند.
 `;
 
   return [
     {
       path: ".github/workflows/build-ramer.yml",
       language: "yaml",
-      description: "ورک‌فلو تک‌مرحله‌ای اندروید (Build Android APK) با کامپایل arm64-v8a NDK و خروجی Debug APK قابل نصب",
+      description: "ورک‌فلو جامع تست، کامپایل چندمعماری Go NDK (arm64-v8a/armeabi-v7a/x86_64) و انتشار Release APK + AAB امضاشده",
       content: cfg.includeAndroidApk ? workflowYaml : "",
     },
     {
@@ -60392,9 +60932,15 @@ class RamerVpnService : VpnService() {
             content: gradleProps,
           },
           {
+            path: "android/app/proguard-rules.pro",
+            language: "text",
+            description: "قوانین R8/ProGuard برای حفاظت از JNI، سرویس VPN و مدل‌های شبکه در نسخه Release",
+            content: proguardRulesPro,
+          },
+          {
             path: "android/app/build.gradle",
             language: "groovy",
-            description: "تنظیمات بیلد اپ اندروید (arm64-v8a) و بارگذاری خودکار libramercore.so",
+            description: "تنظیمات بیلد چندمعماری اندروید، R8/ProGuard و امضای اجباری Release Keystore",
             content: androidGradle,
           },
           {
@@ -60403,6 +60949,12 @@ class RamerVpnService : VpnService() {
             description: "کی‌استور ثابت امضای Debug برای جلوگیری از خطای ناهماهنگی امضا و نصب مستقیم آپدیت روی گوشی",
             content: ANDROID_DEBUG_KEYSTORE_BASE64,
             isBase64: true,
+          },
+          {
+            path: "android/app/src/main/res/xml/network_security_config.xml",
+            language: "xml",
+            description: "سیاست امنیت شبکه اندروید (مسدودسازی ترافیک cleartext HTTP)",
+            content: networkSecurityConfigXml,
           },
           {
             path: "android/app/src/main/AndroidManifest.xml",

@@ -2,7 +2,14 @@ node_modules/
 build/
 dist/
 coverage/
+release-outputs/
 .DS_Store
 *.log
+*.apk
+*.aab
+*.idsig
+*.jks
+*.keystore
+!android/app/ramer-debug.p12
 .env*
 !.env.example

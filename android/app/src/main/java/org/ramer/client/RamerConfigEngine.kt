@@ -5,7 +5,11 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URL
 import java.net.URLDecoder
@@ -13,7 +17,6 @@ import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.Inflater
@@ -22,10 +25,10 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.math.ceil
@@ -1422,29 +1425,97 @@ object RamerConfigEngine {
         rng.nextBytes(priv)
         priv[0] = (priv[0].toInt() and 248).toByte()
         priv[31] = ((priv[31].toInt() and 127) or 64).toByte()
-        val b64 = Base64.encodeToString(priv, Base64.NO_WRAP)
+        val pub = x25519Basepoint(priv)
+        val privB64 = Base64.encodeToString(priv, Base64.NO_WRAP)
+        val pubB64 = Base64.encodeToString(pub, Base64.NO_WRAP)
         return WarpCredentials(
             deviceId = UUID.randomUUID().toString(),
-            privateKey = b64,
-            publicKey = b64,
+            privateKey = privB64,
+            publicKey = pubB64,
             ipv4 = "172.16.0.2/32",
             ipv6 = "2606:4700:110::2/128",
             peerPublicKey = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
             reserved = listOf(0, 0, 0),
-            registrationMode = "local-fallback",
-            statusNote = "کلید موقت ساخته شد؛ هنگام اتصال ثبت‌نام کلودفلر تکمیل می‌شود."
+            registrationMode = "local-x25519",
+            statusNote = "کلید واقعی X25519 ساخته شد؛ هنگام اتصال ثبت‌نام کلودفلر تکمیل می‌شود."
         )
+    }
+
+    /**
+     * Pure Kotlin RFC 7748 Curve25519 / X25519 basepoint scalar multiplication (u = 9).
+     */
+    fun x25519Basepoint(rawScalar: ByteArray): ByteArray {
+        val k = rawScalar.copyOf(32)
+        k[0] = (k[0].toInt() and 248).toByte()
+        k[31] = ((k[31].toInt() and 127) or 64).toByte()
+
+        val p = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19L))
+        val a24 = BigInteger.valueOf(121665L)
+
+        var scalar = BigInteger.ZERO
+        for (i in 31 downTo 0) {
+            scalar = scalar.shiftLeft(8).or(BigInteger.valueOf((k[i].toInt() and 0xFF).toLong()))
+        }
+
+        val u = BigInteger.valueOf(9L)
+        val x1 = u
+        var x2 = BigInteger.ONE
+        var z2 = BigInteger.ZERO
+        var x3 = u
+        var z3 = BigInteger.ONE
+        var swap = 0
+
+        for (t in 254 downTo 0) {
+            val kt = if (scalar.testBit(t)) 1 else 0
+            swap = swap xor kt
+            if (swap == 1) {
+                val tx = x2; x2 = x3; x3 = tx
+                val tz = z2; z2 = z3; z3 = tz
+            }
+            swap = kt
+
+            val a = x2.add(z2).mod(p)
+            val aa = a.multiply(a).mod(p)
+            val b = x2.subtract(z2).mod(p)
+            val bb = b.multiply(b).mod(p)
+            val e = aa.subtract(bb).mod(p)
+            val c = x3.add(z3).mod(p)
+            val d = x3.subtract(z3).mod(p)
+            val da = d.multiply(a).mod(p)
+            val cb = c.multiply(b).mod(p)
+            val daPlusCb = da.add(cb).mod(p)
+            val daMinusCb = da.subtract(cb).mod(p)
+
+            x3 = daPlusCb.multiply(daPlusCb).mod(p)
+            z3 = x1.multiply(daMinusCb.multiply(daMinusCb).mod(p)).mod(p)
+            x2 = aa.multiply(bb).mod(p)
+            z2 = e.multiply(aa.add(a24.multiply(e).mod(p)).mod(p)).mod(p)
+        }
+
+        if (swap == 1) {
+            x2 = x3
+            z2 = z3
+        }
+
+        val invZ2 = z2.modPow(p.subtract(BigInteger.valueOf(2L)), p)
+        val res = x2.multiply(invZ2).mod(p)
+        val out = ByteArray(32)
+        var tmp = res
+        val mask = BigInteger.valueOf(0xFFL)
+        for (i in 0 until 32) {
+            out[i] = tmp.and(mask).toInt().toByte()
+            tmp = tmp.shiftRight(8)
+        }
+        return out
     }
 
     private fun probeTlsMasqueEndpointMs(ip: String, port: Int, timeoutMs: Int): Int? {
         return try {
-            val tm = arrayOf<TrustManager>(object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-                override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            })
+            val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(null as KeyStore?)
+            }
             val sslCtx = SSLContext.getInstance("TLS")
-            sslCtx.init(null, tm, SecureRandom())
+            sslCtx.init(null, tmf.trustManagers, SecureRandom())
             val start = System.currentTimeMillis()
             val rawSock = sslCtx.socketFactory.createSocket() as SSLSocket
             rawSock.use { ssl ->
@@ -1452,6 +1523,7 @@ object RamerConfigEngine {
                 val params = ssl.sslParameters
                 params.serverNames = listOf(SNIHostName("www.cloudflare.com"))
                 params.applicationProtocols = arrayOf("h2", "http/1.1")
+                params.endpointIdentificationAlgorithm = "HTTPS"
                 ssl.sslParameters = params
                 ssl.connect(InetSocketAddress(ip.removePrefix("[").removeSuffix("]"), port), timeoutMs)
                 ssl.startHandshake()
@@ -4441,15 +4513,115 @@ object RamerConfigEngine {
         return (h and 0x7FFFFFFFL).toString(36)
     }
 
+    fun isPublicRoutableIp(rawIp: String): Boolean {
+        val clean = rawIp.trim().removePrefix("[").removeSuffix("]").substringBefore('%')
+        if (clean.isEmpty()) return false
+        return try {
+            val addr = InetAddress.getByName(clean)
+            isPublicInetAddress(addr)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isPublicInetAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return false
+        }
+        val b = addr.address
+        if (addr is Inet4Address && b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 10 || b0 == 127) return false
+            if (b0 == 100 && b1 in 64..127) return false // CGNAT & Alibaba metadata 100.100.100.200
+            if (b0 == 169 && b1 == 254) return false // Link-local & AWS/GCP/Azure/ECS metadata
+            if (b0 == 172 && b1 in 16..31) return false
+            if (b0 == 192 && b1 == 168) return false
+            if (b0 == 192 && b1 == 0 && (b[2].toInt() and 0xFF) == 0) return false
+            if (b0 == 192 && b1 == 0 && (b[2].toInt() and 0xFF) == 2) return false
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return false
+            if (b0 == 198 && b1 == 51 && (b[2].toInt() and 0xFF) == 100) return false
+            if (b0 == 203 && b1 == 0 && (b[2].toInt() and 0xFF) == 113) return false
+            if (b0 >= 224) return false
+            return true
+        }
+        if (addr is Inet6Address && b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            // :: and ::1
+            val allZeroPrefix = (0 until 15).all { b[it].toInt() == 0 }
+            if (allZeroPrefix && ((b[15].toInt() and 0xFF) == 0 || (b[15].toInt() and 0xFF) == 1)) return false
+            // ::ffff:0:0/96 IPv4-mapped
+            if ((0 until 10).all { b[it].toInt() == 0 } && (b[10].toInt() and 0xFF) == 0xFF && (b[11].toInt() and 0xFF) == 0xFF) {
+                val mappedV4 = InetAddress.getByAddress(b.copyOfRange(12, 16))
+                return isPublicInetAddress(mappedV4)
+            }
+            if ((b0 and 0xFE) == 0xFC) return false // ULA fc00::/7
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false // fe80::/10 link-local
+            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return false // fec0::/10 deprecated site-local
+            if (b0 == 0xFF) return false // ff00::/8 multicast
+            // 64:ff9b::/96 NAT64
+            if (b0 == 0x00 && b1 == 0x64 && (b[2].toInt() and 0xFF) == 0xFF && (b[3].toInt() and 0xFF) == 0x9B) return false
+            // 2001:db8::/32 doc
+            if (b0 == 0x20 && b1 == 0x01 && (b[2].toInt() and 0xFF) == 0x0D && (b[3].toInt() and 0xFF) == 0xB8) return false
+            return true
+        }
+        return false
+    }
+
+    fun validatePublicSubscriptionUrl(rawUrl: String): String? {
+        val clean = rawUrl.trim()
+        val uri = try {
+            URL(clean)
+        } catch (_: Throwable) {
+            return "لینک نامعتبر است."
+        }
+        val scheme = uri.protocol.lowercase(Locale.US)
+        if (scheme != "https" && scheme != "http") {
+            return "آدرس لینک اشتراک باید با https:// یا http:// شروع شود."
+        }
+        if (!uri.userInfo.isNullOrEmpty()) {
+            return "استفاده از نام کاربری یا رمز عبور در آدرس مجاز نیست."
+        }
+        val host = uri.host.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.US)
+        if (host.isEmpty()) {
+            return "هاست لینک نامعتبر است."
+        }
+        if (host == "localhost" || host == "metadata" || host == "metadata.google.internal" ||
+            host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".arpa")
+        ) {
+            return "آدرس‌های داخلی یا لوکال مجاز نیستند."
+        }
+        val port = uri.port
+        if (port != -1 && port != 80 && port != 443 && port < 1024) {
+            return "پورت مقصد در آدرس اشتراک مجاز نیست."
+        }
+        return try {
+            val addrs = InetAddress.getAllByName(host)
+            if (addrs.isEmpty() || addrs.any { !isPublicInetAddress(it) }) {
+                "دسترسی به آدرس‌های خصوصی، لوکال یا متادیتا مسدود شده است."
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            "نام دامنه قابل حل نبود."
+        }
+    }
+
     fun fetchV2raySubscription(rawUrl: String, customTitle: String? = null): Pair<V2raySubscriptionData?, String?> {
         val cleanUrl = rawUrl.trim()
-        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
-            return Pair(null, "آدرس لینک اشتراک باید با https:// یا http:// شروع شود.")
+        validatePublicSubscriptionUrl(cleanUrl)?.let { errMsg ->
+            return Pair(null, errMsg)
         }
 
         var currentUrl = cleanUrl
         var redirects = 0
         while (redirects <= 3) {
+            validatePublicSubscriptionUrl(currentUrl)?.let { errMsg ->
+                return Pair(null, errMsg)
+            }
             var conn: HttpURLConnection? = null
             try {
                 val urlObj = URL(currentUrl)
@@ -4468,8 +4640,8 @@ object RamerConfigEngine {
                         return Pair(null, "ریدایرکت نامعتبر از سرور اشتراک.")
                     }
                     val resolved = URL(urlObj, loc).toString()
-                    if (!resolved.startsWith("http://", ignoreCase = true) && !resolved.startsWith("https://", ignoreCase = true)) {
-                        return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک.")
+                    validatePublicSubscriptionUrl(resolved)?.let { errMsg ->
+                        return Pair(null, "ریدایرکت غیرمجاز از سرور اشتراک: $errMsg")
                     }
                     currentUrl = resolved
                     redirects++
@@ -5277,14 +5449,18 @@ object RamerConfigEngine {
 
     fun fetchLaunchAdPayload(configUrl: String = LAUNCH_AD_CONFIG_URL): LaunchAdPayload? {
         val cleanUrl = configUrl.trim()
-        if (!cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("http://", ignoreCase = true)) {
+        if (!cleanUrl.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        var conn: HttpURLConnection? = null
+        if (validatePublicSubscriptionUrl(cleanUrl) != null) {
+            return null
+        }
+        var conn: HttpsURLConnection? = null
         return try {
-            conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+            conn = (URL(cleanUrl).openConnection() as HttpsURLConnection).apply {
                 connectTimeout = 1500
                 readTimeout = 1500
+                instanceFollowRedirects = false
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "RAMVPN-AdLoader/1.0")

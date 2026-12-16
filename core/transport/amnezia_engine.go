@@ -871,9 +871,9 @@ func probeWgTlsTarget(ctx context.Context, sess *amneziaWireguardSession, addrPo
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 	}
 	tConn := tls.Client(c, &tls.Config{
-		ServerName:         sni,
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS12,
+		ServerName: sni,
+		RootCAs:    getRamerVerifiedRootCAs(),
+		MinVersion: tls.VersionTLS12,
 	})
 	if hErr := tConn.HandshakeContext(ctx); hErr != nil {
 		return -1, hErr

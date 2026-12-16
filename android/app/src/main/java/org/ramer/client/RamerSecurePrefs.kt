@@ -1,16 +1,13 @@
 package org.ramer.client
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONArray
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
@@ -19,7 +16,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * RamerSecurePrefs
@@ -57,7 +53,7 @@ class RamerSecurePrefs private constructor(
                 instance?.let { return it }
                 val appCtx = context.applicationContext ?: context
                 val backing = appCtx.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
-                val key = resolveOrCreateVaultKey(appCtx)
+                val key = resolveOrCreateVaultKey()
                 val vault = RamerSecurePrefs(appCtx, backing, key)
                 vault.migrateLegacyIfNeeded()
                 instance = vault
@@ -65,40 +61,43 @@ class RamerSecurePrefs private constructor(
             }
         }
 
-        private fun resolveOrCreateVaultKey(context: Context): SecretKey {
-            try {
-                val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
-                ks.load(null)
-                val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
-                if (existing != null) return existing
+        private fun resolveOrCreateVaultKey(): SecretKey {
+            var lastError: Throwable? = null
+            for (attempt in 0..1) {
+                try {
+                    val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+                    ks.load(null)
+                    if (attempt == 1 && ks.containsAlias(KEYSTORE_ALIAS)) {
+                        try {
+                            ks.deleteEntry(KEYSTORE_ALIAS)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+                    if (existing != null) {
+                        Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, existing)
+                        return existing
+                    }
 
-                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-                val spec = KeyGenParameterSpec.Builder(
-                    KEYSTORE_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .setRandomizedEncryptionRequired(true)
-                    .build()
-                keyGen.init(spec)
-                return keyGen.generateKey()
-            } catch (_: Throwable) {
-                return deriveDeviceFallbackKey(context)
+                    val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                    val spec = KeyGenParameterSpec.Builder(
+                        KEYSTORE_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .setRandomizedEncryptionRequired(true)
+                        .build()
+                    keyGen.init(spec)
+                    val generated = keyGen.generateKey()
+                    Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, generated)
+                    return generated
+                } catch (t: Throwable) {
+                    lastError = t
+                }
             }
-        }
-
-        @SuppressLint("HardwareIds")
-        private fun deriveDeviceFallbackKey(context: Context): SecretKey {
-            val androidId = try {
-                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
-            } catch (_: Throwable) {
-                ""
-            }
-            val seed = "${context.packageName}|${Build.FINGERPRINT}|${Build.BOARD}|$androidId|ramvpn-vault-v1"
-            val hash = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
-            return SecretKeySpec(hash, "AES")
+            throw SecurityException("AndroidKeyStore AES-256-GCM unavailable; refusing insecure fallback", lastError)
         }
     }
 
@@ -446,10 +445,8 @@ class RamerSecurePrefs private constructor(
                     ed.remove(rk)
                 }
                 for ((pk, typedVal) in dirtyPuts) {
-                    val enc = encryptPayload(typedVal)
-                    if (enc != null) {
-                        ed.putString(pk, enc)
-                    }
+                    val enc = encryptPayload(typedVal) ?: return@persistTask false
+                    ed.putString(pk, enc)
                 }
                 ed.commit()
             }

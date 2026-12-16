@@ -20,6 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { apiFetch } from '../utils/apiClient';
 import type {
   DnsEngineType,
   DnsRecordType,
@@ -500,7 +501,7 @@ export function BlackoutSafety({
     signal?: AbortSignal
   ): Promise<{ ok: boolean; delayMs?: number; label: string }> => {
     try {
-      const res = await fetch('/api/dns/ping', {
+      const res = await apiFetch('/api/dns/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal,
@@ -618,7 +619,7 @@ export function BlackoutSafety({
         : effectiveActiveResolversForProfile(selectedServer)[0] || DEFAULT_DOMESTIC_RESOLVERS[0];
     setConfigPingState({ loading: true, label: `در حال تست پینگ سرور «${selectedServer.name}»...` });
     try {
-      const res = await fetch('/api/dns/ping', {
+      const res = await apiFetch('/api/dns/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

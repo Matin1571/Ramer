@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
+  ConcurrencyGuard,
+  SlidingWindowLimiter,
+  isCrossSiteRequest,
+  isDisallowedHostname,
+  isDisallowedIpAddress,
+  mintSessionToken,
+  safeCompareBearer,
+  validateAndResolvePublicHttpUrl,
+  verifySessionToken,
+} from './serverSecurity';
+import {
   allowedRegimesForProtocol,
   buildBlackoutDnsBundle,
   buildDnsShareUri,
@@ -450,7 +461,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   });
   const workflow = files.find((f) => f.path === '.github/workflows/build-ramer.yml');
   assert.ok(workflow);
-  assert.match(workflow.content, /name: Build Android APK/);
+  assert.match(workflow.content, /name: Build & Release Ramer Android \(Multi-ABI\)/);
   assert.match(workflow.content, /actions\/setup-java@v5/);
   assert.match(workflow.content, /go-version: '1\.26\.x'/);
   assert.match(workflow.content, /go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" \.\/transport/);
@@ -458,16 +469,17 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /max-page-size=16384/);
   assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
-  assert.match(workflow.content, /gradle assembleDebug --no-daemon/);
+  assert.match(workflow.content, /gradle testReleaseUnitTest assembleRelease bundleRelease --no-daemon/);
   assert.doesNotMatch(workflow.content, /-PunsignedBuild/);
   assert.match(workflow.content, /apksigner" verify/);
   assert.match(workflow.content, /--min-sdk-version 24/);
   assert.doesNotMatch(workflow.content, /zip -qd/);
   assert.match(workflow.content, /ZIP_STORED, "resources\.arsc must be STORED"/);
-  assert.match(workflow.content, /aapt2.*dump badging/);
-  assert.match(workflow.content, /ramer-debug\.p12/);
+  assert.match(workflow.content, /aapt2" dump badging/);
+  assert.match(workflow.content, /RAMER_KEYSTORE_BASE64/);
   assert.match(workflow.content, /grep -v -- '-rc'/);
-  assert.match(workflow.content, /find android\/app\/build\/outputs\/apk\/debug/);
+  assert.match(workflow.content, /find android\/app\/build\/outputs\/apk\/release/);
+  assert.match(workflow.content, /find android\/app\/build\/outputs\/bundle\/release/);
   assert.doesNotMatch(workflow.content, /ls -1 android\/app\/build\/outputs\/apk/);
   assert.doesNotMatch(workflow.content, /dump badging.*\| head/);
   assert.match(workflow.content, /zipalign" -c -v 4/);
@@ -475,12 +487,14 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.doesNotMatch(workflow.content, /zipalign" -p -f -v 4/);
   assert.match(workflow.content, /resources\.arsc/);
   assert.match(workflow.content, /uses: actions\/upload-artifact@v7/);
-  assert.match(workflow.content, /archive: false/);
   assert.match(workflow.content, /testzip\(\)/);
-  assert.match(workflow.content, /name: Ramer-Android-Debug\.apk/);
-  assert.match(workflow.content, /path: Ramer-Android-Debug\.apk/);
-  assert.doesNotMatch(workflow.content, /publish-github-release/);
-  assert.doesNotMatch(workflow.content, /GOARCH=arm GOARM=7/);
+  assert.match(workflow.content, /jarsigner -verify/);
+  assert.match(workflow.content, /Ramer-Android-\$\{ABI\}-Release\.apk/);
+  assert.match(workflow.content, /Ramer-Android-Universal-Release\.apk/);
+  assert.match(workflow.content, /Ramer-Android-Release\.aab/);
+  assert.match(workflow.content, /softprops\/action-gh-release@v3/);
+  assert.match(workflow.content, /build_abi "armeabi-v7a" "arm" "7"/);
+  assert.match(workflow.content, /build_abi "x86_64" "amd64"/);
   assert.doesNotMatch(workflow.content, /gomobile/);
   assert.doesNotMatch(workflow.content, /GOOS=windows/);
   assert.doesNotMatch(workflow.content, /build-desktop-and-bridge/);
@@ -647,7 +661,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 177);
+  assert.equal(files.length, 179);
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -3033,6 +3047,145 @@ test('v1.1.9 Batch B: H2 vs H3 real-data verification, dual-stack IPv4/IPv6 scan
     }
   }
 });
+
+test('Security Audit PoC: Release Keystore, R8, AndroidKeyStore fail-closed vault, X25519 keys, TLS, GeoIP, Kill Switch, and NetworkSecurityConfig', () => {
+  const buildGradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+  const proguard = fs.readFileSync('android/app/proguard-rules.pro', 'utf8');
+  const netSecXml = fs.readFileSync('android/app/src/main/res/xml/network_security_config.xml', 'utf8');
+  const manifestXml = fs.readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
+  const prefsKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerSecurePrefs.kt', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const vpnKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8');
+  const serverTs = fs.readFileSync('server.ts', 'utf8');
+  const ikev2Go = fs.readFileSync('core/transport/ikev2_engine.go', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');
+  const amneziaGo = fs.readFileSync('core/transport/amnezia_engine.go', 'utf8');
+
+  // 1 & 10: Release signing never falls back to debug; R8 + resource shrinking enabled
+  const buildTypesSection = buildGradle.slice(buildGradle.indexOf('buildTypes {'));
+  const releaseTypeBlock = buildTypesSection.slice(buildTypesSection.indexOf('release {'));
+  assert.match(releaseTypeBlock, /signingConfigs\.release/);
+  assert.doesNotMatch(releaseTypeBlock, /signingConfigs\.debug/);
+  assert.match(buildGradle, /throw new GradleException\(\s*"SECURITY ERROR: Release build requires a valid release keystore/);
+  assert.match(releaseTypeBlock, /minifyEnabled true[\s\S]*shrinkResources true/);
+  assert.match(releaseTypeBlock, /debuggable false/);
+  assert.match(proguard, /-keep class org\.ramer\.client\.RamerNative/);
+  assert.match(proguard, /-assumenosideeffects class android\.util\.Log/);
+
+  // 2: RamerSecurePrefs removes ANDROID_ID / Build fallback & fails closed
+  assert.doesNotMatch(prefsKt, /deriveDeviceFallbackKey|ANDROID_ID|Build\.FINGERPRINT|Build\.BOARD/);
+  assert.match(prefsKt, /throw SecurityException\("AndroidKeyStore AES-256-GCM unavailable; refusing insecure fallback"/);
+
+  // 3: WARP fallback generates genuine RFC 7748 X25519 keypair (privateKey != publicKey)
+  assert.doesNotMatch(cfgKt, /local-fallback/);
+  assert.match(cfgKt, /fun x25519Basepoint\(/);
+  assert.match(cfgKt, /registrationMode = "local-x25519"/);
+
+  // 4: Kill Switch enforces IPv6 capture + blocking + fail-closed abort + NetworkCallback
+  assert.match(vpnKt, /addAddress\("fdfe:dcba:9876::1", 128\)/);
+  assert.match(vpnKt, /addDnsServer\("2606:4700:4700::1111"\)/);
+  assert.match(vpnKt, /registerUnderlyingNetworkCallback\(/);
+  assert.match(vpnKt, /setUnderlyingNetworks\(/);
+  assert.match(vpnKt, /if \(!ipv6AndBlockingConfigured\)/);
+
+  // 5 & 6 & 11: HTTPS GeoIP, verified MASQUE TLS probe, HTTPS-only LaunchAd, cleartext traffic disabled
+  assert.doesNotMatch(mainKt, /http:\/\/ip-api\.com/);
+  assert.match(mainKt, /https:\/\/api\.country\.is\//);
+  assert.match(mainKt, /allowFileAccess = false/);
+  assert.match(cfgKt, /params\.endpointIdentificationAlgorithm = "HTTPS"/);
+  assert.doesNotMatch(cfgKt, /checkServerTrusted\([^)]*\)\s*\{\s*\}/);
+  assert.match(cfgKt, /fun validatePublicSubscriptionUrl\(/);
+  assert.match(netSecXml, /cleartextTrafficPermitted="false"/);
+  assert.match(manifestXml, /android:usesCleartextTraffic="false"/);
+  assert.match(manifestXml, /android:networkSecurityConfig="@xml\/network_security_config"/);
+
+  // 7: Server DoT and Go core direct checks enforce certificate validation
+  assert.doesNotMatch(serverTs, /rejectUnauthorized:\s*false/);
+  assert.match(serverTs, /checkTlsIpOrHostnameIdentity/);
+  assert.match(ikev2Go, /func getRamerVerifiedRootCAs\(/);
+  assert.match(engineGo, /RootCAs:\s+getRamerVerifiedRootCAs\(\)/);
+  assert.match(aetherGo, /RootCAs:\s+getRamerVerifiedRootCAs\(\)/);
+  assert.match(amneziaGo, /RootCAs:\s+getRamerVerifiedRootCAs\(\)/);
+});
+
+test('Security Audit PoC: Backend SSRF DNS-rebinding prevention, API session/Bearer auth, rate limits, and concurrency caps', async () => {
+  // Block private, loopback, CGNAT, metadata, NAT64, ULA, link-local, mapped IPv4
+  for (const blockedIp of [
+    '127.0.0.1',
+    '10.0.0.5',
+    '10.202.10.202',
+    '172.16.4.1',
+    '192.168.1.1',
+    '100.64.0.1',
+    '100.100.100.200',
+    '169.254.169.254',
+    '169.254.170.2',
+    '224.0.0.1',
+    '::1',
+    'fc00::1',
+    'fd12:3456:789a::1',
+    'fe80::1',
+    '64:ff9b::1',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+  ]) {
+    assert.equal(isDisallowedIpAddress(blockedIp, false), true, `Expected ${blockedIp} blocked for HTTP SSRF`);
+  }
+  assert.equal(isDisallowedIpAddress('10.202.10.202', true), false, 'Allowlisted IR public DNS permitted for DNS probe');
+  assert.equal(isDisallowedIpAddress('1.1.1.1', false), false);
+  assert.equal(isDisallowedHostname('metadata.google.internal'), true);
+  assert.equal(isDisallowedHostname('service.internal'), true);
+  assert.equal(isDisallowedHostname('localhost.localdomain'), true);
+
+  // Embedded credentials or privileged ports must reject
+  await assert.rejects(() => validateAndResolvePublicHttpUrl('https://user:pass@example.com/sub'));
+  await assert.rejects(() => validateAndResolvePublicHttpUrl('https://example.com:22/sub'));
+
+  // DNS Rebinding PoC: domain resolving to any private/metadata IP is rejected before connecting
+  await assert.rejects(() =>
+    validateAndResolvePublicHttpUrl('https://rebind.attacker.example/sub', async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '169.254.169.254', family: 4 },
+    ])
+  );
+
+  const valid = await validateAndResolvePublicHttpUrl('https://sub.example.com:8443/feed', async () => [
+    { address: '93.184.216.34', family: 4 },
+  ]);
+  assert.equal(valid.pinnedAddresses[0]?.address, '93.184.216.34');
+
+  // Session token HMAC integrity & expiry PoC
+  const secret = crypto.randomBytes(32);
+  const now = 1_700_000_000_000;
+  const tok = mintSessionToken(secret, now, 60_000);
+  assert.equal(verifySessionToken(secret, tok, now + 1000), true);
+  assert.equal(verifySessionToken(secret, `${tok}x`, now + 1000), false);
+  assert.equal(verifySessionToken(secret, tok, now + 120_000), false);
+  assert.equal(safeCompareBearer('Bearer ramer_secret_key_123', 'ramer_secret_key_123'), true);
+  assert.equal(safeCompareBearer('Bearer wrong_key', 'ramer_secret_key_123'), false);
+
+  // Cross-site Origin / Sec-Fetch-Site blocking PoC
+  assert.equal(isCrossSiteRequest({ secFetchSite: 'cross-site', origin: 'https://evil.example', host: 'localhost:3000' }), true);
+  assert.equal(isCrossSiteRequest({ secFetchSite: 'same-origin', origin: 'http://localhost:3000', host: 'localhost:3000' }), false);
+
+  // Sliding window rate limiter & concurrency guard PoC
+  const limiter = new SlidingWindowLimiter(60_000, 2);
+  assert.equal(limiter.consume('ip1', 1000).allowed, true);
+  assert.equal(limiter.consume('ip1', 2000).allowed, true);
+  const blocked = limiter.consume('ip1', 3000);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+
+  const guard = new ConcurrencyGuard(2);
+  assert.equal(guard.acquire(), true);
+  assert.equal(guard.acquire(), true);
+  assert.equal(guard.acquire(), false);
+  guard.release();
+  assert.equal(guard.acquire(), true);
+});
+
 
 
 

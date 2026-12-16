@@ -3631,9 +3631,9 @@ func probeNetstackTLS(ctx context.Context, tnet *netstack.Net) error {
 			continue
 		}
 		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "cloudflare-dns.com",
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true,
+			ServerName: "cloudflare-dns.com",
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
 		})
 		hErr := tConn.HandshakeContext(ctx)
 		_ = tConn.Close()
@@ -4265,9 +4265,9 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 	c, dErr := tnet.DialContext(ctx, "tcp", "1.1.1.1:443")
 	if dErr == nil {
 		tConn := tls.Client(c, &tls.Config{
-			ServerName:         "cloudflare-dns.com",
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true,
+			ServerName: "cloudflare-dns.com",
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
 		})
 		if hErr := tConn.HandshakeContext(ctx); hErr == nil {
 			dl := time.Now().Add(3800 * time.Millisecond)
@@ -4309,9 +4309,9 @@ func probeMciHTTPData(ctx context.Context, tnet *netstack.Net) error {
 		return dErr2
 	}
 	tConn2 := tls.Client(c2, &tls.Config{
-		ServerName:         "1.0.0.1",
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
+		ServerName: "1.0.0.1",
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	defer tConn2.Close()
 	if hErr2 := tConn2.HandshakeContext(ctx); hErr2 != nil {
@@ -4386,9 +4386,9 @@ func measureMciConnSpeed(ctx context.Context, raw net.Conn, pr mciSpeedProbeTarg
 		minBytes = mciProbeTargetBytes
 	}
 	tConn := tls.Client(raw, &tls.Config{
-		ServerName:         pr.sni,
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true,
+		ServerName: pr.sni,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
 	})
 	if hErr := tConn.HandshakeContext(ctx); hErr != nil {
 		_ = tConn.Close()

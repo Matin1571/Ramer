@@ -24,6 +24,7 @@ import type {
   ThreatRegime,
   V2raySubscriptionItem,
 } from '../types/ramer';
+import { apiFetch } from '../utils/apiClient';
 import {
   allowedRegimesForProtocol,
   buildHardenedProxyConfig,
@@ -518,7 +519,7 @@ export function ProtocolHardener({
     }
     setNodePingResults((prev) => ({ ...prev, [uriStr]: '...' }));
     try {
-      const res = await fetch('/api/proxy/tcping', {
+      const res = await apiFetch('/api/proxy/tcping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host: parsedRes.parsed.host, port: parsedRes.parsed.port }),
@@ -572,7 +573,7 @@ export function ProtocolHardener({
     setSubError(null);
     setSubNotice(null);
     try {
-      const res = await fetch('/api/subscription/fetch', {
+      const res = await apiFetch('/api/subscription/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

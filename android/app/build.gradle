@@ -3,6 +3,36 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def taskNamesLower = gradle.startParameter.taskNames.collect { it.toLowerCase(Locale.ROOT) }
+def isReleaseTask = taskNamesLower.any { it.contains('release') || it.contains('bundle') }
+def isBundleTask = taskNamesLower.any { it.contains('bundle') }
+
+def configuredAbisRaw = (System.getenv('RAMER_SUPPORTED_ABIS') ?: project.findProperty('RAMER_SUPPORTED_ABIS') ?: '').toString().trim()
+def detectedJniAbis = file('src/main/jniLibs').exists()
+    ? (file('src/main/jniLibs').listFiles()?.findAll { it.isDirectory() && new File(it, 'libramercore.so').isFile() }?.collect { it.name } ?: [])
+    : []
+def activeAbis = configuredAbisRaw
+    ? configuredAbisRaw.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+    : (detectedJniAbis.isEmpty() ? ['arm64-v8a'] : detectedJniAbis)
+
+def releaseKeystorePath = (System.getenv('RAMER_KEYSTORE_PATH') ?: project.findProperty('RAMER_KEYSTORE_PATH') ?: '').toString().trim()
+def releaseKeystorePassword = (System.getenv('RAMER_KEYSTORE_PASSWORD') ?: project.findProperty('RAMER_KEYSTORE_PASSWORD') ?: '').toString().trim()
+def releaseKeyAlias = (System.getenv('RAMER_KEY_ALIAS') ?: project.findProperty('RAMER_KEY_ALIAS') ?: '').toString().trim()
+def releaseKeyPassword = (System.getenv('RAMER_KEY_PASSWORD') ?: project.findProperty('RAMER_KEY_PASSWORD') ?: '').toString().trim()
+def releaseStoreType = (System.getenv('RAMER_KEYSTORE_TYPE') ?: project.findProperty('RAMER_KEYSTORE_TYPE') ?: 'PKCS12').toString().trim()
+
+def hasValidReleaseSigning = !releaseKeystorePath.isEmpty() &&
+    !releaseKeystorePassword.isEmpty() &&
+    !releaseKeyAlias.isEmpty() &&
+    !releaseKeyPassword.isEmpty() &&
+    file(releaseKeystorePath).isFile()
+
+if (isReleaseTask && !hasValidReleaseSigning) {
+    throw new GradleException(
+        "SECURITY ERROR: Release build requires a valid release keystore via RAMER_KEYSTORE_PATH, RAMER_KEYSTORE_PASSWORD, RAMER_KEY_ALIAS, and RAMER_KEY_PASSWORD. Debug keystore fallback is strictly forbidden."
+    )
+}
+
 android {
     namespace 'org.ramer.client'
     compileSdk 34
@@ -17,7 +47,7 @@ android {
         versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
         versionName '1.1.9'
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters(*activeAbis)
         }
     }
 
@@ -32,16 +62,51 @@ android {
             enableV2Signing true
             enableV3Signing true
         }
+        release {
+            if (hasValidReleaseSigning) {
+                storeFile file(releaseKeystorePath)
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                storeType releaseStoreType
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
     }
 
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            debuggable true
             minifyEnabled false
+            shrinkResources false
         }
         release {
-            signingConfig signingConfigs.debug
-            minifyEnabled false
+            if (hasValidReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+            debuggable false
+            jniDebuggable false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    splits {
+        abi {
+            enable (isReleaseTask && !isBundleTask && activeAbis.size() > 0)
+            reset()
+            include(*activeAbis)
+            universalApk true
+        }
+    }
+
+    bundle {
+        abi {
+            enableSplit = true
         }
     }
 

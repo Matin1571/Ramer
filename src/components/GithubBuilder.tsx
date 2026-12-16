@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { GithubActionsStatus, GithubBuildConfig, ThreatRegime } from '../types/ramer';
+import { apiFetch } from '../utils/apiClient';
 import { generateGithubRepoFiles } from '../utils/githubTemplates';
 
 interface GithubBuilderProps {
@@ -54,7 +55,7 @@ git push -u origin main`;
     setIsCheckingActions(true);
     setActionsError(null);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/github/actions?owner=${encodeURIComponent(cleanOwner)}&repo=${encodeURIComponent(cleanRepo)}`
       );
       const data = (await res.json()) as GithubActionsStatus & { error?: string };

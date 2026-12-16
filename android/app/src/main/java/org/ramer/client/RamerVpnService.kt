@@ -9,6 +9,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -190,6 +194,11 @@ class RamerVpnService : VpnService() {
 
     private var notifReceiverRegistered: Boolean = false
 
+    private val networkCallbackLock = Any()
+
+    @Volatile
+    private var underlyingNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
     private val notifDisconnectReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_NOTIF_DISCONNECT && !serviceDestroyed) {
@@ -200,6 +209,74 @@ class RamerVpnService : VpnService() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun registerUnderlyingNetworkCallback() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        unregisterUnderlyingNetworkCallback()
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!serviceDestroyed && isServiceRunning) {
+                    try {
+                        setUnderlyingNetworks(arrayOf(network))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (!serviceDestroyed && isServiceRunning &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    try {
+                        setUnderlyingNetworks(arrayOf(network))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (!serviceDestroyed && isServiceRunning) {
+                    try {
+                        val active = cm.activeNetwork
+                        if (active != null && active != network) {
+                            val caps = cm.getNetworkCapabilities(active)
+                            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                                setUnderlyingNetworks(arrayOf(active))
+                                return
+                            }
+                        }
+                        setUnderlyingNetworks(null)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        synchronized(networkCallbackLock) {
+            try {
+                cm.registerNetworkCallback(request, cb)
+                underlyingNetworkCallback = cb
+            } catch (_: Throwable) {
+                underlyingNetworkCallback = null
+            }
+        }
+    }
+
+    private fun unregisterUnderlyingNetworkCallback() {
+        val cb = synchronized(networkCallbackLock) {
+            val existing = underlyingNetworkCallback
+            underlyingNetworkCallback = null
+            existing
+        } ?: return
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
 
     fun triggerUiDisconnect() {
         cancelledBeforeStart = false
@@ -363,14 +440,34 @@ class RamerVpnService : VpnService() {
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
                 .addRoute("0.0.0.0", 0)
-            if (killSwitch) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
-                    builder.addRoute("::", 0)
+                    builder.setMetered(false)
                 } catch (_: Throwable) {
                 }
+            }
+
+            var ipv6AndBlockingConfigured = true
+            try {
+                builder.addAddress("fdfe:dcba:9876::1", 128)
+                builder.addDnsServer("2606:4700:4700::1111")
+                builder.addRoute("::", 0)
+            } catch (_: Throwable) {
+                ipv6AndBlockingConfigured = false
+            }
+
+            if (killSwitch) {
                 try {
                     builder.setBlocking(true)
                 } catch (_: Throwable) {
+                    ipv6AndBlockingConfigured = false
+                }
+                if (!ipv6AndBlockingConfigured) {
+                    shutdownTunnelAndService(
+                        "پیکربندی Kill Switch و حفاظت IPv6 ناموفق بود؛ اتصال برای جلوگیری از نشت ترافیک متوقف شد.",
+                        "failed"
+                    )
+                    return START_NOT_STICKY
                 }
             }
 
@@ -428,6 +525,9 @@ class RamerVpnService : VpnService() {
             synchronized(pendingPfdLock) {
                 pendingEstablishedPfd = established
             }
+            registerUnderlyingNetworkCallback()
+        } else {
+            unregisterUnderlyingNetworkCallback()
         }
 
         isServiceRunning = true
@@ -642,6 +742,7 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        unregisterUnderlyingNetworkCallback()
         watchdogThread?.interrupt()
         watchdogThread = null
         mainHandler.removeCallbacksAndMessages(null)
@@ -684,6 +785,7 @@ class RamerVpnService : VpnService() {
 
     private fun shutdownTunnelAndService(errorMsg: String?, finalState: String) {
         val targetStartId = latestStartId
+        unregisterUnderlyingNetworkCallback()
         closePendingPfdSafely()
         fastInterruptNativeTunnelAsync()
 
