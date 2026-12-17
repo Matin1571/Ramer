@@ -24,7 +24,8 @@ export interface WarpProfileRequest {
   aetherProto?: AetherProto;
   aetherTransport?: AetherTransport;
   endpointIp: string;
-  endpointPort: number;
+  endpointPort?: number;
+  customOverrideEnabled?: boolean;
   preferIpv6: boolean;
   scanIpMode?: WarpScanIpMode;
   enableCryptoSplit: boolean;
@@ -83,6 +84,14 @@ export interface PsiphonConfig {
   beastMode?: boolean;
   deepScan?: boolean;
   viaAether?: boolean;
+  proxyEnabled?: boolean;
+  proxyMode?: 'system' | 'custom';
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUseAuth?: boolean;
+  proxyUsername?: string;
+  proxyPassword?: string;
+  proxyDomain?: string;
 }
 
 export interface ParsedProxyUri {

@@ -622,6 +622,15 @@ object RamerConfigEngine {
         return if (port != null && port in 1..65535) "$bracketedHost:$port" else bracketedHost
     }
 
+    fun formatAetherCustomEndpoint(host: String, port: Int?): String {
+        val cleanHost = host.trim()
+        val validPort = port?.takeIf { it in 1..65535 }
+        if (cleanHost.isEmpty()) {
+            return if (validPort != null) ":$validPort" else ""
+        }
+        return formatEndpoint(cleanHost, validPort)
+    }
+
     val AETHER_PROTOCOLS = listOf(
         "auto" to "خودکار هوشمند (MASQUE H2 + WireGuard)",
         "masque" to "MASQUE",
@@ -3890,6 +3899,20 @@ object RamerConfigEngine {
         return SafetyAuditSummary(passCount, checks.size, riskLevel, batteryLabel, checks)
     }
 
+    fun readSystemHttpProxy(): Pair<String, Int>? {
+        val h1 = (System.getProperty("http.proxyHost") ?: "").trim()
+        val p1 = (System.getProperty("http.proxyPort") ?: "").trim().toIntOrNull()
+        if (h1.isNotEmpty() && p1 != null && p1 in 1..65535) {
+            return h1 to p1
+        }
+        val h2 = (System.getProperty("https.proxyHost") ?: "").trim()
+        val p2 = (System.getProperty("https.proxyPort") ?: "").trim().toIntOrNull()
+        if (h2.isNotEmpty() && p2 != null && p2 in 1..65535) {
+            return h2 to p2
+        }
+        return null
+    }
+
     fun buildNativeTunnelProfile(
         mode: String,
         regime: String,
@@ -3907,6 +3930,7 @@ object RamerConfigEngine {
         savedWarpEndpoint: String = "",
         warpJunkCount: Int = 4,
         warpDeepScan: Boolean = false,
+        aetherCustomEnabled: Boolean = false,
         aetherProto: String = "auto",
         aetherTransport: String = "auto",
         xrayConfigJson: String = "",
@@ -3932,6 +3956,14 @@ object RamerConfigEngine {
         psiphonBeastMode: Boolean = true,
         psiphonDeepScan: Boolean = false,
         psiphonViaAether: Boolean = true,
+        psiphonProxyEnabled: Boolean = false,
+        psiphonProxyMode: String = "custom",
+        psiphonProxyHost: String = "",
+        psiphonProxyPort: Int = 10808,
+        psiphonProxyAuth: Boolean = false,
+        psiphonProxyUser: String = "",
+        psiphonProxyPass: String = "",
+        psiphonProxyDomain: String = "",
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = "",
@@ -4004,15 +4036,18 @@ object RamerConfigEngine {
         val effSocksPort = localSocksPort.coerceIn(1024, 65535)
         val effHttpPort = localHttpPort.coerceIn(1024, 65535)
         val effConnMode = if (connectionMode.equals("proxy", ignoreCase = true)) "proxy" else "vpn"
+        val isAetherMode = mode == "aether" || mode == "warp"
+        val effEndpoint = if (isAetherMode && !aetherCustomEnabled) "" else endpoint
+        val effMasqueSni = if ((isAetherMode || mode == "psiphon") && !aetherCustomEnabled) "" else masqueSni.trim()
 
         return JSONObject().apply {
             put("mode", mode)
             put("connection_mode", effConnMode)
             put("regime", regime)
-            put("endpoint", endpoint)
+            put("endpoint", effEndpoint)
             put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 360))
             put("sni", sni)
-            if (masqueSni.trim().isNotEmpty()) put("masque_sni", masqueSni.trim())
+            if (effMasqueSni.isNotEmpty()) put("masque_sni", effMasqueSni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
             put("max_qps_per_resolver", maxQps.coerceIn(1, 10))
@@ -4033,11 +4068,12 @@ object RamerConfigEngine {
             }
 
             fun appendAetherOptions() {
+                val effSavedWarp = if (aetherCustomEnabled) savedWarpEndpoint else ""
                 val fallbacksArr = JSONArray()
                 val seenEps = HashSet<String>()
-                if (savedWarpEndpoint.isNotEmpty()) {
-                    fallbacksArr.put(savedWarpEndpoint)
-                    seenEps.add(savedWarpEndpoint)
+                if (effSavedWarp.isNotEmpty()) {
+                    fallbacksArr.put(effSavedWarp)
+                    seenEps.add(effSavedWarp)
                 }
                 CLEAN_WARP_ENDPOINTS.forEach {
                     val ep = "${it.ip}:${it.port}"
@@ -4053,7 +4089,8 @@ object RamerConfigEngine {
                     val ep = formatEndpoint(it.ip, it.port)
                     if (seenEps.add(ep)) fallbacksArr.put(ep)
                 }
-                if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+                if (effSavedWarp.isNotEmpty()) put("saved_warp_endpoint", effSavedWarp)
+                put("aether_custom_enabled", aetherCustomEnabled)
                 put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                 put("warp_deep_scan", warpDeepScan)
                 put("masque_deep_sni", masqueDeepSni)
@@ -4084,8 +4121,32 @@ object RamerConfigEngine {
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
                     put("psiphon_beast_mode", psiphonBeastMode)
                     put("psiphon_deep_scan", psiphonDeepScan)
-                    put("psiphon_via_aether", psiphonViaAether)
-                    if (psiphonViaAether) {
+                    val effViaAether = psiphonViaAether && !psiphonProxyEnabled
+                    put("psiphon_via_aether", effViaAether)
+                    put("psiphon_proxy_enabled", psiphonProxyEnabled)
+                    if (psiphonProxyEnabled) {
+                        val effProxyMode = if (psiphonProxyMode.equals("system", ignoreCase = true)) "system" else "custom"
+                        put("psiphon_proxy_mode", effProxyMode)
+                        if (effProxyMode == "system") {
+                            val sysProxy = readSystemHttpProxy()
+                            if (sysProxy != null) {
+                                put("psiphon_proxy_host", sysProxy.first)
+                                put("psiphon_proxy_port", sysProxy.second)
+                            }
+                        } else {
+                            put("psiphon_proxy_host", psiphonProxyHost.trim())
+                            put("psiphon_proxy_port", psiphonProxyPort.coerceIn(1, 65535))
+                            put("psiphon_proxy_auth", psiphonProxyAuth)
+                            if (psiphonProxyAuth) {
+                                put("psiphon_proxy_user", psiphonProxyUser.trim())
+                                put("psiphon_proxy_pass", psiphonProxyPass)
+                                if (psiphonProxyDomain.trim().isNotEmpty()) {
+                                    put("psiphon_proxy_domain", psiphonProxyDomain.trim())
+                                }
+                            }
+                        }
+                    }
+                    if (effViaAether) {
                         appendAetherOptions()
                     }
                     if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())

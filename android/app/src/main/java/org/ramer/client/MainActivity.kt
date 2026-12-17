@@ -65,6 +65,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -152,6 +154,14 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
         private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
         private const val KEY_PSIPHON_VIA_AETHER = "psiphon_via_aether"
+        private const val KEY_PSIPHON_PROXY_ENABLED = "psiphon_proxy_enabled"
+        private const val KEY_PSIPHON_PROXY_MODE = "psiphon_proxy_mode"
+        private const val KEY_PSIPHON_PROXY_HOST = "psiphon_proxy_host"
+        private const val KEY_PSIPHON_PROXY_PORT = "psiphon_proxy_port"
+        private const val KEY_PSIPHON_PROXY_AUTH = "psiphon_proxy_auth"
+        private const val KEY_PSIPHON_PROXY_USER = "psiphon_proxy_user"
+        private const val KEY_PSIPHON_PROXY_PASS = "psiphon_proxy_pass"
+        private const val KEY_PSIPHON_PROXY_DOMAIN = "psiphon_proxy_domain"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -194,6 +204,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
         private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
         private const val KEY_APP_THEME = "app_theme"
+        private const val KEY_AETHER_CUSTOM_ENABLED = "aether_custom_enabled"
+        private const val KEY_AETHER_CUSTOM_IP = "aether_custom_ip"
+        private const val KEY_AETHER_CUSTOM_PORT = "aether_custom_port"
         private const val KEY_AETHER_MASQUE_SNI = "aether_masque_sni"
         private const val KEY_CONNECTION_MODE = "connection_mode"
         private const val KEY_PROXY_LISTEN_IP = "proxy_listen_ip"
@@ -584,6 +597,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherProtoValueText: TextView
     private lateinit var aetherTransportPickerBtn: LinearLayout
     private lateinit var aetherTransportValueText: TextView
+    private lateinit var switchWarpCustomOverride: SwitchCompat
+    private lateinit var warpCustomOverrideSection: LinearLayout
     private lateinit var warpEndpointPickerBtn: LinearLayout
     private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
@@ -620,6 +635,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
+    private lateinit var chkPsiphonProxyEnabled: CheckBox
+    private lateinit var radioGroupPsiphonProxyMode: RadioGroup
+    private lateinit var radioPsiphonProxySystem: RadioButton
+    private lateinit var radioPsiphonProxyCustom: RadioButton
+    private lateinit var psiphonProxyCustomSection: LinearLayout
+    private lateinit var psiphonProxyHostInput: EditText
+    private lateinit var psiphonProxyPortInput: EditText
+    private lateinit var chkPsiphonProxyAuth: CheckBox
+    private lateinit var psiphonProxyAuthSection: LinearLayout
+    private lateinit var psiphonProxyUserInput: EditText
+    private lateinit var psiphonProxyPassInput: EditText
+    private lateinit var psiphonProxyDomainInput: EditText
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
     private lateinit var btnPsiphonConfigMenu: Button
@@ -1695,6 +1722,8 @@ class MainActivity : AppCompatActivity() {
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
         aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
         aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
+        switchWarpCustomOverride = findViewById(R.id.switchWarpCustomOverride)
+        warpCustomOverrideSection = findViewById(R.id.warpCustomOverrideSection)
         warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
         warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
@@ -1730,6 +1759,18 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
+        chkPsiphonProxyEnabled = findViewById(R.id.chkPsiphonProxyEnabled)
+        radioGroupPsiphonProxyMode = findViewById(R.id.radioGroupPsiphonProxyMode)
+        radioPsiphonProxySystem = findViewById(R.id.radioPsiphonProxySystem)
+        radioPsiphonProxyCustom = findViewById(R.id.radioPsiphonProxyCustom)
+        psiphonProxyCustomSection = findViewById(R.id.psiphonProxyCustomSection)
+        psiphonProxyHostInput = findViewById(R.id.psiphonProxyHostInput)
+        psiphonProxyPortInput = findViewById(R.id.psiphonProxyPortInput)
+        chkPsiphonProxyAuth = findViewById(R.id.chkPsiphonProxyAuth)
+        psiphonProxyAuthSection = findViewById(R.id.psiphonProxyAuthSection)
+        psiphonProxyUserInput = findViewById(R.id.psiphonProxyUserInput)
+        psiphonProxyPassInput = findViewById(R.id.psiphonProxyPassInput)
+        psiphonProxyDomainInput = findViewById(R.id.psiphonProxyDomainInput)
         psiphonSummaryText = findViewById(R.id.psiphonSummaryText)
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
         btnPsiphonConfigMenu = findViewById(R.id.btnPsiphonConfigMenu)
@@ -2015,8 +2056,14 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = ""
             prefs.edit().remove(KEY_SAVED_WARP_EP).apply()
         }
-        // Only prefill manual UDP inputs if savedWarpEndpoint is an explicit non-MASQUE WireGuard UDP port
-        if (savedWarpEndpoint.isNotEmpty()) {
+        val hasCustomAether = prefs.getBoolean(KEY_AETHER_CUSTOM_ENABLED, false)
+        switchWarpCustomOverride.isChecked = hasCustomAether
+        val customIpSaved = prefs.getString(KEY_AETHER_CUSTOM_IP, null)
+        val customPortSaved = prefs.getString(KEY_AETHER_CUSTOM_PORT, null)
+        if (customIpSaved != null || customPortSaved != null) {
+            warpIpInput.setText(customIpSaved ?: "")
+            warpPortInput.setText(customPortSaved ?: "")
+        } else if (hasCustomAether && savedWarpEndpoint.isNotEmpty()) {
             val (hostStr, portNum) = RamerConfigEngine.splitHostPortSafe(savedWarpEndpoint)
             if (hostStr.isNotEmpty() && portNum != null && portNum !in listOf(443, 8443, 4443, 8095)) {
                 warpIpInput.setText(hostStr)
@@ -2045,6 +2092,21 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
+
+        chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
+        val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
+        if (restoredProxyMode.equals("system", ignoreCase = true)) {
+            radioPsiphonProxySystem.isChecked = true
+        } else {
+            radioPsiphonProxyCustom.isChecked = true
+        }
+        psiphonProxyHostInput.setText(prefs.getString(KEY_PSIPHON_PROXY_HOST, "127.0.0.1") ?: "127.0.0.1")
+        val restoredProxyPort = prefs.getInt(KEY_PSIPHON_PROXY_PORT, 10808).coerceIn(1, 65535)
+        psiphonProxyPortInput.setText(restoredProxyPort.toString())
+        chkPsiphonProxyAuth.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_AUTH, false)
+        psiphonProxyUserInput.setText(prefs.getString(KEY_PSIPHON_PROXY_USER, "") ?: "")
+        psiphonProxyPassInput.setText(prefs.getString(KEY_PSIPHON_PROXY_PASS, "") ?: "")
+        psiphonProxyDomainInput.setText(prefs.getString(KEY_PSIPHON_PROXY_DOMAIN, "") ?: "")
 
         ikev2ServerNameInput.setText(prefs.getString(KEY_IKEV2_SERVER_NAME, "") ?: "")
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
@@ -2217,7 +2279,14 @@ class MainActivity : AppCompatActivity() {
         if (::proxyAuthPassInput.isInitialized) proxyAuthPassInput.text.toString() else ""
 
     private fun aetherMasqueSniValue(): String =
-        if (::aetherMasqueSniInput.isInitialized) aetherMasqueSniInput.text.toString().trim() else ""
+        if (::aetherMasqueSniInput.isInitialized && (!::switchWarpCustomOverride.isInitialized || switchWarpCustomOverride.isChecked)) {
+            aetherMasqueSniInput.text.toString().trim()
+        } else {
+            ""
+        }
+
+    private fun psiphonProxyModeValue(): String =
+        if (::radioPsiphonProxySystem.isInitialized && radioPsiphonProxySystem.isChecked) "system" else "custom"
 
     private fun saveSelectionPrefs() {
         val splitPkgJson = JSONArray().apply {
@@ -2231,7 +2300,10 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
-            .putString(KEY_AETHER_MASQUE_SNI, aetherMasqueSniValue())
+            .putBoolean(KEY_AETHER_CUSTOM_ENABLED, if (::switchWarpCustomOverride.isInitialized) switchWarpCustomOverride.isChecked else false)
+            .putString(KEY_AETHER_CUSTOM_IP, if (::warpIpInput.isInitialized) warpIpInput.text.toString().trim() else "")
+            .putString(KEY_AETHER_CUSTOM_PORT, if (::warpPortInput.isInitialized) warpPortInput.text.toString().trim() else "")
+            .putString(KEY_AETHER_MASQUE_SNI, if (::aetherMasqueSniInput.isInitialized) aetherMasqueSniInput.text.toString().trim() else "")
             .putString(KEY_CONNECTION_MODE, connectionMode)
             .putString(KEY_PROXY_LISTEN_IP, proxyListenIpValue())
             .putInt(KEY_PROXY_SOCKS_PORT, proxySocksPortValue())
@@ -2252,6 +2324,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
+        val rawPort = if (::psiphonProxyPortInput.isInitialized) {
+            psiphonProxyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 10808
+        } else {
+            10808
+        }
         appPrefs()
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
@@ -2265,6 +2342,14 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_PSIPHON_VIA_AETHER, switchPsiphonViaAether.isChecked)
             .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
             .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
+            .putBoolean(KEY_PSIPHON_PROXY_ENABLED, chkPsiphonProxyEnabled.isChecked)
+            .putString(KEY_PSIPHON_PROXY_MODE, psiphonProxyModeValue())
+            .putString(KEY_PSIPHON_PROXY_HOST, psiphonProxyHostInput.text.toString().trim())
+            .putInt(KEY_PSIPHON_PROXY_PORT, rawPort)
+            .putBoolean(KEY_PSIPHON_PROXY_AUTH, chkPsiphonProxyAuth.isChecked)
+            .putString(KEY_PSIPHON_PROXY_USER, psiphonProxyUserInput.text.toString().trim())
+            .putString(KEY_PSIPHON_PROXY_PASS, psiphonProxyPassInput.text.toString())
+            .putString(KEY_PSIPHON_PROXY_DOMAIN, psiphonProxyDomainInput.text.toString().trim())
             .apply()
     }
 
@@ -3272,7 +3357,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        switchWarpCustomOverride.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    updateWarpCustomOverrideUI()
+                    saveSelectionPrefs()
+                    updatePickerValueLabels()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchWarpCustomOverride.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                    updateWarpCustomOverrideUI()
+                }
+            )
+        }
+
         warpEndpointPickerBtn.setOnClickListener {
+            if (!switchWarpCustomOverride.isChecked) return@setOnClickListener
             val allPickerEndpoints = RamerConfigEngine.CLEAN_WARP_ENDPOINTS + RamerConfigEngine.CLEAN_WARP_IPV6_ENDPOINTS
             val items = allPickerEndpoints.map {
                 val epKey = RamerConfigEngine.formatEndpoint(it.ip, it.port)
@@ -3296,6 +3401,7 @@ class MainActivity : AppCompatActivity() {
                             warpIpInput.setText(chosen.ip)
                             warpPortInput.setText(chosen.port.toString())
                             updatePickerValueLabels()
+                            saveSelectionPrefs()
                         }
                     )
                 }
@@ -3418,6 +3524,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        warpIpInput.addTextChangedListener(simpleWatcher {
+            if (!isSyncingProxyFields) {
+                updatePickerValueLabels()
+                saveSelectionPrefs()
+            }
+        })
+        warpPortInput.addTextChangedListener(simpleWatcher {
+            if (!isSyncingProxyFields) {
+                updatePickerValueLabels()
+                saveSelectionPrefs()
+            }
+        })
         aetherMasqueSniInput.addTextChangedListener(simpleWatcher {
             if (!isSyncingProxyFields) {
                 saveSelectionPrefs()
@@ -3501,9 +3619,10 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner("✓ IP، پورت و SNI سفارشی پاک شدند (رنج خودکار کلودفلر).")
                     }
                     "copy-json" -> {
-                        val manualIp = warpIpInput.text.toString().trim()
-                        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()
-                        val ep = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
+                        val customOn = switchWarpCustomOverride.isChecked
+                        val manualIp = if (customOn) warpIpInput.text.toString().trim() else ""
+                        val manualPort = if (customOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+                        val ep = if (customOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
                         val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
                             mode = "aether",
                             regime = currentRegime,
@@ -3521,6 +3640,7 @@ class MainActivity : AppCompatActivity() {
                             savedWarpEndpoint = ep,
                             warpJunkCount = if (chkWarpJunk.isChecked) 6 else 0,
                             warpDeepScan = switchWarpDeepScan.isChecked,
+                            aetherCustomEnabled = customOn,
                             aetherProto = aetherProto,
                             aetherTransport = aetherTransport,
                             killSwitch = chkKillSwitch.isChecked,
@@ -3533,7 +3653,7 @@ class MainActivity : AppCompatActivity() {
                             localHttpPort = proxyHttpPortValue(),
                             proxyAuthUser = proxyAuthUserValue(),
                             proxyAuthPass = proxyAuthPassValue(),
-                            masqueSni = aetherMasqueSniValue(),
+                            masqueSni = if (customOn) aetherMasqueSniValue() else "",
                             masqueDeepSni = switchWarpMasqueDeepSni.isChecked
                         )
                         copyToClipboard("Aether Config JSON", jsonStr)
@@ -3552,11 +3672,13 @@ class MainActivity : AppCompatActivity() {
                             isSyncingProxyFields = false
                         }
                         suppressSettingChangePrompt = true
+                        switchWarpCustomOverride.isChecked = false
                         switchWarpDeepScan.isChecked = false
                         switchWarpMasqueDeepSni.isChecked = false
                         suppressSettingChangePrompt = false
                         appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
+                        updateWarpCustomOverrideUI()
                         updatePickerValueLabels()
                         updateWarpScanIpModeUI()
                         updateSavedWarpBanner()
@@ -3830,6 +3952,48 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-psiphon-cdn-scan").start()
         }
 
+        chkPsiphonProxyEnabled.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت پروکسی HTTP در Psiphon باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    updatePsiphonProxyUI()
+                    savePsiphonPrefs()
+                    updatePsiphonUI()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    chkPsiphonProxyEnabled.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                    updatePsiphonProxyUI()
+                }
+            )
+        }
+        radioGroupPsiphonProxyMode.setOnCheckedChangeListener { _, _ ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            updatePsiphonProxyUI()
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
+        chkPsiphonProxyAuth.setOnCheckedChangeListener { _, _ ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            updatePsiphonProxyUI()
+            savePsiphonPrefs()
+        }
+        val psiphonProxyTextWatcher = simpleWatcher {
+            if (!isSyncingProxyFields) {
+                savePsiphonPrefs()
+                updatePsiphonUI()
+            }
+        }
+        psiphonProxyHostInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyPortInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyUserInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyPassInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyDomainInput.addTextChangedListener(psiphonProxyTextWatcher)
+
         btnApplyPsiphon.setOnClickListener {
             ensureWarpPsiphonPrivacyAccepted {
                 confirmApplyWhileConnected(
@@ -3912,6 +4076,7 @@ class MainActivity : AppCompatActivity() {
                         val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty {
                             RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
                         }
+                        val proxyPortVal = psiphonProxyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 10808
                         val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
                             mode = "psiphon",
                             regime = currentRegime,
@@ -3925,6 +4090,7 @@ class MainActivity : AppCompatActivity() {
                             enforceE2E = true,
                             antiAmp = true,
                             connectTimeoutSec = connectTimeoutSec,
+                            aetherCustomEnabled = switchWarpCustomOverride.isChecked,
                             psiphonMode = psiphonMode,
                             psiphonDirectProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto,
                             psiphonCdnProto = psiphonCdnProto,
@@ -3935,6 +4101,14 @@ class MainActivity : AppCompatActivity() {
                             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
                             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
                             psiphonViaAether = switchPsiphonViaAether.isChecked,
+                            psiphonProxyEnabled = chkPsiphonProxyEnabled.isChecked,
+                            psiphonProxyMode = psiphonProxyModeValue(),
+                            psiphonProxyHost = psiphonProxyHostInput.text.toString().trim(),
+                            psiphonProxyPort = proxyPortVal,
+                            psiphonProxyAuth = chkPsiphonProxyAuth.isChecked,
+                            psiphonProxyUser = psiphonProxyUserInput.text.toString().trim(),
+                            psiphonProxyPass = psiphonProxyPassInput.text.toString(),
+                            psiphonProxyDomain = psiphonProxyDomainInput.text.toString().trim(),
                             killSwitch = chkKillSwitch.isChecked,
                             adBlocker = chkAdBlocker.isChecked,
                             splitTunnelMode = splitTunnelMode,
@@ -3960,7 +4134,21 @@ class MainActivity : AppCompatActivity() {
                         switchPsiphonViaAether.isChecked = false
                         switchPsiphonBeastMode.isChecked = true
                         switchPsiphonDeepScan.isChecked = false
+                        chkPsiphonProxyEnabled.isChecked = false
+                        radioPsiphonProxyCustom.isChecked = true
+                        chkPsiphonProxyAuth.isChecked = false
                         suppressSettingChangePrompt = false
+                        isSyncingProxyFields = true
+                        try {
+                            psiphonProxyHostInput.setText("127.0.0.1")
+                            psiphonProxyPortInput.setText("10808")
+                            psiphonProxyUserInput.setText("")
+                            psiphonProxyPassInput.setText("")
+                            psiphonProxyDomainInput.setText("")
+                        } finally {
+                            isSyncingProxyFields = false
+                        }
+                        updatePsiphonProxyUI()
                         savePsiphonPrefs()
                         updatePsiphonUI()
                         updateProtocolUI()
@@ -9170,12 +9358,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
-        val manualIp = warpIpInput.text.toString().trim()
-        val manualPortStr = warpPortInput.text.toString().trim()
-        val manualPort = manualPortStr.toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
-        // Strict manual override: typed/picked IP+Port ALWAYS wins over any previously saved endpoint;
-        // blank IP leaves endpoint empty so Aether core races all diversified subnets concurrently.
+        val customEnabled = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        var manualIp = ""
+        var manualPort: Int? = null
+        if (customEnabled) {
+            manualIp = warpIpInput.text.toString().trim()
+            val manualPortStr = warpPortInput.text.toString().trim()
+            if (manualPortStr.isNotEmpty()) {
+                val parsedPort = manualPortStr.toIntOrNull()
+                if (parsedPort == null || parsedPort !in 1..65535) {
+                    connectionState = "disconnected"
+                    showHomeError("پورت واردشده در «تنظیم شخصی» Aether نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+                    renderHeroState()
+                    return
+                }
+                manualPort = parsedPort
+            }
+        }
+        val manualEp = if (customEnabled) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
+        // Strict manual override: when 'تنظیم شخصی' is ON, only entered IP/Port/SNI are tested;
+        // blank IP or Port remains automatic. When OFF, all custom values are cleared so Aether picks automatically.
         val primaryEp = manualEp
         val effSavedEp = manualEp
 
@@ -9204,6 +9406,7 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = effSavedEp,
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customEnabled,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             psiphonDataDir = mciDataDir,
@@ -9217,7 +9420,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = aetherMasqueSniValue(),
+            masqueSni = if (customEnabled) aetherMasqueSniValue() else "",
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked
         )
         startVpnWithProfile(nativeJson)
@@ -9225,6 +9428,37 @@ class MainActivity : AppCompatActivity() {
 
     private fun startIsolatedPsiphonConnection() {
         savePsiphonPrefs()
+        val proxyEnabled = chkPsiphonProxyEnabled.isChecked
+        val proxyMode = psiphonProxyModeValue()
+        val proxyHost = psiphonProxyHostInput.text.toString().trim()
+        val proxyPortRaw = psiphonProxyPortInput.text.toString().trim()
+        val proxyPort = proxyPortRaw.toIntOrNull()
+        val proxyAuth = chkPsiphonProxyAuth.isChecked
+        val proxyUser = psiphonProxyUserInput.text.toString().trim()
+        val proxyPass = psiphonProxyPassInput.text.toString()
+        val proxyDomain = psiphonProxyDomainInput.text.toString().trim()
+
+        if (proxyEnabled && proxyMode == "custom") {
+            if (proxyHost.isEmpty()) {
+                connectionState = "disconnected"
+                showHomeError("در تنظیمات پروکسی Psiphon، آدرس هاست (Host Address) را وارد کنید.")
+                renderHeroState()
+                return
+            }
+            if (proxyPort == null || proxyPort !in 1..65535) {
+                connectionState = "disconnected"
+                showHomeError("در تنظیمات پروکسی Psiphon، پورت نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+                renderHeroState()
+                return
+            }
+            if (proxyAuth && proxyUser.isEmpty()) {
+                connectionState = "disconnected"
+                showHomeError("در تنظیمات پروکسی Psiphon، با فعال بودن احراز هویت باید نام کاربری پروکسی را وارد کنید.")
+                renderHeroState()
+                return
+            }
+        }
+
         val effProvider = psiphonCdnProvider.ifEmpty { "auto" }
         val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty {
             RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
@@ -9232,10 +9466,11 @@ class MainActivity : AppCompatActivity() {
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
         val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
-        val viaAether = switchPsiphonViaAether.isChecked
-        val manualIp = warpIpInput.text.toString().trim()
-        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
+        val viaAether = !proxyEnabled && switchPsiphonViaAether.isChecked
+        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
+        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
         val junkCount = if (chkWarpJunk.isChecked) 6 else 0
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
@@ -9255,6 +9490,7 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = if (viaAether) manualEp else "",
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customAetherOn,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             psiphonMode = psiphonMode,
@@ -9267,6 +9503,14 @@ class MainActivity : AppCompatActivity() {
             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
             psiphonViaAether = viaAether,
+            psiphonProxyEnabled = proxyEnabled,
+            psiphonProxyMode = proxyMode,
+            psiphonProxyHost = proxyHost,
+            psiphonProxyPort = proxyPort ?: 10808,
+            psiphonProxyAuth = proxyAuth,
+            psiphonProxyUser = proxyUser,
+            psiphonProxyPass = proxyPass,
+            psiphonProxyDomain = proxyDomain,
             psiphonSshUser = "",
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir,
@@ -9280,7 +9524,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = aetherMasqueSniValue(),
+            masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked
         )
         startVpnWithProfile(nativeJson)
@@ -11543,13 +11787,18 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto · همه کشورها" else RamerConfigEngine.countryDisplayLabel(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
-                val chainPrefix = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
+                val proxyTag = if (chkPsiphonProxyEnabled.isChecked) {
+                    if (psiphonProxyModeValue() == "system") " · پروکسی HTTP سیستم" else " · پروکسی ${psiphonProxyHostInput.text.toString().trim()}:${psiphonProxyPortInput.text.toString().trim()}"
+                } else {
+                    ""
+                }
+                val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
                 val detail = when (psiphonMode) {
-                    "cdn-fronting" -> "CDN: $psiphonCdnProvider (${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel"
-                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
-                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
-                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
-                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel"
+                    "cdn-fronting" -> "CDN: $psiphonCdnProvider (${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel$proxyTag"
+                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel$proxyTag"
+                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel$proxyTag"
+                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel$proxyTag"
+                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel$proxyTag"
                 }
                 val modeTitle = when (psiphonMode) {
                     "turbo-steady" -> "Turbo Steady"
@@ -11590,7 +11839,24 @@ class MainActivity : AppCompatActivity() {
                 btnHomeQuickAction.text = "تنظیم DNS"
             }
             else -> {
-                if (savedWarpEndpoint.isNotEmpty()) {
+                val customOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+                val customEp = if (customOn) {
+                    RamerConfigEngine.formatAetherCustomEndpoint(
+                        warpIpInput.text.toString().trim(),
+                        warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                    )
+                } else {
+                    ""
+                }
+                val customSni = if (customOn) aetherMasqueSniValue() else ""
+                if (customOn && (customEp.isNotEmpty() || customSni.isNotEmpty())) {
+                    val epLabel = listOfNotNull(
+                        customEp.takeIf { it.isNotEmpty() },
+                        customSni.takeIf { it.isNotEmpty() }?.let { "SNI: $it" }
+                    ).joinToString(" · ")
+                    homeProtocolSummaryText.text = "🎯 تنظیم شخصی Aether فعال: $epLabel (تست انحصاری)"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
+                } else if (savedWarpEndpoint.isNotEmpty()) {
                     homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست سریع اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
@@ -11608,7 +11874,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateWarpCustomOverrideUI() {
+        if (!::switchWarpCustomOverride.isInitialized) return
+        val enabled = switchWarpCustomOverride.isChecked
+        warpCustomOverrideSection.alpha = if (enabled) 1f else 0.45f
+        warpEndpointPickerBtn.isEnabled = enabled
+        warpEndpointPickerBtn.isClickable = enabled
+        warpEndpointPickerBtn.isFocusable = enabled
+        warpIpInput.isEnabled = enabled
+        warpIpInput.isFocusable = enabled
+        warpIpInput.isFocusableInTouchMode = enabled
+        warpPortInput.isEnabled = enabled
+        warpPortInput.isFocusable = enabled
+        warpPortInput.isFocusableInTouchMode = enabled
+        aetherMasqueSniInput.isEnabled = enabled
+        aetherMasqueSniInput.isFocusable = enabled
+        aetherMasqueSniInput.isFocusableInTouchMode = enabled
+    }
+
+    private fun updatePsiphonProxyUI() {
+        if (!::chkPsiphonProxyEnabled.isInitialized) return
+        val proxyOn = chkPsiphonProxyEnabled.isChecked
+        val customMode = proxyOn && radioPsiphonProxyCustom.isChecked
+        val authOn = customMode && chkPsiphonProxyAuth.isChecked
+
+        radioPsiphonProxySystem.isEnabled = proxyOn
+        radioPsiphonProxyCustom.isEnabled = proxyOn
+        radioGroupPsiphonProxyMode.alpha = if (proxyOn) 1f else 0.45f
+
+        psiphonProxyCustomSection.alpha = if (customMode) 1f else 0.45f
+        psiphonProxyHostInput.isEnabled = customMode
+        psiphonProxyHostInput.isFocusable = customMode
+        psiphonProxyHostInput.isFocusableInTouchMode = customMode
+        psiphonProxyPortInput.isEnabled = customMode
+        psiphonProxyPortInput.isFocusable = customMode
+        psiphonProxyPortInput.isFocusableInTouchMode = customMode
+        chkPsiphonProxyAuth.isEnabled = customMode
+
+        psiphonProxyAuthSection.alpha = if (authOn) 1f else 0.45f
+        psiphonProxyUserInput.isEnabled = authOn
+        psiphonProxyUserInput.isFocusable = authOn
+        psiphonProxyUserInput.isFocusableInTouchMode = authOn
+        psiphonProxyPassInput.isEnabled = authOn
+        psiphonProxyPassInput.isFocusable = authOn
+        psiphonProxyPassInput.isFocusableInTouchMode = authOn
+        psiphonProxyDomainInput.isEnabled = authOn
+        psiphonProxyDomainInput.isFocusable = authOn
+        psiphonProxyDomainInput.isFocusableInTouchMode = authOn
+    }
+
     private fun updatePsiphonUI() {
+        updatePsiphonProxyUI()
         val modeBtns = listOf(
             "auto" to psiphonModeAutoBtn,
             "turbo-steady" to psiphonModeTurboBtn,
@@ -11629,15 +11945,20 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: ${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (${psiphonRegion.uppercase(Locale.US)})"
-        val chainLabel = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
+        val proxyBadge = if (chkPsiphonProxyEnabled.isChecked) {
+            if (psiphonProxyModeValue() == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: ${psiphonProxyHostInput.text.toString().trim()}:${psiphonProxyPortInput.text.toString().trim()}"
+        } else {
+            ""
+        }
+        val chainLabel = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
         val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
         val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
-            "direct" -> "${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
-            "conduit" -> "${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge"
-            "cdn-fronting" -> "${chainLabel}حالت CDN Fronting · ${psiphonCdnProvider.uppercase(Locale.US)} · ${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge"
+            "turbo-steady" -> "${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: ${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge$proxyBadge"
+            "direct" -> "${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: ${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge$proxyBadge"
+            "conduit" -> "${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge$proxyBadge"
+            "cdn-fronting" -> "${chainLabel}حالت CDN Fronting · ${psiphonCdnProvider.uppercase(Locale.US)} · ${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge$proxyBadge"
+            else -> "${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge$proxyBadge"
         }
     }
 
@@ -12821,6 +13142,10 @@ class MainActivity : AppCompatActivity() {
                     CompoundButtonCompat.setButtonTintList(v, checkboxTint)
                     v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#CBD5E1"))
                 }
+                is RadioButton -> {
+                    CompoundButtonCompat.setButtonTintList(v, checkboxTint)
+                    v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#CBD5E1"))
+                }
                 is SwitchCompat -> {
                     v.thumbTintList = switchThumbTint
                     v.trackTintList = switchTrackTint
@@ -12844,7 +13169,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (v is Button) {
+            if (v is Button && v !is RadioButton && v !is CheckBox && v !is SwitchCompat) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnImportV2rayFile, btnImportV2rayQr, btnShareActiveV2ray,
                     btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
@@ -12908,6 +13233,7 @@ class MainActivity : AppCompatActivity() {
 
         updateThemeButtonsUI()
         updateWarpScanIpModeUI()
+        updateWarpCustomOverrideUI()
         updateProxyModeUI()
         switchConfigSubTab(selectedProtocol)
         updateProtocolUI()

@@ -2868,97 +2868,142 @@
                         </LinearLayout>
 
                         <LinearLayout
-                            android:id="@+id/warpEndpointPickerBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="46dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:clickable="true"
-                            android:focusable="true"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="14dp"
-                            android:paddingEnd="14dp">
+                            android:orientation="horizontal">
 
-                            <TextView
-                                android:id="@+id/warpEndpointValueText"
+                            <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:singleLine="true"
-                                android:text="خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
-                                android:textColor="#F8FAFC"
-                                android:textSize="12.5sp"
-                                android:textStyle="bold" />
+                                android:orientation="vertical">
 
-                            <TextView
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="تنظیم شخصی"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="خاموش = انتخاب خودکار کامل برنامه · روشن = فقط IP/پورت/SNI واردشده تست می‌شود (فیلد خالی = خودکار)"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchWarpCustomOverride"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
-                                android:text="▾"
-                                android:textColor="#38BDF8"
-                                android:textSize="15sp"
-                                android:textStyle="bold" />
+                                android:checked="false"
+                                android:text="" />
                         </LinearLayout>
 
                         <LinearLayout
+                            android:id="@+id/warpCustomOverrideSection"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:orientation="horizontal">
+                            android:orientation="vertical">
 
-                            <EditText
-                                android:id="@+id/warpIpInput"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="2"
+                            <LinearLayout
+                                android:id="@+id/warpEndpointPickerBtn"
+                                android:layout_width="match_parent"
+                                android:layout_height="46dp"
                                 android:background="@drawable/bg_input"
                                 android:tag="bg_input"
-                                android:hint="IP دلخواه Aether (خالی = خودکار)"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingStart="14dp"
+                                android:paddingEnd="14dp">
+
+                                <TextView
+                                    android:id="@+id/warpEndpointValueText"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:singleLine="true"
+                                    android:text="خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:text="▾"
+                                    android:textColor="#38BDF8"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="horizontal">
+
+                                <EditText
+                                    android:id="@+id/warpIpInput"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="2"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="IP دلخواه Aether (خالی = خودکار)"
+                                    android:paddingStart="12dp"
+                                    android:paddingEnd="12dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="13sp" />
+
+                                <EditText
+                                    android:id="@+id/warpPortInput"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="پورت (خودکار)"
+                                    android:inputType="number"
+                                    android:paddingStart="12dp"
+                                    android:paddingEnd="12dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <EditText
+                                android:id="@+id/aetherMasqueSniInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="42dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="MASQUE SNI دلخواه (خالی = تست خودکار ۲۳ دامنه مجاز)"
+                                android:inputType="textNoSuggestions"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:singleLine="true"
                                 android:textColor="#F8FAFC"
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
-                                android:textSize="13sp" />
-
-                            <EditText
-                                android:id="@+id/warpPortInput"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="پورت (خودکار)"
-                                android:inputType="number"
-                                android:paddingStart="12dp"
-                                android:paddingEnd="12dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="13sp" />
+                                android:textSize="12.5sp" />
                         </LinearLayout>
-
-                        <EditText
-                            android:id="@+id/aetherMasqueSniInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="MASQUE SNI دلخواه (خالی = تست خودکار ۲۳ دامنه مجاز)"
-                            android:inputType="textNoSuggestions"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12.5sp" />
 
                         <TextView
                             android:id="@+id/warpCredsInfoText"
@@ -3638,6 +3683,232 @@
                             android:text="تست واقعی مسیر Psiphon Meek روی لبه Fastly (pypi.org / پورت ۸۰) و Akamai"
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/psiphonProxySettingsCard"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_glass_card"
+                        android:tag="bg_glass_card"
+                        android:orientation="vertical"
+                        android:padding="14dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="تنظیمات پروکسی"
+                            android:textColor="#34D399"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <CheckBox
+                            android:id="@+id/chkPsiphonProxyEnabled"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:checked="false"
+                            android:text="اتصال از طریق پروکسی HTTP"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <RadioGroup
+                            android:id="@+id/radioGroupPsiphonProxyMode"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical">
+
+                            <RadioButton
+                                android:id="@+id/radioPsiphonProxySystem"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="استفاده از تنظیمات شبکه سیستم"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp" />
+
+                            <RadioButton
+                                android:id="@+id/radioPsiphonProxyCustom"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                android:text="استفاده از تنظیمات زیر:"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp" />
+                        </RadioGroup>
+
+                        <LinearLayout
+                            android:id="@+id/psiphonProxyCustomSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="2"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginBottom="4dp"
+                                        android:text="آدرس هاست"
+                                        android:textColor="#94A3B8"
+                                        android:textSize="11sp" />
+
+                                    <EditText
+                                        android:id="@+id/psiphonProxyHostInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="40dp"
+                                        android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
+                                        android:hint="127.0.0.1"
+                                        android:inputType="textNoSuggestions"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:text="127.0.0.1"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="12.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginBottom="4dp"
+                                        android:text="پورت"
+                                        android:textColor="#94A3B8"
+                                        android:textSize="11sp" />
+
+                                    <EditText
+                                        android:id="@+id/psiphonProxyPortInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="40dp"
+                                        android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
+                                        android:hint="10808"
+                                        android:inputType="number"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:text="10808"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="12.5sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <CheckBox
+                                android:id="@+id/chkPsiphonProxyAuth"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:checked="false"
+                                android:text="احراز هویت پروکسی"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp" />
+
+                            <LinearLayout
+                                android:id="@+id/psiphonProxyAuthSection"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="4dp"
+                                    android:text="نام کاربری پروکسی"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="11sp" />
+
+                                <EditText
+                                    android:id="@+id/psiphonProxyUserInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="40dp"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="Proxy username"
+                                    android:inputType="textNoSuggestions"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="12.5sp" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:layout_marginBottom="4dp"
+                                    android:text="رمز عبور پروکسی"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="11sp" />
+
+                                <EditText
+                                    android:id="@+id/psiphonProxyPassInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="40dp"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="Proxy password"
+                                    android:inputType="textPassword"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="12.5sp" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:layout_marginBottom="4dp"
+                                    android:text="دامنه پروکسی (اختیاری)"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="11sp" />
+
+                                <EditText
+                                    android:id="@+id/psiphonProxyDomainInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="40dp"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="Domain for proxy authentication"
+                                    android:inputType="textNoSuggestions"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="12.5sp" />
+                            </LinearLayout>
+                        </LinearLayout>
                     </LinearLayout>
 
                     <TextView

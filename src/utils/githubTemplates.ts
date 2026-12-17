@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.1.9';
+  const safeVersion = cfg.version.trim() || '1.2.0';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -400,7 +400,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.1.9}"
+          APP_VERSION="\${APP_VERSION:-1.2.0}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -408,22 +408,26 @@ jobs:
           fi
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## ${safeName} \${RELEASE_TAG} — Signed Release APKs & Play App Bundle"
+            echo "## نسخه رسمی ${safeName} \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
-            echo "- **Build:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` on \\\`\${GITHUB_REF_NAME:-main}\\\`)"
-            echo "- **Supported ABIs:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
-            echo "- **Signing & Hardening:** Dedicated Release Keystore (no debug fallback), R8/ProGuard obfuscation, \\\`debuggable=false\\\`, strict AndroidKeyStore AES-256-GCM vault, RFC 7748 X25519 keys, Verified TLS & Kill Switch IPv6 enforcement"
+            echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
+            echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
-            echo "### Artifacts & SHA-256 Checksums"
+            echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
+            echo "- **افزودن بخش «تنظیمات پروکسی» در سایفون (Psiphon):** امکان فعال یا غیرفعال‌سازی اتصال از طریق پروکسی HTTP (خاموش به‌صورت پیش‌فرض و قفل هنگام خاموش بودن)، انتخاب بین تنظیمات شبکه سیستم یا تنظیمات دستی (Host Address و Port) و پشتیبانی کامل از احراز هویت پروکسی (نام کاربری، رمز عبور و دامنه اختیاری) در هسته Go."
+            echo "- **افزودن بخش «تنظیم شخصی» در Aether:** کلید روشن/خاموش در بالای تنظیمات IP، پورت و SNI (خاموش به‌صورت پیش‌فرض و غیرقابل ویرایش هنگام خاموش بودن)؛ هنگام فعال بودن هر فیلد خالی به‌صورت خودکار انتخاب می‌شود و در صورت وارد کردن IP و پورت دلخواه، برنامه صرفاً روی همان آی‌پی و پورت تست انجام داده و در صورت عدم پاسخ‌گویی پیام خطای دقیق نمایش می‌دهد."
+            echo "- **بهبود پایداری، امنیت و امضای Release:** استفاده از Release Keystore اختصاصی، بهینه‌سازی R8 و اعمال محدودیت‌های سخت‌گیرانه Kill Switch و اعتبارسنجی گواهی TLS."
+            echo ""
+            echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
             cat release-outputs/ramer-release.sha256
             echo "\\\`\\\`\\\`"
             echo ""
-            echo "### Recent Commits"
+            echo "### آخرین تغییرات (Commits)"
             git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG (Signed Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه رسمی" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -813,6 +817,7 @@ import (
 	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4459,7 +4464,81 @@ func (e *Engine) getWgNet() *netstack.Net {
 	return e.wgNet
 }
 
+type aetherStrictCustomSpec struct {
+	Enabled   bool
+	IP        string
+	Port      int
+	CustomSni string
+}
+
+func parseStrictAetherCustomSpec(prof ClientProfile) aetherStrictCustomSpec {
+	spec := aetherStrictCustomSpec{
+		Enabled:   prof.AetherCustomEnabled,
+		CustomSni: strings.TrimSpace(prof.MasqueSni),
+	}
+	if !spec.Enabled {
+		return spec
+	}
+	rawEp := strings.TrimSpace(strings.Split(prof.Endpoint, "->")[0])
+	if rawEp == "" {
+		return spec
+	}
+	if strings.HasPrefix(rawEp, ":") {
+		if p, err := strconv.Atoi(strings.TrimPrefix(rawEp, ":")); err == nil && p >= 1 && p <= 65535 {
+			spec.Port = p
+		}
+		return spec
+	}
+	if h, pStr, err := net.SplitHostPort(rawEp); err == nil {
+		spec.IP = strings.Trim(strings.TrimSpace(h), "[]")
+		if p, pErr := strconv.Atoi(strings.TrimSpace(pStr)); pErr == nil && p >= 1 && p <= 65535 {
+			spec.Port = p
+		}
+		return spec
+	}
+	spec.IP = strings.Trim(rawEp, "[]")
+	return spec
+}
+
+func rewriteEndpointsWithPort(endpoints []string, port int) []string {
+	if port < 1 || port > 65535 {
+		return endpoints
+	}
+	portStr := strconv.Itoa(port)
+	seen := make(map[string]bool, len(endpoints))
+	out := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		h, _, err := net.SplitHostPort(strings.TrimSpace(ep))
+		if err != nil || strings.TrimSpace(h) == "" {
+			continue
+		}
+		nep := net.JoinHostPort(strings.Trim(strings.TrimSpace(h), "[]"), portStr)
+		if !seen[nep] {
+			seen[nep] = true
+			out = append(out, nep)
+		}
+	}
+	return out
+}
+
+func isMasquePortNumber(port int) bool {
+	return port == 443 || port == 8443 || port == 4443 || port == 8095
+}
+
 func (e *Engine) buildAetherUdpCandidates(savedEp string) []string {
+	spec := parseStrictAetherCustomSpec(e.profile)
+	if spec.Enabled && spec.IP != "" {
+		if spec.Port > 0 {
+			return []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
+		}
+		ports := []string{"2408", "500", "1701", "4500", "880", "894"}
+		strictOut := make([]string, 0, len(ports))
+		for _, p := range ports {
+			strictOut = append(strictOut, net.JoinHostPort(spec.IP, p))
+		}
+		return strictOut
+	}
+
 	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	out := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	addCand := func(raw string) {
@@ -4495,6 +4574,9 @@ func (e *Engine) buildAetherUdpCandidates(savedEp string) []string {
 		for _, ep := range warpDeepScanExtraEndpoints {
 			addCand(ep)
 		}
+	}
+	if spec.Enabled && spec.Port > 0 {
+		return rewriteEndpointsWithPort(out, spec.Port)
 	}
 	return out
 }
@@ -6834,10 +6916,12 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			}
 			isCustomSni = true
 		}
-		addCleanSni(fallbackMasqueSni) // consumer-masque.cloudflareclient.com
-		addCleanSni(defaultMasqueSni)  // www.cloudflare.com
-		addCleanSni("cloudflareaccess.com")
-		addCleanSni("zero-trust-client.cloudflareclient.com")
+		if !isCustomSni {
+			addCleanSni(fallbackMasqueSni) // consumer-masque.cloudflareclient.com
+			addCleanSni(defaultMasqueSni)  // www.cloudflare.com
+			addCleanSni("cloudflareaccess.com")
+			addCleanSni("zero-trust-client.cloudflareclient.com")
+		}
 	} else {
 		sniCands, isCustomSni = resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 		if len(sniCands) > 1 {
@@ -7163,6 +7247,17 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 }
 
 func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) []string {
+	spec := parseStrictAetherCustomSpec(e.profile)
+	if spec.Enabled && spec.IP != "" {
+		if spec.Port > 0 {
+			return []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
+		}
+		return []string{
+			net.JoinHostPort(spec.IP, "443"),
+			net.JoinHostPort(spec.IP, "8443"),
+		}
+	}
+
 	var prefs []string
 	if ep := normalizeAetherMaskEndpoint(strings.Split(e.profile.Endpoint, "->")[0]); ep != "" {
 		prefs = append(prefs, ep)
@@ -7225,6 +7320,9 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 			i4++
 		}
 	}
+	if spec.Enabled && spec.Port > 0 {
+		return rewriteEndpointsWithPort(dialList, spec.Port)
+	}
 	return dialList
 }
 
@@ -7242,58 +7340,85 @@ func (e *Engine) startMciWarpSession(
 ) {
 	_ = baseJunk
 	plan := resolveAetherPlan(e.profile.Regime, e.profile.AetherProto, e.profile.AetherTransport)
+	spec := parseStrictAetherCustomSpec(e.profile)
 
-	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
-	wgV4Pool := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
-	wgV6Pool := make([]string, 0, len(mciWarpIPv6Endpoints)+4)
-	addWg := func(raw string) {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.Contains(trimmed, "->") {
-			return
+	var wgCandidates []string
+	if spec.Enabled && spec.IP != "" {
+		if spec.Port > 0 {
+			wgCandidates = []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
+			if plan.Proto == "auto" {
+				if isMasquePortNumber(spec.Port) {
+					plan.AllowWireGuard = false
+				} else {
+					plan.AllowMasque = false
+				}
+			}
+		} else {
+			wgCandidates = append([]string(nil), baseCandidates...)
 		}
-		if _, p, err := net.SplitHostPort(trimmed); err == nil {
-			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+	} else {
+		seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
+		wgV4Pool := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
+		wgV6Pool := make([]string, 0, len(mciWarpIPv6Endpoints)+4)
+		addWg := func(raw string) {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || strings.Contains(trimmed, "->") {
 				return
 			}
-		}
-		nep := normalizeAetherUdpEndpoint(trimmed)
-		if nep != "" && !seen[nep] {
-			seen[nep] = true
-			if isIPv6MaskEndpoint(nep) {
-				wgV6Pool = append(wgV6Pool, nep)
-			} else {
-				wgV4Pool = append(wgV4Pool, nep)
+			if _, p, err := net.SplitHostPort(trimmed); err == nil {
+				if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+					return
+				}
+			}
+			nep := normalizeAetherUdpEndpoint(trimmed)
+			if nep != "" && !seen[nep] {
+				seen[nep] = true
+				if isIPv6MaskEndpoint(nep) {
+					wgV6Pool = append(wgV6Pool, nep)
+				} else {
+					wgV4Pool = append(wgV4Pool, nep)
+				}
 			}
 		}
-	}
-	addWg(e.profile.Endpoint)
-	addWg(savedEp)
-	for _, c := range baseCandidates {
-		addWg(c)
-	}
-	for _, ex := range mciWarpExtraEndpoints {
-		addWg(ex)
-	}
-	for _, def := range defaultWarpFallbackEndpoints {
-		addWg(def)
-	}
-	for _, ep6 := range mciWarpIPv6Endpoints {
-		addWg(ep6)
-	}
-
-	wgCandidates := make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
-	w4, w6 := 0, 0
-	for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
-		for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
-			wgCandidates = append(wgCandidates, wgV4Pool[w4])
-			w4++
+		addWg(e.profile.Endpoint)
+		addWg(savedEp)
+		for _, c := range baseCandidates {
+			addWg(c)
 		}
-		if w6 < len(wgV6Pool) {
-			wgCandidates = append(wgCandidates, wgV6Pool[w6])
-			w6++
-		} else if w4 < len(wgV4Pool) {
-			wgCandidates = append(wgCandidates, wgV4Pool[w4])
-			w4++
+		for _, ex := range mciWarpExtraEndpoints {
+			addWg(ex)
+		}
+		for _, def := range defaultWarpFallbackEndpoints {
+			addWg(def)
+		}
+		for _, ep6 := range mciWarpIPv6Endpoints {
+			addWg(ep6)
+		}
+
+		wgCandidates = make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
+		w4, w6 := 0, 0
+		for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
+			for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
+				wgCandidates = append(wgCandidates, wgV4Pool[w4])
+				w4++
+			}
+			if w6 < len(wgV6Pool) {
+				wgCandidates = append(wgCandidates, wgV6Pool[w6])
+				w6++
+			} else if w4 < len(wgV4Pool) {
+				wgCandidates = append(wgCandidates, wgV4Pool[w4])
+				w4++
+			}
+		}
+		if spec.Enabled && spec.Port > 0 {
+			wgCandidates = rewriteEndpointsWithPort(wgCandidates, spec.Port)
+			if plan.Proto == "auto" {
+				if isMasquePortNumber(spec.Port) {
+					plan.AllowWireGuard = false
+				} else {
+					plan.AllowMasque = false
+				}
+			}
 		}
 	}
 
@@ -7361,7 +7486,14 @@ func (e *Engine) startMciWarpSession(
 				return
 			}
 
+			maxMasqueRounds := 0
+			if spec.Enabled && spec.IP != "" {
+				maxMasqueRounds = 2
+			}
 			for masqueRound := 0; e.running.Load() && masqueCtx.Err() == nil && time.Now().Before(deadline); masqueRound++ {
+				if maxMasqueRounds > 0 && masqueRound >= maxMasqueRounds {
+					return
+				}
 				if masqueRound > 0 {
 					select {
 					case <-masqueCtx.Done():
@@ -7489,7 +7621,14 @@ func (e *Engine) startMciWarpSession(
 			}()
 
 			// Zero artificial sleep! Race WireGuard concurrently from t=0 on diverse UDP endpoints.
+			maxWgRounds := 0
+			if spec.Enabled && spec.IP != "" {
+				maxWgRounds = 2
+			}
 			for wgRound := 0; e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline); wgRound++ {
+				if maxWgRounds > 0 && wgRound >= maxWgRounds {
+					return
+				}
 				if wgRound > 0 {
 					select {
 					case <-wgCtx.Done():
@@ -7689,6 +7828,19 @@ func (e *Engine) startMciWarpSession(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Aether تا %d ثانیه برقرار نشد؛ لطفاً اینترنت یا حالت انتقال (H2/H3) را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		if spec.Enabled && (spec.IP != "" || spec.Port > 0 || spec.CustomSni != "") {
+			parts := make([]string, 0, 3)
+			if spec.IP != "" {
+				parts = append(parts, "IP: "+spec.IP)
+			}
+			if spec.Port > 0 {
+				parts = append(parts, fmt.Sprintf("Port: %d", spec.Port))
+			}
+			if spec.CustomSni != "" {
+				parts = append(parts, "SNI: "+spec.CustomSni)
+			}
+			failMsg = fmt.Sprintf("اتصال Aether با تنظیم شخصی (%s) برقرار نشد؛ IP، پورت یا SNI واردشده پاسخ نداد.", strings.Join(parts, " · "))
+		}
 		e.markFailed(failMsg, "اتصال Aether ناموفق")
 	}
 }
@@ -7780,10 +7932,13 @@ func (e *Engine) mciSwarmSupervisor(
 	defer func() { _ = recover() }()
 
 	plan := resolveAetherPlan(e.profile.Regime, e.profile.AetherProto, e.profile.AetherTransport)
+	spec := parseStrictAetherCustomSpec(e.profile)
 	// Single nested Gool channels skip raw MASQUE warmup unless base proto is MASQUE
 	allowMasquePool := plan.AllowMasque && !plan.UseGoolWGOverM && !plan.UseMasqueInM
 	targetMasqueLegs := 3
-	if plan.Regime == "extreme" || plan.Regime == "blackout" {
+	if spec.Enabled && spec.IP != "" {
+		targetMasqueLegs = 1
+	} else if plan.Regime == "extreme" || plan.Regime == "blackout" {
 		targetMasqueLegs = 4
 	}
 	masqueCursor := 1
@@ -9009,6 +9164,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9081,7 +9237,16 @@ type ClientProfile struct {
 	PsiphonBeastMode   *bool    \`json:"psiphon_beast_mode"\`
 	PsiphonDeepScan    bool     \`json:"psiphon_deep_scan"\`
 	PsiphonViaAether   *bool    \`json:"psiphon_via_aether"\`
+	PsiphonProxyEnabled bool    \`json:"psiphon_proxy_enabled"\`
+	PsiphonProxyMode    string  \`json:"psiphon_proxy_mode"\`
+	PsiphonProxyHost    string  \`json:"psiphon_proxy_host"\`
+	PsiphonProxyPort    int     \`json:"psiphon_proxy_port"\`
+	PsiphonProxyAuth    bool    \`json:"psiphon_proxy_auth"\`
+	PsiphonProxyUser    string  \`json:"psiphon_proxy_user"\`
+	PsiphonProxyPass    string  \`json:"psiphon_proxy_pass"\`
+	PsiphonProxyDomain  string  \`json:"psiphon_proxy_domain"\`
 	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
+	AetherCustomEnabled bool    \`json:"aether_custom_enabled"\`
 	AetherProto         string   \`json:"aether_proto"\`
 	AetherTransport     string   \`json:"aether_transport"\`
 	Ikev2Host           string   \`json:"ikev2_host"\`
@@ -12408,6 +12573,103 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 	return netip.AddrPort{}, nil, fmt.Errorf("تایم‌اوت مرحله اول Aether پس از %d ثانیه", childTimeout)
 }
 
+func normalizeHttpProxyHostInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	s = strings.TrimSuffix(s, "/")
+	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
+		s = h
+	}
+	return strings.Trim(s, "[]")
+}
+
+func resolvePsiphonHttpProxyConfig(prof ClientProfile) (enabled bool, upstreamURL string, hostPort string, errMsg string) {
+	if !prof.PsiphonProxyEnabled {
+		return false, "", "", ""
+	}
+	mode := strings.ToLower(strings.TrimSpace(prof.PsiphonProxyMode))
+	if mode == "" {
+		if strings.TrimSpace(prof.PsiphonProxyHost) != "" {
+			mode = "custom"
+		} else {
+			mode = "system"
+		}
+	}
+	if mode == "system" {
+		host := normalizeHttpProxyHostInput(prof.PsiphonProxyHost)
+		port := prof.PsiphonProxyPort
+		if host != "" && port >= 1 && port <= 65535 {
+			hp := net.JoinHostPort(host, strconv.Itoa(port))
+			u := &url.URL{Scheme: "http", Host: hp}
+			return true, u.String(), hp, ""
+		}
+		for _, envKey := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			envVal := strings.TrimSpace(os.Getenv(envKey))
+			if envVal == "" {
+				continue
+			}
+			candidate := envVal
+			if !strings.Contains(candidate, "://") {
+				candidate = "http://" + candidate
+			}
+			u, err := url.Parse(candidate)
+			if err != nil {
+				continue
+			}
+			h := strings.TrimSpace(u.Hostname())
+			pStr := strings.TrimSpace(u.Port())
+			if h == "" {
+				continue
+			}
+			if pStr == "" {
+				pStr = "8080"
+			}
+			pNum, pErr := strconv.Atoi(pStr)
+			if pErr != nil || pNum < 1 || pNum > 65535 {
+				continue
+			}
+			u.Scheme = "http"
+			hp := net.JoinHostPort(h, strconv.Itoa(pNum))
+			u.Host = hp
+			return true, u.String(), hp, ""
+		}
+		return true, "", "", "پروکسی شبکه سیستم در دستگاه تنظیم نشده یا شناسایی نشد؛ لطفاً در بخش تنظیمات پروکسی گزینه «استفاده از تنظیمات زیر» را انتخاب و هاست/پورت را وارد کنید."
+	}
+
+	host := normalizeHttpProxyHostInput(prof.PsiphonProxyHost)
+	if host == "" {
+		return true, "", "", "لطفاً آدرس هاست پروکسی HTTP را وارد کنید."
+	}
+	port := prof.PsiphonProxyPort
+	if port < 1 || port > 65535 {
+		return true, "", "", "پورت پروکسی HTTP نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد)."
+	}
+	hp := net.JoinHostPort(host, strconv.Itoa(port))
+	u := &url.URL{
+		Scheme: "http",
+		Host:   hp,
+	}
+	if prof.PsiphonProxyAuth {
+		user := strings.TrimSpace(prof.PsiphonProxyUser)
+		if user == "" {
+			return true, "", "", "برای احراز هویت پروکسی، نام کاربری الزامی است."
+		}
+		domain := strings.TrimSpace(prof.PsiphonProxyDomain)
+		if domain != "" && !strings.Contains(user, "\\\\") {
+			user = domain + "\\\\" + user
+		}
+		u.User = url.UserPassword(user, prof.PsiphonProxyPass)
+	}
+	return true, u.String(), hp, ""
+}
+
 // startPsiphonSession connects Psiphon using direct standalone paths OR (when psiphon_via_aether is ON)
 // connects to Aether first and tunnels Psiphon through the live Aether SOCKS5 leg.
 func (e *Engine) startPsiphonSession() {
@@ -12417,7 +12679,24 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
-	viaAether := e.profile.isPsiphonViaAether()
+	proxyEnabled, customProxyURL, customProxyHostPort, proxyErr := resolvePsiphonHttpProxyConfig(e.profile)
+	if proxyErr != "" {
+		e.markFailed(proxyErr, "تنظیمات پروکسی HTTP نامعتبر")
+		return
+	}
+	if proxyEnabled {
+		if probeConn, dErr := net.DialTimeout("tcp", customProxyHostPort, 2200*time.Millisecond); dErr != nil {
+			e.markFailed(
+				fmt.Sprintf("اتصال به پروکسی HTTP (%s) ناموفق بود؛ از فعال بودن پروکسی اطمینان حاصل کنید. (%v)", customProxyHostPort, dErr),
+				"خطای پروکسی HTTP",
+			)
+			return
+		} else {
+			_ = probeConn.Close()
+		}
+	}
+
+	viaAether := !proxyEnabled && e.profile.isPsiphonViaAether()
 	if viaAether {
 		if strings.EqualFold(e.profile.Regime, "auto") || strings.EqualFold(e.profile.Regime, "standard") {
 			e.profile.Regime = "hyper"
@@ -12461,31 +12740,33 @@ func (e *Engine) startPsiphonSession() {
 		}
 		viaAetherAddr = ap
 		e.activeTransport.Store("مرحله ۲/۲: Aether متصل شد · در حال اتصال Psiphon از طریق Aether...")
+	} else if proxyEnabled {
+		e.activeTransport.Store(fmt.Sprintf("Psiphon (HTTP Proxy %s): اتصال از طریق پروکسی HTTP...", customProxyHostPort))
 	} else {
 		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
 	}
 
-	// Path 1: Built-in Free Psiphon Engine (or chained Aether <- Psiphon when viaAether is enabled)
+	// Path 1: Built-in Free Psiphon Engine (or chained Aether <- Psiphon / explicit HTTP Proxy)
 	var label string
 	switch mode {
 	case "cdn-fronting":
 		label = "CDN-Fronting"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store(fmt.Sprintf("Psiphon CDN Fronting (%s): اسکن IPهای تمیز CloudFront/Fastly/CF...", cdnProvider))
 		}
 	case "conduit":
 		label = "Conduit"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
 		}
 	case "turbo-steady":
 		label = "Turbo-Steady"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
 		}
 	case "direct":
 		label = "Direct"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
 		}
 	default:
@@ -12493,7 +12774,7 @@ func (e *Engine) startPsiphonSession() {
 	}
 
 	userEdges := parsePsiphonEdgeIPs(e.profile.PsiphonCdnEdgeIps)
-	e.establishPsiphonFreeBackboneWithChain(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr)
+	e.establishPsiphonFreeBackboneWithProxy(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr, customProxyURL, customProxyHostPort)
 }
 
 func (e *Engine) dialPsiphonSSH(endpoint, user, pass, directProto, cdnHost string) (*ssh.Client, error) {
@@ -13686,6 +13967,22 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 	viaAether bool,
 	viaAetherAddr netip.AddrPort,
 ) {
+	e.establishPsiphonFreeBackboneWithProxy(deadline, modeLabel, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr, "", "")
+}
+
+func (e *Engine) establishPsiphonFreeBackboneWithProxy(
+	deadline time.Time,
+	modeLabel string,
+	mode string,
+	directProto string,
+	cdnProvider string,
+	cdnHost string,
+	userEdges []string,
+	viaAether bool,
+	viaAetherAddr netip.AddrPort,
+	customProxyURL string,
+	customProxyHostPort string,
+) {
 	defer func() { _ = recover() }()
 
 	// Helper to immediately abort and await any prior global psiphon-tunnel-core controller
@@ -13714,9 +14011,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 	abortAndWaitGlobalPsiphon(8 * time.Second)
 
+	hasHttpProxy := strings.TrimSpace(customProxyURL) != ""
 	var bridge *psiphonSocksBridge
 	var bridgeAddrPort netip.AddrPort
-	if viaAether {
+	if hasHttpProxy {
+		bridgeAddrPort = netip.AddrPort{}
+	} else if viaAether {
 		bridgeAddrPort = viaAetherAddr
 	} else {
 		var bridgeLn net.Listener
@@ -13831,6 +14131,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		connectedProto.Store("")
 		var connectedRegion atomic.Value
 		connectedRegion.Store("")
+		var upstreamProxyErr atomic.Value
+		upstreamProxyErr.Store("")
 
 		go func(cCode string, ap netip.AddrPort) {
 			defer func() {
@@ -13850,9 +14152,10 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithChainOptions(
+			err := runDirectPsiphonControllerWithProxyOptions(
 				pCtx,
 				bridgeAddrPort,
+				customProxyURL,
 				baseDir,
 				ap,
 				cCode,
@@ -13866,6 +14169,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
 					switch evType {
+					case "UpstreamProxyError":
+						if msg, ok := data["message"].(string); ok && strings.TrimSpace(msg) != "" {
+							upstreamProxyErr.Store(strings.TrimSpace(msg))
+						} else if errS, ok := data["error"].(string); ok && strings.TrimSpace(errS) != "" {
+							upstreamProxyErr.Store(strings.TrimSpace(errS))
+						}
 					case "ConnectingServer":
 						if tp, ok := data["tunnelProtocol"].(string); ok && tp != "" {
 							connectedProto.Store(tp)
@@ -13882,6 +14191,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 								if tp != "" {
 									if viaAether {
 										e.activeTransport.Store(fmt.Sprintf("Aether ← Psiphon متصل (%s · %s)", tp, regUpper))
+									} else if hasHttpProxy {
+										e.activeTransport.Store(fmt.Sprintf("Psiphon (HTTP Proxy) متصل (%s · %s)", tp, regUpper))
 									} else {
 										e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
 									}
@@ -13907,6 +14218,11 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					}
 				},
 			)
+			if err == nil {
+				if pErrMsg, _ := upstreamProxyErr.Load().(string); pErrMsg != "" {
+					err = errors.New("پروکسی HTTP: " + pErrMsg)
+				}
+			}
 			select {
 			case runErrCh <- err:
 			default:
@@ -14048,6 +14364,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					prefix := "Psiphon متصل"
 					if viaAether {
 						prefix = "Aether ← Psiphon متصل"
+					} else if hasHttpProxy {
+						prefix = fmt.Sprintf("Psiphon متصل (پروکسی HTTP %s)", customProxyHostPort)
 					}
 					h := markPassConnected(fmt.Sprintf("%s (%s)", prefix, strings.Join(bannerParts, " · ")))
 					return h, true, ""
@@ -14219,9 +14537,9 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected (skipped when tunneling via Aether)
+		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected (skipped when tunneling via Aether or explicit HTTP proxy)
 		ensureCdnScanned := func() {
-			if viaAether || preScanned || bridge == nil || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
+			if viaAether || hasHttpProxy || preScanned || bridge == nil || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
 				return
 			}
 			preScanned = true
@@ -14237,7 +14555,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		if !viaAether && activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
+		if !viaAether && !hasHttpProxy && activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
 			ensureCdnScanned()
 		}
 
@@ -14426,7 +14744,9 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Auto یا CDN Fronting را امتحان کنید.", modeLabel, e.timeoutSec)
-		if viaAether {
+		if hasHttpProxy {
+			failMsg = fmt.Sprintf("اتصال Psiphon از طریق پروکسی HTTP (%s) برقرار نشد؛ تنظیمات پروکسی (هاست، پورت یا احراز هویت) را بررسی کنید.", customProxyHostPort)
+		} else if viaAether {
 			failMsg = fmt.Sprintf("اتصال مرحله دوم Psiphon از طریق Aether (%s) برقرار نشد؛ می‌توانید منطقه را روی Auto بگذارید یا Aether to Psiphon را تست کنید.", modeLabel)
 		} else if mode == "cdn-fronting" && preferredCountry != "" {
 			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت استفاده کنید.", preferredCountry)
@@ -24009,6 +24329,42 @@ func runDirectPsiphonControllerWithChainOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithProxyOptions(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		cdnProto,
+		hintProto,
+		strictHint,
+		viaAether,
+		"",
+		timeoutSec,
+		beastMode,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithProxyOptions(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	viaAether bool,
+	explicitUpstreamProxy string,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	select {
 	case psiphonCtrlSem <- struct{}{}:
 		defer func() { <-psiphonCtrlSem }()
@@ -24030,7 +24386,9 @@ func runDirectPsiphonControllerWithChainOptions(
 		}
 	}()
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, viaAether)
+	cleanHttpProxy := strings.TrimSpace(explicitUpstreamProxy)
+	tcpOnlyUpstream := viaAether || cleanHttpProxy != ""
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, tcpOnlyUpstream)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -24043,16 +24401,19 @@ func runDirectPsiphonControllerWithChainOptions(
 	if egressRegion == "AUTO" {
 		egressRegion = ""
 	}
-	upstreamProxy := psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, viaAether)
-	if upstreamProxy != "" || viaAether {
+	upstreamProxy := cleanHttpProxy
+	if upstreamProxy == "" {
+		upstreamProxy = psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, viaAether)
+	}
+	if upstreamProxy != "" || tcpOnlyUpstream {
 		fragProb = 0.0
 	}
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
 		workerPool = 12
-	} else if viaAether {
-		// Keep concurrent handshakes well balanced over the child Aether netstack leg so Stage 1->2 never saturates
+	} else if tcpOnlyUpstream {
+		// Keep concurrent handshakes well balanced over upstream proxy / Aether netstack leg
 		if beastMode {
 			workerPool = 18
 		} else {
@@ -32001,6 +32362,116 @@ func TestAetherDualStackScannerAndH2H3Winner(t *testing.T) {
 		}
 	}
 }
+
+func TestPsiphonHttpProxyAndStrictAetherCustomSpec(t *testing.T) {
+	// 1. Psiphon HTTP Proxy disabled
+	enabled, urlStr, hp, errMsg := resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: false,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "127.0.0.1",
+		PsiphonProxyPort:    10808,
+	})
+	if enabled || urlStr != "" || hp != "" || errMsg != "" {
+		t.Fatalf("expected disabled proxy to return empty state, got enabled=%v url=%q err=%q", enabled, urlStr, errMsg)
+	}
+
+	// 2. Psiphon HTTP Proxy custom mode with auth + domain
+	enabled, urlStr, hp, errMsg = resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "127.0.0.1",
+		PsiphonProxyPort:    10808,
+		PsiphonProxyAuth:    true,
+		PsiphonProxyUser:    "alice",
+		PsiphonProxyPass:    "secret!",
+		PsiphonProxyDomain:  "CORP",
+	})
+	if !enabled || errMsg != "" || hp != "127.0.0.1:10808" || !strings.Contains(urlStr, "CORP%5Calice:secret%21@127.0.0.1:10808") {
+		t.Fatalf("unexpected custom auth proxy result: enabled=%v url=%q hp=%q err=%q", enabled, urlStr, hp, errMsg)
+	}
+
+	// 3. Psiphon HTTP Proxy validation errors on missing host / missing auth user
+	_, _, _, errMissingHost := resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "",
+		PsiphonProxyPort:    10808,
+	})
+	if errMissingHost == "" {
+		t.Fatalf("expected validation error when custom proxy host is empty")
+	}
+	_, _, _, errMissingUser := resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "127.0.0.1",
+		PsiphonProxyPort:    10808,
+		PsiphonProxyAuth:    true,
+		PsiphonProxyUser:    "",
+	})
+	if errMissingUser == "" {
+		t.Fatalf("expected validation error when proxy auth is enabled with empty username")
+	}
+
+	// 4. Psiphon HTTP Proxy system mode reads HTTP_PROXY env fallback cleanly
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:8118")
+	enabled, urlStr, hp, errMsg = resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "system",
+	})
+	if !enabled || errMsg != "" || hp != "127.0.0.1:8118" || urlStr != "http://127.0.0.1:8118" {
+		t.Fatalf("expected system env proxy fallback 127.0.0.1:8118, got enabled=%v url=%q hp=%q err=%q", enabled, urlStr, hp, errMsg)
+	}
+
+	// 5. Aether Strict Custom Spec: IP + Port isolates exclusively to that single endpoint
+	strictBoth := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			AetherCustomEnabled: true,
+			Endpoint:            "162.159.198.42:8443",
+			MasqueSni:           "chatgpt.com",
+		},
+	}
+	mStrictBoth := strictBoth.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}}, "188.114.97.3:443")
+	if len(mStrictBoth) != 1 || mStrictBoth[0] != "162.159.198.42:8443" {
+		t.Fatalf("expected strict IP+Port MASQUE list [162.159.198.42:8443], got %v", mStrictBoth)
+	}
+	wStrictBoth := strictBoth.buildAetherUdpCandidates("162.159.192.1:2408")
+	if len(wStrictBoth) != 1 || wStrictBoth[0] != "162.159.198.42:8443" {
+		t.Fatalf("expected strict IP+Port UDP list [162.159.198.42:8443], got %v", wStrictBoth)
+	}
+
+	// 6. Aether Strict Custom Spec: IP only leaves Port automatic for that exact IP
+	strictIpOnly := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			AetherCustomEnabled: true,
+			Endpoint:            "162.159.195.10",
+		},
+	}
+	mStrictIp := strictIpOnly.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}}, "")
+	if len(mStrictIp) != 2 || mStrictIp[0] != "162.159.195.10:443" || mStrictIp[1] != "162.159.195.10:8443" {
+		t.Fatalf("expected strict IP-only MASQUE ports [443,8443] for 162.159.195.10, got %v", mStrictIp)
+	}
+
+	// 7. Aether Strict Custom Spec: Port only leaves IP automatic while rewriting every endpoint port
+	strictPortOnly := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			AetherCustomEnabled: true,
+			Endpoint:            ":8443",
+		},
+	}
+	mStrictPort := strictPortOnly.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}}, "")
+	if len(mStrictPort) == 0 {
+		t.Fatalf("expected strict Port-only MASQUE candidates")
+	}
+	for _, ep := range mStrictPort {
+		if !strings.HasSuffix(ep, ":8443") {
+			t.Fatalf("expected every port-only MASQUE candidate to use :8443, got %s", ep)
+		}
+	}
+}
+
 `;
 
   const rootGradle = `plugins {
@@ -36723,97 +37194,142 @@ dependencies {
                         </LinearLayout>
 
                         <LinearLayout
-                            android:id="@+id/warpEndpointPickerBtn"
                             android:layout_width="match_parent"
-                            android:layout_height="46dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:clickable="true"
-                            android:focusable="true"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
                             android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="14dp"
-                            android:paddingEnd="14dp">
+                            android:orientation="horizontal">
 
-                            <TextView
-                                android:id="@+id/warpEndpointValueText"
+                            <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:ellipsize="end"
-                                android:singleLine="true"
-                                android:text="خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
-                                android:textColor="#F8FAFC"
-                                android:textSize="12.5sp"
-                                android:textStyle="bold" />
+                                android:orientation="vertical">
 
-                            <TextView
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="تنظیم شخصی"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="خاموش = انتخاب خودکار کامل برنامه · روشن = فقط IP/پورت/SNI واردشده تست می‌شود (فیلد خالی = خودکار)"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchWarpCustomOverride"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginStart="8dp"
-                                android:text="▾"
-                                android:textColor="#38BDF8"
-                                android:textSize="15sp"
-                                android:textStyle="bold" />
+                                android:checked="false"
+                                android:text="" />
                         </LinearLayout>
 
                         <LinearLayout
+                            android:id="@+id/warpCustomOverrideSection"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:orientation="horizontal">
+                            android:orientation="vertical">
 
-                            <EditText
-                                android:id="@+id/warpIpInput"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="2"
+                            <LinearLayout
+                                android:id="@+id/warpEndpointPickerBtn"
+                                android:layout_width="match_parent"
+                                android:layout_height="46dp"
                                 android:background="@drawable/bg_input"
                                 android:tag="bg_input"
-                                android:hint="IP دلخواه Aether (خالی = خودکار)"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal"
+                                android:paddingStart="14dp"
+                                android:paddingEnd="14dp">
+
+                                <TextView
+                                    android:id="@+id/warpEndpointValueText"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:singleLine="true"
+                                    android:text="خودکار هوشمند (رقابت همزمان رنج‌های تمیز کلودفلر)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:text="▾"
+                                    android:textColor="#38BDF8"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="horizontal">
+
+                                <EditText
+                                    android:id="@+id/warpIpInput"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="2"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="IP دلخواه Aether (خالی = خودکار)"
+                                    android:paddingStart="12dp"
+                                    android:paddingEnd="12dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="13sp" />
+
+                                <EditText
+                                    android:id="@+id/warpPortInput"
+                                    android:layout_width="0dp"
+                                    android:layout_height="42dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="پورت (خودکار)"
+                                    android:inputType="number"
+                                    android:paddingStart="12dp"
+                                    android:paddingEnd="12dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+
+                            <EditText
+                                android:id="@+id/aetherMasqueSniInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="42dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="MASQUE SNI دلخواه (خالی = تست خودکار ۲۳ دامنه مجاز)"
+                                android:inputType="textNoSuggestions"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
                                 android:singleLine="true"
                                 android:textColor="#F8FAFC"
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
-                                android:textSize="13sp" />
-
-                            <EditText
-                                android:id="@+id/warpPortInput"
-                                android:layout_width="0dp"
-                                android:layout_height="42dp"
-                                android:layout_weight="1"
-                                android:background="@drawable/bg_input"
-                                android:tag="bg_input"
-                                android:hint="پورت (خودکار)"
-                                android:inputType="number"
-                                android:paddingStart="12dp"
-                                android:paddingEnd="12dp"
-                                android:singleLine="true"
-                                android:textColor="#F8FAFC"
-                                android:textColorHint="#64748B"
-                                android:textDirection="ltr"
-                                android:textSize="13sp" />
+                                android:textSize="12.5sp" />
                         </LinearLayout>
-
-                        <EditText
-                            android:id="@+id/aetherMasqueSniInput"
-                            android:layout_width="match_parent"
-                            android:layout_height="42dp"
-                            android:layout_marginTop="8dp"
-                            android:background="@drawable/bg_input"
-                            android:tag="bg_input"
-                            android:hint="MASQUE SNI دلخواه (خالی = تست خودکار ۲۳ دامنه مجاز)"
-                            android:inputType="textNoSuggestions"
-                            android:paddingStart="12dp"
-                            android:paddingEnd="12dp"
-                            android:singleLine="true"
-                            android:textColor="#F8FAFC"
-                            android:textColorHint="#64748B"
-                            android:textDirection="ltr"
-                            android:textSize="12.5sp" />
 
                         <TextView
                             android:id="@+id/warpCredsInfoText"
@@ -37493,6 +38009,232 @@ dependencies {
                             android:text="تست واقعی مسیر Psiphon Meek روی لبه Fastly (pypi.org / پورت ۸۰) و Akamai"
                             android:textColor="#94A3B8"
                             android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/psiphonProxySettingsCard"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_glass_card"
+                        android:tag="bg_glass_card"
+                        android:orientation="vertical"
+                        android:padding="14dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="تنظیمات پروکسی"
+                            android:textColor="#34D399"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <CheckBox
+                            android:id="@+id/chkPsiphonProxyEnabled"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:checked="false"
+                            android:text="اتصال از طریق پروکسی HTTP"
+                            android:textColor="#E2E8F0"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <RadioGroup
+                            android:id="@+id/radioGroupPsiphonProxyMode"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical">
+
+                            <RadioButton
+                                android:id="@+id/radioPsiphonProxySystem"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="استفاده از تنظیمات شبکه سیستم"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp" />
+
+                            <RadioButton
+                                android:id="@+id/radioPsiphonProxyCustom"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:checked="true"
+                                android:text="استفاده از تنظیمات زیر:"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp" />
+                        </RadioGroup>
+
+                        <LinearLayout
+                            android:id="@+id/psiphonProxyCustomSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="2"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginBottom="4dp"
+                                        android:text="آدرس هاست"
+                                        android:textColor="#94A3B8"
+                                        android:textSize="11sp" />
+
+                                    <EditText
+                                        android:id="@+id/psiphonProxyHostInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="40dp"
+                                        android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
+                                        android:hint="127.0.0.1"
+                                        android:inputType="textNoSuggestions"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:text="127.0.0.1"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="12.5sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginBottom="4dp"
+                                        android:text="پورت"
+                                        android:textColor="#94A3B8"
+                                        android:textSize="11sp" />
+
+                                    <EditText
+                                        android:id="@+id/psiphonProxyPortInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="40dp"
+                                        android:background="@drawable/bg_input"
+                                        android:tag="bg_input"
+                                        android:hint="10808"
+                                        android:inputType="number"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:singleLine="true"
+                                        android:text="10808"
+                                        android:textColor="#F8FAFC"
+                                        android:textColorHint="#64748B"
+                                        android:textDirection="ltr"
+                                        android:textSize="12.5sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+
+                            <CheckBox
+                                android:id="@+id/chkPsiphonProxyAuth"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:checked="false"
+                                android:text="احراز هویت پروکسی"
+                                android:textColor="#CBD5E1"
+                                android:textSize="12sp" />
+
+                            <LinearLayout
+                                android:id="@+id/psiphonProxyAuthSection"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="4dp"
+                                    android:text="نام کاربری پروکسی"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="11sp" />
+
+                                <EditText
+                                    android:id="@+id/psiphonProxyUserInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="40dp"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="Proxy username"
+                                    android:inputType="textNoSuggestions"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="12.5sp" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:layout_marginBottom="4dp"
+                                    android:text="رمز عبور پروکسی"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="11sp" />
+
+                                <EditText
+                                    android:id="@+id/psiphonProxyPassInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="40dp"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="Proxy password"
+                                    android:inputType="textPassword"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="12.5sp" />
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:layout_marginBottom="4dp"
+                                    android:text="دامنه پروکسی (اختیاری)"
+                                    android:textColor="#94A3B8"
+                                    android:textSize="11sp" />
+
+                                <EditText
+                                    android:id="@+id/psiphonProxyDomainInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="40dp"
+                                    android:background="@drawable/bg_input"
+                                    android:tag="bg_input"
+                                    android:hint="Domain for proxy authentication"
+                                    android:inputType="textNoSuggestions"
+                                    android:paddingStart="10dp"
+                                    android:paddingEnd="10dp"
+                                    android:singleLine="true"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textDirection="ltr"
+                                    android:textSize="12.5sp" />
+                            </LinearLayout>
+                        </LinearLayout>
                     </LinearLayout>
 
                     <TextView
@@ -41872,6 +42614,15 @@ object RamerConfigEngine {
         return if (port != null && port in 1..65535) "$bracketedHost:$port" else bracketedHost
     }
 
+    fun formatAetherCustomEndpoint(host: String, port: Int?): String {
+        val cleanHost = host.trim()
+        val validPort = port?.takeIf { it in 1..65535 }
+        if (cleanHost.isEmpty()) {
+            return if (validPort != null) ":$validPort" else ""
+        }
+        return formatEndpoint(cleanHost, validPort)
+    }
+
     val AETHER_PROTOCOLS = listOf(
         "auto" to "خودکار هوشمند (MASQUE H2 + WireGuard)",
         "masque" to "MASQUE",
@@ -45140,6 +45891,20 @@ object RamerConfigEngine {
         return SafetyAuditSummary(passCount, checks.size, riskLevel, batteryLabel, checks)
     }
 
+    fun readSystemHttpProxy(): Pair<String, Int>? {
+        val h1 = (System.getProperty("http.proxyHost") ?: "").trim()
+        val p1 = (System.getProperty("http.proxyPort") ?: "").trim().toIntOrNull()
+        if (h1.isNotEmpty() && p1 != null && p1 in 1..65535) {
+            return h1 to p1
+        }
+        val h2 = (System.getProperty("https.proxyHost") ?: "").trim()
+        val p2 = (System.getProperty("https.proxyPort") ?: "").trim().toIntOrNull()
+        if (h2.isNotEmpty() && p2 != null && p2 in 1..65535) {
+            return h2 to p2
+        }
+        return null
+    }
+
     fun buildNativeTunnelProfile(
         mode: String,
         regime: String,
@@ -45157,6 +45922,7 @@ object RamerConfigEngine {
         savedWarpEndpoint: String = "",
         warpJunkCount: Int = 4,
         warpDeepScan: Boolean = false,
+        aetherCustomEnabled: Boolean = false,
         aetherProto: String = "auto",
         aetherTransport: String = "auto",
         xrayConfigJson: String = "",
@@ -45182,6 +45948,14 @@ object RamerConfigEngine {
         psiphonBeastMode: Boolean = true,
         psiphonDeepScan: Boolean = false,
         psiphonViaAether: Boolean = true,
+        psiphonProxyEnabled: Boolean = false,
+        psiphonProxyMode: String = "custom",
+        psiphonProxyHost: String = "",
+        psiphonProxyPort: Int = 10808,
+        psiphonProxyAuth: Boolean = false,
+        psiphonProxyUser: String = "",
+        psiphonProxyPass: String = "",
+        psiphonProxyDomain: String = "",
         psiphonSshUser: String = "",
         psiphonSshPass: String = "",
         psiphonDataDir: String = "",
@@ -45254,15 +46028,18 @@ object RamerConfigEngine {
         val effSocksPort = localSocksPort.coerceIn(1024, 65535)
         val effHttpPort = localHttpPort.coerceIn(1024, 65535)
         val effConnMode = if (connectionMode.equals("proxy", ignoreCase = true)) "proxy" else "vpn"
+        val isAetherMode = mode == "aether" || mode == "warp"
+        val effEndpoint = if (isAetherMode && !aetherCustomEnabled) "" else endpoint
+        val effMasqueSni = if ((isAetherMode || mode == "psiphon") && !aetherCustomEnabled) "" else masqueSni.trim()
 
         return JSONObject().apply {
             put("mode", mode)
             put("connection_mode", effConnMode)
             put("regime", regime)
-            put("endpoint", endpoint)
+            put("endpoint", effEndpoint)
             put("connect_timeout_sec", connectTimeoutSec.coerceIn(15, 360))
             put("sni", sni)
-            if (masqueSni.trim().isNotEmpty()) put("masque_sni", masqueSni.trim())
+            if (effMasqueSni.isNotEmpty()) put("masque_sni", effMasqueSni)
             put("shared_secret", sharedSecret.ifEmpty { "ramer-session-key" })
             put("fragment_size", fragmentSize.coerceIn(0, 64))
             put("max_qps_per_resolver", maxQps.coerceIn(1, 10))
@@ -45283,11 +46060,12 @@ object RamerConfigEngine {
             }
 
             fun appendAetherOptions() {
+                val effSavedWarp = if (aetherCustomEnabled) savedWarpEndpoint else ""
                 val fallbacksArr = JSONArray()
                 val seenEps = HashSet<String>()
-                if (savedWarpEndpoint.isNotEmpty()) {
-                    fallbacksArr.put(savedWarpEndpoint)
-                    seenEps.add(savedWarpEndpoint)
+                if (effSavedWarp.isNotEmpty()) {
+                    fallbacksArr.put(effSavedWarp)
+                    seenEps.add(effSavedWarp)
                 }
                 CLEAN_WARP_ENDPOINTS.forEach {
                     val ep = "\${it.ip}:\${it.port}"
@@ -45303,7 +46081,8 @@ object RamerConfigEngine {
                     val ep = formatEndpoint(it.ip, it.port)
                     if (seenEps.add(ep)) fallbacksArr.put(ep)
                 }
-                if (savedWarpEndpoint.isNotEmpty()) put("saved_warp_endpoint", savedWarpEndpoint)
+                if (effSavedWarp.isNotEmpty()) put("saved_warp_endpoint", effSavedWarp)
+                put("aether_custom_enabled", aetherCustomEnabled)
                 put("warp_junk_count", warpJunkCount.coerceIn(0, 12))
                 put("warp_deep_scan", warpDeepScan)
                 put("masque_deep_sni", masqueDeepSni)
@@ -45334,8 +46113,32 @@ object RamerConfigEngine {
                     put("psiphon_cdn_host", psiphonCdnHost.ifEmpty { defaultSniForPsiphonProvider(effCdnProvider) })
                     put("psiphon_beast_mode", psiphonBeastMode)
                     put("psiphon_deep_scan", psiphonDeepScan)
-                    put("psiphon_via_aether", psiphonViaAether)
-                    if (psiphonViaAether) {
+                    val effViaAether = psiphonViaAether && !psiphonProxyEnabled
+                    put("psiphon_via_aether", effViaAether)
+                    put("psiphon_proxy_enabled", psiphonProxyEnabled)
+                    if (psiphonProxyEnabled) {
+                        val effProxyMode = if (psiphonProxyMode.equals("system", ignoreCase = true)) "system" else "custom"
+                        put("psiphon_proxy_mode", effProxyMode)
+                        if (effProxyMode == "system") {
+                            val sysProxy = readSystemHttpProxy()
+                            if (sysProxy != null) {
+                                put("psiphon_proxy_host", sysProxy.first)
+                                put("psiphon_proxy_port", sysProxy.second)
+                            }
+                        } else {
+                            put("psiphon_proxy_host", psiphonProxyHost.trim())
+                            put("psiphon_proxy_port", psiphonProxyPort.coerceIn(1, 65535))
+                            put("psiphon_proxy_auth", psiphonProxyAuth)
+                            if (psiphonProxyAuth) {
+                                put("psiphon_proxy_user", psiphonProxyUser.trim())
+                                put("psiphon_proxy_pass", psiphonProxyPass)
+                                if (psiphonProxyDomain.trim().isNotEmpty()) {
+                                    put("psiphon_proxy_domain", psiphonProxyDomain.trim())
+                                }
+                            }
+                        }
+                    }
+                    if (effViaAether) {
                         appendAetherOptions()
                     }
                     if (psiphonCdnEdgeIps.trim().isNotEmpty()) put("psiphon_cdn_edge_ips", psiphonCdnEdgeIps.trim())
@@ -46815,6 +47618,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -46902,6 +47707,14 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_BEAST_MODE = "psiphon_beast_mode"
         private const val KEY_PSIPHON_DEEP_SCAN = "psiphon_deep_scan"
         private const val KEY_PSIPHON_VIA_AETHER = "psiphon_via_aether"
+        private const val KEY_PSIPHON_PROXY_ENABLED = "psiphon_proxy_enabled"
+        private const val KEY_PSIPHON_PROXY_MODE = "psiphon_proxy_mode"
+        private const val KEY_PSIPHON_PROXY_HOST = "psiphon_proxy_host"
+        private const val KEY_PSIPHON_PROXY_PORT = "psiphon_proxy_port"
+        private const val KEY_PSIPHON_PROXY_AUTH = "psiphon_proxy_auth"
+        private const val KEY_PSIPHON_PROXY_USER = "psiphon_proxy_user"
+        private const val KEY_PSIPHON_PROXY_PASS = "psiphon_proxy_pass"
+        private const val KEY_PSIPHON_PROXY_DOMAIN = "psiphon_proxy_domain"
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
@@ -46944,6 +47757,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_SAVED_DNS_PROFILES = "saved_dns_profiles"
         private const val KEY_SELECTED_DNS_PROFILE_ID = "selected_dns_profile_id"
         private const val KEY_APP_THEME = "app_theme"
+        private const val KEY_AETHER_CUSTOM_ENABLED = "aether_custom_enabled"
+        private const val KEY_AETHER_CUSTOM_IP = "aether_custom_ip"
+        private const val KEY_AETHER_CUSTOM_PORT = "aether_custom_port"
         private const val KEY_AETHER_MASQUE_SNI = "aether_masque_sni"
         private const val KEY_CONNECTION_MODE = "connection_mode"
         private const val KEY_PROXY_LISTEN_IP = "proxy_listen_ip"
@@ -47334,6 +48150,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherProtoValueText: TextView
     private lateinit var aetherTransportPickerBtn: LinearLayout
     private lateinit var aetherTransportValueText: TextView
+    private lateinit var switchWarpCustomOverride: SwitchCompat
+    private lateinit var warpCustomOverrideSection: LinearLayout
     private lateinit var warpEndpointPickerBtn: LinearLayout
     private lateinit var warpEndpointValueText: TextView
     private lateinit var warpIpInput: EditText
@@ -47370,6 +48188,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var psiphonCdnEdgeIpInput: EditText
     private lateinit var btnScanPsiphonCdn: Button
     private lateinit var psiphonScanStatusText: TextView
+    private lateinit var chkPsiphonProxyEnabled: CheckBox
+    private lateinit var radioGroupPsiphonProxyMode: RadioGroup
+    private lateinit var radioPsiphonProxySystem: RadioButton
+    private lateinit var radioPsiphonProxyCustom: RadioButton
+    private lateinit var psiphonProxyCustomSection: LinearLayout
+    private lateinit var psiphonProxyHostInput: EditText
+    private lateinit var psiphonProxyPortInput: EditText
+    private lateinit var chkPsiphonProxyAuth: CheckBox
+    private lateinit var psiphonProxyAuthSection: LinearLayout
+    private lateinit var psiphonProxyUserInput: EditText
+    private lateinit var psiphonProxyPassInput: EditText
+    private lateinit var psiphonProxyDomainInput: EditText
     private lateinit var psiphonSummaryText: TextView
     private lateinit var btnApplyPsiphon: Button
     private lateinit var btnPsiphonConfigMenu: Button
@@ -48445,6 +49275,8 @@ class MainActivity : AppCompatActivity() {
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
         aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
         aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
+        switchWarpCustomOverride = findViewById(R.id.switchWarpCustomOverride)
+        warpCustomOverrideSection = findViewById(R.id.warpCustomOverrideSection)
         warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
         warpEndpointValueText = findViewById(R.id.warpEndpointValueText)
         warpIpInput = findViewById(R.id.warpIpInput)
@@ -48480,6 +49312,18 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnEdgeIpInput = findViewById(R.id.psiphonCdnEdgeIpInput)
         btnScanPsiphonCdn = findViewById(R.id.btnScanPsiphonCdn)
         psiphonScanStatusText = findViewById(R.id.psiphonScanStatusText)
+        chkPsiphonProxyEnabled = findViewById(R.id.chkPsiphonProxyEnabled)
+        radioGroupPsiphonProxyMode = findViewById(R.id.radioGroupPsiphonProxyMode)
+        radioPsiphonProxySystem = findViewById(R.id.radioPsiphonProxySystem)
+        radioPsiphonProxyCustom = findViewById(R.id.radioPsiphonProxyCustom)
+        psiphonProxyCustomSection = findViewById(R.id.psiphonProxyCustomSection)
+        psiphonProxyHostInput = findViewById(R.id.psiphonProxyHostInput)
+        psiphonProxyPortInput = findViewById(R.id.psiphonProxyPortInput)
+        chkPsiphonProxyAuth = findViewById(R.id.chkPsiphonProxyAuth)
+        psiphonProxyAuthSection = findViewById(R.id.psiphonProxyAuthSection)
+        psiphonProxyUserInput = findViewById(R.id.psiphonProxyUserInput)
+        psiphonProxyPassInput = findViewById(R.id.psiphonProxyPassInput)
+        psiphonProxyDomainInput = findViewById(R.id.psiphonProxyDomainInput)
         psiphonSummaryText = findViewById(R.id.psiphonSummaryText)
         btnApplyPsiphon = findViewById(R.id.btnApplyPsiphon)
         btnPsiphonConfigMenu = findViewById(R.id.btnPsiphonConfigMenu)
@@ -48765,8 +49609,14 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = ""
             prefs.edit().remove(KEY_SAVED_WARP_EP).apply()
         }
-        // Only prefill manual UDP inputs if savedWarpEndpoint is an explicit non-MASQUE WireGuard UDP port
-        if (savedWarpEndpoint.isNotEmpty()) {
+        val hasCustomAether = prefs.getBoolean(KEY_AETHER_CUSTOM_ENABLED, false)
+        switchWarpCustomOverride.isChecked = hasCustomAether
+        val customIpSaved = prefs.getString(KEY_AETHER_CUSTOM_IP, null)
+        val customPortSaved = prefs.getString(KEY_AETHER_CUSTOM_PORT, null)
+        if (customIpSaved != null || customPortSaved != null) {
+            warpIpInput.setText(customIpSaved ?: "")
+            warpPortInput.setText(customPortSaved ?: "")
+        } else if (hasCustomAether && savedWarpEndpoint.isNotEmpty()) {
             val (hostStr, portNum) = RamerConfigEngine.splitHostPortSafe(savedWarpEndpoint)
             if (hostStr.isNotEmpty() && portNum != null && portNum !in listOf(443, 8443, 4443, 8095)) {
                 warpIpInput.setText(hostStr)
@@ -48795,6 +49645,21 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
+
+        chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
+        val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
+        if (restoredProxyMode.equals("system", ignoreCase = true)) {
+            radioPsiphonProxySystem.isChecked = true
+        } else {
+            radioPsiphonProxyCustom.isChecked = true
+        }
+        psiphonProxyHostInput.setText(prefs.getString(KEY_PSIPHON_PROXY_HOST, "127.0.0.1") ?: "127.0.0.1")
+        val restoredProxyPort = prefs.getInt(KEY_PSIPHON_PROXY_PORT, 10808).coerceIn(1, 65535)
+        psiphonProxyPortInput.setText(restoredProxyPort.toString())
+        chkPsiphonProxyAuth.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_AUTH, false)
+        psiphonProxyUserInput.setText(prefs.getString(KEY_PSIPHON_PROXY_USER, "") ?: "")
+        psiphonProxyPassInput.setText(prefs.getString(KEY_PSIPHON_PROXY_PASS, "") ?: "")
+        psiphonProxyDomainInput.setText(prefs.getString(KEY_PSIPHON_PROXY_DOMAIN, "") ?: "")
 
         ikev2ServerNameInput.setText(prefs.getString(KEY_IKEV2_SERVER_NAME, "") ?: "")
         legacyHostInput.setText(prefs.getString(KEY_LEGACY_HOST, "") ?: "")
@@ -48967,7 +49832,14 @@ class MainActivity : AppCompatActivity() {
         if (::proxyAuthPassInput.isInitialized) proxyAuthPassInput.text.toString() else ""
 
     private fun aetherMasqueSniValue(): String =
-        if (::aetherMasqueSniInput.isInitialized) aetherMasqueSniInput.text.toString().trim() else ""
+        if (::aetherMasqueSniInput.isInitialized && (!::switchWarpCustomOverride.isInitialized || switchWarpCustomOverride.isChecked)) {
+            aetherMasqueSniInput.text.toString().trim()
+        } else {
+            ""
+        }
+
+    private fun psiphonProxyModeValue(): String =
+        if (::radioPsiphonProxySystem.isInitialized && radioPsiphonProxySystem.isChecked) "system" else "custom"
 
     private fun saveSelectionPrefs() {
         val splitPkgJson = JSONArray().apply {
@@ -48981,7 +49853,10 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
-            .putString(KEY_AETHER_MASQUE_SNI, aetherMasqueSniValue())
+            .putBoolean(KEY_AETHER_CUSTOM_ENABLED, if (::switchWarpCustomOverride.isInitialized) switchWarpCustomOverride.isChecked else false)
+            .putString(KEY_AETHER_CUSTOM_IP, if (::warpIpInput.isInitialized) warpIpInput.text.toString().trim() else "")
+            .putString(KEY_AETHER_CUSTOM_PORT, if (::warpPortInput.isInitialized) warpPortInput.text.toString().trim() else "")
+            .putString(KEY_AETHER_MASQUE_SNI, if (::aetherMasqueSniInput.isInitialized) aetherMasqueSniInput.text.toString().trim() else "")
             .putString(KEY_CONNECTION_MODE, connectionMode)
             .putString(KEY_PROXY_LISTEN_IP, proxyListenIpValue())
             .putInt(KEY_PROXY_SOCKS_PORT, proxySocksPortValue())
@@ -49002,6 +49877,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun savePsiphonPrefs() {
+        val rawPort = if (::psiphonProxyPortInput.isInitialized) {
+            psiphonProxyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 10808
+        } else {
+            10808
+        }
         appPrefs()
             .edit()
             .putString(KEY_PSIPHON_MODE, psiphonMode)
@@ -49015,6 +49895,14 @@ class MainActivity : AppCompatActivity() {
             .putBoolean(KEY_PSIPHON_VIA_AETHER, switchPsiphonViaAether.isChecked)
             .putBoolean(KEY_PSIPHON_BEAST_MODE, switchPsiphonBeastMode.isChecked)
             .putBoolean(KEY_PSIPHON_DEEP_SCAN, switchPsiphonDeepScan.isChecked)
+            .putBoolean(KEY_PSIPHON_PROXY_ENABLED, chkPsiphonProxyEnabled.isChecked)
+            .putString(KEY_PSIPHON_PROXY_MODE, psiphonProxyModeValue())
+            .putString(KEY_PSIPHON_PROXY_HOST, psiphonProxyHostInput.text.toString().trim())
+            .putInt(KEY_PSIPHON_PROXY_PORT, rawPort)
+            .putBoolean(KEY_PSIPHON_PROXY_AUTH, chkPsiphonProxyAuth.isChecked)
+            .putString(KEY_PSIPHON_PROXY_USER, psiphonProxyUserInput.text.toString().trim())
+            .putString(KEY_PSIPHON_PROXY_PASS, psiphonProxyPassInput.text.toString())
+            .putString(KEY_PSIPHON_PROXY_DOMAIN, psiphonProxyDomainInput.text.toString().trim())
             .apply()
     }
 
@@ -50022,7 +50910,27 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        switchWarpCustomOverride.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت «تنظیم شخصی» Aether باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    updateWarpCustomOverrideUI()
+                    saveSelectionPrefs()
+                    updatePickerValueLabels()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    switchWarpCustomOverride.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                    updateWarpCustomOverrideUI()
+                }
+            )
+        }
+
         warpEndpointPickerBtn.setOnClickListener {
+            if (!switchWarpCustomOverride.isChecked) return@setOnClickListener
             val allPickerEndpoints = RamerConfigEngine.CLEAN_WARP_ENDPOINTS + RamerConfigEngine.CLEAN_WARP_IPV6_ENDPOINTS
             val items = allPickerEndpoints.map {
                 val epKey = RamerConfigEngine.formatEndpoint(it.ip, it.port)
@@ -50046,6 +50954,7 @@ class MainActivity : AppCompatActivity() {
                             warpIpInput.setText(chosen.ip)
                             warpPortInput.setText(chosen.port.toString())
                             updatePickerValueLabels()
+                            saveSelectionPrefs()
                         }
                     )
                 }
@@ -50168,6 +51077,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        warpIpInput.addTextChangedListener(simpleWatcher {
+            if (!isSyncingProxyFields) {
+                updatePickerValueLabels()
+                saveSelectionPrefs()
+            }
+        })
+        warpPortInput.addTextChangedListener(simpleWatcher {
+            if (!isSyncingProxyFields) {
+                updatePickerValueLabels()
+                saveSelectionPrefs()
+            }
+        })
         aetherMasqueSniInput.addTextChangedListener(simpleWatcher {
             if (!isSyncingProxyFields) {
                 saveSelectionPrefs()
@@ -50251,9 +51172,10 @@ class MainActivity : AppCompatActivity() {
                         showInAppBanner("✓ IP، پورت و SNI سفارشی پاک شدند (رنج خودکار کلودفلر).")
                     }
                     "copy-json" -> {
-                        val manualIp = warpIpInput.text.toString().trim()
-                        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()
-                        val ep = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
+                        val customOn = switchWarpCustomOverride.isChecked
+                        val manualIp = if (customOn) warpIpInput.text.toString().trim() else ""
+                        val manualPort = if (customOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+                        val ep = if (customOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
                         val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
                             mode = "aether",
                             regime = currentRegime,
@@ -50271,6 +51193,7 @@ class MainActivity : AppCompatActivity() {
                             savedWarpEndpoint = ep,
                             warpJunkCount = if (chkWarpJunk.isChecked) 6 else 0,
                             warpDeepScan = switchWarpDeepScan.isChecked,
+                            aetherCustomEnabled = customOn,
                             aetherProto = aetherProto,
                             aetherTransport = aetherTransport,
                             killSwitch = chkKillSwitch.isChecked,
@@ -50283,7 +51206,7 @@ class MainActivity : AppCompatActivity() {
                             localHttpPort = proxyHttpPortValue(),
                             proxyAuthUser = proxyAuthUserValue(),
                             proxyAuthPass = proxyAuthPassValue(),
-                            masqueSni = aetherMasqueSniValue(),
+                            masqueSni = if (customOn) aetherMasqueSniValue() else "",
                             masqueDeepSni = switchWarpMasqueDeepSni.isChecked
                         )
                         copyToClipboard("Aether Config JSON", jsonStr)
@@ -50302,11 +51225,13 @@ class MainActivity : AppCompatActivity() {
                             isSyncingProxyFields = false
                         }
                         suppressSettingChangePrompt = true
+                        switchWarpCustomOverride.isChecked = false
                         switchWarpDeepScan.isChecked = false
                         switchWarpMasqueDeepSni.isChecked = false
                         suppressSettingChangePrompt = false
                         appPrefs().edit().remove(KEY_SAVED_WARP_EP).apply()
                         saveSelectionPrefs()
+                        updateWarpCustomOverrideUI()
                         updatePickerValueLabels()
                         updateWarpScanIpModeUI()
                         updateSavedWarpBanner()
@@ -50580,6 +51505,48 @@ class MainActivity : AppCompatActivity() {
             }, "ramvpn-psiphon-cdn-scan").start()
         }
 
+        chkPsiphonProxyEnabled.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            confirmApplyWhileConnected(
+                detail = "برای تغییر وضعیت پروکسی HTTP در Psiphon باید اتصال دوباره برقرار شود.",
+                onConfirmApply = {
+                    updatePsiphonProxyUI()
+                    savePsiphonPrefs()
+                    updatePsiphonUI()
+                    updateProtocolUI()
+                },
+                onCancelRevert = {
+                    suppressSettingChangePrompt = true
+                    chkPsiphonProxyEnabled.isChecked = !isChecked
+                    suppressSettingChangePrompt = false
+                    updatePsiphonProxyUI()
+                }
+            )
+        }
+        radioGroupPsiphonProxyMode.setOnCheckedChangeListener { _, _ ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            updatePsiphonProxyUI()
+            savePsiphonPrefs()
+            updatePsiphonUI()
+            updateProtocolUI()
+        }
+        chkPsiphonProxyAuth.setOnCheckedChangeListener { _, _ ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            updatePsiphonProxyUI()
+            savePsiphonPrefs()
+        }
+        val psiphonProxyTextWatcher = simpleWatcher {
+            if (!isSyncingProxyFields) {
+                savePsiphonPrefs()
+                updatePsiphonUI()
+            }
+        }
+        psiphonProxyHostInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyPortInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyUserInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyPassInput.addTextChangedListener(psiphonProxyTextWatcher)
+        psiphonProxyDomainInput.addTextChangedListener(psiphonProxyTextWatcher)
+
         btnApplyPsiphon.setOnClickListener {
             ensureWarpPsiphonPrivacyAccepted {
                 confirmApplyWhileConnected(
@@ -50662,6 +51629,7 @@ class MainActivity : AppCompatActivity() {
                         val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty {
                             RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
                         }
+                        val proxyPortVal = psiphonProxyPortInput.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 10808
                         val jsonStr = RamerConfigEngine.buildNativeTunnelProfile(
                             mode = "psiphon",
                             regime = currentRegime,
@@ -50675,6 +51643,7 @@ class MainActivity : AppCompatActivity() {
                             enforceE2E = true,
                             antiAmp = true,
                             connectTimeoutSec = connectTimeoutSec,
+                            aetherCustomEnabled = switchWarpCustomOverride.isChecked,
                             psiphonMode = psiphonMode,
                             psiphonDirectProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto,
                             psiphonCdnProto = psiphonCdnProto,
@@ -50685,6 +51654,14 @@ class MainActivity : AppCompatActivity() {
                             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
                             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
                             psiphonViaAether = switchPsiphonViaAether.isChecked,
+                            psiphonProxyEnabled = chkPsiphonProxyEnabled.isChecked,
+                            psiphonProxyMode = psiphonProxyModeValue(),
+                            psiphonProxyHost = psiphonProxyHostInput.text.toString().trim(),
+                            psiphonProxyPort = proxyPortVal,
+                            psiphonProxyAuth = chkPsiphonProxyAuth.isChecked,
+                            psiphonProxyUser = psiphonProxyUserInput.text.toString().trim(),
+                            psiphonProxyPass = psiphonProxyPassInput.text.toString(),
+                            psiphonProxyDomain = psiphonProxyDomainInput.text.toString().trim(),
                             killSwitch = chkKillSwitch.isChecked,
                             adBlocker = chkAdBlocker.isChecked,
                             splitTunnelMode = splitTunnelMode,
@@ -50710,7 +51687,21 @@ class MainActivity : AppCompatActivity() {
                         switchPsiphonViaAether.isChecked = false
                         switchPsiphonBeastMode.isChecked = true
                         switchPsiphonDeepScan.isChecked = false
+                        chkPsiphonProxyEnabled.isChecked = false
+                        radioPsiphonProxyCustom.isChecked = true
+                        chkPsiphonProxyAuth.isChecked = false
                         suppressSettingChangePrompt = false
+                        isSyncingProxyFields = true
+                        try {
+                            psiphonProxyHostInput.setText("127.0.0.1")
+                            psiphonProxyPortInput.setText("10808")
+                            psiphonProxyUserInput.setText("")
+                            psiphonProxyPassInput.setText("")
+                            psiphonProxyDomainInput.setText("")
+                        } finally {
+                            isSyncingProxyFields = false
+                        }
+                        updatePsiphonProxyUI()
                         savePsiphonPrefs()
                         updatePsiphonUI()
                         updateProtocolUI()
@@ -55920,12 +56911,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchIsolatedWarpTunnel(creds: WarpCredentials) {
-        val manualIp = warpIpInput.text.toString().trim()
-        val manualPortStr = warpPortInput.text.toString().trim()
-        val manualPort = manualPortStr.toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
-        // Strict manual override: typed/picked IP+Port ALWAYS wins over any previously saved endpoint;
-        // blank IP leaves endpoint empty so Aether core races all diversified subnets concurrently.
+        val customEnabled = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        var manualIp = ""
+        var manualPort: Int? = null
+        if (customEnabled) {
+            manualIp = warpIpInput.text.toString().trim()
+            val manualPortStr = warpPortInput.text.toString().trim()
+            if (manualPortStr.isNotEmpty()) {
+                val parsedPort = manualPortStr.toIntOrNull()
+                if (parsedPort == null || parsedPort !in 1..65535) {
+                    connectionState = "disconnected"
+                    showHomeError("پورت واردشده در «تنظیم شخصی» Aether نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+                    renderHeroState()
+                    return
+                }
+                manualPort = parsedPort
+            }
+        }
+        val manualEp = if (customEnabled) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
+        // Strict manual override: when 'تنظیم شخصی' is ON, only entered IP/Port/SNI are tested;
+        // blank IP or Port remains automatic. When OFF, all custom values are cleared so Aether picks automatically.
         val primaryEp = manualEp
         val effSavedEp = manualEp
 
@@ -55954,6 +56959,7 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = effSavedEp,
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customEnabled,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             psiphonDataDir = mciDataDir,
@@ -55967,7 +56973,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = aetherMasqueSniValue(),
+            masqueSni = if (customEnabled) aetherMasqueSniValue() else "",
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked
         )
         startVpnWithProfile(nativeJson)
@@ -55975,6 +56981,37 @@ class MainActivity : AppCompatActivity() {
 
     private fun startIsolatedPsiphonConnection() {
         savePsiphonPrefs()
+        val proxyEnabled = chkPsiphonProxyEnabled.isChecked
+        val proxyMode = psiphonProxyModeValue()
+        val proxyHost = psiphonProxyHostInput.text.toString().trim()
+        val proxyPortRaw = psiphonProxyPortInput.text.toString().trim()
+        val proxyPort = proxyPortRaw.toIntOrNull()
+        val proxyAuth = chkPsiphonProxyAuth.isChecked
+        val proxyUser = psiphonProxyUserInput.text.toString().trim()
+        val proxyPass = psiphonProxyPassInput.text.toString()
+        val proxyDomain = psiphonProxyDomainInput.text.toString().trim()
+
+        if (proxyEnabled && proxyMode == "custom") {
+            if (proxyHost.isEmpty()) {
+                connectionState = "disconnected"
+                showHomeError("در تنظیمات پروکسی Psiphon، آدرس هاست (Host Address) را وارد کنید.")
+                renderHeroState()
+                return
+            }
+            if (proxyPort == null || proxyPort !in 1..65535) {
+                connectionState = "disconnected"
+                showHomeError("در تنظیمات پروکسی Psiphon، پورت نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد).")
+                renderHeroState()
+                return
+            }
+            if (proxyAuth && proxyUser.isEmpty()) {
+                connectionState = "disconnected"
+                showHomeError("در تنظیمات پروکسی Psiphon، با فعال بودن احراز هویت باید نام کاربری پروکسی را وارد کنید.")
+                renderHeroState()
+                return
+            }
+        }
+
         val effProvider = psiphonCdnProvider.ifEmpty { "auto" }
         val cdnHost = psiphonCdnHostInput.text.toString().trim().ifEmpty {
             RamerConfigEngine.defaultSniForPsiphonProvider(effProvider)
@@ -55982,10 +57019,11 @@ class MainActivity : AppCompatActivity() {
         val cdnEdgeIps = psiphonCdnEdgeIpInput.text.toString().trim()
         val psiphonDataDir = File(filesDir, "psiphon").apply { mkdirs() }.absolutePath
         val effectiveSubProto = if (psiphonMode == "turbo-steady") psiphonTurboProto else psiphonDirectProto
-        val viaAether = switchPsiphonViaAether.isChecked
-        val manualIp = warpIpInput.text.toString().trim()
-        val manualPort = warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
-        val manualEp = RamerConfigEngine.formatEndpoint(manualIp, manualPort)
+        val viaAether = !proxyEnabled && switchPsiphonViaAether.isChecked
+        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
+        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
         val junkCount = if (chkWarpJunk.isChecked) 6 else 0
 
         val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
@@ -56005,6 +57043,7 @@ class MainActivity : AppCompatActivity() {
             savedWarpEndpoint = if (viaAether) manualEp else "",
             warpJunkCount = junkCount,
             warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customAetherOn,
             aetherProto = aetherProto,
             aetherTransport = aetherTransport,
             psiphonMode = psiphonMode,
@@ -56017,6 +57056,14 @@ class MainActivity : AppCompatActivity() {
             psiphonBeastMode = switchPsiphonBeastMode.isChecked,
             psiphonDeepScan = switchPsiphonDeepScan.isChecked,
             psiphonViaAether = viaAether,
+            psiphonProxyEnabled = proxyEnabled,
+            psiphonProxyMode = proxyMode,
+            psiphonProxyHost = proxyHost,
+            psiphonProxyPort = proxyPort ?: 10808,
+            psiphonProxyAuth = proxyAuth,
+            psiphonProxyUser = proxyUser,
+            psiphonProxyPass = proxyPass,
+            psiphonProxyDomain = proxyDomain,
             psiphonSshUser = "",
             psiphonSshPass = "",
             psiphonDataDir = psiphonDataDir,
@@ -56030,7 +57077,7 @@ class MainActivity : AppCompatActivity() {
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
-            masqueSni = aetherMasqueSniValue(),
+            masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
             masqueDeepSni = switchWarpMasqueDeepSni.isChecked
         )
         startVpnWithProfile(nativeJson)
@@ -58293,13 +59340,18 @@ class MainActivity : AppCompatActivity() {
                 val regionLabel = if (psiphonRegion == "auto") "Auto · همه کشورها" else RamerConfigEngine.countryDisplayLabel(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
                 val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
                 val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
-                val chainPrefix = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
+                val proxyTag = if (chkPsiphonProxyEnabled.isChecked) {
+                    if (psiphonProxyModeValue() == "system") " · پروکسی HTTP سیستم" else " · پروکسی \${psiphonProxyHostInput.text.toString().trim()}:\${psiphonProxyPortInput.text.toString().trim()}"
+                } else {
+                    ""
+                }
+                val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
                 val detail = when (psiphonMode) {
-                    "cdn-fronting" -> "CDN: $psiphonCdnProvider (\${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel"
-                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel"
-                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel"
-                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel"
-                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel"
+                    "cdn-fronting" -> "CDN: $psiphonCdnProvider (\${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel$proxyTag"
+                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel$proxyTag"
+                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel$proxyTag"
+                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel$proxyTag"
+                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel$proxyTag"
                 }
                 val modeTitle = when (psiphonMode) {
                     "turbo-steady" -> "Turbo Steady"
@@ -58340,7 +59392,24 @@ class MainActivity : AppCompatActivity() {
                 btnHomeQuickAction.text = "تنظیم DNS"
             }
             else -> {
-                if (savedWarpEndpoint.isNotEmpty()) {
+                val customOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+                val customEp = if (customOn) {
+                    RamerConfigEngine.formatAetherCustomEndpoint(
+                        warpIpInput.text.toString().trim(),
+                        warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                    )
+                } else {
+                    ""
+                }
+                val customSni = if (customOn) aetherMasqueSniValue() else ""
+                if (customOn && (customEp.isNotEmpty() || customSni.isNotEmpty())) {
+                    val epLabel = listOfNotNull(
+                        customEp.takeIf { it.isNotEmpty() },
+                        customSni.takeIf { it.isNotEmpty() }?.let { "SNI: $it" }
+                    ).joinToString(" · ")
+                    homeProtocolSummaryText.text = "🎯 تنظیم شخصی Aether فعال: $epLabel (تست انحصاری)"
+                    homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
+                } else if (savedWarpEndpoint.isNotEmpty()) {
                     homeProtocolSummaryText.text = "⚡ IP ذخیره‌شده Aether آماده: $savedWarpEndpoint (تست سریع اول)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
@@ -58358,7 +59427,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateWarpCustomOverrideUI() {
+        if (!::switchWarpCustomOverride.isInitialized) return
+        val enabled = switchWarpCustomOverride.isChecked
+        warpCustomOverrideSection.alpha = if (enabled) 1f else 0.45f
+        warpEndpointPickerBtn.isEnabled = enabled
+        warpEndpointPickerBtn.isClickable = enabled
+        warpEndpointPickerBtn.isFocusable = enabled
+        warpIpInput.isEnabled = enabled
+        warpIpInput.isFocusable = enabled
+        warpIpInput.isFocusableInTouchMode = enabled
+        warpPortInput.isEnabled = enabled
+        warpPortInput.isFocusable = enabled
+        warpPortInput.isFocusableInTouchMode = enabled
+        aetherMasqueSniInput.isEnabled = enabled
+        aetherMasqueSniInput.isFocusable = enabled
+        aetherMasqueSniInput.isFocusableInTouchMode = enabled
+    }
+
+    private fun updatePsiphonProxyUI() {
+        if (!::chkPsiphonProxyEnabled.isInitialized) return
+        val proxyOn = chkPsiphonProxyEnabled.isChecked
+        val customMode = proxyOn && radioPsiphonProxyCustom.isChecked
+        val authOn = customMode && chkPsiphonProxyAuth.isChecked
+
+        radioPsiphonProxySystem.isEnabled = proxyOn
+        radioPsiphonProxyCustom.isEnabled = proxyOn
+        radioGroupPsiphonProxyMode.alpha = if (proxyOn) 1f else 0.45f
+
+        psiphonProxyCustomSection.alpha = if (customMode) 1f else 0.45f
+        psiphonProxyHostInput.isEnabled = customMode
+        psiphonProxyHostInput.isFocusable = customMode
+        psiphonProxyHostInput.isFocusableInTouchMode = customMode
+        psiphonProxyPortInput.isEnabled = customMode
+        psiphonProxyPortInput.isFocusable = customMode
+        psiphonProxyPortInput.isFocusableInTouchMode = customMode
+        chkPsiphonProxyAuth.isEnabled = customMode
+
+        psiphonProxyAuthSection.alpha = if (authOn) 1f else 0.45f
+        psiphonProxyUserInput.isEnabled = authOn
+        psiphonProxyUserInput.isFocusable = authOn
+        psiphonProxyUserInput.isFocusableInTouchMode = authOn
+        psiphonProxyPassInput.isEnabled = authOn
+        psiphonProxyPassInput.isFocusable = authOn
+        psiphonProxyPassInput.isFocusableInTouchMode = authOn
+        psiphonProxyDomainInput.isEnabled = authOn
+        psiphonProxyDomainInput.isFocusable = authOn
+        psiphonProxyDomainInput.isFocusableInTouchMode = authOn
+    }
+
     private fun updatePsiphonUI() {
+        updatePsiphonProxyUI()
         val modeBtns = listOf(
             "auto" to psiphonModeAutoBtn,
             "turbo-steady" to psiphonModeTurboBtn,
@@ -58379,15 +59498,20 @@ class MainActivity : AppCompatActivity() {
         psiphonCdnSection.visibility = if (psiphonMode == "cdn-fronting") View.VISIBLE else View.GONE
         updatePickerValueLabels()
         val regionBadge = if (psiphonRegion == "auto") "کشور: خودکار (تست همه کشورها برای بالاترین سرعت)" else "کشور انتخابی: \${RamerConfigEngine.countryDisplayLabel(psiphonRegion)} (\${psiphonRegion.uppercase(Locale.US)})"
-        val chainLabel = if (switchPsiphonViaAether.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
+        val proxyBadge = if (chkPsiphonProxyEnabled.isChecked) {
+            if (psiphonProxyModeValue() == "system") " · پروکسی HTTP: تنظیمات سیستم" else " · پروکسی HTTP: \${psiphonProxyHostInput.text.toString().trim()}:\${psiphonProxyPortInput.text.toString().trim()}"
+        } else {
+            ""
+        }
+        val chainLabel = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon (اول Aether بعد سایفون) · " else ""
         val beastLabel = if (switchPsiphonBeastMode.isChecked) "Beast Mode فعال (۵۰ Worker)" else "حالت عادی (۱۶ Worker)"
         val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan روشن" else ""
         psiphonSummaryText.text = when (psiphonMode) {
-            "turbo-steady" -> "\${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge"
-            "direct" -> "\${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge"
-            "conduit" -> "\${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge"
-            "cdn-fronting" -> "\${chainLabel}حالت CDN Fronting · \${psiphonCdnProvider.uppercase(Locale.US)} · \${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge"
-            else -> "\${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge"
+            "turbo-steady" -> "\${chainLabel}شبکه توربو ضدافت (Turbo Steady) · $beastLabel$deepLabel · استراتژی: \${psiphonTurboProto.uppercase(Locale.US)} · $regionBadge$proxyBadge"
+            "direct" -> "\${chainLabel}حالت مستقیم (Direct · بدون CDN) · $beastLabel · پروتکل: \${psiphonDirectProto.uppercase(Locale.US)} · $regionBadge$proxyBadge"
+            "conduit" -> "\${chainLabel}حالت Conduit · عبور همتا · $beastLabel · $regionBadge$proxyBadge"
+            "cdn-fronting" -> "\${chainLabel}حالت CDN Fronting · \${psiphonCdnProvider.uppercase(Locale.US)} · \${psiphonCdnProto.uppercase(Locale.US)}$deepLabel · $regionBadge$proxyBadge"
+            else -> "\${chainLabel}حالت خودکار (Auto) · $beastLabel$deepLabel · $regionBadge$proxyBadge"
         }
     }
 
@@ -59571,6 +60695,10 @@ class MainActivity : AppCompatActivity() {
                     CompoundButtonCompat.setButtonTintList(v, checkboxTint)
                     v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#CBD5E1"))
                 }
+                is RadioButton -> {
+                    CompoundButtonCompat.setButtonTintList(v, checkboxTint)
+                    v.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#CBD5E1"))
+                }
                 is SwitchCompat -> {
                     v.thumbTintList = switchThumbTint
                     v.trackTintList = switchTrackTint
@@ -59594,7 +60722,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            if (v is Button) {
+            if (v is Button && v !is RadioButton && v !is CheckBox && v !is SwitchCompat) {
                 val actionTileButtons = setOf<View>(
                     btnClearV2rayUri, btnLoadSampleUri, btnPasteV2rayUri, btnImportV2rayFile, btnImportV2rayQr, btnShareActiveV2ray,
                     btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnApplyAdvancedFieldsToUri, btnSaveV2rayConfig, btnTestAllV2rayDelay,
@@ -59658,6 +60786,7 @@ class MainActivity : AppCompatActivity() {
 
         updateThemeButtonsUI()
         updateWarpScanIpModeUI()
+        updateWarpCustomOverrideUI()
         updateProxyModeUI()
         switchConfigSubTab(selectedProtocol)
         updateProtocolUI()
@@ -60979,11 +62108,12 @@ class RamerVpnService : VpnService() {
 - **انتخاب خودکار H2 و H3 با تست تبادل واقعی داده**: تنها برقراری هندشیک کافی نیست؛ موتور اتصال بر بستر HTTP/2 و HTTP/3 را با ردوبدل واقعی دیتا می‌سنجد و پایدارترین مسیر را انتخاب می‌کند.
 - **اسکنر دوپشته IPv4 و IPv6**: امکان اسکن اندپوینت‌های تمیز Cloudflare به صورت تفکیک‌شده (\`IPv4\`، \`IPv6\` یا \`هر دو\`) متناسب با رفتار هر اپراتور.
 - **بانک بیش از ۱۰۰۰ SNI لیست سفید MASQUE**: همراه با قابلیت **پینگ و رتبه‌بندی موجی** و گزینه **اسکن عمیق (Deep MASQUE SNI)** برای عبور از فیلترینگ‌های سخت‌گیرانه.
+- **تنظیم شخصی سخت‌گیرانه (IP / پورت / SNI)**: در صورت فعال‌سازی کلید «تنظیم شخصی»، اتصال فقط روی آی‌پی و پورت مشخص‌شده بررسی می‌شود و هر بخش خالی به‌صورت خودکار انتخاب خواهد شد.
 
 ### ۲. موتور مستقل Psiphon رایگان
 - همراه با **۷۲ سرور امضاشده و فشرده** داخلی.
 - پشتیبانی از **حالت خودکار Beast Mode (۵۰ ورکر همزمان)** و اسکن عمیق CDN برای یافتن سریع‌ترین مسیرهای \`Fastly\` و \`Akamai\` (شامل \`Fronted-Meek\`، \`OSSH\`، \`QUIC\` و مسیرهای بدون SNI / TLS بهینه‌شده).
-- پشتیبانی از اتصال **مستقیم** یا زنجیره‌ای **Aether ← Psiphon** برای عبور از محدودیت‌های چندلایه اپراتورها.
+- پشتیبانی از **تنظیمات پروکسی HTTP** (استفاده از تنظیمات شبکه سیستم یا تنظیم دستی آدرس/پورت با احراز هویت کامل شامل نام کاربری، رمز عبور و دامنه) و همچنین اتصال **مستقیم** یا زنجیره‌ای **Aether ← Psiphon**.
 
 ### ۳. V2Ray / Xray / WireGuard / AmneziaWG / SOCKS / HTTP
 - پشتیبانی کامل از پروتکل‌های **VLESS** (شامل **Reality**، **XTLS Vision** و **Post-Quantum VLESS Encryption**)، **VMess**، **Trojan**، **Shadowsocks**، **SOCKS5** و **HTTP Proxy**.
@@ -61003,7 +62133,7 @@ class RamerVpnService : VpnService() {
 
 ### ۶. مخزن سرورهای رایگان آماده (Free Repositories)
 - دسترسی سریع به مجموعه‌های سرور رایگان پیشنهادی (از جمله \`Homayoun\` و مخازن متعدد عمومی با استخر ۲۵ سرور در هر مخزن).
-- پینگ دسته‌ای و موازی (Multi-Worker)، نمایش کشور هر سرور بر اساس **GeoIP HTTPS** به همراه پرچم‌های برداری TossFace (شامل پرچم شیر و خورشید ایران) و پنجره تعویض سریع سرورها.
+- پینگ دسته‌ای و موازی (Multi-Worker)، نمایش کشور هر سرور بر اساس **GeoIP HTTPS** به همراه پرچم‌های برداری TossFace و پنجره تعویض سریع سرورها.
 
 ---
 

@@ -1061,6 +1061,18 @@ export function buildWarpMasqueConfig(
   const safeRegime = normalizeRegimeForProtocol('aether', req.regime);
   const aetherProto = req.aetherProto || 'auto';
   const aetherTransport = req.aetherTransport || 'auto';
+  const rawEndpointIp = (req.endpointIp || '').trim();
+  const rawMasqueSni = (req.masqueSni || '').trim();
+  const rawPortNum = req.endpointPort !== undefined && req.endpointPort !== null ? Number(req.endpointPort) : 0;
+  const customOverrideEnabled =
+    req.customOverrideEnabled ?? (Boolean(rawEndpointIp) || Boolean(rawMasqueSni));
+  const effectiveServerIp = customOverrideEnabled ? rawEndpointIp : '';
+  const effectiveServerPort = customOverrideEnabled
+    ? Number.isFinite(rawPortNum) && rawPortNum >= 1 && rawPortNum <= 65535
+      ? Math.trunc(rawPortNum)
+      : 0
+    : 443;
+  const effectiveMasqueSni = customOverrideEnabled ? rawMasqueSni : '';
   const cleanListenIp = proxySettings.listenIp.trim() || '127.0.0.1';
   const socksPort = Math.min(65535, Math.max(1024, Number(proxySettings.socksPort) || 10808));
   const httpPort = Math.min(65535, Math.max(1024, Number(proxySettings.httpPort) || 10809));
@@ -1151,21 +1163,22 @@ export function buildWarpMasqueConfig(
         tag: 'ramer-aether-masque',
         aether_proto: aetherProto,
         aether_transport: aetherTransport,
-        server: req.endpointIp.trim(),
-        server_port: req.endpointPort,
+        aether_custom_enabled: customOverrideEnabled,
+        server: effectiveServerIp,
+        server_port: effectiveServerPort,
         local_address: [creds.ipv4, creds.ipv6],
         private_key: creds.privateKey,
         peer_public_key: creds.peerPublicKey,
         transport_mode: useTcpH2 ? 'h2-fallback' : 'quic-masque',
-        masque_sni: (req.masqueSni || '').trim(),
+        masque_sni: effectiveMasqueSni,
         masque_deep_sni: Boolean(req.masqueDeepSni),
         scan_ip_mode: req.scanIpMode || 'all',
         tls: {
           enabled: true,
-          server_name: (req.masqueSni || '').trim() || 'www.cloudflare.com',
+          server_name: effectiveMasqueSni || 'www.cloudflare.com',
           alpn: useTcpH2 ? ['h2'] : ['h3'],
-          ...(req.masqueSni?.trim()
-            ? { sni_strategy: 'custom-only', sni_candidates: req.masqueSni.trim().split(/[\s,;]+/).filter(Boolean) }
+          ...(effectiveMasqueSni
+            ? { sni_strategy: 'custom-only', sni_candidates: effectiveMasqueSni.split(/[\s,;]+/).filter(Boolean) }
             : {
                 sni_strategy: 'auto-whitelist-rotation',
                 whitelist_snis: req.masqueDeepSni ? MASQUE_WHITELIST_SNIS : CORE_MASQUE_WHITELIST_SNIS,
@@ -1269,7 +1282,27 @@ export function buildPsiphonProfile(
     domestic_suffixes: cfg.domesticSplitTunnel ? ['.ir', '.shaparak.ir', '.gov.ir'] : [],
     psiphon_beast_mode: cfg.beastMode ?? true,
     psiphon_deep_scan: Boolean(cfg.deepScan),
-    psiphon_via_aether: cfg.viaAether ?? true,
+    psiphon_via_aether: Boolean(cfg.proxyEnabled) ? false : (cfg.viaAether ?? true),
+    psiphon_proxy_enabled: Boolean(cfg.proxyEnabled),
+    ...(cfg.proxyEnabled
+      ? {
+          psiphon_proxy_mode: cfg.proxyMode || 'custom',
+          ...(cfg.proxyMode !== 'system'
+            ? {
+                psiphon_proxy_host: (cfg.proxyHost || '127.0.0.1').trim(),
+                psiphon_proxy_port: Math.min(65535, Math.max(1, Number(cfg.proxyPort) || 10808)),
+                psiphon_proxy_auth: Boolean(cfg.proxyUseAuth),
+                ...(cfg.proxyUseAuth
+                  ? {
+                      psiphon_proxy_user: (cfg.proxyUsername || '').trim(),
+                      psiphon_proxy_pass: cfg.proxyPassword ? '***configured***' : '',
+                      psiphon_proxy_domain: (cfg.proxyDomain || '').trim(),
+                    }
+                  : {}),
+              }
+            : {}),
+        }
+      : {}),
     connect_timeout_sec: 300,
   };
 }

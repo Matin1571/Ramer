@@ -2469,3 +2469,113 @@ func TestAetherDualStackScannerAndH2H3Winner(t *testing.T) {
 		}
 	}
 }
+
+func TestPsiphonHttpProxyAndStrictAetherCustomSpec(t *testing.T) {
+	// 1. Psiphon HTTP Proxy disabled
+	enabled, urlStr, hp, errMsg := resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: false,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "127.0.0.1",
+		PsiphonProxyPort:    10808,
+	})
+	if enabled || urlStr != "" || hp != "" || errMsg != "" {
+		t.Fatalf("expected disabled proxy to return empty state, got enabled=%v url=%q err=%q", enabled, urlStr, errMsg)
+	}
+
+	// 2. Psiphon HTTP Proxy custom mode with auth + domain
+	enabled, urlStr, hp, errMsg = resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "127.0.0.1",
+		PsiphonProxyPort:    10808,
+		PsiphonProxyAuth:    true,
+		PsiphonProxyUser:    "alice",
+		PsiphonProxyPass:    "secret!",
+		PsiphonProxyDomain:  "CORP",
+	})
+	if !enabled || errMsg != "" || hp != "127.0.0.1:10808" || !strings.Contains(urlStr, "CORP%5Calice:secret%21@127.0.0.1:10808") {
+		t.Fatalf("unexpected custom auth proxy result: enabled=%v url=%q hp=%q err=%q", enabled, urlStr, hp, errMsg)
+	}
+
+	// 3. Psiphon HTTP Proxy validation errors on missing host / missing auth user
+	_, _, _, errMissingHost := resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "",
+		PsiphonProxyPort:    10808,
+	})
+	if errMissingHost == "" {
+		t.Fatalf("expected validation error when custom proxy host is empty")
+	}
+	_, _, _, errMissingUser := resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "custom",
+		PsiphonProxyHost:    "127.0.0.1",
+		PsiphonProxyPort:    10808,
+		PsiphonProxyAuth:    true,
+		PsiphonProxyUser:    "",
+	})
+	if errMissingUser == "" {
+		t.Fatalf("expected validation error when proxy auth is enabled with empty username")
+	}
+
+	// 4. Psiphon HTTP Proxy system mode reads HTTP_PROXY env fallback cleanly
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:8118")
+	enabled, urlStr, hp, errMsg = resolvePsiphonHttpProxyConfig(ClientProfile{
+		PsiphonProxyEnabled: true,
+		PsiphonProxyMode:    "system",
+	})
+	if !enabled || errMsg != "" || hp != "127.0.0.1:8118" || urlStr != "http://127.0.0.1:8118" {
+		t.Fatalf("expected system env proxy fallback 127.0.0.1:8118, got enabled=%v url=%q hp=%q err=%q", enabled, urlStr, hp, errMsg)
+	}
+
+	// 5. Aether Strict Custom Spec: IP + Port isolates exclusively to that single endpoint
+	strictBoth := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			AetherCustomEnabled: true,
+			Endpoint:            "162.159.198.42:8443",
+			MasqueSni:           "chatgpt.com",
+		},
+	}
+	mStrictBoth := strictBoth.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}}, "188.114.97.3:443")
+	if len(mStrictBoth) != 1 || mStrictBoth[0] != "162.159.198.42:8443" {
+		t.Fatalf("expected strict IP+Port MASQUE list [162.159.198.42:8443], got %v", mStrictBoth)
+	}
+	wStrictBoth := strictBoth.buildAetherUdpCandidates("162.159.192.1:2408")
+	if len(wStrictBoth) != 1 || wStrictBoth[0] != "162.159.198.42:8443" {
+		t.Fatalf("expected strict IP+Port UDP list [162.159.198.42:8443], got %v", wStrictBoth)
+	}
+
+	// 6. Aether Strict Custom Spec: IP only leaves Port automatic for that exact IP
+	strictIpOnly := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			AetherCustomEnabled: true,
+			Endpoint:            "162.159.195.10",
+		},
+	}
+	mStrictIp := strictIpOnly.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}}, "")
+	if len(mStrictIp) != 2 || mStrictIp[0] != "162.159.195.10:443" || mStrictIp[1] != "162.159.195.10:8443" {
+		t.Fatalf("expected strict IP-only MASQUE ports [443,8443] for 162.159.195.10, got %v", mStrictIp)
+	}
+
+	// 7. Aether Strict Custom Spec: Port only leaves IP automatic while rewriting every endpoint port
+	strictPortOnly := &Engine{
+		stopCh: make(chan struct{}),
+		profile: ClientProfile{
+			AetherCustomEnabled: true,
+			Endpoint:            ":8443",
+		},
+	}
+	mStrictPort := strictPortOnly.buildAetherMaskDialList(&mciMasqueIdentity{endpoints: []string{"162.159.199.186:443"}}, "")
+	if len(mStrictPort) == 0 {
+		t.Fatalf("expected strict Port-only MASQUE candidates")
+	}
+	for _, ep := range mStrictPort {
+		if !strings.HasSuffix(ep, ":8443") {
+			t.Fatalf("expected every port-only MASQUE candidate to use :8443, got %s", ep)
+		}
+	}
+}
+

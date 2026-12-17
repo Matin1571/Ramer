@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -90,7 +91,16 @@ type ClientProfile struct {
 	PsiphonBeastMode   *bool    `json:"psiphon_beast_mode"`
 	PsiphonDeepScan    bool     `json:"psiphon_deep_scan"`
 	PsiphonViaAether   *bool    `json:"psiphon_via_aether"`
+	PsiphonProxyEnabled bool    `json:"psiphon_proxy_enabled"`
+	PsiphonProxyMode    string  `json:"psiphon_proxy_mode"`
+	PsiphonProxyHost    string  `json:"psiphon_proxy_host"`
+	PsiphonProxyPort    int     `json:"psiphon_proxy_port"`
+	PsiphonProxyAuth    bool    `json:"psiphon_proxy_auth"`
+	PsiphonProxyUser    string  `json:"psiphon_proxy_user"`
+	PsiphonProxyPass    string  `json:"psiphon_proxy_pass"`
+	PsiphonProxyDomain  string  `json:"psiphon_proxy_domain"`
 	WarpDeepScan       bool     `json:"warp_deep_scan"`
+	AetherCustomEnabled bool    `json:"aether_custom_enabled"`
 	AetherProto         string   `json:"aether_proto"`
 	AetherTransport     string   `json:"aether_transport"`
 	Ikev2Host           string   `json:"ikev2_host"`
@@ -3417,6 +3427,103 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 	return netip.AddrPort{}, nil, fmt.Errorf("تایم‌اوت مرحله اول Aether پس از %d ثانیه", childTimeout)
 }
 
+func normalizeHttpProxyHostInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	s = strings.TrimSuffix(s, "/")
+	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
+		s = h
+	}
+	return strings.Trim(s, "[]")
+}
+
+func resolvePsiphonHttpProxyConfig(prof ClientProfile) (enabled bool, upstreamURL string, hostPort string, errMsg string) {
+	if !prof.PsiphonProxyEnabled {
+		return false, "", "", ""
+	}
+	mode := strings.ToLower(strings.TrimSpace(prof.PsiphonProxyMode))
+	if mode == "" {
+		if strings.TrimSpace(prof.PsiphonProxyHost) != "" {
+			mode = "custom"
+		} else {
+			mode = "system"
+		}
+	}
+	if mode == "system" {
+		host := normalizeHttpProxyHostInput(prof.PsiphonProxyHost)
+		port := prof.PsiphonProxyPort
+		if host != "" && port >= 1 && port <= 65535 {
+			hp := net.JoinHostPort(host, strconv.Itoa(port))
+			u := &url.URL{Scheme: "http", Host: hp}
+			return true, u.String(), hp, ""
+		}
+		for _, envKey := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			envVal := strings.TrimSpace(os.Getenv(envKey))
+			if envVal == "" {
+				continue
+			}
+			candidate := envVal
+			if !strings.Contains(candidate, "://") {
+				candidate = "http://" + candidate
+			}
+			u, err := url.Parse(candidate)
+			if err != nil {
+				continue
+			}
+			h := strings.TrimSpace(u.Hostname())
+			pStr := strings.TrimSpace(u.Port())
+			if h == "" {
+				continue
+			}
+			if pStr == "" {
+				pStr = "8080"
+			}
+			pNum, pErr := strconv.Atoi(pStr)
+			if pErr != nil || pNum < 1 || pNum > 65535 {
+				continue
+			}
+			u.Scheme = "http"
+			hp := net.JoinHostPort(h, strconv.Itoa(pNum))
+			u.Host = hp
+			return true, u.String(), hp, ""
+		}
+		return true, "", "", "پروکسی شبکه سیستم در دستگاه تنظیم نشده یا شناسایی نشد؛ لطفاً در بخش تنظیمات پروکسی گزینه «استفاده از تنظیمات زیر» را انتخاب و هاست/پورت را وارد کنید."
+	}
+
+	host := normalizeHttpProxyHostInput(prof.PsiphonProxyHost)
+	if host == "" {
+		return true, "", "", "لطفاً آدرس هاست پروکسی HTTP را وارد کنید."
+	}
+	port := prof.PsiphonProxyPort
+	if port < 1 || port > 65535 {
+		return true, "", "", "پورت پروکسی HTTP نامعتبر است (باید بین ۱ تا ۶۵۵۳۵ باشد)."
+	}
+	hp := net.JoinHostPort(host, strconv.Itoa(port))
+	u := &url.URL{
+		Scheme: "http",
+		Host:   hp,
+	}
+	if prof.PsiphonProxyAuth {
+		user := strings.TrimSpace(prof.PsiphonProxyUser)
+		if user == "" {
+			return true, "", "", "برای احراز هویت پروکسی، نام کاربری الزامی است."
+		}
+		domain := strings.TrimSpace(prof.PsiphonProxyDomain)
+		if domain != "" && !strings.Contains(user, "\\") {
+			user = domain + "\\" + user
+		}
+		u.User = url.UserPassword(user, prof.PsiphonProxyPass)
+	}
+	return true, u.String(), hp, ""
+}
+
 // startPsiphonSession connects Psiphon using direct standalone paths OR (when psiphon_via_aether is ON)
 // connects to Aether first and tunnels Psiphon through the live Aether SOCKS5 leg.
 func (e *Engine) startPsiphonSession() {
@@ -3426,7 +3533,24 @@ func (e *Engine) startPsiphonSession() {
 	if mode == "" {
 		mode = "auto"
 	}
-	viaAether := e.profile.isPsiphonViaAether()
+	proxyEnabled, customProxyURL, customProxyHostPort, proxyErr := resolvePsiphonHttpProxyConfig(e.profile)
+	if proxyErr != "" {
+		e.markFailed(proxyErr, "تنظیمات پروکسی HTTP نامعتبر")
+		return
+	}
+	if proxyEnabled {
+		if probeConn, dErr := net.DialTimeout("tcp", customProxyHostPort, 2200*time.Millisecond); dErr != nil {
+			e.markFailed(
+				fmt.Sprintf("اتصال به پروکسی HTTP (%s) ناموفق بود؛ از فعال بودن پروکسی اطمینان حاصل کنید. (%v)", customProxyHostPort, dErr),
+				"خطای پروکسی HTTP",
+			)
+			return
+		} else {
+			_ = probeConn.Close()
+		}
+	}
+
+	viaAether := !proxyEnabled && e.profile.isPsiphonViaAether()
 	if viaAether {
 		if strings.EqualFold(e.profile.Regime, "auto") || strings.EqualFold(e.profile.Regime, "standard") {
 			e.profile.Regime = "hyper"
@@ -3470,31 +3594,33 @@ func (e *Engine) startPsiphonSession() {
 		}
 		viaAetherAddr = ap
 		e.activeTransport.Store("مرحله ۲/۲: Aether متصل شد · در حال اتصال Psiphon از طریق Aether...")
+	} else if proxyEnabled {
+		e.activeTransport.Store(fmt.Sprintf("Psiphon (HTTP Proxy %s): اتصال از طریق پروکسی HTTP...", customProxyHostPort))
 	} else {
 		e.activeTransport.Store(fmt.Sprintf("Psiphon (%s/%s/%s): آماده‌سازی هسته ضد فیلتر...", mode, e.profile.Regime, cdnProvider))
 	}
 
-	// Path 1: Built-in Free Psiphon Engine (or chained Aether <- Psiphon when viaAether is enabled)
+	// Path 1: Built-in Free Psiphon Engine (or chained Aether <- Psiphon / explicit HTTP Proxy)
 	var label string
 	switch mode {
 	case "cdn-fronting":
 		label = "CDN-Fronting"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store(fmt.Sprintf("Psiphon CDN Fronting (%s): اسکن IPهای تمیز CloudFront/Fastly/CF...", cdnProvider))
 		}
 	case "conduit":
 		label = "Conduit"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store("Psiphon Conduit: تست رله اشتراکی + چندمسیره...")
 		}
 	case "turbo-steady":
 		label = "Turbo-Steady"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store(fmt.Sprintf("Psiphon توربو ضدافت (%s): راه‌اندازی ۴ تونل همزمان + چرخش لبه ضدتراتل...", strings.ToUpper(directProto)))
 		}
 	case "direct":
 		label = "Direct"
-		if !viaAether {
+		if !viaAether && !proxyEnabled {
 			e.activeTransport.Store(fmt.Sprintf("Psiphon مستقیم (%s · بدون CDN): آماده‌سازی اتصال مستقیم...", strings.ToUpper(directProto)))
 		}
 	default:
@@ -3502,7 +3628,7 @@ func (e *Engine) startPsiphonSession() {
 	}
 
 	userEdges := parsePsiphonEdgeIPs(e.profile.PsiphonCdnEdgeIps)
-	e.establishPsiphonFreeBackboneWithChain(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr)
+	e.establishPsiphonFreeBackboneWithProxy(deadline, label, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr, customProxyURL, customProxyHostPort)
 }
 
 func (e *Engine) dialPsiphonSSH(endpoint, user, pass, directProto, cdnHost string) (*ssh.Client, error) {
@@ -4695,6 +4821,22 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 	viaAether bool,
 	viaAetherAddr netip.AddrPort,
 ) {
+	e.establishPsiphonFreeBackboneWithProxy(deadline, modeLabel, mode, directProto, cdnProvider, cdnHost, userEdges, viaAether, viaAetherAddr, "", "")
+}
+
+func (e *Engine) establishPsiphonFreeBackboneWithProxy(
+	deadline time.Time,
+	modeLabel string,
+	mode string,
+	directProto string,
+	cdnProvider string,
+	cdnHost string,
+	userEdges []string,
+	viaAether bool,
+	viaAetherAddr netip.AddrPort,
+	customProxyURL string,
+	customProxyHostPort string,
+) {
 	defer func() { _ = recover() }()
 
 	// Helper to immediately abort and await any prior global psiphon-tunnel-core controller
@@ -4723,9 +4865,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 	abortAndWaitGlobalPsiphon(8 * time.Second)
 
+	hasHttpProxy := strings.TrimSpace(customProxyURL) != ""
 	var bridge *psiphonSocksBridge
 	var bridgeAddrPort netip.AddrPort
-	if viaAether {
+	if hasHttpProxy {
+		bridgeAddrPort = netip.AddrPort{}
+	} else if viaAether {
 		bridgeAddrPort = viaAetherAddr
 	} else {
 		var bridgeLn net.Listener
@@ -4840,6 +4985,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 		connectedProto.Store("")
 		var connectedRegion atomic.Value
 		connectedRegion.Store("")
+		var upstreamProxyErr atomic.Value
+		upstreamProxyErr.Store("")
 
 		go func(cCode string, ap netip.AddrPort) {
 			defer func() {
@@ -4859,9 +5006,10 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					}
 				}
 			}()
-			err := runDirectPsiphonControllerWithChainOptions(
+			err := runDirectPsiphonControllerWithProxyOptions(
 				pCtx,
 				bridgeAddrPort,
+				customProxyURL,
 				baseDir,
 				ap,
 				cCode,
@@ -4875,6 +5023,12 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
 					switch evType {
+					case "UpstreamProxyError":
+						if msg, ok := data["message"].(string); ok && strings.TrimSpace(msg) != "" {
+							upstreamProxyErr.Store(strings.TrimSpace(msg))
+						} else if errS, ok := data["error"].(string); ok && strings.TrimSpace(errS) != "" {
+							upstreamProxyErr.Store(strings.TrimSpace(errS))
+						}
 					case "ConnectingServer":
 						if tp, ok := data["tunnelProtocol"].(string); ok && tp != "" {
 							connectedProto.Store(tp)
@@ -4891,6 +5045,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 								if tp != "" {
 									if viaAether {
 										e.activeTransport.Store(fmt.Sprintf("Aether ← Psiphon متصل (%s · %s)", tp, regUpper))
+									} else if hasHttpProxy {
+										e.activeTransport.Store(fmt.Sprintf("Psiphon (HTTP Proxy) متصل (%s · %s)", tp, regUpper))
 									} else {
 										e.activeTransport.Store(fmt.Sprintf("Psiphon متصل (%s · %s)", tp, regUpper))
 									}
@@ -4916,6 +5072,11 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					}
 				},
 			)
+			if err == nil {
+				if pErrMsg, _ := upstreamProxyErr.Load().(string); pErrMsg != "" {
+					err = errors.New("پروکسی HTTP: " + pErrMsg)
+				}
+			}
 			select {
 			case runErrCh <- err:
 			default:
@@ -5057,6 +5218,8 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 					prefix := "Psiphon متصل"
 					if viaAether {
 						prefix = "Aether ← Psiphon متصل"
+					} else if hasHttpProxy {
+						prefix = fmt.Sprintf("Psiphon متصل (پروکسی HTTP %s)", customProxyHostPort)
 					}
 					h := markPassConnected(fmt.Sprintf("%s (%s)", prefix, strings.Join(bannerParts, " · ")))
 					return h, true, ""
@@ -5228,9 +5391,9 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected (skipped when tunneling via Aether)
+		// CDN edge scanner runs when cdn-fronting or turbo-steady is selected (skipped when tunneling via Aether or explicit HTTP proxy)
 		ensureCdnScanned := func() {
-			if viaAether || preScanned || bridge == nil || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
+			if viaAether || hasHttpProxy || preScanned || bridge == nil || !e.running.Load() || time.Until(activeDeadline) <= 8*time.Second {
 				return
 			}
 			preScanned = true
@@ -5246,7 +5409,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 			}
 		}
 
-		if !viaAether && activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
+		if !viaAether && !hasHttpProxy && activeHandle == nil && (mode == "cdn-fronting" || mode == "turbo-steady") {
 			ensureCdnScanned()
 		}
 
@@ -5435,7 +5598,9 @@ func (e *Engine) establishPsiphonFreeBackboneWithChain(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Psiphon (%s) تا %d ثانیه برقرار نشد؛ لطفاً حالت توربو ضدافت (Turbo Steady) یا Auto یا CDN Fronting را امتحان کنید.", modeLabel, e.timeoutSec)
-		if viaAether {
+		if hasHttpProxy {
+			failMsg = fmt.Sprintf("اتصال Psiphon از طریق پروکسی HTTP (%s) برقرار نشد؛ تنظیمات پروکسی (هاست، پورت یا احراز هویت) را بررسی کنید.", customProxyHostPort)
+		} else if viaAether {
 			failMsg = fmt.Sprintf("اتصال مرحله دوم Psiphon از طریق Aether (%s) برقرار نشد؛ می‌توانید منطقه را روی Auto بگذارید یا Aether to Psiphon را تست کنید.", modeLabel)
 		} else if mode == "cdn-fronting" && preferredCountry != "" {
 			failMsg = fmt.Sprintf("در حالت CDN Fronting سرور فعالی برای کشور %s یافت نشد؛ منطقه را روی Auto بگذارید یا از حالت توربو ضدافت استفاده کنید.", preferredCountry)

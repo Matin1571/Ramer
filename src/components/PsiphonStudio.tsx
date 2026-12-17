@@ -142,7 +142,16 @@ export function PsiphonStudio({
     beastMode: true,
     deepScan: false,
     viaAether: true,
+    proxyEnabled: false,
+    proxyMode: 'custom',
+    proxyHost: '127.0.0.1',
+    proxyPort: 10808,
+    proxyUseAuth: false,
+    proxyUsername: '',
+    proxyPassword: '',
+    proxyDomain: '',
   });
+  const [proxyPortInput, setProxyPortInput] = useState<string>('10808');
   const [copied, setCopied] = useState(false);
   const [psiphonNotice, setPsiphonNotice] = useState<string | null>(null);
 
@@ -319,7 +328,16 @@ export function PsiphonStudio({
                       beastMode: true,
                       deepScan: false,
                       viaAether: true,
+                      proxyEnabled: false,
+                      proxyMode: 'custom',
+                      proxyHost: '127.0.0.1',
+                      proxyPort: 10808,
+                      proxyUseAuth: false,
+                      proxyUsername: '',
+                      proxyPassword: '',
+                      proxyDomain: '',
                     });
+                    setProxyPortInput('10808');
                     setPsiphonNotice('تنظیمات سایفون به حالت پیش‌فرض بازگشت.');
                   },
                 },
@@ -569,6 +587,202 @@ export function PsiphonStudio({
             />
             <span>عبور مستقیم سایت‌ها و بانک‌های ایرانی (.ir و شاپرک)</span>
           </label>
+
+          {/* Psiphon HTTP Proxy Settings Card */}
+          <div
+            data-testid="psiphon-proxy-card"
+            className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <h3 className="text-sm font-semibold text-indigo-700">تنظیمات پروکسی</h3>
+              <span className="text-[11px] font-mono text-slate-400">HTTP Proxy</span>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 cursor-pointer">
+              <span className="text-xs font-medium text-slate-900">اتصال از طریق پروکسی HTTP</span>
+              <input
+                type="checkbox"
+                data-testid="psiphon-proxy-enabled-toggle"
+                checked={Boolean(config.proxyEnabled)}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    proxyEnabled: e.target.checked,
+                    viaAether: e.target.checked ? false : prev.viaAether,
+                  }))
+                }
+                className="h-4 w-4 accent-indigo-600 rounded"
+              />
+            </label>
+
+            <div
+              className={`space-y-3 transition-opacity ${
+                config.proxyEnabled ? 'opacity-100' : 'opacity-45'
+              }`}
+            >
+              <div className="space-y-2" role="radiogroup" aria-label="حالت پروکسی HTTP">
+                <label
+                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs ${
+                    config.proxyEnabled ? 'cursor-pointer text-slate-800 hover:bg-white' : 'cursor-not-allowed text-slate-400'
+                  }`}
+                >
+                  <span>استفاده از تنظیمات شبکه سیستم</span>
+                  <input
+                    type="radio"
+                    name="psiphon-proxy-mode"
+                    data-testid="psiphon-proxy-mode-system"
+                    disabled={!config.proxyEnabled}
+                    checked={(config.proxyMode || 'custom') === 'system'}
+                    onChange={() => setConfig((prev) => ({ ...prev, proxyMode: 'system' }))}
+                    className="h-4 w-4 accent-indigo-600 disabled:cursor-not-allowed"
+                  />
+                </label>
+
+                <label
+                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs ${
+                    config.proxyEnabled ? 'cursor-pointer text-slate-800 hover:bg-white' : 'cursor-not-allowed text-slate-400'
+                  }`}
+                >
+                  <span>استفاده از تنظیمات زیر:</span>
+                  <input
+                    type="radio"
+                    name="psiphon-proxy-mode"
+                    data-testid="psiphon-proxy-mode-custom"
+                    disabled={!config.proxyEnabled}
+                    checked={(config.proxyMode || 'custom') === 'custom'}
+                    onChange={() => setConfig((prev) => ({ ...prev, proxyMode: 'custom' }))}
+                    className="h-4 w-4 accent-indigo-600 disabled:cursor-not-allowed"
+                  />
+                </label>
+              </div>
+
+              {(() => {
+                const customFieldsEnabled = Boolean(config.proxyEnabled) && (config.proxyMode || 'custom') === 'custom';
+                const authFieldsEnabled = customFieldsEnabled && Boolean(config.proxyUseAuth);
+                return (
+                  <div className="space-y-3 border-t border-slate-200 pt-3">
+                    <div
+                      className={`grid grid-cols-1 gap-3 sm:grid-cols-2 transition-opacity ${
+                        customFieldsEnabled ? 'opacity-100' : 'opacity-50'
+                      }`}
+                    >
+                      <div>
+                        <label htmlFor="psiphon-proxy-host" className="block text-xs font-medium text-slate-700 mb-1">
+                          Host Address (آدرس هاست)
+                        </label>
+                        <input
+                          id="psiphon-proxy-host"
+                          type="text"
+                          dir="ltr"
+                          disabled={!customFieldsEnabled}
+                          value={config.proxyHost ?? '127.0.0.1'}
+                          placeholder="127.0.0.1"
+                          onChange={(e) => setConfig((prev) => ({ ...prev, proxyHost: e.target.value }))}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="psiphon-proxy-port" className="block text-xs font-medium text-slate-700 mb-1">
+                          Port (پورت)
+                        </label>
+                        <input
+                          id="psiphon-proxy-port"
+                          type="number"
+                          dir="ltr"
+                          min={1}
+                          max={65535}
+                          disabled={!customFieldsEnabled}
+                          value={proxyPortInput}
+                          placeholder="10808"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setProxyPortInput(val);
+                            const num = Number(val);
+                            setConfig((prev) => ({
+                              ...prev,
+                              proxyPort: Number.isFinite(num) && num >= 1 && num <= 65535 ? Math.trunc(num) : 10808,
+                            }));
+                          }}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                    </div>
+
+                    <label
+                      className={`flex items-center justify-between gap-3 pt-1 ${
+                        customFieldsEnabled ? 'cursor-pointer text-slate-800' : 'cursor-not-allowed text-slate-400'
+                      }`}
+                    >
+                      <span className="text-xs font-medium">احراز هویت پروکسی (Use proxy authentication)</span>
+                      <input
+                        type="checkbox"
+                        data-testid="psiphon-proxy-auth-toggle"
+                        disabled={!customFieldsEnabled}
+                        checked={Boolean(config.proxyUseAuth)}
+                        onChange={(e) => setConfig((prev) => ({ ...prev, proxyUseAuth: e.target.checked }))}
+                        className="h-4 w-4 accent-indigo-600 rounded disabled:cursor-not-allowed"
+                      />
+                    </label>
+
+                    <div
+                      className={`grid grid-cols-1 gap-3 sm:grid-cols-2 transition-opacity ${
+                        authFieldsEnabled ? 'opacity-100' : 'opacity-50'
+                      }`}
+                    >
+                      <div>
+                        <label htmlFor="psiphon-proxy-user" className="block text-xs font-medium text-slate-700 mb-1">
+                          نام کاربری پروکسی (Username)
+                        </label>
+                        <input
+                          id="psiphon-proxy-user"
+                          type="text"
+                          dir="ltr"
+                          disabled={!authFieldsEnabled}
+                          value={config.proxyUsername || ''}
+                          placeholder="Username"
+                          onChange={(e) => setConfig((prev) => ({ ...prev, proxyUsername: e.target.value }))}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="psiphon-proxy-pass" className="block text-xs font-medium text-slate-700 mb-1">
+                          رمز عبور پروکسی (Password)
+                        </label>
+                        <input
+                          id="psiphon-proxy-pass"
+                          type="password"
+                          dir="ltr"
+                          disabled={!authFieldsEnabled}
+                          value={config.proxyPassword || ''}
+                          placeholder="••••••••"
+                          onChange={(e) => setConfig((prev) => ({ ...prev, proxyPassword: e.target.value }))}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label htmlFor="psiphon-proxy-domain" className="block text-xs font-medium text-slate-700 mb-1">
+                          دامنه پروکسی (اختیاری - Proxy domain)
+                        </label>
+                        <input
+                          id="psiphon-proxy-domain"
+                          type="text"
+                          dir="ltr"
+                          disabled={!authFieldsEnabled}
+                          value={config.proxyDomain || ''}
+                          placeholder="Domain for proxy authentication"
+                          onChange={(e) => setConfig((prev) => ({ ...prev, proxyDomain: e.target.value }))}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
         </div>
 
         <div className="lg:col-span-6 rounded-lg border border-slate-200 bg-white p-5 space-y-4">

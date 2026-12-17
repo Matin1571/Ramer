@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -3670,7 +3671,81 @@ func (e *Engine) getWgNet() *netstack.Net {
 	return e.wgNet
 }
 
+type aetherStrictCustomSpec struct {
+	Enabled   bool
+	IP        string
+	Port      int
+	CustomSni string
+}
+
+func parseStrictAetherCustomSpec(prof ClientProfile) aetherStrictCustomSpec {
+	spec := aetherStrictCustomSpec{
+		Enabled:   prof.AetherCustomEnabled,
+		CustomSni: strings.TrimSpace(prof.MasqueSni),
+	}
+	if !spec.Enabled {
+		return spec
+	}
+	rawEp := strings.TrimSpace(strings.Split(prof.Endpoint, "->")[0])
+	if rawEp == "" {
+		return spec
+	}
+	if strings.HasPrefix(rawEp, ":") {
+		if p, err := strconv.Atoi(strings.TrimPrefix(rawEp, ":")); err == nil && p >= 1 && p <= 65535 {
+			spec.Port = p
+		}
+		return spec
+	}
+	if h, pStr, err := net.SplitHostPort(rawEp); err == nil {
+		spec.IP = strings.Trim(strings.TrimSpace(h), "[]")
+		if p, pErr := strconv.Atoi(strings.TrimSpace(pStr)); pErr == nil && p >= 1 && p <= 65535 {
+			spec.Port = p
+		}
+		return spec
+	}
+	spec.IP = strings.Trim(rawEp, "[]")
+	return spec
+}
+
+func rewriteEndpointsWithPort(endpoints []string, port int) []string {
+	if port < 1 || port > 65535 {
+		return endpoints
+	}
+	portStr := strconv.Itoa(port)
+	seen := make(map[string]bool, len(endpoints))
+	out := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		h, _, err := net.SplitHostPort(strings.TrimSpace(ep))
+		if err != nil || strings.TrimSpace(h) == "" {
+			continue
+		}
+		nep := net.JoinHostPort(strings.Trim(strings.TrimSpace(h), "[]"), portStr)
+		if !seen[nep] {
+			seen[nep] = true
+			out = append(out, nep)
+		}
+	}
+	return out
+}
+
+func isMasquePortNumber(port int) bool {
+	return port == 443 || port == 8443 || port == 4443 || port == 8095
+}
+
 func (e *Engine) buildAetherUdpCandidates(savedEp string) []string {
+	spec := parseStrictAetherCustomSpec(e.profile)
+	if spec.Enabled && spec.IP != "" {
+		if spec.Port > 0 {
+			return []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
+		}
+		ports := []string{"2408", "500", "1701", "4500", "880", "894"}
+		strictOut := make([]string, 0, len(ports))
+		for _, p := range ports {
+			strictOut = append(strictOut, net.JoinHostPort(spec.IP, p))
+		}
+		return strictOut
+	}
+
 	seen := make(map[string]bool, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	out := make([]string, 0, len(defaultWarpFallbackEndpoints)+len(mciWarpExtraEndpoints)+8)
 	addCand := func(raw string) {
@@ -3706,6 +3781,9 @@ func (e *Engine) buildAetherUdpCandidates(savedEp string) []string {
 		for _, ep := range warpDeepScanExtraEndpoints {
 			addCand(ep)
 		}
+	}
+	if spec.Enabled && spec.Port > 0 {
+		return rewriteEndpointsWithPort(out, spec.Port)
 	}
 	return out
 }
@@ -6045,10 +6123,12 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 			}
 			isCustomSni = true
 		}
-		addCleanSni(fallbackMasqueSni) // consumer-masque.cloudflareclient.com
-		addCleanSni(defaultMasqueSni)  // www.cloudflare.com
-		addCleanSni("cloudflareaccess.com")
-		addCleanSni("zero-trust-client.cloudflareclient.com")
+		if !isCustomSni {
+			addCleanSni(fallbackMasqueSni) // consumer-masque.cloudflareclient.com
+			addCleanSni(defaultMasqueSni)  // www.cloudflare.com
+			addCleanSni("cloudflareaccess.com")
+			addCleanSni("zero-trust-client.cloudflareclient.com")
+		}
 	} else {
 		sniCands, isCustomSni = resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
 		if len(sniCands) > 1 {
@@ -6374,6 +6454,17 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 }
 
 func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) []string {
+	spec := parseStrictAetherCustomSpec(e.profile)
+	if spec.Enabled && spec.IP != "" {
+		if spec.Port > 0 {
+			return []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
+		}
+		return []string{
+			net.JoinHostPort(spec.IP, "443"),
+			net.JoinHostPort(spec.IP, "8443"),
+		}
+	}
+
 	var prefs []string
 	if ep := normalizeAetherMaskEndpoint(strings.Split(e.profile.Endpoint, "->")[0]); ep != "" {
 		prefs = append(prefs, ep)
@@ -6436,6 +6527,9 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 			i4++
 		}
 	}
+	if spec.Enabled && spec.Port > 0 {
+		return rewriteEndpointsWithPort(dialList, spec.Port)
+	}
 	return dialList
 }
 
@@ -6453,58 +6547,85 @@ func (e *Engine) startMciWarpSession(
 ) {
 	_ = baseJunk
 	plan := resolveAetherPlan(e.profile.Regime, e.profile.AetherProto, e.profile.AetherTransport)
+	spec := parseStrictAetherCustomSpec(e.profile)
 
-	seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
-	wgV4Pool := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
-	wgV6Pool := make([]string, 0, len(mciWarpIPv6Endpoints)+4)
-	addWg := func(raw string) {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.Contains(trimmed, "->") {
-			return
+	var wgCandidates []string
+	if spec.Enabled && spec.IP != "" {
+		if spec.Port > 0 {
+			wgCandidates = []string{net.JoinHostPort(spec.IP, strconv.Itoa(spec.Port))}
+			if plan.Proto == "auto" {
+				if isMasquePortNumber(spec.Port) {
+					plan.AllowWireGuard = false
+				} else {
+					plan.AllowMasque = false
+				}
+			}
+		} else {
+			wgCandidates = append([]string(nil), baseCandidates...)
 		}
-		if _, p, err := net.SplitHostPort(trimmed); err == nil {
-			if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+	} else {
+		seen := make(map[string]bool, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints)+len(mciWarpIPv6Endpoints))
+		wgV4Pool := make([]string, 0, len(baseCandidates)+len(mciWarpExtraEndpoints)+len(defaultWarpFallbackEndpoints))
+		wgV6Pool := make([]string, 0, len(mciWarpIPv6Endpoints)+4)
+		addWg := func(raw string) {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || strings.Contains(trimmed, "->") {
 				return
 			}
-		}
-		nep := normalizeAetherUdpEndpoint(trimmed)
-		if nep != "" && !seen[nep] {
-			seen[nep] = true
-			if isIPv6MaskEndpoint(nep) {
-				wgV6Pool = append(wgV6Pool, nep)
-			} else {
-				wgV4Pool = append(wgV4Pool, nep)
+			if _, p, err := net.SplitHostPort(trimmed); err == nil {
+				if p == "443" || p == "8443" || p == "4443" || p == "8095" {
+					return
+				}
+			}
+			nep := normalizeAetherUdpEndpoint(trimmed)
+			if nep != "" && !seen[nep] {
+				seen[nep] = true
+				if isIPv6MaskEndpoint(nep) {
+					wgV6Pool = append(wgV6Pool, nep)
+				} else {
+					wgV4Pool = append(wgV4Pool, nep)
+				}
 			}
 		}
-	}
-	addWg(e.profile.Endpoint)
-	addWg(savedEp)
-	for _, c := range baseCandidates {
-		addWg(c)
-	}
-	for _, ex := range mciWarpExtraEndpoints {
-		addWg(ex)
-	}
-	for _, def := range defaultWarpFallbackEndpoints {
-		addWg(def)
-	}
-	for _, ep6 := range mciWarpIPv6Endpoints {
-		addWg(ep6)
-	}
-
-	wgCandidates := make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
-	w4, w6 := 0, 0
-	for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
-		for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
-			wgCandidates = append(wgCandidates, wgV4Pool[w4])
-			w4++
+		addWg(e.profile.Endpoint)
+		addWg(savedEp)
+		for _, c := range baseCandidates {
+			addWg(c)
 		}
-		if w6 < len(wgV6Pool) {
-			wgCandidates = append(wgCandidates, wgV6Pool[w6])
-			w6++
-		} else if w4 < len(wgV4Pool) {
-			wgCandidates = append(wgCandidates, wgV4Pool[w4])
-			w4++
+		for _, ex := range mciWarpExtraEndpoints {
+			addWg(ex)
+		}
+		for _, def := range defaultWarpFallbackEndpoints {
+			addWg(def)
+		}
+		for _, ep6 := range mciWarpIPv6Endpoints {
+			addWg(ep6)
+		}
+
+		wgCandidates = make([]string, 0, len(wgV4Pool)+len(wgV6Pool))
+		w4, w6 := 0, 0
+		for w4 < len(wgV4Pool) || w6 < len(wgV6Pool) {
+			for k := 0; k < 3 && w4 < len(wgV4Pool); k++ {
+				wgCandidates = append(wgCandidates, wgV4Pool[w4])
+				w4++
+			}
+			if w6 < len(wgV6Pool) {
+				wgCandidates = append(wgCandidates, wgV6Pool[w6])
+				w6++
+			} else if w4 < len(wgV4Pool) {
+				wgCandidates = append(wgCandidates, wgV4Pool[w4])
+				w4++
+			}
+		}
+		if spec.Enabled && spec.Port > 0 {
+			wgCandidates = rewriteEndpointsWithPort(wgCandidates, spec.Port)
+			if plan.Proto == "auto" {
+				if isMasquePortNumber(spec.Port) {
+					plan.AllowWireGuard = false
+				} else {
+					plan.AllowMasque = false
+				}
+			}
 		}
 	}
 
@@ -6572,7 +6693,14 @@ func (e *Engine) startMciWarpSession(
 				return
 			}
 
+			maxMasqueRounds := 0
+			if spec.Enabled && spec.IP != "" {
+				maxMasqueRounds = 2
+			}
 			for masqueRound := 0; e.running.Load() && masqueCtx.Err() == nil && time.Now().Before(deadline); masqueRound++ {
+				if maxMasqueRounds > 0 && masqueRound >= maxMasqueRounds {
+					return
+				}
 				if masqueRound > 0 {
 					select {
 					case <-masqueCtx.Done():
@@ -6700,7 +6828,14 @@ func (e *Engine) startMciWarpSession(
 			}()
 
 			// Zero artificial sleep! Race WireGuard concurrently from t=0 on diverse UDP endpoints.
+			maxWgRounds := 0
+			if spec.Enabled && spec.IP != "" {
+				maxWgRounds = 2
+			}
 			for wgRound := 0; e.running.Load() && wgCtx.Err() == nil && time.Now().Before(deadline); wgRound++ {
+				if maxWgRounds > 0 && wgRound >= maxWgRounds {
+					return
+				}
 				if wgRound > 0 {
 					select {
 					case <-wgCtx.Done():
@@ -6900,6 +7035,19 @@ func (e *Engine) startMciWarpSession(
 
 	if e.running.Load() {
 		failMsg := fmt.Sprintf("اتصال Aether تا %d ثانیه برقرار نشد؛ لطفاً اینترنت یا حالت انتقال (H2/H3) را بررسی کرده و دوباره تلاش کنید.", e.timeoutSec)
+		if spec.Enabled && (spec.IP != "" || spec.Port > 0 || spec.CustomSni != "") {
+			parts := make([]string, 0, 3)
+			if spec.IP != "" {
+				parts = append(parts, "IP: "+spec.IP)
+			}
+			if spec.Port > 0 {
+				parts = append(parts, fmt.Sprintf("Port: %d", spec.Port))
+			}
+			if spec.CustomSni != "" {
+				parts = append(parts, "SNI: "+spec.CustomSni)
+			}
+			failMsg = fmt.Sprintf("اتصال Aether با تنظیم شخصی (%s) برقرار نشد؛ IP، پورت یا SNI واردشده پاسخ نداد.", strings.Join(parts, " · "))
+		}
 		e.markFailed(failMsg, "اتصال Aether ناموفق")
 	}
 }
@@ -6991,10 +7139,13 @@ func (e *Engine) mciSwarmSupervisor(
 	defer func() { _ = recover() }()
 
 	plan := resolveAetherPlan(e.profile.Regime, e.profile.AetherProto, e.profile.AetherTransport)
+	spec := parseStrictAetherCustomSpec(e.profile)
 	// Single nested Gool channels skip raw MASQUE warmup unless base proto is MASQUE
 	allowMasquePool := plan.AllowMasque && !plan.UseGoolWGOverM && !plan.UseMasqueInM
 	targetMasqueLegs := 3
-	if plan.Regime == "extreme" || plan.Regime == "blackout" {
+	if spec.Enabled && spec.IP != "" {
+		targetMasqueLegs = 1
+	} else if plan.Regime == "extreme" || plan.Regime == "blackout" {
 		targetMasqueLegs = 4
 	}
 	masqueCursor := 1

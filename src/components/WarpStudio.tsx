@@ -55,8 +55,9 @@ export function WarpStudio({
   generationError,
   proxySettings = DEFAULT_PROXY_SETTINGS,
 }: WarpStudioProps) {
+  const [customOverrideEnabled, setCustomOverrideEnabled] = useState<boolean>(false);
   const [endpointIp, setEndpointIp] = useState<string>('');
-  const [endpointPort, setEndpointPort] = useState<number>(443);
+  const [endpointPort, setEndpointPort] = useState<string>('');
   const [aetherProto, setAetherProto] = useState<AetherProto>('auto');
   const [aetherTransport, setAetherTransport] = useState<AetherTransport>('auto');
   const [masqueSni, setMasqueSni] = useState<string>('');
@@ -81,14 +82,22 @@ export function WarpStudio({
     return CLEAN_WARP_ENDPOINTS;
   }, [scanIpMode]);
 
+  const parsedCustomPort = useMemo(() => {
+    const trimmed = endpointPort.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isFinite(num) && num >= 1 && num <= 65535 ? Math.trunc(num) : undefined;
+  }, [endpointPort]);
+
   const warpConfigJson = useMemo(() => {
     if (!credentials) return '';
     const req: WarpProfileRequest = {
       regime: effectiveRegime,
       aetherProto,
       aetherTransport,
-      endpointIp,
-      endpointPort,
+      customOverrideEnabled,
+      endpointIp: customOverrideEnabled ? endpointIp : '',
+      endpointPort: customOverrideEnabled ? parsedCustomPort : 443,
       preferIpv6: preferIpv6 || scanIpMode === 'ipv6',
       scanIpMode,
       enableCryptoSplit,
@@ -97,7 +106,7 @@ export function WarpStudio({
       domesticSplitTunnel,
       deepScan,
       masqueDeepSni,
-      masqueSni: masqueSni.trim() || undefined,
+      masqueSni: customOverrideEnabled ? masqueSni.trim() || undefined : undefined,
     };
     return JSON.stringify(buildWarpMasqueConfig(credentials, req, proxySettings), null, 2);
   }, [
@@ -105,8 +114,9 @@ export function WarpStudio({
     effectiveRegime,
     aetherProto,
     aetherTransport,
+    customOverrideEnabled,
     endpointIp,
-    endpointPort,
+    parsedCustomPort,
     preferIpv6,
     scanIpMode,
     enableCryptoSplit,
@@ -243,6 +253,7 @@ export function WarpStudio({
                     setDeepScan(true);
                     setPaddingMin(96);
                     setPaddingMax(384);
+                    setCustomOverrideEnabled(true);
                     setMasqueSni(MASQUE_WHITELIST_SNIS[0] || 'chatgpt.com');
                     setWarpNotice('✓ حالت حداکثر استتار ضد DPI روی Aether اعمال شد.');
                   },
@@ -266,11 +277,12 @@ export function WarpStudio({
                   label: 'پاک کردن IP و SNI سفارشی',
                   description: 'بازگشت نقطه پایانی و SNI به انتخاب خودکار کلودفلر',
                   onSelect: () => {
+                    setCustomOverrideEnabled(false);
                     setEndpointIp('');
-                    setEndpointPort(443);
+                    setEndpointPort('');
                     setMasqueSni('');
                     setPreferIpv6(false);
-                    setWarpNotice('IP و SNI سفارشی پاک شدند (حالت خودکار فعال است).');
+                    setWarpNotice('تنظیم شخصی خاموش و IP و SNI سفارشی پاک شدند (حالت خودکار فعال است).');
                   },
                 },
                 {
@@ -290,8 +302,9 @@ export function WarpStudio({
                     onChangeRegime('auto');
                     setAetherProto('auto');
                     setAetherTransport('auto');
+                    setCustomOverrideEnabled(false);
                     setEndpointIp('');
-                    setEndpointPort(443);
+                    setEndpointPort('');
                     setMasqueSni('');
                     setPreferIpv6(false);
                     setScanIpMode('all');
@@ -380,107 +393,138 @@ export function WarpStudio({
             </div>
           </div>
 
-          <div className="space-y-3">
-            <label htmlFor="warp-endpoint" className="block text-xs font-medium text-slate-700">
-              نقطه پایانی تمیز (Clean Cloudflare / MASQUE Anycast)
-            </label>
-            <select
-              id="warp-endpoint"
-              dir="auto"
-              value={endpointIp}
-              onChange={(e) => {
-                const chosen = CLEAN_WARP_ENDPOINTS.find((ep) => ep.ip === e.target.value);
-                setEndpointIp(e.target.value);
-                if (chosen) {
-                  setEndpointPort(chosen.port);
-                  setPreferIpv6(chosen.family === 'IPv6');
-                }
-              }}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 font-mono tabular-nums focus:border-teal-600 focus:outline-none"
-            >
-              {visibleEndpoints.map((ep) => (
-                <option key={`${ep.ip}:${ep.port}`} value={ep.ip}>
-                  {ep.ip}:{ep.port} — {ep.family} ({ep.label})
-                </option>
-              ))}
-              <option value="">خودکار هوشمند (رقابت همزمان IPv4 + IPv6 و H2/H3)</option>
-            </select>
-
-            <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-2.5">
               <div>
-                <label htmlFor="warp-custom-ip" className="block text-xs font-medium text-slate-700 mb-1">
-                  IP دلخواه اسکن‌شده
-                </label>
-                <input
-                  id="warp-custom-ip"
-                  type="text"
-                  dir="ltr"
-                  value={endpointIp}
-                  placeholder="خالی = رقابت خودکار رنج‌ها"
-                  onChange={(e) => setEndpointIp(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
-                />
+                <h3 className="text-sm font-semibold text-slate-900">تنظیم شخصی</h3>
+                <p className="text-[11px] text-slate-500">
+                  در حالت خاموش، انتخاب IP، پورت و SNI قفل است و برنامه خودش انتخاب می‌کند. با روشن کردن، هر موردی را خالی بگذارید به‌صورت خودکار انتخاب می‌شود و با وارد کردن IP و پورت فقط روی همان تست می‌شود.
+                </p>
               </div>
-              <div>
-                <label htmlFor="warp-port" className="block text-xs font-medium text-slate-700 mb-1">
-                  پورت اتصال
-                </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
                 <input
-                  id="warp-port"
-                  type="number"
-                  dir="ltr"
-                  min={1}
-                  max={65535}
-                  value={endpointPort}
-                  onChange={(e) => setEndpointPort(Number(e.target.value) || 443)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none"
+                  type="checkbox"
+                  role="switch"
+                  aria-label="تنظیم شخصی Aether"
+                  data-testid="warp-custom-override-toggle"
+                  checked={customOverrideEnabled}
+                  onChange={(e) => setCustomOverrideEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-teal-700 rounded"
                 />
-              </div>
+                <span className={`text-xs font-semibold ${customOverrideEnabled ? 'text-teal-700' : 'text-slate-500'}`}>
+                  {customOverrideEnabled ? 'روشن' : 'خاموش'}
+                </span>
+              </label>
             </div>
 
-            <div className="space-y-2 border-t border-slate-100 pt-3">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className={`space-y-3 transition-opacity ${customOverrideEnabled ? 'opacity-100' : 'opacity-45'}`}>
+              <label htmlFor="warp-endpoint" className="block text-xs font-medium text-slate-700">
+                نقطه پایانی تمیز (Clean Cloudflare / MASQUE Anycast)
+              </label>
+              <select
+                id="warp-endpoint"
+                dir="auto"
+                disabled={!customOverrideEnabled}
+                value={endpointIp}
+                onChange={(e) => {
+                  const chosen = CLEAN_WARP_ENDPOINTS.find((ep) => ep.ip === e.target.value);
+                  setEndpointIp(e.target.value);
+                  if (chosen) {
+                    setEndpointPort(String(chosen.port));
+                    setPreferIpv6(chosen.family === 'IPv6');
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 font-mono tabular-nums focus:border-teal-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+              >
+                {visibleEndpoints.map((ep) => (
+                  <option key={`${ep.ip}:${ep.port}`} value={ep.ip}>
+                    {ep.ip}:{ep.port} — {ep.family} ({ep.label})
+                  </option>
+                ))}
+                <option value="">خودکار هوشمند (رقابت همزمان IPv4 + IPv6 و H2/H3)</option>
+              </select>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="warp-masque-sni-preset" className="block text-xs font-medium text-slate-700 mb-1">
-                    SNIهای سالم MASQUE H2/H3 ({activeWhitelistSnis.length} دامنه فعال)
-                  </label>
-                  <select
-                    id="warp-masque-sni-preset"
-                    data-testid="warp-masque-sni-preset"
-                    dir="ltr"
-                    value={activeWhitelistSnis.includes(masqueSni as (typeof MASQUE_WHITELIST_SNIS)[number]) ? masqueSni : ''}
-                    onChange={(e) => setMasqueSni(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
-                  >
-                    <option value="">Auto Whitelist Rotation (IPv4 + IPv6 fallback)</option>
-                    {activeWhitelistSnis.map((domain) => (
-                      <option key={domain} value={domain}>
-                        {domain}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="warp-masque-sni" className="block text-xs font-medium text-slate-700 mb-1">
-                    SNI سفارشی MASQUE
+                  <label htmlFor="warp-custom-ip" className="block text-xs font-medium text-slate-700 mb-1">
+                    IP دلخواه اسکن‌شده
                   </label>
                   <input
-                    id="warp-masque-sni"
+                    id="warp-custom-ip"
                     type="text"
                     dir="ltr"
-                    value={masqueSni}
-                    onChange={(e) => setMasqueSni(e.target.value)}
-                    placeholder="chatgpt.com"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+                    disabled={!customOverrideEnabled}
+                    value={endpointIp}
+                    placeholder="خالی = انتخاب خودکار"
+                    onChange={(e) => setEndpointIp(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="warp-port" className="block text-xs font-medium text-slate-700 mb-1">
+                    پورت اتصال
+                  </label>
+                  <input
+                    id="warp-port"
+                    type="number"
+                    dir="ltr"
+                    min={1}
+                    max={65535}
+                    disabled={!customOverrideEnabled}
+                    value={endpointPort}
+                    placeholder="خالی = خودکار"
+                    onChange={(e) => setEndpointPort(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
-              <p className="text-[11px] leading-relaxed text-slate-500">
-                به دلیل مسدودسازی برخی دامنه‌ها مانند{' '}
-                <span dir="ltr" className="font-mono text-slate-700">www.cloudflare.com</span> روی IPv4، از SNIهای وایت‌لیست (مانند{' '}
-                <span dir="ltr" className="font-mono text-slate-700">chatgpt.com</span> یا{' '}
-                <span dir="ltr" className="font-mono text-slate-700">github.com</span>) همراه با فال‌بک خودکار IPv6 استفاده می‌شود.
-              </p>
+
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="warp-masque-sni-preset" className="block text-xs font-medium text-slate-700 mb-1">
+                      SNIهای سالم MASQUE H2/H3 ({activeWhitelistSnis.length} دامنه فعال)
+                    </label>
+                    <select
+                      id="warp-masque-sni-preset"
+                      data-testid="warp-masque-sni-preset"
+                      dir="ltr"
+                      disabled={!customOverrideEnabled}
+                      value={activeWhitelistSnis.includes(masqueSni as (typeof MASQUE_WHITELIST_SNIS)[number]) ? masqueSni : ''}
+                      onChange={(e) => setMasqueSni(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                    >
+                      <option value="">Auto Whitelist Rotation (IPv4 + IPv6 fallback)</option>
+                      {activeWhitelistSnis.map((domain) => (
+                        <option key={domain} value={domain}>
+                          {domain}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="warp-masque-sni" className="block text-xs font-medium text-slate-700 mb-1">
+                      SNI سفارشی MASQUE
+                    </label>
+                    <input
+                      id="warp-masque-sni"
+                      type="text"
+                      dir="ltr"
+                      disabled={!customOverrideEnabled}
+                      value={masqueSni}
+                      onChange={(e) => setMasqueSni(e.target.value)}
+                      placeholder="خالی = انتخاب خودکار"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-500">
+                  به دلیل مسدودسازی برخی دامنه‌ها مانند{' '}
+                  <span dir="ltr" className="font-mono text-slate-700">www.cloudflare.com</span> روی IPv4، از SNIهای وایت‌لیست (مانند{' '}
+                  <span dir="ltr" className="font-mono text-slate-700">chatgpt.com</span> یا{' '}
+                  <span dir="ltr" className="font-mono text-slate-700">github.com</span>) همراه با فال‌بک خودکار IPv6 استفاده می‌شود.
+                </p>
+              </div>
             </div>
           </div>
 

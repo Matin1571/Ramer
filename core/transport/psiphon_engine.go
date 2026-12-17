@@ -685,6 +685,42 @@ func runDirectPsiphonControllerWithChainOptions(
 	beastMode bool,
 	onNotice func(evType string, data map[string]any),
 ) error {
+	return runDirectPsiphonControllerWithProxyOptions(
+		ctx,
+		bridgeAddrPort,
+		dataDir,
+		localSocksAddr,
+		country,
+		mode,
+		directProto,
+		cdnProto,
+		hintProto,
+		strictHint,
+		viaAether,
+		"",
+		timeoutSec,
+		beastMode,
+		onNotice,
+	)
+}
+
+func runDirectPsiphonControllerWithProxyOptions(
+	ctx context.Context,
+	bridgeAddrPort netip.AddrPort,
+	dataDir string,
+	localSocksAddr netip.AddrPort,
+	country string,
+	mode string,
+	directProto string,
+	cdnProto string,
+	hintProto string,
+	strictHint bool,
+	viaAether bool,
+	explicitUpstreamProxy string,
+	timeoutSec int,
+	beastMode bool,
+	onNotice func(evType string, data map[string]any),
+) error {
 	select {
 	case psiphonCtrlSem <- struct{}{}:
 		defer func() { <-psiphonCtrlSem }()
@@ -706,7 +742,9 @@ func runDirectPsiphonControllerWithChainOptions(
 		}
 	}()
 
-	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, viaAether)
+	cleanHttpProxy := strings.TrimSpace(explicitUpstreamProxy)
+	tcpOnlyUpstream := viaAether || cleanHttpProxy != ""
+	limitProtos, initProtos, initCount := buildPsiphonProtocolPlanForChain(mode, directProto, cdnProto, hintProto, strictHint, tcpOnlyUpstream)
 	estTimeout := timeoutSec
 	if estTimeout < 6 {
 		estTimeout = 6
@@ -719,16 +757,19 @@ func runDirectPsiphonControllerWithChainOptions(
 	if egressRegion == "AUTO" {
 		egressRegion = ""
 	}
-	upstreamProxy := psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, viaAether)
-	if upstreamProxy != "" || viaAether {
+	upstreamProxy := cleanHttpProxy
+	if upstreamProxy == "" {
+		upstreamProxy = psiphonUpstreamProxyURLForChain(mode, directProto, cdnProto, bridgeAddrPort, viaAether)
+	}
+	if upstreamProxy != "" || tcpOnlyUpstream {
 		fragProb = 0.0
 	}
 	workerPool := 16
 	if strictHint {
 		// Deterministic fast retry of the last verified connection without racing unrelated servers
 		workerPool = 12
-	} else if viaAether {
-		// Keep concurrent handshakes well balanced over the child Aether netstack leg so Stage 1->2 never saturates
+	} else if tcpOnlyUpstream {
+		// Keep concurrent handshakes well balanced over upstream proxy / Aether netstack leg
 		if beastMode {
 			workerPool = 18
 		} else {

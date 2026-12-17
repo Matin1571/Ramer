@@ -455,7 +455,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.9',
+    version: '1.2.0',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -675,7 +675,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
   assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
   assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
-  assert.match(appBuildGradle.content, /versionName '1\.1\.9'/);
+  assert.match(appBuildGradle.content, /versionName '1\.2\.0'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
@@ -1679,7 +1679,7 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.9',
+    version: '1.2.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2418,7 +2418,7 @@ Endpoint = 188.114.98.5:51820 # endpoint`);
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.9',
+    version: '1.2.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2669,7 +2669,7 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.9',
+    version: '1.2.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2783,9 +2783,9 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
   const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
-  // 1. Version 1.1.9 across Android & Web (default files without multi-ABI workflow edits yet)
-  assert.match(buildGradle, /versionName '1\.1\.9'/);
-  assert.match(appTsx, /version: '1\.1\.9'/);
+  // 1. Version 1.2.0 across Android & Web
+  assert.match(buildGradle, /versionName '1\.2\.0'/);
+  assert.match(appTsx, /version: '1\.2\.0'/);
   const generatedDefault = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -2796,7 +2796,7 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
     defaultRegime: 'auto',
   });
   const defaultGradle = generatedDefault.find((f) => f.path === 'android/app/build.gradle')!;
-  assert.match(defaultGradle.content, /versionName '1\.1\.9'/);
+  assert.match(defaultGradle.content, /versionName '1\.2\.0'/);
 
   // 2. WARP & Psiphon first-run + on-demand clickable privacy consent modal (blocks usage on decline)
   assert.match(mainKt, /fun maybeShowFirstRunWarpPsiphonPrivacyPrompt\(\)/);
@@ -3040,7 +3040,7 @@ test('v1.1.9 Batch B: H2 vs H3 real-data verification, dual-stack IPv4/IPv6 scan
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.1.9',
+    version: '1.2.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3191,6 +3191,185 @@ test('Security Audit PoC: Backend SSRF DNS-rebinding prevention, API session/Bea
   guard.release();
   assert.equal(guard.acquire(), true);
 });
+
+test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, README cleanup, Persian Release Notes & full template parity', () => {
+  const sampleCreds = {
+    deviceId: 'dev_120',
+    privateKey: 'priv_120',
+    publicKey: 'pub_120',
+    ipv4: '172.16.0.2/32',
+    ipv6: '2606:4700:110::2/128',
+    peerPublicKey: 'peer_120',
+    registrationMode: 'local-x25519' as const,
+    statusNote: 'ok',
+  };
+
+  // 1. Aether customOverrideEnabled = false clears custom IP / Port / SNI cleanly
+  const aetherOffOut = (
+    buildWarpMasqueConfig(sampleCreds, {
+      regime: 'auto',
+      aetherProto: 'auto',
+      aetherTransport: 'auto',
+      customOverrideEnabled: false,
+      endpointIp: '162.159.193.10',
+      endpointPort: 8443,
+      preferIpv6: false,
+      enableCryptoSplit: true,
+      paddingRange: [64, 256],
+      enableH2Fallback: true,
+      domesticSplitTunnel: true,
+      masqueSni: 'chatgpt.com',
+    }) as { outbounds: Array<Record<string, unknown>> }
+  ).outbounds[0];
+  assert.equal(aetherOffOut.aether_custom_enabled, false);
+  assert.equal(aetherOffOut.server, '');
+  assert.equal(aetherOffOut.server_port, 443);
+  assert.equal(aetherOffOut.masque_sni, '');
+  assert.equal((aetherOffOut.tls as { sni_strategy: string }).sni_strategy, 'auto-whitelist-rotation');
+
+  // 2. Aether customOverrideEnabled = true supports custom IP + blank port (0 = auto) + SNI
+  const aetherOnOut = (
+    buildWarpMasqueConfig(sampleCreds, {
+      regime: 'auto',
+      aetherProto: 'masque',
+      aetherTransport: 'h2',
+      customOverrideEnabled: true,
+      endpointIp: '162.159.193.10',
+      endpointPort: undefined,
+      preferIpv6: false,
+      enableCryptoSplit: true,
+      paddingRange: [64, 256],
+      enableH2Fallback: true,
+      domesticSplitTunnel: true,
+      masqueSni: 'github.com',
+    }) as { outbounds: Array<Record<string, unknown>> }
+  ).outbounds[0];
+  assert.equal(aetherOnOut.aether_custom_enabled, true);
+  assert.equal(aetherOnOut.server, '162.159.193.10');
+  assert.equal(aetherOnOut.server_port, 0);
+  assert.equal(aetherOnOut.masque_sni, 'github.com');
+  assert.equal((aetherOnOut.tls as { sni_strategy: string }).sni_strategy, 'custom-only');
+
+  // 3. Psiphon HTTP Proxy Settings (disabled default, custom with auth+domain, system mode)
+  const psiProxyOff = buildPsiphonProfile(
+    {
+      tunnelMode: 'auto',
+      directProto: 'auto',
+      region: 'auto',
+      cdnHost: 'pypi.org',
+      sshEndpoint: '',
+      sshUser: '',
+      sshPass: '',
+      domesticSplitTunnel: true,
+      proxyEnabled: false,
+      viaAether: true,
+    },
+    'auto'
+  );
+  assert.equal(psiProxyOff.psiphon_proxy_enabled, false);
+  assert.equal(psiProxyOff.psiphon_via_aether, true);
+  assert.equal(psiProxyOff.psiphon_proxy_host, undefined);
+
+  const psiProxyCustom = buildPsiphonProfile(
+    {
+      tunnelMode: 'auto',
+      directProto: 'auto',
+      region: 'de',
+      cdnHost: 'pypi.org',
+      sshEndpoint: '',
+      sshUser: '',
+      sshPass: '',
+      domesticSplitTunnel: true,
+      viaAether: true,
+      proxyEnabled: true,
+      proxyMode: 'custom',
+      proxyHost: '127.0.0.1',
+      proxyPort: 10808,
+      proxyUseAuth: true,
+      proxyUsername: 'proxyuser',
+      proxyPassword: 'secret',
+      proxyDomain: 'CORP',
+    },
+    'auto'
+  );
+  assert.equal(psiProxyCustom.psiphon_proxy_enabled, true);
+  assert.equal(psiProxyCustom.psiphon_via_aether, false);
+  assert.equal(psiProxyCustom.psiphon_proxy_mode, 'custom');
+  assert.equal(psiProxyCustom.psiphon_proxy_host, '127.0.0.1');
+  assert.equal(psiProxyCustom.psiphon_proxy_port, 10808);
+  assert.equal(psiProxyCustom.psiphon_proxy_auth, true);
+  assert.equal(psiProxyCustom.psiphon_proxy_user, 'proxyuser');
+  assert.equal(psiProxyCustom.psiphon_proxy_pass, '***configured***');
+  assert.equal(psiProxyCustom.psiphon_proxy_domain, 'CORP');
+
+  const psiProxySystem = buildPsiphonProfile(
+    {
+      tunnelMode: 'auto',
+      directProto: 'auto',
+      region: 'auto',
+      cdnHost: 'pypi.org',
+      sshEndpoint: '',
+      sshUser: '',
+      sshPass: '',
+      domesticSplitTunnel: true,
+      proxyEnabled: true,
+      proxyMode: 'system',
+    },
+    'auto'
+  );
+  assert.equal(psiProxySystem.psiphon_proxy_enabled, true);
+  assert.equal(psiProxySystem.psiphon_proxy_mode, 'system');
+  assert.equal(psiProxySystem.psiphon_proxy_host, undefined);
+
+  // 4. README removes Lion & Sun reference, workflow uses v1.2.0 & Persian Release Notes (no README mention)
+  const readmeDisk = fs.readFileSync('README.md', 'utf8');
+  const workflowDisk = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const psiphonGo = fs.readFileSync('core/transport/psiphon_engine.go', 'utf8');
+  const aetherGo = fs.readFileSync('core/transport/aether_engine.go', 'utf8');
+  const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
+  const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+
+  assert.match(readmeDisk, /v1\.2\.0/);
+  assert.doesNotMatch(readmeDisk, /شیر و خورشید/);
+  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.2\.0\}"/);
+  assert.match(workflowDisk, /تغییرات اپلیکیشن در نسخه/);
+  assert.match(workflowDisk, /تنظیمات پروکسی/);
+  assert.match(workflowDisk, /تنظیم شخصی/);
+  assert.doesNotMatch(workflowDisk, /README/i);
+
+  // 5. Go core & Android parity checks for v1.2.0
+  assert.match(engineGo, /resolvePsiphonHttpProxyConfig/);
+  assert.match(psiphonGo, /runDirectPsiphonControllerWithProxyOptions/);
+  assert.match(aetherGo, /parseStrictAetherCustomSpec/);
+  assert.match(engineTestGo, /TestPsiphonHttpProxyAndStrictAetherCustomSpec/);
+  assert.match(layoutXml, /android:id="@\+id\/switchWarpCustomOverride"/);
+  assert.match(layoutXml, /android:id="@\+id\/chkPsiphonProxyEnabled"/);
+  assert.match(cfgKt, /fun formatAetherCustomEndpoint\(/);
+  assert.match(cfgKt, /fun readSystemHttpProxy\(/);
+  assert.match(mainKt, /fun updateWarpCustomOverrideUI\(/);
+  assert.match(mainKt, /fun updatePsiphonProxyUI\(/);
+
+  // 6. Full generated repository matches disk byte-for-byte at v1.2.0
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.2.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  for (const gen of files) {
+    if (!gen.content || gen.isBase64) continue;
+    if (fs.existsSync(gen.path)) {
+      assert.equal(gen.content, fs.readFileSync(gen.path, 'utf8'), `v1.2.0 parity mismatch for ${gen.path}`);
+    }
+  }
+});
+
 
 
 
