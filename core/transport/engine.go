@@ -5009,7 +5009,6 @@ func (e *Engine) establishPsiphonFreeBackboneWithProxy(
 			err := runDirectPsiphonControllerWithProxyOptions(
 				pCtx,
 				bridgeAddrPort,
-				customProxyURL,
 				baseDir,
 				ap,
 				cCode,
@@ -5019,6 +5018,7 @@ func (e *Engine) establishPsiphonFreeBackboneWithProxy(
 				passHintProto,
 				strictHint,
 				viaAether,
+				customProxyURL,
 				int(passBudget.Seconds()),
 				e.profile.isPsiphonBeastMode(),
 				func(evType string, data map[string]any) {
