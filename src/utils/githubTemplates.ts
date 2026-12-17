@@ -145,11 +145,68 @@ jobs:
             echo "Refusing to sign a Release build with the debug keystore."
             exit 1
           fi
-          KS_PATH="$RUNNER_TEMP/ramer-release.p12"
-          printf '%s' "$RAMER_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+          KS_PATH="$RUNNER_TEMP/ramer-release.keystore"
+          DETECTED_TYPE=\$(python3 - "$KS_PATH" <<'PYEOF'
+          import base64, os, re, sys
+
+          out_path = sys.argv[1]
+          raw = os.environ.get("RAMER_KEYSTORE_BASE64", "")
+
+          def try_decode(txt: str):
+              lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("-----")]
+              s = "".join(lines).strip()
+              if s.startswith("data:") and ";base64," in s:
+                  s = s.split(";base64,", 1)[1]
+              s = s.strip().strip('"').strip("'")
+              s = re.sub(r"[^A-Za-z0-9+/=_-]", "", s).replace("-", "+").replace("_", "/")
+              s = s.rstrip("=")
+              if not s or len(s) % 4 == 1:
+                  return None
+              pad = (-len(s)) % 4
+              try:
+                  return base64.b64decode(s + ("=" * pad), validate=True)
+              except Exception:
+                  return None
+
+          data = try_decode(raw)
+          if data is None:
+              sys.stderr.write(
+                  f"ERROR: RAMER_KEYSTORE_BASE64 could not be decoded as Base64 (input length={len(raw)} chars).\\n"
+                  "Generate it cleanly with: base64 -w 0 ramer-release.p12\\n"
+              )
+              sys.exit(1)
+
+          if len(data) >= 32 and not data.startswith((b"\\x30", b"\\xfe\\xed\\xfe\\xed")):
+              try:
+                  second = try_decode(data.decode("ascii"))
+                  if second and len(second) >= 32 and second.startswith((b"\\x30", b"\\xfe\\xed\\xfe\\xed")):
+                      data = second
+              except Exception:
+                  pass
+
+          if len(data) < 32:
+              sys.stderr.write(f"ERROR: Decoded keystore is too small ({len(data)} bytes). Check RAMER_KEYSTORE_BASE64.\\n")
+              sys.exit(1)
+
+          with open(out_path, "wb") as fp:
+              fp.write(data)
+
+          print("JKS" if data[:4] == b"\\xfe\\xed\\xfe\\xed" else "PKCS12")
+          PYEOF
+          )
           chmod 600 "$KS_PATH"
-          KS_TYPE="\${RAMER_KEYSTORE_TYPE:-PKCS12}"
-          keytool -list -keystore "$KS_PATH" -storepass "$RAMER_KEYSTORE_PASSWORD" -storetype "$KS_TYPE" -alias "$RAMER_KEY_ALIAS" >/dev/null
+          KS_TYPE="\${RAMER_KEYSTORE_TYPE:-$DETECTED_TYPE}"
+          if ! keytool -list -keystore "$KS_PATH" -storepass "$RAMER_KEYSTORE_PASSWORD" -storetype "$KS_TYPE" -alias "$RAMER_KEY_ALIAS" >/dev/null 2>&1; then
+            ALT_TYPE="JKS"
+            if [ "$KS_TYPE" = "JKS" ]; then ALT_TYPE="PKCS12"; fi
+            if [ -z "\${RAMER_KEYSTORE_TYPE:-}" ] && keytool -list -keystore "$KS_PATH" -storepass "$RAMER_KEYSTORE_PASSWORD" -storetype "$ALT_TYPE" -alias "$RAMER_KEY_ALIAS" >/dev/null 2>&1; then
+              KS_TYPE="$ALT_TYPE"
+            else
+              echo "ERROR: Keystore decoded, but keytool verification failed (check RAMER_KEYSTORE_PASSWORD, RAMER_KEY_ALIAS, RAMER_KEYSTORE_TYPE, or keystore file)."
+              keytool -list -keystore "$KS_PATH" -storepass "$RAMER_KEYSTORE_PASSWORD" -storetype "$KS_TYPE" -alias "$RAMER_KEY_ALIAS" || true
+              exit 1
+            fi
+          fi
           echo "RAMER_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
           echo "RAMER_KEYSTORE_TYPE=$KS_TYPE" >> "$GITHUB_ENV"
 
