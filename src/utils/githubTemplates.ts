@@ -38016,8 +38016,8 @@ dependencies {
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:background="@drawable/bg_glass_card"
-                        android:tag="bg_glass_card"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
                         android:orientation="vertical"
                         android:padding="14dp">
 
