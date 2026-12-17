@@ -433,44 +433,6 @@ class RamerVpnService : VpnService() {
                 else -> 1280
             }
 
-            val builder = Builder()
-                .setSession("RAM VPN")
-                .setMtu(tunMtu)
-                .addAddress("172.19.0.1", 30)
-                .addDnsServer("1.1.1.1")
-                .addDnsServer("8.8.8.8")
-                .addRoute("0.0.0.0", 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    builder.setMetered(false)
-                } catch (_: Throwable) {
-                }
-            }
-
-            var ipv6AndBlockingConfigured = true
-            try {
-                builder.addAddress("fdfe:dcba:9876::1", 128)
-                builder.addDnsServer("2606:4700:4700::1111")
-                builder.addRoute("::", 0)
-            } catch (_: Throwable) {
-                ipv6AndBlockingConfigured = false
-            }
-
-            if (killSwitch) {
-                try {
-                    builder.setBlocking(true)
-                } catch (_: Throwable) {
-                    ipv6AndBlockingConfigured = false
-                }
-                if (!ipv6AndBlockingConfigured) {
-                    shutdownTunnelAndService(
-                        "پیکربندی Kill Switch و حفاظت IPv6 ناموفق بود؛ اتصال برای جلوگیری از نشت ترافیک متوقف شد.",
-                        "failed"
-                    )
-                    return START_NOT_STICKY
-                }
-            }
-
             // Android VpnService forbids combining addAllowedApplication and addDisallowedApplication!
             val iranianSet = if (bypassIran) collectInstalledIranianPackages() else emptySet()
             val effectiveIncluded = if (splitTunnelMode == "include") {
@@ -481,45 +443,108 @@ class RamerVpnService : VpnService() {
                 emptyList()
             }
 
-            if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
-                effectiveIncluded.forEach { pkg ->
+            fun configureTunBuilder(ipv6PrefixLen: Int, useBlocking: Boolean): Builder? {
+                val b = Builder()
+                    .setSession("RAM VPN")
+                    .setMtu(tunMtu)
+                    .addAddress("172.19.0.1", 30)
+                    .addDnsServer("1.1.1.1")
+                    .addDnsServer("8.8.8.8")
+                    .addRoute("0.0.0.0", 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
-                        builder.addAllowedApplication(pkg)
+                        b.setMetered(false)
                     } catch (_: Throwable) {
                     }
                 }
-            } else {
-                try {
-                    builder.addDisallowedApplication(packageName)
-                } catch (_: Throwable) {
+
+                var ipv6AndBlockingConfigured = true
+                if (ipv6PrefixLen > 0) {
+                    try {
+                        if (ipv6PrefixLen == 128) {
+                            b.addAddress("fdfe:dcba:9876::1", 128)
+                        } else {
+                            b.addAddress("fdfe:dcba:9876::1", ipv6PrefixLen)
+                        }
+                        b.addDnsServer("2606:4700:4700::1111")
+                        b.addRoute("::", 0)
+                    } catch (_: Throwable) {
+                        ipv6AndBlockingConfigured = false
+                    }
                 }
-                if (splitTunnelMode == "exclude") {
-                    splitTunnelPackages.forEach { pkg ->
-                        if (pkg != packageName && isPackageInstalled(pkg)) {
+
+                if (killSwitch && useBlocking) {
+                    try {
+                        b.setBlocking(true)
+                    } catch (_: Throwable) {
+                        ipv6AndBlockingConfigured = false
+                    }
+                    if (!ipv6AndBlockingConfigured) {
+                        return null
+                    }
+                }
+
+                if (splitTunnelMode == "include" && effectiveIncluded.isNotEmpty()) {
+                    effectiveIncluded.forEach { pkg ->
+                        try {
+                            b.addAllowedApplication(pkg)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                } else {
+                    try {
+                        b.addDisallowedApplication(packageName)
+                    } catch (_: Throwable) {
+                    }
+                    if (splitTunnelMode == "exclude") {
+                        splitTunnelPackages.forEach { pkg ->
+                            if (pkg != packageName && isPackageInstalled(pkg)) {
+                                try {
+                                    b.addDisallowedApplication(pkg)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                    }
+                    if (bypassIran) {
+                        iranianSet.forEach { pkg ->
                             try {
-                                builder.addDisallowedApplication(pkg)
+                                b.addDisallowedApplication(pkg)
                             } catch (_: Throwable) {
                             }
                         }
                     }
                 }
-                if (bypassIran) {
-                    iranianSet.forEach { pkg ->
-                        try {
-                            builder.addDisallowedApplication(pkg)
-                        } catch (_: Throwable) {
-                        }
-                    }
-                }
+                return b
             }
 
-            val established = try {
-                builder.establish()
-            } catch (_: Throwable) {
-                null
+            // Try strict dual-stack IPv6 (/128 -> /64) with blocking first; fall back to IPv4-only if ROM/kernel rejects IPv6 TUN setup.
+            val establishPlans = listOf(
+                Pair(128, killSwitch),
+                Pair(64, killSwitch),
+                Pair(0, killSwitch)
+            )
+            var established: ParcelFileDescriptor? = null
+            var lastEstablishError: String? = null
+            for ((v6Prefix, blockMode) in establishPlans) {
+                val candBuilder = configureTunBuilder(v6Prefix, blockMode) ?: continue
+                try {
+                    val res = candBuilder.establish()
+                    if (res != null) {
+                        established = res
+                        break
+                    }
+                } catch (t: Throwable) {
+                    lastEstablishError = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: t::class.java.simpleName
+                }
             }
             if (established == null) {
-                shutdownTunnelAndService("ایجاد رابط VPN در سیستم ناموفق بود.", "failed")
+                val hint = if (!lastEstablishError.isNullOrEmpty()) {
+                    "ایجاد رابط VPN در سیستم ناموفق بود ($lastEstablishError)."
+                } else {
+                    "ایجاد رابط VPN در سیستم ناموفق بود؛ اگر VPN دیگری یا گزینه Always-on VPN در تنظیمات گوشی روشن است ابتدا آن را قطع کنید."
+                }
+                shutdownTunnelAndService(hint, "failed")
                 return START_NOT_STICKY
             }
             synchronized(pendingPfdLock) {

@@ -662,7 +662,11 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 179);
+  assert.equal(files.length, 180);
+  const keepXmlEntry = files.find((f) => f.path === 'android/app/src/main/res/raw/keep.xml');
+  assert.ok(keepXmlEntry);
+  assert.match(keepXmlEntry.content, /tools:keep="@drawable\/ic_flag_\*"/);
+  assert.equal(keepXmlEntry.content, fs.readFileSync('android/app/src/main/res/raw/keep.xml', 'utf8'));
   const gradlePropsEntry = files.find((f) => f.path === 'android/gradle.properties');
   assert.ok(gradlePropsEntry);
   assert.match(gradlePropsEntry.content, /android\.injected\.testOnly=false/);
@@ -3090,6 +3094,7 @@ test('Security Audit PoC: Release Keystore, R8, AndroidKeyStore fail-closed vaul
   assert.match(vpnKt, /registerUnderlyingNetworkCallback\(/);
   assert.match(vpnKt, /setUnderlyingNetworks\(/);
   assert.match(vpnKt, /if \(!ipv6AndBlockingConfigured\)/);
+  assert.match(vpnKt, /val establishPlans = listOf\(\s*Pair\(128, killSwitch\),\s*Pair\(64, killSwitch\),\s*Pair\(0, killSwitch\)/);
 
   // 5 & 6 & 11: HTTPS GeoIP, verified MASQUE TLS probe, HTTPS-only LaunchAd, cleartext traffic disabled
   assert.doesNotMatch(mainKt, /http:\/\/ip-api\.com/);
