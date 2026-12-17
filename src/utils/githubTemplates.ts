@@ -152,46 +152,97 @@ jobs:
           out_path = sys.argv[1]
           raw = os.environ.get("RAMER_KEYSTORE_BASE64", "")
 
-          def try_decode(txt: str):
+          def clean_and_decode(txt: str):
+              # Handle PowerShell UTF-16LE artifacts if null bytes crept in
+              if "\\x00" in txt:
+                  txt = txt.replace("\\x00", "")
               lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("-----")]
-              s = "".join(lines).strip()
+              s = "".join(lines).strip().strip('"').strip("'")
+              if re.match(r"^[A-Za-z0-9_.-]+=", s):
+                  s = s.split("=", 1)[1].strip().strip('"').strip("'")
               if s.startswith("data:") and ";base64," in s:
                   s = s.split(";base64,", 1)[1]
-              s = s.strip().strip('"').strip("'")
-              s = re.sub(r"[^A-Za-z0-9+/=_-]", "", s).replace("-", "+").replace("_", "/")
-              s = s.rstrip("=")
+              # Remove only whitespace & zero-width copy-paste invisibles; preserve exact base64 validation
+              s = re.sub(r"[\\s\\u200b-\\u200f\\ufeff]+", "", s)
+              # If copy-paste included prefix text right before a PKCS12 (MII...) or JKS (/u3+...) base64 block, warn/extract cleanly
+              if not re.fullmatch(r"[A-Za-z0-9+/=_-]+", s or ""):
+                  m_p12 = re.search(r"(MII[A-Za-z0-9+/=_-]{40,})", s)
+                  m_jks = re.search(r"((?:/u3\\+|_u3-)[A-Za-z0-9+/=_-]{40,})", s)
+                  m = m_p12 or m_jks
+                  if not m:
+                      return None, "non-base64 characters present (looks like text/command instead of Base64 keystore)"
+                  s = m.group(1)
+              s = s.replace("-", "+").replace("_", "/").rstrip("=")
               if not s or len(s) % 4 == 1:
-                  return None
+                  return None, f"invalid Base64 length ({len(s)} chars after stripping whitespace)"
               pad = (-len(s)) % 4
               try:
-                  return base64.b64decode(s + ("=" * pad), validate=True)
-              except Exception:
-                  return None
+                  return base64.b64decode(s + ("=" * pad), validate=True), ""
+              except Exception as exc:
+                  return None, f"Base64 decode error: {exc}"
 
-          data = try_decode(raw)
+          data, err_reason = clean_and_decode(raw)
           if data is None:
               sys.stderr.write(
-                  f"ERROR: RAMER_KEYSTORE_BASE64 could not be decoded as Base64 (input length={len(raw)} chars).\\n"
-                  "Generate it cleanly with: base64 -w 0 ramer-release.p12\\n"
+                  f"ERROR: Invalid RAMER_KEYSTORE_BASE64 secret (raw_chars={len(raw)}): {err_reason}.\\n"
+                  "Fix: Generate Base64 directly from your .p12/.jks file without extra text/prompts:\\n"
+                  "  Linux/Termux: base64 -w 0 ramer-release.p12 > b64.txt\\n"
+                  "  Windows PS:   [Convert]::ToBase64String([IO.File]::ReadAllBytes('ramer-release.p12')) | Set-Content -NoNewline b64.txt\\n"
               )
               sys.exit(1)
 
-          if len(data) >= 32 and not data.startswith((b"\\x30", b"\\xfe\\xed\\xfe\\xed")):
+          # Peel one accidental double-Base64 layer if present
+          if len(data) >= 32 and not data.startswith((b"\\x30", b"\\xfe\\xed\\xfe\\xed", b"\\xce\\xce\\xce\\xce")):
               try:
-                  second = try_decode(data.decode("ascii"))
-                  if second and len(second) >= 32 and second.startswith((b"\\x30", b"\\xfe\\xed\\xfe\\xed")):
+                  second, _ = clean_and_decode(data.decode("ascii"))
+                  if second and len(second) >= 32:
                       data = second
               except Exception:
                   pass
 
-          if len(data) < 32:
-              sys.stderr.write(f"ERROR: Decoded keystore is too small ({len(data)} bytes). Check RAMER_KEYSTORE_BASE64.\\n")
+          if len(data) < 64:
+              sys.stderr.write(f"ERROR: Decoded RAMER_KEYSTORE_BASE64 is too small ({len(data)} bytes) to be a real keystore.\\n")
+              sys.exit(1)
+
+          # Detect common non-keystore formats cleanly before keytool fails with cryptic 'Invalid lenByte'
+          if data.startswith(b"-----BEGIN "):
+              sys.stderr.write(
+                  f"ERROR: RAMER_KEYSTORE_BASE64 decoded to a PEM text file ({len(data)} bytes), not a binary .p12 or .jks keystore.\\n"
+                  "Use a PKCS12 (.p12) or JKS (.jks) keystore created with keytool.\\n"
+              )
+              sys.exit(1)
+
+          if data.startswith(b"PK\\x03\\x04"):
+              sys.stderr.write(f"ERROR: RAMER_KEYSTORE_BASE64 decoded to a ZIP archive ({len(data)} bytes), not a .p12/.jks keystore.\\n")
+              sys.exit(1)
+
+          if data[0] == 0x30:
+              # Verify ASN.1 DER top-level length wasn't truncated during mobile clipboard copy-paste
+              if len(data) >= 4 and data[1] == 0x82:
+                  expected_total = 4 + int.from_bytes(data[2:4], "big")
+                  if len(data) < expected_total:
+                      sys.stderr.write(
+                          f"ERROR: PKCS12 keystore was TRUNCATED during copy-paste! "
+                          f"Decoded {len(data)} bytes, but ASN.1 header expects {expected_total} bytes.\\n"
+                          "Re-copy the COMPLETE Base64 string without clipping the end.\\n"
+                      )
+                      sys.exit(1)
+              store_guess = "PKCS12"
+          elif data[:4] == b"\\xfe\\xed\\xfe\\xed":
+              store_guess = "JKS"
+          elif data[:4] == b"\\xce\\xce\\xce\\xce":
+              store_guess = "JCEKS"
+          else:
+              sys.stderr.write(
+                  f"ERROR: Decoded RAMER_KEYSTORE_BASE64 ({len(data)} bytes) is neither a valid PKCS12 (.p12) nor JKS (.jks) keystore.\\n"
+                  "Please regenerate your keystore using keytool and re-encode it with: base64 -w 0 ramer-release.p12\\n"
+              )
               sys.exit(1)
 
           with open(out_path, "wb") as fp:
               fp.write(data)
 
-          print("JKS" if data[:4] == b"\\xfe\\xed\\xfe\\xed" else "PKCS12")
+          print(store_guess)
           PYEOF
           )
           chmod 600 "$KS_PATH"
