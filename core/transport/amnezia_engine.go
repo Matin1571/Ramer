@@ -1118,8 +1118,12 @@ func (e *Engine) handleAmneziaWgUDP(udpConn *net.UDPConn, clientAddr *net.UDPAdd
 		return
 	}
 	targetHost := host
-	if port == 53 && len(sess.dnsAddrs) > 0 {
-		targetHost = sess.dnsAddrs[0].String()
+	if port == 53 {
+		if prefDns, _ := e.preferredCustomDnsIPsForQuery(payload); len(prefDns) > 0 {
+			targetHost = prefDns[0]
+		} else if len(sess.dnsAddrs) > 0 {
+			targetHost = sess.dnsAddrs[0].String()
+		}
 	}
 	ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 	remote, err := sess.Dial(ctx, "udp", net.JoinHostPort(targetHost, strconv.Itoa(port)))

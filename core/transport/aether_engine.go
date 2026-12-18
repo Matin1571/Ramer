@@ -2503,7 +2503,354 @@ var (
 	masqueGlobalGoodSnisMu sync.Mutex
 	masqueGlobalGoodSnis   []string
 	masqueProbeWaveSeq     atomic.Uint64
+	// Aether v2.5.0: Remember last 8 working MASQUE gateways separately by transport ("h2" / "h3")
+	// so an H3-only gateway is never blindly reused on H2.
+	masqueGoodGatewaysMu sync.Mutex
+	masqueGoodGatewaysH2 []string
+	masqueGoodGatewaysH3 []string
 )
+
+const maxRememberedAetherGateways = 8
+
+func recordMasqueWorkingGateway(subProto, ep string) {
+	clean := normalizeAetherMaskEndpoint(ep)
+	if clean == "" {
+		return
+	}
+	masqueGoodGatewaysMu.Lock()
+	defer masqueGoodGatewaysMu.Unlock()
+	target := &masqueGoodGatewaysH2
+	if strings.EqualFold(subProto, "h3") {
+		target = &masqueGoodGatewaysH3
+	}
+	next := make([]string, 0, maxRememberedAetherGateways)
+	next = append(next, clean)
+	for _, old := range *target {
+		if len(next) >= maxRememberedAetherGateways {
+			break
+		}
+		if old != clean {
+			next = append(next, old)
+		}
+	}
+	*target = next
+}
+
+func getRememberedMasqueGateways(preferH2, preferH3 bool) []string {
+	masqueGoodGatewaysMu.Lock()
+	defer masqueGoodGatewaysMu.Unlock()
+	out := make([]string, 0, maxRememberedAetherGateways*2)
+	seen := make(map[string]bool, maxRememberedAetherGateways*2)
+	addList := func(list []string) {
+		for _, ep := range list {
+			if !seen[ep] {
+				seen[ep] = true
+				out = append(out, ep)
+			}
+		}
+	}
+	if preferH2 {
+		addList(masqueGoodGatewaysH2)
+	}
+	if preferH3 {
+		addList(masqueGoodGatewaysH3)
+	}
+	return out
+}
+
+func normalizeAetherH3Opener(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "stun":
+		return "stun"
+	case "quic-v2", "quicv2", "v2":
+		return "quic-v2"
+	case "off", "none", "false":
+		return "off"
+	default:
+		return "auto"
+	}
+}
+
+func normalizeAetherNat64Country(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "", "OFF", "NONE", "FALSE":
+		return "off"
+	case "AUTO":
+		return "auto"
+	case "NL", "GB", "UK", "FI", "US", "DE":
+		if strings.ToUpper(strings.TrimSpace(raw)) == "UK" {
+			return "GB"
+		}
+		return strings.ToUpper(strings.TrimSpace(raw))
+	default:
+		return "off"
+	}
+}
+
+func normalizeAetherHandshakeVia(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || strings.EqualFold(clean, "off") || strings.EqualFold(clean, "none") {
+		return ""
+	}
+	return clean
+}
+
+// Aether v2.5.0 public NAT64 prefixes (verified via nat64.net / nat64.xyz).
+var aetherNat64Prefixes = map[string]string{
+	"NL": "2a00:1098:2b::",
+	"GB": "2a00:1098:2c:1::",
+	"FI": "2a01:4f9:c010:3f02:64::",
+	"US": "2602:fc59:b0:64::",
+	"DE": "2a01:4f8:c2c:123f:64::",
+}
+
+var aetherNat64AutoOrder = []string{"NL", "GB", "FI", "US"}
+
+func synthesizeNat64Endpoint(ipv4Ep, country string) (string, string, bool) {
+	cc := normalizeAetherNat64Country(country)
+	if cc == "off" {
+		return "", "", false
+	}
+	if cc == "auto" {
+		cc = aetherNat64AutoOrder[int(time.Now().UnixNano()&0x7fffffff)%len(aetherNat64AutoOrder)]
+	}
+	prefixStr, ok := aetherNat64Prefixes[cc]
+	if !ok {
+		return "", "", false
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(ipv4Ep))
+	if err != nil {
+		return "", "", false
+	}
+	ip4 := net.ParseIP(strings.Trim(host, "[]")).To4()
+	if ip4 == nil {
+		return "", "", false
+	}
+	base, pErr := netip.ParseAddr(prefixStr)
+	if pErr != nil || !base.Is6() {
+		return "", "", false
+	}
+	b := base.As16()
+	b[12], b[13], b[14], b[15] = ip4[0], ip4[1], ip4[2], ip4[3]
+	synth := netip.AddrFrom16(b)
+	return net.JoinHostPort(synth.String(), port), cc, true
+}
+
+// buildAetherRfc8445StunBindingRequest builds a valid RFC 5389 / RFC 8445 ICE STUN Binding Request
+// mimicking voice/video calls so strict carrier DPI permits QUIC/H3 UDP flows past ~15 packets.
+func buildAetherRfc8445StunBindingRequest() []byte {
+	// 20-byte header + SOFTWARE attr (12 bytes) + PRIORITY attr (8 bytes) = 40 bytes
+	pkt := make([]byte, 40)
+	pkt[0], pkt[1] = 0x00, 0x01 // Binding Request
+	binary.BigEndian.PutUint16(pkt[2:4], 20)
+	pkt[4], pkt[5], pkt[6], pkt[7] = 0x21, 0x12, 0xa4, 0x42 // Magic Cookie
+	_, _ = rand.Read(pkt[8:20])                             // 96-bit Transaction ID
+	// SOFTWARE attribute (0x8022), length 8: "WebRTC\x00\x00"
+	binary.BigEndian.PutUint16(pkt[20:22], 0x8022)
+	binary.BigEndian.PutUint16(pkt[22:24], 8)
+	copy(pkt[24:30], []byte("WebRTC"))
+	// PRIORITY attribute (0x0024), length 4: typical host/srflx ICE priority
+	binary.BigEndian.PutUint16(pkt[32:34], 0x0024)
+	binary.BigEndian.PutUint16(pkt[34:36], 4)
+	binary.BigEndian.PutUint32(pkt[36:40], 2122260223)
+	return pkt
+}
+
+// aetherSocks5UdpConn wraps a local UDP socket bound to a SOCKS5 UDP ASSOCIATE relay
+// so Aether v2.5.0 --handshake-via host:port can perform H3/QUIC handshakes via a foreign proxy.
+type aetherSocks5UdpConn struct {
+	net.PacketConn
+	ctrlConn  net.Conn
+	relayAddr *net.UDPAddr
+}
+
+func (c *aetherSocks5UdpConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	buf := make([]byte, len(p)+262)
+	for {
+		n, _, err := c.PacketConn.ReadFrom(buf)
+		if err != nil {
+			return 0, nil, err
+		}
+		if n < 10 || buf[2] != 0x00 { // drop fragmented or truncated SOCKS5 UDP packets
+			continue
+		}
+		var hdrLen int
+		var srcIP net.IP
+		switch buf[3] {
+		case 0x01: // IPv4
+			hdrLen = 10
+			if n < hdrLen {
+				continue
+			}
+			srcIP = net.IP(append([]byte(nil), buf[4:8]...))
+		case 0x04: // IPv6
+			hdrLen = 22
+			if n < hdrLen {
+				continue
+			}
+			srcIP = net.IP(append([]byte(nil), buf[4:20]...))
+		case 0x03: // Domain
+			dLen := int(buf[4])
+			hdrLen = 7 + dLen
+			if n < hdrLen {
+				continue
+			}
+			srcIP = net.ParseIP(string(buf[5 : 5+dLen]))
+			if srcIP == nil {
+				continue
+			}
+		default:
+			continue
+		}
+		port := int(binary.BigEndian.Uint16(buf[hdrLen-2 : hdrLen]))
+		copied := copy(p, buf[hdrLen:n])
+		return copied, &net.UDPAddr{IP: srcIP, Port: port}, nil
+	}
+}
+
+func (c *aetherSocks5UdpConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	uAddr, ok := addr.(*net.UDPAddr)
+	if !ok || uAddr == nil {
+		return 0, errors.New("aether socks5 udp requires *net.UDPAddr")
+	}
+	var hdr []byte
+	if ip4 := uAddr.IP.To4(); ip4 != nil {
+		hdr = make([]byte, 10)
+		hdr[3] = 0x01
+		copy(hdr[4:8], ip4)
+		binary.BigEndian.PutUint16(hdr[8:10], uint16(uAddr.Port))
+	} else {
+		ip6 := uAddr.IP.To16()
+		if ip6 == nil {
+			return 0, errors.New("aether socks5 udp invalid destination ip")
+		}
+		hdr = make([]byte, 22)
+		hdr[3] = 0x04
+		copy(hdr[4:20], ip6)
+		binary.BigEndian.PutUint16(hdr[20:22], uint16(uAddr.Port))
+	}
+	pkt := make([]byte, len(hdr)+len(p))
+	copy(pkt, hdr)
+	copy(pkt[len(hdr):], p)
+	if _, err := c.PacketConn.WriteTo(pkt, c.relayAddr); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (c *aetherSocks5UdpConn) Close() error {
+	e1 := c.PacketConn.Close()
+	e2 := c.ctrlConn.Close()
+	if e1 != nil {
+		return e1
+	}
+	return e2
+}
+
+func dialAetherHandshakeViaSocks5Udp(ctx context.Context, rawProxy string) (net.PacketConn, error) {
+	clean := strings.TrimSpace(rawProxy)
+	clean = strings.TrimPrefix(strings.TrimPrefix(clean, "socks5://"), "socks5h://")
+	if _, _, err := net.SplitHostPort(clean); err != nil {
+		return nil, err
+	}
+	d := &net.Dialer{Timeout: 3500 * time.Millisecond}
+	ctrl, err := d.DialContext(ctx, "tcp", clean)
+	if err != nil {
+		return nil, err
+	}
+	_ = ctrl.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+	cleanup := func() { _ = ctrl.Close() }
+
+	if _, err = ctrl.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		cleanup()
+		return nil, err
+	}
+	var greet [2]byte
+	if _, err = io.ReadFull(ctrl, greet[:]); err != nil || greet[0] != 0x05 || greet[1] != 0x00 {
+		cleanup()
+		return nil, errors.New("socks5 handshake rejected or auth required")
+	}
+	// UDP ASSOCIATE 0.0.0.0:0
+	if _, err = ctrl.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		cleanup()
+		return nil, err
+	}
+	var respHdr [4]byte
+	if _, err = io.ReadFull(ctrl, respHdr[:]); err != nil || respHdr[0] != 0x05 || respHdr[1] != 0x00 {
+		cleanup()
+		return nil, errors.New("socks5 udp associate unsupported")
+	}
+	var relayIP net.IP
+	switch respHdr[3] {
+	case 0x01:
+		var b [4]byte
+		if _, err = io.ReadFull(ctrl, b[:]); err != nil {
+			cleanup()
+			return nil, err
+		}
+		relayIP = net.IP(b[:])
+	case 0x04:
+		var b [16]byte
+		if _, err = io.ReadFull(ctrl, b[:]); err != nil {
+			cleanup()
+			return nil, err
+		}
+		relayIP = net.IP(b[:])
+	case 0x03:
+		var lBuf [1]byte
+		if _, err = io.ReadFull(ctrl, lBuf[:]); err != nil {
+			cleanup()
+			return nil, err
+		}
+		dom := make([]byte, int(lBuf[0]))
+		if _, err = io.ReadFull(ctrl, dom); err != nil {
+			cleanup()
+			return nil, err
+		}
+		ips, lErr := net.LookupIP(string(dom))
+		if lErr != nil || len(ips) == 0 {
+			cleanup()
+			return nil, errors.New("socks5 relay host resolve failed")
+		}
+		relayIP = ips[0]
+	default:
+		cleanup()
+		return nil, errors.New("socks5 invalid relay atyp")
+	}
+	var portBuf [2]byte
+	if _, err = io.ReadFull(ctrl, portBuf[:]); err != nil {
+		cleanup()
+		return nil, err
+	}
+	relayPort := int(binary.BigEndian.Uint16(portBuf[:]))
+	if relayPort <= 0 {
+		cleanup()
+		return nil, errors.New("socks5 relay returned invalid port")
+	}
+	if relayIP == nil || relayIP.IsUnspecified() {
+		if rTcp, ok := ctrl.RemoteAddr().(*net.TCPAddr); ok && rTcp != nil && rTcp.IP != nil {
+			relayIP = rTcp.IP
+		}
+	}
+	_ = ctrl.SetDeadline(time.Time{})
+
+	udpNet := "udp4"
+	if relayIP != nil && relayIP.To4() == nil {
+		udpNet = "udp6"
+	}
+	localUdp, uErr := net.ListenUDP(udpNet, nil)
+	if uErr != nil {
+		cleanup()
+		return nil, uErr
+	}
+	_ = localUdp.SetReadBuffer(512 * 1024)
+	_ = localUdp.SetWriteBuffer(512 * 1024)
+	return &aetherSocks5UdpConn{
+		PacketConn: localUdp,
+		ctrlConn:   ctrl,
+		relayAddr:  &net.UDPAddr{IP: relayIP, Port: relayPort},
+	}, nil
+}
 
 func recordMasqueWorkingSni(snis ...string) {
 	if len(snis) == 0 {
@@ -3800,12 +4147,36 @@ func (e *Engine) dialGoolWgOverNetstack(
 	reservedBytes [3]byte,
 	legKind string,
 ) (*mciSwarmLeg, error) {
+	return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, innerEp, privHex, peerHex, localAddr, reservedBytes, legKind, true)
+}
+
+func (e *Engine) dialGoolWgOverNetstackWithNat64(
+	ctx context.Context,
+	outerClose func(),
+	outerNet *netstack.Net,
+	outerLabel string,
+	innerEp string,
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	legKind string,
+	allowNat64 bool,
+) (*mciSwarmLeg, error) {
 	if outerNet == nil {
 		return nil, errors.New("nil outer netstack for gool")
 	}
 	udpEp := normalizeAetherUdpEndpoint(innerEp)
 	if udpEp == "" {
 		udpEp = "162.159.192.1:2408"
+	}
+	dialEp := udpEp
+	nat64Label := ""
+	if allowNat64 {
+		if nat64Ep, cc, ok := synthesizeNat64Endpoint(udpEp, e.profile.AetherNat64Country); ok {
+			dialEp = nat64Ep
+			nat64Label = " [NAT64 " + cc + "]"
+		}
 	}
 	tunDev, innerNet, err := netstack.CreateNetTUN(
 		[]netip.Addr{localAddr},
@@ -3822,8 +4193,8 @@ func (e *Engine) dialGoolWgOverNetstack(
 		"private_key=%s\npublic_key=%s\nendpoint=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\npersistent_keepalive_interval=15\n",
 		privHex,
 		peerHex,
-		udpEp,
-		)
+		dialEp,
+	)
 	if err := dev.IpcSet(ipc); err != nil {
 		dev.Close()
 		return nil, err
@@ -3843,6 +4214,10 @@ func (e *Engine) dialGoolWgOverNetstack(
 	case pErr := <-probeDone:
 		if pErr != nil {
 			dev.Close()
+			if allowNat64 && dialEp != udpEp {
+				// Graceful fallback to direct IPv4 inner endpoint without mutating shared e.profile
+				return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, udpEp, privHex, peerHex, localAddr, reservedBytes, legKind, false)
+			}
 			return nil, pErr
 		}
 	case <-ctx.Done():
@@ -3853,7 +4228,7 @@ func (e *Engine) dialGoolWgOverNetstack(
 	leg := &mciSwarmLeg{
 		id:        fmt.Sprintf("gool-%s-%d", legKind, time.Now().UnixNano()),
 		kind:      legKind,
-		ep:        outerLabel + " -> " + udpEp,
+		ep:        outerLabel + " -> " + udpEp + nat64Label,
 		dev:       dev,
 		net:       innerNet,
 		createdAt: time.Now(),
@@ -4437,7 +4812,7 @@ func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int
 		rttMs = 1
 	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 2600*time.Millisecond)
+	speedCtx, speedCancel := context.WithTimeout(ctx, 2100*time.Millisecond)
 	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 12288, 1024)
 	speedCancel()
 	if sErr != nil {
@@ -5825,17 +6200,42 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	if rAddr.IP != nil && rAddr.IP.To4() == nil {
 		udpNet = "udp6"
 	}
-	udpConn, uErr := net.ListenUDP(udpNet, nil)
-	if uErr != nil {
-		return nil, uErr
+	var udpConn net.PacketConn
+	handshakeVia := normalizeAetherHandshakeVia(e.profile.AetherHandshakeVia)
+	if handshakeVia != "" && strings.Contains(handshakeVia, ":") {
+		if viaConn, vErr := dialAetherHandshakeViaSocks5Udp(ctx, handshakeVia); vErr == nil {
+			udpConn = viaConn
+			e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via proxy active: %s", handshakeVia))
+		} else {
+			e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via unavailable (%v); using direct H3", vErr))
+		}
+	} else if handshakeVia != "" {
+		e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via country %s requires UDP proxy; using direct H3", strings.ToUpper(handshakeVia)))
 	}
-	_ = udpConn.SetReadBuffer(512 * 1024)
-	_ = udpConn.SetWriteBuffer(512 * 1024)
+	if udpConn == nil {
+		rawUdp, uErr := net.ListenUDP(udpNet, nil)
+		if uErr != nil {
+			return nil, uErr
+		}
+		_ = rawUdp.SetReadBuffer(512 * 1024)
+		_ = rawUdp.SetWriteBuffer(512 * 1024)
+		udpConn = rawUdp
+	}
 
-	// CluvexStudio/Aether QUIC v2 version-negotiation bait + compact AetherNoize pre-handshake mimicry
-	_, _ = udpConn.WriteToUDP(buildAetherQuicV2BaitDecoy(1200), rAddr)
-	for _, mPkt := range buildAetherNoizeMimicryPackets() {
-		_, _ = udpConn.WriteToUDP(mPkt, rAddr)
+	// Aether v2.5.0 H3 opener: RFC 8445 ICE STUN Binding Request + QUIC v2 bait + compact mimicry
+	switch normalizeAetherH3Opener(e.profile.AetherH3Opener) {
+	case "off":
+		// Skip pre-handshake openers when explicitly disabled.
+	case "stun":
+		_, _ = udpConn.WriteTo(buildAetherRfc8445StunBindingRequest(), rAddr)
+	case "quic-v2":
+		_, _ = udpConn.WriteTo(buildAetherQuicV2BaitDecoy(1200), rAddr)
+	default:
+		_, _ = udpConn.WriteTo(buildAetherRfc8445StunBindingRequest(), rAddr)
+		_, _ = udpConn.WriteTo(buildAetherQuicV2BaitDecoy(1200), rAddr)
+		for _, mPkt := range buildAetherNoizeMimicryPackets() {
+			_, _ = udpConn.WriteTo(mPkt, rAddr)
+		}
 	}
 
 	sniCands, isCustomSni := resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
@@ -6066,6 +6466,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	leg.lastSpeedBps.Store(spdBps)
 	leg.probeLatencyMs.Store(rttMs)
 	leg.touchHealthy()
+	recordMasqueWorkingGateway("h3", rAddr.String())
 	return leg, nil
 }
 
@@ -6450,6 +6851,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 	leg.lastSpeedBps.Store(spdBps)
 	leg.probeLatencyMs.Store(rttMs)
 	leg.touchHealthy()
+	recordMasqueWorkingGateway("h2", epAddr)
 	return leg, nil
 }
 
@@ -6472,6 +6874,9 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 	if sep := normalizeAetherMaskEndpoint(strings.Split(savedEp, "->")[0]); sep != "" {
 		prefs = append(prefs, sep)
 	}
+	// Aether v2.5.0: prepend last 8 verified working gateways matching the selected transport.
+	trMode := strings.ToLower(strings.TrimSpace(e.profile.AetherTransport))
+	prefs = append(prefs, getRememberedMasqueGateways(trMode != "h3", trMode != "h2")...)
 	orderedMasqueEps := buildMciMasqueCandidateList("", prefs...)
 	idLen := 0
 	if id != nil {
@@ -7367,9 +7772,38 @@ func (e *Engine) resolveMciFastDNS(query []byte) ([]byte, error) {
 	if len(query) <= 12 {
 		return nil, errors.New("invalid dns query")
 	}
+	prefIPs, hasCustomOnlyDoH := e.preferredCustomDnsIPsForQuery(query)
+	if len(prefIPs) > 0 && !hasCustomOnlyDoH {
+		if curNet := e.getActiveMciWgNet(); curNet != nil && e.warpReady.Load() {
+			for _, ip := range prefIPs {
+				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(ip, "53"))
+				cancel()
+				if err != nil {
+					continue
+				}
+				_ = wgUDP.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+				if _, wErr := wgUDP.Write(query); wErr != nil {
+					_ = wgUDP.Close()
+					continue
+				}
+				rbuf := make([]byte, 4096)
+				rn, rErr := wgUDP.Read(rbuf)
+				_ = wgUDP.Close()
+				if rErr == nil && rn > 12 {
+					return append([]byte(nil), rbuf[:rn]...), nil
+				}
+			}
+		}
+		if resp, err := e.resolveViaDoH(query); err == nil && len(resp) > 12 {
+			return resp, nil
+		}
+		return nil, errors.New("mci custom dns timeout")
+	}
+
 	resCh := make(chan []byte, 2)
 
-	if curNet := e.getActiveMciWgNet(); curNet != nil && e.warpReady.Load() {
+	if curNet := e.getActiveMciWgNet(); curNet != nil && e.warpReady.Load() && !hasCustomOnlyDoH {
 		go func(wgN *netstack.Net) {
 			defer func() { _ = recover() }()
 			ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)

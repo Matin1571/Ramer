@@ -52,6 +52,10 @@ const DEFAULT_GUARDRAILS: SafetyGuardrails = {
   nonRootVpnService: true,
   killSwitch: true,
   adBlocker: false,
+  customDnsEnabled: false,
+  customDns: '',
+  aiUnlockEnabled: false,
+  aiUnlockDns: '',
   antiAmplification: true,
   dnsLeakProtection: true,
 };
@@ -61,7 +65,7 @@ const DEFAULT_BUILD_CONFIG: GithubBuildConfig = {
   githubRepo: 'Ramer',
   appName: 'Ramer',
   packageId: 'org.ramer.client',
-  version: '1.2.0',
+  version: '1.2.1',
   includeAndroidApk: true,
   defaultRegime: 'auto',
 };
@@ -177,8 +181,9 @@ export default function App() {
             parsed.buildConfig.version === '1.1.6' ||
             parsed.buildConfig.version === '1.1.7' ||
             parsed.buildConfig.version === '1.1.8' ||
-            parsed.buildConfig.version === '1.1.9'
-            ? '1.2.0'
+            parsed.buildConfig.version === '1.1.9' ||
+            parsed.buildConfig.version === '1.2.0'
+            ? '1.2.1'
             : parsed.buildConfig.version;
         const nextDefaultRegime =
           parsed.buildConfig.defaultRegime &&

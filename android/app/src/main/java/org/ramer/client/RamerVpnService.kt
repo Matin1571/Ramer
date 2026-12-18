@@ -349,6 +349,9 @@ class RamerVpnService : VpnService() {
         var psiphonViaAether = true
         var ikev2ViaAether = false
         var killSwitch = true
+        var customDnsEnabled = false
+        var customDnsRaw = ""
+        var aiUnlockEnabled = false
         var bypassIran = true
         var splitTunnelMode = "all"
         val splitTunnelPackages = LinkedHashSet<String>()
@@ -366,6 +369,9 @@ class RamerVpnService : VpnService() {
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
             killSwitch = obj.optBoolean("kill_switch", true)
+            customDnsEnabled = obj.optBoolean("custom_dns_enabled", false)
+            customDnsRaw = obj.optString("custom_dns", "").trim()
+            aiUnlockEnabled = obj.optBoolean("ai_unlock_enabled", false)
             val domArr = obj.optJSONArray("domestic_suffixes")
             bypassIran = obj.optBoolean("bypass_iran", domArr == null || domArr.length() > 0)
             splitTunnelMode = obj.optString("split_tunnel_mode", "all").lowercase(java.util.Locale.US)
@@ -443,14 +449,47 @@ class RamerVpnService : VpnService() {
                 emptyList()
             }
 
+            fun parseRawDnsIps(raw: String): List<String> {
+                val ipv4Regex = Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
+                val out = LinkedHashSet<String>()
+                raw.split(Regex("[,;\\s]+")).forEach { token ->
+                    var t = token.trim()
+                    if (t.isEmpty() || t.startsWith("https://", ignoreCase = true) || t.startsWith("http://", ignoreCase = true)) {
+                        return@forEach
+                    }
+                    t = t.removePrefix("tcp://").removePrefix("udp://").removePrefix("TCP://").removePrefix("UDP://")
+                    if (t.startsWith("[") && t.contains("]")) {
+                        t = t.substringAfter("[").substringBefore("]")
+                    } else if (t.count { it == ':' } == 1 && !t.startsWith(":")) {
+                        t = t.substringBeforeLast(":")
+                    }
+                    if (ipv4Regex.matches(t) || (t.count { it == ':' } >= 2 && !t.contains(":::") && t.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' || it == ':' })) {
+                        out.add(t)
+                    }
+                }
+                return out.toList()
+            }
+
             fun configureTunBuilder(ipv6PrefixLen: Int, useBlocking: Boolean): Builder? {
+                val parsedCustomDnsIps = if (customDnsEnabled) parseRawDnsIps(customDnsRaw) else emptyList()
+                val customIpv6Dns = parsedCustomDnsIps.filter { it.contains(":") }
+                val effectiveDnsIps = if (parsedCustomDnsIps.isNotEmpty()) {
+                    parsedCustomDnsIps
+                } else {
+                    listOf("1.1.1.1", "8.8.8.8")
+                }
+
                 val b = Builder()
                     .setSession("RAM VPN")
                     .setMtu(tunMtu)
                     .addAddress("172.19.0.1", 30)
-                    .addDnsServer("1.1.1.1")
-                    .addDnsServer("8.8.8.8")
                     .addRoute("0.0.0.0", 0)
+                effectiveDnsIps.forEach { dnsIp ->
+                    try {
+                        b.addDnsServer(dnsIp)
+                    } catch (_: Throwable) {
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
                         b.setMetered(false)
@@ -466,7 +505,9 @@ class RamerVpnService : VpnService() {
                         } else {
                             b.addAddress("fdfe:dcba:9876::1", ipv6PrefixLen)
                         }
-                        b.addDnsServer("2606:4700:4700::1111")
+                        if (!aiUnlockEnabled && customIpv6Dns.isEmpty()) {
+                            b.addDnsServer("2606:4700:4700::1111")
+                        }
                         b.addRoute("::", 0)
                     } catch (_: Throwable) {
                         ipv6AndBlockingConfigured = false

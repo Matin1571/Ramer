@@ -120,7 +120,11 @@ data class ParsedProxy(
     val awgI4: String = "",
     val awgI5: String = "",
     val socksVersion: String = "socks5",
-    val rawConfigText: String = ""
+    val rawConfigText: String = "",
+    val awgH1Range: String = "",
+    val awgH2Range: String = "",
+    val awgH3Range: String = "",
+    val awgH4Range: String = ""
 )
 
 data class SafetyGuardrailsState(
@@ -644,6 +648,123 @@ object RamerConfigEngine {
         "auto" to "خودکار سریع (HTTP/2 TCP + UDPQUIC همزمان)",
         "h2" to "HTTP/2 (TCP Anti-DPI)",
         "h3" to "HTTP/3 (QUIC Decoy UDP)"
+    )
+
+    val AETHER_H3_OPENERS = listOf(
+        "auto" to "خودکار (STUN تماس + QUIC v2 + Mimicry)",
+        "stun" to "فقط STUN (رفع قطع UDP بعد از ۱۵ پکت)",
+        "quic-v2" to "فقط QUIC v2 Bait",
+        "off" to "خاموش (بدون بسته پیش‌افتتاح)"
+    )
+
+    val AETHER_NAT64_COUNTRIES = listOf(
+        "off" to "خاموش (مسیر پیش‌فرض بدون NAT64)",
+        "auto" to "خودکار (انتخاب هوشمند کشور NAT64)",
+        "NL" to "هلند (NL) — NAT64",
+        "GB" to "انگلیس (GB) — NAT64",
+        "FI" to "فنلاند (FI) — NAT64",
+        "US" to "آمریکا (US) — NAT64",
+        "DE" to "آلمان (DE) — NAT64"
+    )
+
+    val AETHER_HANDSHAKE_VIA_OPTIONS = listOf(
+        "off" to "خاموش (هندشیک مستقیم H3)",
+        "DE" to "آلمان (DE) — نیازمند پروکسی UDP",
+        "NL" to "هلند (NL) — نیازمند پروکسی UDP",
+        "GB" to "انگلیس (GB) — نیازمند پروکسی UDP",
+        "FR" to "فرانسه (FR) — نیازمند پروکسی UDP",
+        "US" to "آمریکا (US) — نیازمند پروکسی UDP",
+        "FI" to "فنلاند (FI) — نیازمند پروکسی UDP"
+    )
+
+    val V2RAY_FINGERPRINTS = listOf(
+        "chrome" to "chrome (پیشنهادی)",
+        "firefox" to "firefox",
+        "safari" to "safari",
+        "ios" to "ios",
+        "android" to "android",
+        "edge" to "edge",
+        "360" to "360",
+        "qq" to "qq",
+        "random" to "random",
+        "randomized" to "randomized",
+        "unsafe" to "unsafe",
+        "" to "خالی (پیش‌فرض Go/Xray)"
+    )
+
+    val V2RAY_NETWORKS = listOf(
+        "tcp" to "tcp (RAW)",
+        "xhttp" to "xhttp (SplitHTTP)",
+        "ws" to "ws (WebSocket)",
+        "grpc" to "grpc",
+        "httpupgrade" to "httpupgrade",
+        "kcp" to "kcp (mKCP)",
+        "quic" to "quic",
+        "h2" to "h2 (HTTP/2)"
+    )
+
+    val V2RAY_SECURITIES = listOf(
+        "none" to "none (بدون TLS)",
+        "tls" to "tls",
+        "reality" to "reality"
+    )
+
+    val V2RAY_ENCRYPTIONS = listOf(
+        "none" to "none",
+        "auto" to "auto (VMess)",
+        "zero" to "zero (VMess)",
+        "aes-128-gcm" to "aes-128-gcm",
+        "chacha20-poly1305" to "chacha20-poly1305"
+    )
+
+    val V2RAY_FLOWS = listOf(
+        "" to "خالی (بدون Flow)",
+        "xtls-rprx-vision" to "xtls-rprx-vision",
+        "xtls-rprx-vision-udp443" to "xtls-rprx-vision-udp443"
+    )
+
+    val V2RAY_XHTTP_MODES = listOf(
+        "auto" to "auto (پیشنهادی)",
+        "packet-up" to "packet-up",
+        "stream-up" to "stream-up",
+        "stream-one" to "stream-one"
+    )
+
+    val V2RAY_ALPNS = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "h3" to "h3",
+        "h2" to "h2",
+        "http/1.1" to "http/1.1",
+        "h2,http/1.1" to "h2,http/1.1",
+        "h3,h2,http/1.1" to "h3,h2,http/1.1",
+        "h3,h2" to "h3,h2"
+    )
+
+    val V2RAY_TARGET_STRATEGIES = listOf(
+        "AsIs" to "AsIs (پیش‌فرض)",
+        "IPIfNonMatch" to "IPIfNonMatch",
+        "IPOnDemand" to "IPOnDemand"
+    )
+
+    val V2RAY_ECH_FORCE_QUERIES = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "none" to "none",
+        "half" to "half",
+        "full" to "full"
+    )
+
+    val V2RAY_DIAL_MODES = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "direct" to "direct",
+        "proxy" to "proxy"
+    )
+
+    val V2RAY_CURVES = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "X25519MLKEM768:X25519" to "X25519MLKEM768:X25519 (PQ)",
+        "X25519" to "X25519",
+        "P-256" to "P-256",
+        "P-384" to "P-384"
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -2539,10 +2660,14 @@ object RamerConfigEngine {
         val jmax = iface["jmax"]?.toIntOrNull() ?: 0
         val s1 = iface["s1"]?.toIntOrNull() ?: 0
         val s2 = iface["s2"]?.toIntOrNull() ?: 0
-        val h1 = iface["h1"]?.toLongOrNull() ?: 1L
-        val h2 = iface["h2"]?.toLongOrNull() ?: 2L
-        val h3 = iface["h3"]?.toLongOrNull() ?: 3L
-        val h4 = iface["h4"]?.toLongOrNull() ?: 4L
+        val h1Raw = iface["h1"]?.trim().orEmpty()
+        val h2Raw = iface["h2"]?.trim().orEmpty()
+        val h3Raw = iface["h3"]?.trim().orEmpty()
+        val h4Raw = iface["h4"]?.trim().orEmpty()
+        val h1 = h1Raw.substringBefore("-").trim().toLongOrNull() ?: 1L
+        val h2 = h2Raw.substringBefore("-").trim().toLongOrNull() ?: 2L
+        val h3 = h3Raw.substringBefore("-").trim().toLongOrNull() ?: 3L
+        val h4 = h4Raw.substringBefore("-").trim().toLongOrNull() ?: 4L
         val i1 = iface["i1"]?.trim().orEmpty()
         val i2 = iface["i2"]?.trim().orEmpty()
         val i3 = iface["i3"]?.trim().orEmpty()
@@ -2587,7 +2712,11 @@ object RamerConfigEngine {
                 awgI3 = i3,
                 awgI4 = i4,
                 awgI5 = i5,
-                rawConfigText = clean
+                rawConfigText = clean,
+                awgH1Range = h1Raw,
+                awgH2Range = h2Raw,
+                awgH3Range = h3Raw,
+                awgH4Range = h4Raw
             ),
             null
         )
@@ -2837,10 +2966,14 @@ object RamerConfigEngine {
                 val jmax = qp["jmax"]?.toIntOrNull() ?: 0
                 val s1 = qp["s1"]?.toIntOrNull() ?: 0
                 val s2 = qp["s2"]?.toIntOrNull() ?: 0
-                val h1 = qp["h1"]?.toLongOrNull() ?: 1L
-                val h2 = qp["h2"]?.toLongOrNull() ?: 2L
-                val h3 = qp["h3"]?.toLongOrNull() ?: 3L
-                val h4 = qp["h4"]?.toLongOrNull() ?: 4L
+                val h1Raw = qp["h1"]?.trim().orEmpty()
+                val h2Raw = qp["h2"]?.trim().orEmpty()
+                val h3Raw = qp["h3"]?.trim().orEmpty()
+                val h4Raw = qp["h4"]?.trim().orEmpty()
+                val h1 = h1Raw.substringBefore("-").trim().toLongOrNull() ?: 1L
+                val h2 = h2Raw.substringBefore("-").trim().toLongOrNull() ?: 2L
+                val h3 = h3Raw.substringBefore("-").trim().toLongOrNull() ?: 3L
+                val h4 = h4Raw.substringBefore("-").trim().toLongOrNull() ?: 4L
                 val i1 = qp["i1"] ?: ""
                 val i2 = qp["i2"] ?: ""
                 val i3 = qp["i3"] ?: ""
@@ -2885,7 +3018,11 @@ object RamerConfigEngine {
                         awgI3 = i3,
                         awgI4 = i4,
                         awgI5 = i5,
-                        rawConfigText = trimmed
+                        rawConfigText = trimmed,
+                        awgH1Range = h1Raw,
+                        awgH2Range = h2Raw,
+                        awgH3Range = h3Raw,
+                        awgH4Range = h4Raw
                     ),
                     null
                 )
@@ -3024,26 +3161,87 @@ object RamerConfigEngine {
             val fragPart = withoutScheme.substringAfter("#", "")
             val tag = urlDecodePreservePlus(fragPart).ifEmpty { "Shadowsocks" }
             val beforeFrag = withoutScheme.substringBefore("#")
-            val mainPart = beforeFrag.substringBefore("?")
+            val rawQuery = beforeFrag.substringAfter("?", "")
+            val mainPart = beforeFrag.substringBefore("?").trim().trimEnd('/')
 
             val methodPassHostPort = if (mainPart.contains("@")) {
-                val userPart = mainPart.substringBefore("@")
-                val hostPortPart = mainPart.substringAfter("@")
-                val decodedUser = if (userPart.contains(":")) userPart else decodeBase64Flexible(userPart)
+                val atIdx = mainPart.lastIndexOf('@')
+                val rawUserPart = urlDecodePreservePlus(mainPart.substring(0, atIdx))
+                val hostPortPart = mainPart.substring(atIdx + 1).trimEnd('/')
+                val decodedUser = if (rawUserPart.contains(":") && !rawUserPart.startsWith("2022-blake3") && rawUserPart.substringBefore(":").lowercase(Locale.US) in setOf(
+                        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+                        "aes-128-cfb", "aes-192-cfb", "aes-256-cfb", "aes-128-ctr", "aes-192-ctr", "aes-256-ctr",
+                        "rc4-md5", "chacha20-ietf", "chacha20", "salsa20", "none", "plain"
+                    )
+                ) {
+                    rawUserPart
+                } else {
+                    try {
+                        val b64Decoded = decodeBase64Flexible(rawUserPart)
+                        if (b64Decoded.contains(":")) b64Decoded else rawUserPart
+                    } catch (_: Throwable) {
+                        rawUserPart
+                    }
+                }
                 "$decodedUser@$hostPortPart"
             } else {
                 decodeBase64Flexible(mainPart)
             }
 
-            val creds = methodPassHostPort.substringBefore("@")
-            val hostPort = methodPassHostPort.substringAfter("@")
-            val method = creds.substringBefore(":")
+            val splitAt = methodPassHostPort.lastIndexOf('@')
+            if (splitAt <= 0 || splitAt >= methodPassHostPort.length - 1) {
+                return Pair(null, "ساختار لینک Shadowsocks نامعتبر است.")
+            }
+            val creds = methodPassHostPort.substring(0, splitAt)
+            val hostPort = methodPassHostPort.substring(splitAt + 1).trim().trimEnd('/')
+            val method = creds.substringBefore(":").trim().lowercase(Locale.US)
             val password = creds.substringAfter(":")
-            val host = hostPort.substringBeforeLast(":").trim('[', ']')
-            val port = hostPort.substringAfterLast(":").toIntOrNull() ?: 8388
+            val (host, port) = splitEndpointHostPort(hostPort, 8388)
 
-            if (host.isEmpty() || method.isEmpty() || password.isEmpty()) {
+            if (host.isEmpty() || port !in 1..65535 || method.isEmpty() || password.isEmpty()) {
                 return Pair(null, "پارامترهای لینک Shadowsocks ناقص است.")
+            }
+
+            val qp = parseRawQueryMap(rawQuery)
+            val pluginRaw = (qp["plugin"] ?: "").trim()
+            var network = "tcp"
+            var security = "none"
+            var sni = ""
+            var wsHost = ""
+            var path = "/"
+            var headerType = ""
+            if (pluginRaw.isNotEmpty()) {
+                val pParts = pluginRaw.split(";")
+                val pName = pParts.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
+                val pOpts = mutableMapOf<String, String>()
+                pParts.drop(1).forEach { seg ->
+                    val eq = seg.indexOf('=')
+                    if (eq > 0) {
+                        pOpts[seg.substring(0, eq).trim().lowercase(Locale.US)] = seg.substring(eq + 1).trim()
+                    } else if (seg.trim().isNotEmpty()) {
+                        pOpts[seg.trim().lowercase(Locale.US)] = "true"
+                    }
+                }
+                when {
+                    pName.contains("v2ray-plugin") -> {
+                        val pMode = pOpts["mode"]?.lowercase(Locale.US) ?: "websocket"
+                        if (pMode == "websocket" || pMode == "ws") network = "ws"
+                        if (pOpts.containsKey("tls")) security = "tls"
+                        wsHost = pOpts["host"].orEmpty()
+                        sni = pOpts["sni"] ?: wsHost
+                        val pPath = pOpts["path"].orEmpty()
+                        if (pPath.isNotEmpty()) path = if (pPath.startsWith("/")) pPath else "/$pPath"
+                    }
+                    pName.contains("obfs") -> {
+                        val obfsMode = pOpts["obfs"]?.lowercase(Locale.US).orEmpty()
+                        if (obfsMode == "http") {
+                            headerType = "http"
+                            wsHost = pOpts["obfs-host"].orEmpty()
+                        } else if (obfsMode == "tls") {
+                            sni = pOpts["obfs-host"].orEmpty()
+                        }
+                    }
+                }
             }
 
             Pair(
@@ -3053,10 +3251,12 @@ object RamerConfigEngine {
                     host = host,
                     port = port,
                     idOrPassword = password,
-                    sni = "",
-                    network = "tcp",
-                    security = "none",
-                    path = "/",
+                    sni = sni,
+                    network = network,
+                    security = security,
+                    path = path,
+                    wsHost = wsHost,
+                    headerType = headerType,
                     method = method
                 ),
                 null
@@ -3171,10 +3371,10 @@ object RamerConfigEngine {
                 qParts.add("jmax=${p.awgJmax}")
                 qParts.add("s1=${p.awgS1}")
                 qParts.add("s2=${p.awgS2}")
-                qParts.add("h1=${p.awgH1}")
-                qParts.add("h2=${p.awgH2}")
-                qParts.add("h3=${p.awgH3}")
-                qParts.add("h4=${p.awgH4}")
+                qParts.add("h1=${p.awgH1Range.ifEmpty { p.awgH1.toString() }}")
+                qParts.add("h2=${p.awgH2Range.ifEmpty { p.awgH2.toString() }}")
+                qParts.add("h3=${p.awgH3Range.ifEmpty { p.awgH3.toString() }}")
+                qParts.add("h4=${p.awgH4Range.ifEmpty { p.awgH4.toString() }}")
                 addWg("i1", p.awgI1)
                 addWg("i2", p.awgI2)
                 addWg("i3", p.awgI3)
@@ -3351,7 +3551,7 @@ object RamerConfigEngine {
                     put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
                         put("address", parsed.host)
                         put("port", parsed.port)
-                        put("method", parsed.method ?: "aes-256-gcm")
+                        put("method", (parsed.method ?: "aes-256-gcm").trim().lowercase(Locale.US))
                         put("password", parsed.idOrPassword)
                     })))
                 }
@@ -3372,7 +3572,7 @@ object RamerConfigEngine {
                         put("peers", JSONArray().put(JSONObject().apply {
                             put("publicKey", parsed.peerPublicKey)
                             if (parsed.presharedKey.isNotEmpty()) put("preSharedKey", parsed.presharedKey)
-                            put("endpoint", "${parsed.host}:${parsed.port}")
+                            put("endpoint", formatEndpoint(parsed.host, parsed.port))
                             put("keepAlive", 20)
                         }))
                     })
@@ -4017,7 +4217,14 @@ object RamerConfigEngine {
         masqueSni: String = "",
         masqueDeepSni: Boolean = false,
         proxyViaWarpInWarp: Boolean = false,
-        warpLocationHint: String = "DE"
+        warpLocationHint: String = "DE",
+        aetherH3Opener: String = "auto",
+        aetherNat64Country: String = "off",
+        aetherHandshakeVia: String = "off",
+        customDnsEnabled: Boolean = false,
+        customDns: String = "",
+        aiUnlockEnabled: Boolean = false,
+        aiUnlockDns: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -4060,6 +4267,10 @@ object RamerConfigEngine {
             put("anti_amplification_lock", antiAmp)
             put("kill_switch", killSwitch)
             put("ad_blocker", adBlocker)
+            put("custom_dns_enabled", customDnsEnabled)
+            put("custom_dns", customDns.trim())
+            put("ai_unlock_enabled", aiUnlockEnabled)
+            put("ai_unlock_dns", aiUnlockDns.trim())
             put("local_socks_addr", "$cleanListenIp:$effSocksPort")
             put("local_http_addr", "$cleanListenIp:$effHttpPort")
             if (proxyAuthUser.trim().isNotEmpty()) {
@@ -4096,6 +4307,9 @@ object RamerConfigEngine {
                 put("masque_deep_sni", masqueDeepSni)
                 put("aether_proto", aetherProto.ifEmpty { "auto" })
                 put("aether_transport", aetherTransport.ifEmpty { "auto" })
+                put("aether_h3_opener", aetherH3Opener.ifEmpty { "auto" })
+                put("aether_nat64_country", aetherNat64Country.ifEmpty { "off" })
+                put("aether_handshake_via", aetherHandshakeVia.trim().ifEmpty { "off" })
                 put("warp_fallbacks", fallbacksArr)
                 if (warpCreds != null) {
                     put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
@@ -4190,20 +4404,24 @@ object RamerConfigEngine {
                         put("wg_private_key", parsedWireguard.idOrPassword)
                         put("wg_peer_public_key", parsedWireguard.peerPublicKey)
                         put("wg_preshared_key", parsedWireguard.presharedKey)
-                        put("wg_endpoint", "${parsedWireguard.host}:${parsedWireguard.port}")
+                        put("wg_endpoint", formatEndpoint(parsedWireguard.host, parsedWireguard.port))
                         put("wg_local_ip", parsedWireguard.localIp.ifEmpty { "172.16.0.2/32" })
                         put("wg_dns", parsedWireguard.wgDns.ifEmpty { "1.1.1.1,8.8.8.8" })
                         put("wg_mtu", parsedWireguard.mtu)
-                        if (parsedWireguard.reserved.isNotEmpty()) put("wg_reserved", parsedWireguard.reserved)
+                        if (parsedWireguard.reserved.isNotEmpty()) {
+                            val resArr = JSONArray()
+                            parsedWireguard.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }.forEach { resArr.put(it) }
+                            if (resArr.length() == 3) put("wg_reserved", resArr)
+                        }
                         put("awg_jc", parsedWireguard.awgJc)
                         put("awg_jmin", parsedWireguard.awgJmin)
                         put("awg_jmax", parsedWireguard.awgJmax)
                         put("awg_s1", parsedWireguard.awgS1)
                         put("awg_s2", parsedWireguard.awgS2)
-                        put("awg_h1", parsedWireguard.awgH1)
-                        put("awg_h2", parsedWireguard.awgH2)
-                        put("awg_h3", parsedWireguard.awgH3)
-                        put("awg_h4", parsedWireguard.awgH4)
+                        put("awg_h1", parsedWireguard.awgH1Range.ifEmpty { parsedWireguard.awgH1.toString() })
+                        put("awg_h2", parsedWireguard.awgH2Range.ifEmpty { parsedWireguard.awgH2.toString() })
+                        put("awg_h3", parsedWireguard.awgH3Range.ifEmpty { parsedWireguard.awgH3.toString() })
+                        put("awg_h4", parsedWireguard.awgH4Range.ifEmpty { parsedWireguard.awgH4.toString() })
                         if (parsedWireguard.awgI1.isNotEmpty()) put("awg_i1", parsedWireguard.awgI1)
                         if (parsedWireguard.awgI2.isNotEmpty()) put("awg_i2", parsedWireguard.awgI2)
                         if (parsedWireguard.awgI3.isNotEmpty()) put("awg_i3", parsedWireguard.awgI3)

@@ -1082,12 +1082,27 @@ func (e *Engine) resolveDnsViaActiveTunnel(query []byte) ([]byte, error) {
 
 	ctx, cancel := e.contextWithStopTimeout(8 * time.Second)
 	defer cancel()
-	conn, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:53")
-	if err != nil {
-		conn, err = e.dialDnsTunnelTarget(ctx, "8.8.8.8:53")
-		if err != nil {
-			return nil, err
+	dnsTargets := []string{"1.1.1.1:53", "8.8.8.8:53"}
+	if prefDns, _ := e.preferredCustomDnsIPsForQuery(query); len(prefDns) > 0 {
+		var prefTargets []string
+		for _, ip := range prefDns {
+			prefTargets = append(prefTargets, net.JoinHostPort(ip, "53"))
 		}
+		dnsTargets = appendUniqueStrings(prefTargets, dnsTargets)
+	}
+	var conn net.Conn
+	var err error
+	for _, tgt := range dnsTargets {
+		conn, err = e.dialDnsTunnelTarget(ctx, tgt)
+		if err == nil && conn != nil {
+			break
+		}
+	}
+	if err != nil || conn == nil {
+		if err == nil {
+			err = errors.New("dns tunnel tcp dns dial failed")
+		}
+		return nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(7 * time.Second))

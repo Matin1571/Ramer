@@ -4293,8 +4293,16 @@ func (e *Engine) handleIkev2UDP(udpConn *net.UDPConn, clientAddr *net.UDPAddr, h
 	if sess == nil || sess.tnet == nil || sess.closed.Load() {
 		return false
 	}
+	targetHost := host
+	var prefDns []string
+	if port == 53 && len(payload) > 0 {
+		prefDns, _ = e.preferredCustomDnsIPsForQuery(payload)
+		if len(prefDns) > 0 {
+			targetHost = prefDns[0]
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	wgUDP, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	wgUDP, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(targetHost, strconv.Itoa(port)))
 	cancel()
 	if err == nil {
 		_ = wgUDP.SetDeadline(time.Now().Add(3500 * time.Millisecond))
@@ -4316,7 +4324,14 @@ func (e *Engine) handleIkev2UDP(udpConn *net.UDPConn, clientAddr *net.UDPAddr, h
 
 	// DNS-over-TCP fallback inside IKEv2 tunnel if UDP:53 times out or is blocked upstream
 	if port == 53 && len(payload) > 0 {
-		tcpTargets := []string{net.JoinHostPort(host, "53"), "1.1.1.1:53", "8.8.8.8:53"}
+		tcpTargets := []string{net.JoinHostPort(targetHost, "53"), "1.1.1.1:53", "8.8.8.8:53"}
+		if len(prefDns) > 0 {
+			var prefTcp []string
+			for _, ip := range prefDns {
+				prefTcp = append(prefTcp, net.JoinHostPort(ip, "53"))
+			}
+			tcpTargets = appendUniqueStrings(prefTcp, tcpTargets)
+		}
 		for _, tgt := range tcpTargets {
 			tCtx, tCancel := context.WithTimeout(context.Background(), 4*time.Second)
 			tc, tErr := sess.tnet.DialContext(tCtx, "tcp", tgt)

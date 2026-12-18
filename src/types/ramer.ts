@@ -13,6 +13,8 @@ export type ThreatRegime =
 
 export type AetherProto = 'auto' | 'masque' | 'wireguard' | 'warp-in-masque' | 'warp-in-warp' | 'masque-in-masque';
 export type AetherTransport = 'auto' | 'h2' | 'h3';
+export type AetherH3Opener = 'auto' | 'stun' | 'quic-v2' | 'off';
+export type AetherNat64Country = 'off' | 'auto' | 'NL' | 'GB' | 'FI' | 'US' | 'DE';
 export type WarpTransportProtocol = 'warp' | AetherProto;
 export type WarpScanIpMode = 'all' | 'ipv4' | 'ipv6';
 
@@ -23,6 +25,9 @@ export interface WarpProfileRequest {
   warpProtocol?: WarpTransportProtocol;
   aetherProto?: AetherProto;
   aetherTransport?: AetherTransport;
+  aetherH3Opener?: AetherH3Opener;
+  aetherNat64Country?: AetherNat64Country;
+  aetherHandshakeVia?: string;
   endpointIp: string;
   endpointPort?: number;
   customOverrideEnabled?: boolean;
@@ -250,6 +255,10 @@ export interface SafetyGuardrails {
   nonRootVpnService: boolean;
   killSwitch: boolean;
   adBlocker?: boolean;
+  customDnsEnabled?: boolean;
+  customDns?: string;
+  aiUnlockEnabled?: boolean;
+  aiUnlockDns?: string;
   antiAmplification: boolean;
   dnsLeakProtection: boolean;
 }

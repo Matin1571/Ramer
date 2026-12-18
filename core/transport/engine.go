@@ -100,9 +100,12 @@ type ClientProfile struct {
 	PsiphonProxyPass    string  `json:"psiphon_proxy_pass"`
 	PsiphonProxyDomain  string  `json:"psiphon_proxy_domain"`
 	WarpDeepScan       bool     `json:"warp_deep_scan"`
-	AetherCustomEnabled bool    `json:"aether_custom_enabled"`
-	AetherProto         string   `json:"aether_proto"`
-	AetherTransport     string   `json:"aether_transport"`
+	AetherCustomEnabled    bool     `json:"aether_custom_enabled"`
+	AetherProto            string   `json:"aether_proto"`
+	AetherTransport        string   `json:"aether_transport"`
+	AetherH3Opener         string   `json:"aether_h3_opener"`
+	AetherNat64Country     string   `json:"aether_nat64_country"`
+	AetherHandshakeVia     string   `json:"aether_handshake_via"`
 	Ikev2Host           string   `json:"ikev2_host"`
 	Ikev2Port           int      `json:"ikev2_port"`
 	Ikev2ServerIdentity string   `json:"ikev2_server_identity"`
@@ -116,6 +119,10 @@ type ClientProfile struct {
 	KillSwitch          bool     `json:"kill_switch"`
 	AdBlocker           bool     `json:"ad_blocker"`
 	BypassIran          *bool    `json:"bypass_iran"`
+	CustomDnsEnabled    bool     `json:"custom_dns_enabled"`
+	CustomDns           string   `json:"custom_dns"`
+	AiUnlockEnabled     bool     `json:"ai_unlock_enabled"`
+	AiUnlockDns         string   `json:"ai_unlock_dns"`
 	DnsEngine           string   `json:"dns_engine"`
 	DnsDomain           string   `json:"dns_domain"`
 	DnsPubKey           string   `json:"dns_pubkey"`
@@ -642,11 +649,11 @@ type Engine struct {
 	psiphonDialTracker *mciDialGuard
 	psiphonDone        chan struct{}
 	psiphonTempDir     string
-	isChildUpstream    bool
-	aetherUpstream     *Engine
-	ikev2Sess          *ikev2Session
-	dnsSession         *dnsTunnelSession
-	awgSess            *amneziaWireguardSession
+	isChildUpstream     bool
+	aetherUpstream      *Engine
+	ikev2Sess           *ikev2Session
+	dnsSession          *dnsTunnelSession
+	awgSess             *amneziaWireguardSession
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -957,7 +964,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			return fmt.Errorf("free bridge port alloc failed: %w", brErr)
 		}
 		eng.freeBridgeSocksAddr = bridgeAp.String()
-		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+		preparedJSON := prepareXrayConfigForEngineWithDnsOptions(
 			prof.XrayConfigJSON,
 			"127.0.0.1",
 			int(bridgeAp.Port()),
@@ -967,6 +974,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			0,
 			prof.AdBlocker,
 			prof.hasDomesticBypassEnabled(),
+			prof.xrayDnsPolicy(),
 		)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
@@ -1014,7 +1022,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 				eng.internalSocksAddr = ap.String()
 			}
 		}
-		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+		preparedJSON := prepareXrayConfigForEngineWithDnsOptions(
 			prof.XrayConfigJSON,
 			socksListenHost,
 			socksPort,
@@ -1024,6 +1032,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			internalTunPort,
 			prof.AdBlocker,
 			prof.hasDomesticBypassEnabled(),
+			prof.xrayDnsPolicy(),
 		)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
@@ -1386,7 +1395,7 @@ func (e *Engine) verifyXrayConnectivity() {
 	primaryProbesLimit := 2
 	var candidates []xrayCandidateSpec
 	if isAutoRegime {
-		candidates = buildXrayAdaptiveCandidateConfigsWithOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit)
+		candidates = buildXrayAdaptiveCandidateConfigsWithDnsOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit, e.profile.xrayDnsPolicy())
 	}
 
 	socksDialAddr, socksUser, socksPass := e.activeInternalSocksAddr()
@@ -1426,7 +1435,7 @@ func (e *Engine) verifyXrayConnectivity() {
 					if apErr != nil {
 						continue
 					}
-					probeCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, int(ap.Port()), e.profile.AdBlocker, domesticSplit)
+					probeCfgJSON := prepareXrayConfigForEngineWithDnsOptions(cand.ConfigJSON, "127.0.0.1", int(ap.Port()), "", "", "", 0, e.profile.AdBlocker, domesticSplit, e.profile.xrayDnsPolicy())
 					xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
 					if loadErr != nil {
 						continue
@@ -1457,7 +1466,7 @@ func (e *Engine) verifyXrayConnectivity() {
 						if strings.TrimSpace(e.internalSocksAddr) != "" {
 							_, internalTunPort = splitHostPortWithDefault(e.internalSocksAddr, "127.0.0.1", 0)
 						}
-						finalCfgJSON := prepareXrayConfigForEngineWithProxyOptions(
+						finalCfgJSON := prepareXrayConfigForEngineWithDnsOptions(
 							cand.ConfigJSON,
 							socksListenHost,
 							sockPort,
@@ -1467,6 +1476,7 @@ func (e *Engine) verifyXrayConnectivity() {
 							internalTunPort,
 							e.profile.AdBlocker,
 							domesticSplit,
+							e.profile.xrayDnsPolicy(),
 						)
 						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
 							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
@@ -2554,6 +2564,22 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 	return prepareXrayConfigForEngineWithProxyOptions(rawJSON, "127.0.0.1", overridePort, "", "", "", 0, adBlocker, domesticSplit)
 }
 
+type xrayDnsPolicy struct {
+	CustomDnsEnabled bool
+	CustomDns        string
+	AiUnlockEnabled  bool
+	AiUnlockDns      string
+}
+
+func (p ClientProfile) xrayDnsPolicy() xrayDnsPolicy {
+	return xrayDnsPolicy{
+		CustomDnsEnabled: p.CustomDnsEnabled,
+		CustomDns:        p.CustomDns,
+		AiUnlockEnabled:  p.AiUnlockEnabled,
+		AiUnlockDns:      p.AiUnlockDns,
+	}
+}
+
 func prepareXrayConfigForEngineWithProxyOptions(
 	rawJSON string,
 	socksListen string,
@@ -2564,6 +2590,32 @@ func prepareXrayConfigForEngineWithProxyOptions(
 	internalTunPort int,
 	adBlocker bool,
 	domesticSplit bool,
+) string {
+	return prepareXrayConfigForEngineWithDnsOptions(
+		rawJSON,
+		socksListen,
+		overridePort,
+		httpAddr,
+		authUser,
+		authPass,
+		internalTunPort,
+		adBlocker,
+		domesticSplit,
+		xrayDnsPolicy{},
+	)
+}
+
+func prepareXrayConfigForEngineWithDnsOptions(
+	rawJSON string,
+	socksListen string,
+	overridePort int,
+	httpAddr string,
+	authUser string,
+	authPass string,
+	internalTunPort int,
+	adBlocker bool,
+	domesticSplit bool,
+	dnsPolicy xrayDnsPolicy,
 ) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
@@ -2790,8 +2842,9 @@ func prepareXrayConfigForEngineWithProxyOptions(
 
 	isSocksOrHttpUpstream := primaryProto == "socks" || primaryProto == "http"
 
+	hasCustomDns := dnsPolicy.CustomDnsEnabled && strings.TrimSpace(dnsPolicy.CustomDns) != ""
 	// Ensure domestic DNS servers resolve via direct when domesticSplit is enabled so Iranian domains never leak foreign CDN IPs.
-	if domesticSplit || len(serverHosts) > 0 {
+	if domesticSplit || len(serverHosts) > 0 || hasCustomDns || dnsPolicy.AiUnlockEnabled {
 		dnsMap, _ := cfg["dns"].(map[string]any)
 		if dnsMap == nil {
 			if isSocksOrHttpUpstream {
@@ -2868,6 +2921,53 @@ func prepareXrayConfigForEngineWithProxyOptions(
 				})
 				dnsMap["servers"] = srvList
 			}
+		}
+		if hasCustomDns {
+			cIPs, cDoHs := parseCustomDnsSpec(dnsPolicy.CustomDns)
+			customEntries := make([]any, 0, len(cIPs)+len(cDoHs))
+			for _, u := range cDoHs {
+				customEntries = append(customEntries, u)
+			}
+			for _, ip := range cIPs {
+				if isSocksOrHttpUpstream {
+					customEntries = append(customEntries, "tcp://"+ip)
+				} else {
+					customEntries = append(customEntries, ip)
+				}
+			}
+			if len(customEntries) > 0 {
+				srvList, _ := dnsMap["servers"].([]any)
+				dnsMap["servers"] = append(customEntries, srvList...)
+			}
+		}
+		if dnsPolicy.AiUnlockEnabled {
+			aiDomainsAny := make([]any, 0, len(defaultAiUnlockDomains))
+			for _, d := range defaultAiUnlockDomains {
+				aiDomainsAny = append(aiDomainsAny, "domain:"+d)
+			}
+			aiDnsAddr := "https://1.1.1.1/dns-query"
+			if isSocksOrHttpUpstream {
+				aiDnsAddr = "tcp://1.1.1.1"
+			}
+			if strings.TrimSpace(dnsPolicy.AiUnlockDns) != "" {
+				aIPs, aDoHs := parseCustomDnsSpec(dnsPolicy.AiUnlockDns)
+				if len(aDoHs) > 0 {
+					aiDnsAddr = aDoHs[0]
+				} else if len(aIPs) > 0 {
+					if isSocksOrHttpUpstream {
+						aiDnsAddr = "tcp://" + aIPs[0]
+					} else {
+						aiDnsAddr = aIPs[0]
+					}
+				}
+			}
+			srvList, _ := dnsMap["servers"].([]any)
+			aiEntry := map[string]any{
+				"address":       aiDnsAddr,
+				"domains":       aiDomainsAny,
+				"queryStrategy": "UseIPv4",
+			}
+			dnsMap["servers"] = append([]any{aiEntry}, srvList...)
 		}
 	}
 
@@ -2949,6 +3049,18 @@ func prepareXrayConfigForEngineWithProxyOptions(
 			},
 		)
 		rulesList = append(prepRules, rulesList...)
+	}
+	if dnsPolicy.AiUnlockEnabled {
+		aiDomainsAny := make([]any, 0, len(defaultAiUnlockDomains))
+		for _, d := range defaultAiUnlockDomains {
+			aiDomainsAny = append(aiDomainsAny, "domain:"+d)
+		}
+		// Ensure AI services always traverse the active VPN outbound and never bypass via split-tunnel.
+		rulesList = append([]any{map[string]any{
+			"type":        "field",
+			"domain":      aiDomainsAny,
+			"outboundTag": primaryTag,
+		}}, rulesList...)
 	}
 	if adBlocker {
 		adXrayDomains := make([]any, 0, len(adDomainsSuffixes))
@@ -3081,7 +3193,11 @@ func buildXrayAdaptiveCandidateConfigs(rawJSON string, regime string, overridePo
 }
 
 func buildXrayAdaptiveCandidateConfigsWithOptions(rawJSON string, regime string, overridePort int, adBlocker bool, domesticSplit bool) []xrayCandidateSpec {
-	basePrepared := prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, adBlocker, domesticSplit)
+	return buildXrayAdaptiveCandidateConfigsWithDnsOptions(rawJSON, regime, overridePort, adBlocker, domesticSplit, xrayDnsPolicy{})
+}
+
+func buildXrayAdaptiveCandidateConfigsWithDnsOptions(rawJSON string, regime string, overridePort int, adBlocker bool, domesticSplit bool, dnsPolicy xrayDnsPolicy) []xrayCandidateSpec {
+	basePrepared := prepareXrayConfigForEngineWithDnsOptions(rawJSON, "127.0.0.1", overridePort, "", "", "", 0, adBlocker, domesticSplit, dnsPolicy)
 	candidates := []xrayCandidateSpec{
 		{Label: "مستقیم", ConfigJSON: basePrepared},
 	}
@@ -7523,10 +7639,34 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 
 func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 	defer func() { _ = recover() }()
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	bindIP := net.IPv4(127, 0, 0, 1)
+	replyIP := net.IPv4(127, 0, 0, 1)
+	if tcpLocal, ok := ctrlConn.LocalAddr().(*net.TCPAddr); ok && tcpLocal != nil && tcpLocal.IP != nil {
+		if ip4 := tcpLocal.IP.To4(); ip4 != nil {
+			if ip4.IsUnspecified() {
+				bindIP = net.IPv4zero
+				replyIP = net.IPv4(127, 0, 0, 1)
+			} else {
+				bindIP = ip4
+				replyIP = ip4
+			}
+		} else if tcpLocal.IP.To16() != nil && !tcpLocal.IP.IsUnspecified() {
+			bindIP = tcpLocal.IP
+			replyIP = tcpLocal.IP
+		}
+	}
+	udpNet := "udp4"
+	if bindIP.To4() == nil {
+		udpNet = "udp6"
+	}
+	udpConn, err := net.ListenUDP(udpNet, &net.UDPAddr{IP: bindIP, Port: 0})
 	if err != nil {
-		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
+		udpConn, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		replyIP = net.IPv4(127, 0, 0, 1)
 	}
 	defer udpConn.Close()
 
@@ -7535,7 +7675,17 @@ func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	reply := []byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(localAddr.Port >> 8), byte(localAddr.Port & 0xff)}
+	var reply []byte
+	if r4 := replyIP.To4(); r4 != nil {
+		reply = []byte{0x05, 0x00, 0x00, 0x01, r4[0], r4[1], r4[2], r4[3], byte(localAddr.Port >> 8), byte(localAddr.Port & 0xff)}
+	} else {
+		r16 := replyIP.To16()
+		reply = make([]byte, 22)
+		reply[0], reply[1], reply[2], reply[3] = 0x05, 0x00, 0x00, 0x04
+		copy(reply[4:20], r16)
+		reply[20] = byte(localAddr.Port >> 8)
+		reply[21] = byte(localAddr.Port & 0xff)
+	}
 	if _, err := ctrlConn.Write(reply); err != nil {
 		return
 	}
@@ -7622,7 +7772,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 
 	if e.hasDomesticBypassEnabled() {
 		if port == 53 {
-			if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
+			if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) && !(e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom)) {
 				if resp, err := e.resolveDomesticDirectDNS(payload); err == nil && len(resp) > 0 {
 					for _, ansIP := range extractAllARecords(resp) {
 						cacheDomesticIP(ansIP)
@@ -7633,7 +7783,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 					return
 				}
 			}
-		} else if isDomesticDomain(host, e.profile.DomesticSuffixes) || isDomesticTargetIP(host) {
+		} else if !(e.profile.AiUnlockEnabled && isAiUnlockDomain(host)) && (isDomesticDomain(host, e.profile.DomesticSuffixes) || isDomesticTargetIP(host)) {
 			// Direct UDP (e.g. QUIC UDP:443 to Iranian domains/IPs) bypasses foreign VPN tunnels cleanly
 			dstAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
 			if err == nil {
@@ -7882,6 +8032,22 @@ func (e *Engine) resolvePsiphonTunneledDNS(query []byte) ([]byte, error) {
 	}
 
 	resolvers := []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
+	qDom := extractDNSQueryDomain(query)
+	var priority []string
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, _ := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		for _, ip := range aIPs {
+			priority = append(priority, net.JoinHostPort(ip, "53"))
+		}
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, _ := parseCustomDnsSpec(e.profile.CustomDns)
+		for _, ip := range cIPs {
+			priority = append(priority, net.JoinHostPort(ip, "53"))
+		}
+	}
+	if len(priority) > 0 {
+		resolvers = appendUniqueStrings(priority, resolvers)
+	}
 	socksAddr := e.getPsiphonSocksAddr()
 	sshCli := e.getSshClient()
 	if socksAddr == "" && sshCli == nil {
@@ -7957,11 +8123,20 @@ func (e *Engine) resolvePsiphonTunneledDNS(query []byte) ([]byte, error) {
 }
 
 func (e *Engine) resolveViaUDPResolvers(query []byte) ([]byte, error) {
-	if len(e.profile.Resolvers) == 0 {
+	list := append([]string(nil), e.profile.Resolvers...)
+	qDom := extractDNSQueryDomain(query)
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, _ := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		list = appendUniqueStrings(aIPs, list)
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, _ := parseCustomDnsSpec(e.profile.CustomDns)
+		list = appendUniqueStrings(cIPs, list)
+	}
+	if len(list) == 0 {
 		return nil, errors.New("no configured resolvers")
 	}
 	var lastErr error
-	for _, r := range e.profile.Resolvers {
+	for _, r := range list {
 		addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(strings.TrimSpace(r), "53"))
 		if err != nil {
 			lastErr = err
@@ -7996,6 +8171,16 @@ func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
 		"https://162.159.198.1/dns-query",
 		"https://1.0.0.1/dns-query",
 	}
+	qDom := extractDNSQueryDomain(query)
+	var customDoHs []string
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		_, customDoHs = parseCustomDnsSpec(e.profile.AiUnlockDns)
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		_, customDoHs = parseCustomDnsSpec(e.profile.CustomDns)
+	}
+	if len(customDoHs) > 0 {
+		endpoints = appendUniqueStrings(customDoHs, endpoints)
+	}
 	var lastErr error
 	for _, endpoint := range endpoints {
 		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(query))
@@ -8003,7 +8188,11 @@ func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
 			lastErr = err
 			continue
 		}
-		req.Host = "cloudflare-dns.com"
+		if endpoint == "https://188.114.97.3/dns-query" || endpoint == "https://162.159.198.1/dns-query" || endpoint == "https://1.0.0.1/dns-query" {
+			req.Host = "cloudflare-dns.com"
+		} else if parsedURL, uErr := url.Parse(endpoint); uErr == nil && parsedURL.Host != "" {
+			req.Host = parsedURL.Host
+		}
 		req.Header.Set("Content-Type", "application/dns-message")
 		req.Header.Set("Accept", "application/dns-message")
 		resp, err := e.httpClient.Do(req)
@@ -8539,6 +8728,131 @@ func extractInitialHostFromPayload(data []byte) string {
 		return sni
 	}
 	return extractHTTPHostHeader(data)
+}
+
+var defaultAiUnlockDomains = []string{
+	"openai.com",
+	"chatgpt.com",
+	"oaistatic.com",
+	"oaiusercontent.com",
+	"sora.com",
+	"anthropic.com",
+	"claude.ai",
+	"claude.com",
+	"gemini.google.com",
+	"aistudio.google.com",
+	"generativelanguage.googleapis.com",
+	"makersuite.google.com",
+	"alkalimakersuite-pa.clients6.google.com",
+	"notebooklm.google.com",
+	"ai.google.dev",
+	"deepmind.google",
+	"perplexity.ai",
+	"x.ai",
+	"grok.com",
+	"copilot.microsoft.com",
+	"poe.com",
+	"mistral.ai",
+	"deepseek.com",
+	"huggingface.co",
+	"cursor.sh",
+	"cursor.com",
+	"midjourney.com",
+	"cohere.com",
+	"meta.ai",
+	"openrouter.ai",
+}
+
+func isAiUnlockDomain(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	for _, d := range defaultAiUnlockDomains {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCustomDnsSpec(raw string) (ips []string, dohURLs []string) {
+	seenIP := make(map[string]bool)
+	seenDoH := make(map[string]bool)
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t'
+	})
+	for _, tok := range tokens {
+		t := strings.TrimSpace(tok)
+		if t == "" {
+			continue
+		}
+		lt := strings.ToLower(t)
+		if strings.HasPrefix(lt, "https://") {
+			if u, err := url.Parse(t); err == nil && u.Host != "" && !seenDoH[t] {
+				seenDoH[t] = true
+				dohURLs = append(dohURLs, t)
+			}
+			continue
+		}
+		clean := t
+		if strings.HasPrefix(lt, "udp://") || strings.HasPrefix(lt, "tcp://") {
+			clean = t[6:]
+		}
+		if host, _, err := net.SplitHostPort(clean); err == nil {
+			clean = host
+		}
+		clean = strings.Trim(clean, "[]")
+		if ip := net.ParseIP(clean); ip != nil {
+			norm := ip.String()
+			if !seenIP[norm] {
+				seenIP[norm] = true
+				ips = append(ips, norm)
+			}
+		}
+	}
+	return ips, dohURLs
+}
+
+func (e *Engine) preferredCustomDnsIPsForQuery(query []byte) (ips []string, hasCustomOnlyDoH bool) {
+	qDom := extractDNSQueryDomain(query)
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, aDoHs := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		if len(aIPs) > 0 {
+			return aIPs, false
+		}
+		if len(aDoHs) > 0 {
+			return nil, true
+		}
+	}
+	if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, cDoHs := parseCustomDnsSpec(e.profile.CustomDns)
+		if len(cIPs) > 0 {
+			return cIPs, false
+		}
+		if len(cDoHs) > 0 {
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+func appendUniqueStrings(primary, fallback []string) []string {
+	out := make([]string, 0, len(primary)+len(fallback))
+	seen := make(map[string]bool, len(primary)+len(fallback))
+	for _, s := range primary {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range fallback {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 var defaultIranianDirectDomains = []string{

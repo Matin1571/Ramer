@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.2.0';
+  const safeVersion = cfg.version.trim() || '1.2.1';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -400,23 +400,24 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.2.0}"
+          APP_VERSION="\${APP_VERSION:-1.2.1}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
-            RELEASE_TAG="v\${APP_VERSION}-b\${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="v\${APP_VERSION}-pre-b\${GITHUB_RUN_NUMBER}"
           fi
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## نسخه رسمی ${safeName} \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## نسخه آزمایشی (Pre-release) ${safeName} \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
-            echo "- **افزودن بخش «تنظیمات پروکسی» در سایفون (Psiphon):** امکان فعال یا غیرفعال‌سازی اتصال از طریق پروکسی HTTP (خاموش به‌صورت پیش‌فرض و قفل هنگام خاموش بودن)، انتخاب بین تنظیمات شبکه سیستم یا تنظیمات دستی (Host Address و Port) و پشتیبانی کامل از احراز هویت پروکسی (نام کاربری، رمز عبور و دامنه اختیاری) در هسته Go."
-            echo "- **افزودن بخش «تنظیم شخصی» در Aether:** کلید روشن/خاموش در بالای تنظیمات IP، پورت و SNI (خاموش به‌صورت پیش‌فرض و غیرقابل ویرایش هنگام خاموش بودن)؛ هنگام فعال بودن هر فیلد خالی به‌صورت خودکار انتخاب می‌شود و در صورت وارد کردن IP و پورت دلخواه، برنامه صرفاً روی همان آی‌پی و پورت تست انجام داده و در صورت عدم پاسخ‌گویی پیام خطای دقیق نمایش می‌دهد."
-            echo "- **بهبود پایداری، امنیت و امضای Release:** استفاده از Release Keystore اختصاصی، بهینه‌سازی R8 و اعمال محدودیت‌های سخت‌گیرانه Kill Switch و اعتبارسنجی گواهی TLS."
+            echo "- **ارتقا به هسته Aether v2.5.0:** پشتیبانی از \\\`--h3 --handshake-via\\\` (خروجی کشور دلخواه با Connection Migration در QUIC)، انتخاب کشور NAT64 در \\\`gool\\\` (\\\`NL\\\`، \\\`GB\\\`، \\\`FI\\\`، \\\`US\\\`)، شروع اتصال H3 با درخواست STUN برای جلوگیری از قطع شدن UDP، بهبود سرعت اسکن و پشتیبانی از چند SNI."
+            echo "- **رفع باگ WireGuard و Shadowsocks + ویرایشگر لیستی V2Ray:** اصلاح ارسال پارامترهای WireGuard/AmneziaWG و Shadowsocks، به‌روزرسانی هسته \\\`Xray-core\\\` به نسخه \\\`v1.261109.0\\\` و افزودن لیست‌های انتخابگر شبیه v2rayNG (مانند Fingerprint، Network، Security، Flow و...) در تنظیم دستی کانفیگ‌ها."
+            echo "- **افزودن «DNS دلخواه (Custom DNS)» و «فعال‌سازی هوش مصنوعی»:** امکان وارد کردن DNS دلخواه (IP یا DoH) و فعال‌سازی مسیر/DNS سازگار با سرویس‌های هوش مصنوعی (ChatGPT، Gemini، Claude و...) روی تمام پروتکل‌ها (Aether، Psiphon، V2Ray/Xray، IKEv2، WireGuard/AmneziaWG و تونل DNS)."
+            echo "- **حفظ قابلیت‌های نسخه قبل:** بخش «تنظیمات پروکسی» در سایفون (Psiphon) و بخش «تنظیم شخصی» در Aether همچنان با پایداری و اعتبارسنجی کامل فعال هستند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -427,7 +428,7 @@ jobs:
             git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه رسمی" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -435,7 +436,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -455,7 +457,7 @@ require (
 	github.com/net2share/vaydns v0.2.8
 	github.com/quic-go/quic-go v0.63.0
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
-	github.com/xtls/xray-core v1.260327.0
+	github.com/xtls/xray-core v1.261109.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.62.0
 	golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446
@@ -3296,7 +3298,354 @@ var (
 	masqueGlobalGoodSnisMu sync.Mutex
 	masqueGlobalGoodSnis   []string
 	masqueProbeWaveSeq     atomic.Uint64
+	// Aether v2.5.0: Remember last 8 working MASQUE gateways separately by transport ("h2" / "h3")
+	// so an H3-only gateway is never blindly reused on H2.
+	masqueGoodGatewaysMu sync.Mutex
+	masqueGoodGatewaysH2 []string
+	masqueGoodGatewaysH3 []string
 )
+
+const maxRememberedAetherGateways = 8
+
+func recordMasqueWorkingGateway(subProto, ep string) {
+	clean := normalizeAetherMaskEndpoint(ep)
+	if clean == "" {
+		return
+	}
+	masqueGoodGatewaysMu.Lock()
+	defer masqueGoodGatewaysMu.Unlock()
+	target := &masqueGoodGatewaysH2
+	if strings.EqualFold(subProto, "h3") {
+		target = &masqueGoodGatewaysH3
+	}
+	next := make([]string, 0, maxRememberedAetherGateways)
+	next = append(next, clean)
+	for _, old := range *target {
+		if len(next) >= maxRememberedAetherGateways {
+			break
+		}
+		if old != clean {
+			next = append(next, old)
+		}
+	}
+	*target = next
+}
+
+func getRememberedMasqueGateways(preferH2, preferH3 bool) []string {
+	masqueGoodGatewaysMu.Lock()
+	defer masqueGoodGatewaysMu.Unlock()
+	out := make([]string, 0, maxRememberedAetherGateways*2)
+	seen := make(map[string]bool, maxRememberedAetherGateways*2)
+	addList := func(list []string) {
+		for _, ep := range list {
+			if !seen[ep] {
+				seen[ep] = true
+				out = append(out, ep)
+			}
+		}
+	}
+	if preferH2 {
+		addList(masqueGoodGatewaysH2)
+	}
+	if preferH3 {
+		addList(masqueGoodGatewaysH3)
+	}
+	return out
+}
+
+func normalizeAetherH3Opener(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "stun":
+		return "stun"
+	case "quic-v2", "quicv2", "v2":
+		return "quic-v2"
+	case "off", "none", "false":
+		return "off"
+	default:
+		return "auto"
+	}
+}
+
+func normalizeAetherNat64Country(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "", "OFF", "NONE", "FALSE":
+		return "off"
+	case "AUTO":
+		return "auto"
+	case "NL", "GB", "UK", "FI", "US", "DE":
+		if strings.ToUpper(strings.TrimSpace(raw)) == "UK" {
+			return "GB"
+		}
+		return strings.ToUpper(strings.TrimSpace(raw))
+	default:
+		return "off"
+	}
+}
+
+func normalizeAetherHandshakeVia(raw string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" || strings.EqualFold(clean, "off") || strings.EqualFold(clean, "none") {
+		return ""
+	}
+	return clean
+}
+
+// Aether v2.5.0 public NAT64 prefixes (verified via nat64.net / nat64.xyz).
+var aetherNat64Prefixes = map[string]string{
+	"NL": "2a00:1098:2b::",
+	"GB": "2a00:1098:2c:1::",
+	"FI": "2a01:4f9:c010:3f02:64::",
+	"US": "2602:fc59:b0:64::",
+	"DE": "2a01:4f8:c2c:123f:64::",
+}
+
+var aetherNat64AutoOrder = []string{"NL", "GB", "FI", "US"}
+
+func synthesizeNat64Endpoint(ipv4Ep, country string) (string, string, bool) {
+	cc := normalizeAetherNat64Country(country)
+	if cc == "off" {
+		return "", "", false
+	}
+	if cc == "auto" {
+		cc = aetherNat64AutoOrder[int(time.Now().UnixNano()&0x7fffffff)%len(aetherNat64AutoOrder)]
+	}
+	prefixStr, ok := aetherNat64Prefixes[cc]
+	if !ok {
+		return "", "", false
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(ipv4Ep))
+	if err != nil {
+		return "", "", false
+	}
+	ip4 := net.ParseIP(strings.Trim(host, "[]")).To4()
+	if ip4 == nil {
+		return "", "", false
+	}
+	base, pErr := netip.ParseAddr(prefixStr)
+	if pErr != nil || !base.Is6() {
+		return "", "", false
+	}
+	b := base.As16()
+	b[12], b[13], b[14], b[15] = ip4[0], ip4[1], ip4[2], ip4[3]
+	synth := netip.AddrFrom16(b)
+	return net.JoinHostPort(synth.String(), port), cc, true
+}
+
+// buildAetherRfc8445StunBindingRequest builds a valid RFC 5389 / RFC 8445 ICE STUN Binding Request
+// mimicking voice/video calls so strict carrier DPI permits QUIC/H3 UDP flows past ~15 packets.
+func buildAetherRfc8445StunBindingRequest() []byte {
+	// 20-byte header + SOFTWARE attr (12 bytes) + PRIORITY attr (8 bytes) = 40 bytes
+	pkt := make([]byte, 40)
+	pkt[0], pkt[1] = 0x00, 0x01 // Binding Request
+	binary.BigEndian.PutUint16(pkt[2:4], 20)
+	pkt[4], pkt[5], pkt[6], pkt[7] = 0x21, 0x12, 0xa4, 0x42 // Magic Cookie
+	_, _ = rand.Read(pkt[8:20])                             // 96-bit Transaction ID
+	// SOFTWARE attribute (0x8022), length 8: "WebRTC\\x00\\x00"
+	binary.BigEndian.PutUint16(pkt[20:22], 0x8022)
+	binary.BigEndian.PutUint16(pkt[22:24], 8)
+	copy(pkt[24:30], []byte("WebRTC"))
+	// PRIORITY attribute (0x0024), length 4: typical host/srflx ICE priority
+	binary.BigEndian.PutUint16(pkt[32:34], 0x0024)
+	binary.BigEndian.PutUint16(pkt[34:36], 4)
+	binary.BigEndian.PutUint32(pkt[36:40], 2122260223)
+	return pkt
+}
+
+// aetherSocks5UdpConn wraps a local UDP socket bound to a SOCKS5 UDP ASSOCIATE relay
+// so Aether v2.5.0 --handshake-via host:port can perform H3/QUIC handshakes via a foreign proxy.
+type aetherSocks5UdpConn struct {
+	net.PacketConn
+	ctrlConn  net.Conn
+	relayAddr *net.UDPAddr
+}
+
+func (c *aetherSocks5UdpConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	buf := make([]byte, len(p)+262)
+	for {
+		n, _, err := c.PacketConn.ReadFrom(buf)
+		if err != nil {
+			return 0, nil, err
+		}
+		if n < 10 || buf[2] != 0x00 { // drop fragmented or truncated SOCKS5 UDP packets
+			continue
+		}
+		var hdrLen int
+		var srcIP net.IP
+		switch buf[3] {
+		case 0x01: // IPv4
+			hdrLen = 10
+			if n < hdrLen {
+				continue
+			}
+			srcIP = net.IP(append([]byte(nil), buf[4:8]...))
+		case 0x04: // IPv6
+			hdrLen = 22
+			if n < hdrLen {
+				continue
+			}
+			srcIP = net.IP(append([]byte(nil), buf[4:20]...))
+		case 0x03: // Domain
+			dLen := int(buf[4])
+			hdrLen = 7 + dLen
+			if n < hdrLen {
+				continue
+			}
+			srcIP = net.ParseIP(string(buf[5 : 5+dLen]))
+			if srcIP == nil {
+				continue
+			}
+		default:
+			continue
+		}
+		port := int(binary.BigEndian.Uint16(buf[hdrLen-2 : hdrLen]))
+		copied := copy(p, buf[hdrLen:n])
+		return copied, &net.UDPAddr{IP: srcIP, Port: port}, nil
+	}
+}
+
+func (c *aetherSocks5UdpConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	uAddr, ok := addr.(*net.UDPAddr)
+	if !ok || uAddr == nil {
+		return 0, errors.New("aether socks5 udp requires *net.UDPAddr")
+	}
+	var hdr []byte
+	if ip4 := uAddr.IP.To4(); ip4 != nil {
+		hdr = make([]byte, 10)
+		hdr[3] = 0x01
+		copy(hdr[4:8], ip4)
+		binary.BigEndian.PutUint16(hdr[8:10], uint16(uAddr.Port))
+	} else {
+		ip6 := uAddr.IP.To16()
+		if ip6 == nil {
+			return 0, errors.New("aether socks5 udp invalid destination ip")
+		}
+		hdr = make([]byte, 22)
+		hdr[3] = 0x04
+		copy(hdr[4:20], ip6)
+		binary.BigEndian.PutUint16(hdr[20:22], uint16(uAddr.Port))
+	}
+	pkt := make([]byte, len(hdr)+len(p))
+	copy(pkt, hdr)
+	copy(pkt[len(hdr):], p)
+	if _, err := c.PacketConn.WriteTo(pkt, c.relayAddr); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (c *aetherSocks5UdpConn) Close() error {
+	e1 := c.PacketConn.Close()
+	e2 := c.ctrlConn.Close()
+	if e1 != nil {
+		return e1
+	}
+	return e2
+}
+
+func dialAetherHandshakeViaSocks5Udp(ctx context.Context, rawProxy string) (net.PacketConn, error) {
+	clean := strings.TrimSpace(rawProxy)
+	clean = strings.TrimPrefix(strings.TrimPrefix(clean, "socks5://"), "socks5h://")
+	if _, _, err := net.SplitHostPort(clean); err != nil {
+		return nil, err
+	}
+	d := &net.Dialer{Timeout: 3500 * time.Millisecond}
+	ctrl, err := d.DialContext(ctx, "tcp", clean)
+	if err != nil {
+		return nil, err
+	}
+	_ = ctrl.SetDeadline(time.Now().Add(3500 * time.Millisecond))
+	cleanup := func() { _ = ctrl.Close() }
+
+	if _, err = ctrl.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		cleanup()
+		return nil, err
+	}
+	var greet [2]byte
+	if _, err = io.ReadFull(ctrl, greet[:]); err != nil || greet[0] != 0x05 || greet[1] != 0x00 {
+		cleanup()
+		return nil, errors.New("socks5 handshake rejected or auth required")
+	}
+	// UDP ASSOCIATE 0.0.0.0:0
+	if _, err = ctrl.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		cleanup()
+		return nil, err
+	}
+	var respHdr [4]byte
+	if _, err = io.ReadFull(ctrl, respHdr[:]); err != nil || respHdr[0] != 0x05 || respHdr[1] != 0x00 {
+		cleanup()
+		return nil, errors.New("socks5 udp associate unsupported")
+	}
+	var relayIP net.IP
+	switch respHdr[3] {
+	case 0x01:
+		var b [4]byte
+		if _, err = io.ReadFull(ctrl, b[:]); err != nil {
+			cleanup()
+			return nil, err
+		}
+		relayIP = net.IP(b[:])
+	case 0x04:
+		var b [16]byte
+		if _, err = io.ReadFull(ctrl, b[:]); err != nil {
+			cleanup()
+			return nil, err
+		}
+		relayIP = net.IP(b[:])
+	case 0x03:
+		var lBuf [1]byte
+		if _, err = io.ReadFull(ctrl, lBuf[:]); err != nil {
+			cleanup()
+			return nil, err
+		}
+		dom := make([]byte, int(lBuf[0]))
+		if _, err = io.ReadFull(ctrl, dom); err != nil {
+			cleanup()
+			return nil, err
+		}
+		ips, lErr := net.LookupIP(string(dom))
+		if lErr != nil || len(ips) == 0 {
+			cleanup()
+			return nil, errors.New("socks5 relay host resolve failed")
+		}
+		relayIP = ips[0]
+	default:
+		cleanup()
+		return nil, errors.New("socks5 invalid relay atyp")
+	}
+	var portBuf [2]byte
+	if _, err = io.ReadFull(ctrl, portBuf[:]); err != nil {
+		cleanup()
+		return nil, err
+	}
+	relayPort := int(binary.BigEndian.Uint16(portBuf[:]))
+	if relayPort <= 0 {
+		cleanup()
+		return nil, errors.New("socks5 relay returned invalid port")
+	}
+	if relayIP == nil || relayIP.IsUnspecified() {
+		if rTcp, ok := ctrl.RemoteAddr().(*net.TCPAddr); ok && rTcp != nil && rTcp.IP != nil {
+			relayIP = rTcp.IP
+		}
+	}
+	_ = ctrl.SetDeadline(time.Time{})
+
+	udpNet := "udp4"
+	if relayIP != nil && relayIP.To4() == nil {
+		udpNet = "udp6"
+	}
+	localUdp, uErr := net.ListenUDP(udpNet, nil)
+	if uErr != nil {
+		cleanup()
+		return nil, uErr
+	}
+	_ = localUdp.SetReadBuffer(512 * 1024)
+	_ = localUdp.SetWriteBuffer(512 * 1024)
+	return &aetherSocks5UdpConn{
+		PacketConn: localUdp,
+		ctrlConn:   ctrl,
+		relayAddr:  &net.UDPAddr{IP: relayIP, Port: relayPort},
+	}, nil
+}
 
 func recordMasqueWorkingSni(snis ...string) {
 	if len(snis) == 0 {
@@ -4593,12 +4942,36 @@ func (e *Engine) dialGoolWgOverNetstack(
 	reservedBytes [3]byte,
 	legKind string,
 ) (*mciSwarmLeg, error) {
+	return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, innerEp, privHex, peerHex, localAddr, reservedBytes, legKind, true)
+}
+
+func (e *Engine) dialGoolWgOverNetstackWithNat64(
+	ctx context.Context,
+	outerClose func(),
+	outerNet *netstack.Net,
+	outerLabel string,
+	innerEp string,
+	privHex string,
+	peerHex string,
+	localAddr netip.Addr,
+	reservedBytes [3]byte,
+	legKind string,
+	allowNat64 bool,
+) (*mciSwarmLeg, error) {
 	if outerNet == nil {
 		return nil, errors.New("nil outer netstack for gool")
 	}
 	udpEp := normalizeAetherUdpEndpoint(innerEp)
 	if udpEp == "" {
 		udpEp = "162.159.192.1:2408"
+	}
+	dialEp := udpEp
+	nat64Label := ""
+	if allowNat64 {
+		if nat64Ep, cc, ok := synthesizeNat64Endpoint(udpEp, e.profile.AetherNat64Country); ok {
+			dialEp = nat64Ep
+			nat64Label = " [NAT64 " + cc + "]"
+		}
 	}
 	tunDev, innerNet, err := netstack.CreateNetTUN(
 		[]netip.Addr{localAddr},
@@ -4615,8 +4988,8 @@ func (e *Engine) dialGoolWgOverNetstack(
 		"private_key=%s\\npublic_key=%s\\nendpoint=%s\\nallowed_ip=0.0.0.0/0\\nallowed_ip=::/0\\npersistent_keepalive_interval=15\\n",
 		privHex,
 		peerHex,
-		udpEp,
-		)
+		dialEp,
+	)
 	if err := dev.IpcSet(ipc); err != nil {
 		dev.Close()
 		return nil, err
@@ -4636,6 +5009,10 @@ func (e *Engine) dialGoolWgOverNetstack(
 	case pErr := <-probeDone:
 		if pErr != nil {
 			dev.Close()
+			if allowNat64 && dialEp != udpEp {
+				// Graceful fallback to direct IPv4 inner endpoint without mutating shared e.profile
+				return e.dialGoolWgOverNetstackWithNat64(ctx, outerClose, outerNet, outerLabel, udpEp, privHex, peerHex, localAddr, reservedBytes, legKind, false)
+			}
 			return nil, pErr
 		}
 	case <-ctx.Done():
@@ -4646,7 +5023,7 @@ func (e *Engine) dialGoolWgOverNetstack(
 	leg := &mciSwarmLeg{
 		id:        fmt.Sprintf("gool-%s-%d", legKind, time.Now().UnixNano()),
 		kind:      legKind,
-		ep:        outerLabel + " -> " + udpEp,
+		ep:        outerLabel + " -> " + udpEp + nat64Label,
 		dev:       dev,
 		net:       innerNet,
 		createdAt: time.Now(),
@@ -5230,7 +5607,7 @@ func probeMciMasqueRealData(ctx context.Context, tnet *netstack.Net) (int64, int
 		rttMs = 1
 	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 2600*time.Millisecond)
+	speedCtx, speedCancel := context.WithTimeout(ctx, 2100*time.Millisecond)
 	bps, sErr := probeMciNetstackSpeed(speedCtx, tnet, 12288, 1024)
 	speedCancel()
 	if sErr != nil {
@@ -6618,17 +6995,42 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	if rAddr.IP != nil && rAddr.IP.To4() == nil {
 		udpNet = "udp6"
 	}
-	udpConn, uErr := net.ListenUDP(udpNet, nil)
-	if uErr != nil {
-		return nil, uErr
+	var udpConn net.PacketConn
+	handshakeVia := normalizeAetherHandshakeVia(e.profile.AetherHandshakeVia)
+	if handshakeVia != "" && strings.Contains(handshakeVia, ":") {
+		if viaConn, vErr := dialAetherHandshakeViaSocks5Udp(ctx, handshakeVia); vErr == nil {
+			udpConn = viaConn
+			e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via proxy active: %s", handshakeVia))
+		} else {
+			e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via unavailable (%v); using direct H3", vErr))
+		}
+	} else if handshakeVia != "" {
+		e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via country %s requires UDP proxy; using direct H3", strings.ToUpper(handshakeVia)))
 	}
-	_ = udpConn.SetReadBuffer(512 * 1024)
-	_ = udpConn.SetWriteBuffer(512 * 1024)
+	if udpConn == nil {
+		rawUdp, uErr := net.ListenUDP(udpNet, nil)
+		if uErr != nil {
+			return nil, uErr
+		}
+		_ = rawUdp.SetReadBuffer(512 * 1024)
+		_ = rawUdp.SetWriteBuffer(512 * 1024)
+		udpConn = rawUdp
+	}
 
-	// CluvexStudio/Aether QUIC v2 version-negotiation bait + compact AetherNoize pre-handshake mimicry
-	_, _ = udpConn.WriteToUDP(buildAetherQuicV2BaitDecoy(1200), rAddr)
-	for _, mPkt := range buildAetherNoizeMimicryPackets() {
-		_, _ = udpConn.WriteToUDP(mPkt, rAddr)
+	// Aether v2.5.0 H3 opener: RFC 8445 ICE STUN Binding Request + QUIC v2 bait + compact mimicry
+	switch normalizeAetherH3Opener(e.profile.AetherH3Opener) {
+	case "off":
+		// Skip pre-handshake openers when explicitly disabled.
+	case "stun":
+		_, _ = udpConn.WriteTo(buildAetherRfc8445StunBindingRequest(), rAddr)
+	case "quic-v2":
+		_, _ = udpConn.WriteTo(buildAetherQuicV2BaitDecoy(1200), rAddr)
+	default:
+		_, _ = udpConn.WriteTo(buildAetherRfc8445StunBindingRequest(), rAddr)
+		_, _ = udpConn.WriteTo(buildAetherQuicV2BaitDecoy(1200), rAddr)
+		for _, mPkt := range buildAetherNoizeMimicryPackets() {
+			_, _ = udpConn.WriteTo(mPkt, rAddr)
+		}
 	}
 
 	sniCands, isCustomSni := resolveAetherMasqueSniCandidatesWithDeep(e.profile.MasqueSni, e.profile.Sni, e.profile.MasqueDeepSni)
@@ -6859,6 +7261,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	leg.lastSpeedBps.Store(spdBps)
 	leg.probeLatencyMs.Store(rttMs)
 	leg.touchHealthy()
+	recordMasqueWorkingGateway("h3", rAddr.String())
 	return leg, nil
 }
 
@@ -7243,6 +7646,7 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 	leg.lastSpeedBps.Store(spdBps)
 	leg.probeLatencyMs.Store(rttMs)
 	leg.touchHealthy()
+	recordMasqueWorkingGateway("h2", epAddr)
 	return leg, nil
 }
 
@@ -7265,6 +7669,9 @@ func (e *Engine) buildAetherMaskDialList(id *mciMasqueIdentity, savedEp string) 
 	if sep := normalizeAetherMaskEndpoint(strings.Split(savedEp, "->")[0]); sep != "" {
 		prefs = append(prefs, sep)
 	}
+	// Aether v2.5.0: prepend last 8 verified working gateways matching the selected transport.
+	trMode := strings.ToLower(strings.TrimSpace(e.profile.AetherTransport))
+	prefs = append(prefs, getRememberedMasqueGateways(trMode != "h3", trMode != "h2")...)
 	orderedMasqueEps := buildMciMasqueCandidateList("", prefs...)
 	idLen := 0
 	if id != nil {
@@ -8160,9 +8567,38 @@ func (e *Engine) resolveMciFastDNS(query []byte) ([]byte, error) {
 	if len(query) <= 12 {
 		return nil, errors.New("invalid dns query")
 	}
+	prefIPs, hasCustomOnlyDoH := e.preferredCustomDnsIPsForQuery(query)
+	if len(prefIPs) > 0 && !hasCustomOnlyDoH {
+		if curNet := e.getActiveMciWgNet(); curNet != nil && e.warpReady.Load() {
+			for _, ip := range prefIPs {
+				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				wgUDP, err := curNet.DialContext(ctx, "udp", net.JoinHostPort(ip, "53"))
+				cancel()
+				if err != nil {
+					continue
+				}
+				_ = wgUDP.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+				if _, wErr := wgUDP.Write(query); wErr != nil {
+					_ = wgUDP.Close()
+					continue
+				}
+				rbuf := make([]byte, 4096)
+				rn, rErr := wgUDP.Read(rbuf)
+				_ = wgUDP.Close()
+				if rErr == nil && rn > 12 {
+					return append([]byte(nil), rbuf[:rn]...), nil
+				}
+			}
+		}
+		if resp, err := e.resolveViaDoH(query); err == nil && len(resp) > 12 {
+			return resp, nil
+		}
+		return nil, errors.New("mci custom dns timeout")
+	}
+
 	resCh := make(chan []byte, 2)
 
-	if curNet := e.getActiveMciWgNet(); curNet != nil && e.warpReady.Load() {
+	if curNet := e.getActiveMciWgNet(); curNet != nil && e.warpReady.Load() && !hasCustomOnlyDoH {
 		go func(wgN *netstack.Net) {
 			defer func() { _ = recover() }()
 			ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
@@ -9246,9 +9682,12 @@ type ClientProfile struct {
 	PsiphonProxyPass    string  \`json:"psiphon_proxy_pass"\`
 	PsiphonProxyDomain  string  \`json:"psiphon_proxy_domain"\`
 	WarpDeepScan       bool     \`json:"warp_deep_scan"\`
-	AetherCustomEnabled bool    \`json:"aether_custom_enabled"\`
-	AetherProto         string   \`json:"aether_proto"\`
-	AetherTransport     string   \`json:"aether_transport"\`
+	AetherCustomEnabled    bool     \`json:"aether_custom_enabled"\`
+	AetherProto            string   \`json:"aether_proto"\`
+	AetherTransport        string   \`json:"aether_transport"\`
+	AetherH3Opener         string   \`json:"aether_h3_opener"\`
+	AetherNat64Country     string   \`json:"aether_nat64_country"\`
+	AetherHandshakeVia     string   \`json:"aether_handshake_via"\`
 	Ikev2Host           string   \`json:"ikev2_host"\`
 	Ikev2Port           int      \`json:"ikev2_port"\`
 	Ikev2ServerIdentity string   \`json:"ikev2_server_identity"\`
@@ -9262,6 +9701,10 @@ type ClientProfile struct {
 	KillSwitch          bool     \`json:"kill_switch"\`
 	AdBlocker           bool     \`json:"ad_blocker"\`
 	BypassIran          *bool    \`json:"bypass_iran"\`
+	CustomDnsEnabled    bool     \`json:"custom_dns_enabled"\`
+	CustomDns           string   \`json:"custom_dns"\`
+	AiUnlockEnabled     bool     \`json:"ai_unlock_enabled"\`
+	AiUnlockDns         string   \`json:"ai_unlock_dns"\`
 	DnsEngine           string   \`json:"dns_engine"\`
 	DnsDomain           string   \`json:"dns_domain"\`
 	DnsPubKey           string   \`json:"dns_pubkey"\`
@@ -9788,11 +10231,11 @@ type Engine struct {
 	psiphonDialTracker *mciDialGuard
 	psiphonDone        chan struct{}
 	psiphonTempDir     string
-	isChildUpstream    bool
-	aetherUpstream     *Engine
-	ikev2Sess          *ikev2Session
-	dnsSession         *dnsTunnelSession
-	awgSess            *amneziaWireguardSession
+	isChildUpstream     bool
+	aetherUpstream      *Engine
+	ikev2Sess           *ikev2Session
+	dnsSession          *dnsTunnelSession
+	awgSess             *amneziaWireguardSession
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -10103,7 +10546,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			return fmt.Errorf("free bridge port alloc failed: %w", brErr)
 		}
 		eng.freeBridgeSocksAddr = bridgeAp.String()
-		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+		preparedJSON := prepareXrayConfigForEngineWithDnsOptions(
 			prof.XrayConfigJSON,
 			"127.0.0.1",
 			int(bridgeAp.Port()),
@@ -10113,6 +10556,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			0,
 			prof.AdBlocker,
 			prof.hasDomesticBypassEnabled(),
+			prof.xrayDnsPolicy(),
 		)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
@@ -10160,7 +10604,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 				eng.internalSocksAddr = ap.String()
 			}
 		}
-		preparedJSON := prepareXrayConfigForEngineWithProxyOptions(
+		preparedJSON := prepareXrayConfigForEngineWithDnsOptions(
 			prof.XrayConfigJSON,
 			socksListenHost,
 			socksPort,
@@ -10170,6 +10614,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			internalTunPort,
 			prof.AdBlocker,
 			prof.hasDomesticBypassEnabled(),
+			prof.xrayDnsPolicy(),
 		)
 		xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(preparedJSON))
 		if loadErr != nil {
@@ -10532,7 +10977,7 @@ func (e *Engine) verifyXrayConnectivity() {
 	primaryProbesLimit := 2
 	var candidates []xrayCandidateSpec
 	if isAutoRegime {
-		candidates = buildXrayAdaptiveCandidateConfigsWithOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit)
+		candidates = buildXrayAdaptiveCandidateConfigsWithDnsOptions(e.profile.XrayConfigJSON, e.profile.Regime, 0, e.profile.AdBlocker, domesticSplit, e.profile.xrayDnsPolicy())
 	}
 
 	socksDialAddr, socksUser, socksPass := e.activeInternalSocksAddr()
@@ -10572,7 +11017,7 @@ func (e *Engine) verifyXrayConnectivity() {
 					if apErr != nil {
 						continue
 					}
-					probeCfgJSON := prepareXrayConfigForEngineWithAllOptions(cand.ConfigJSON, int(ap.Port()), e.profile.AdBlocker, domesticSplit)
+					probeCfgJSON := prepareXrayConfigForEngineWithDnsOptions(cand.ConfigJSON, "127.0.0.1", int(ap.Port()), "", "", "", 0, e.profile.AdBlocker, domesticSplit, e.profile.xrayDnsPolicy())
 					xcfg, loadErr := xraycore.LoadConfig("json", strings.NewReader(probeCfgJSON))
 					if loadErr != nil {
 						continue
@@ -10603,7 +11048,7 @@ func (e *Engine) verifyXrayConnectivity() {
 						if strings.TrimSpace(e.internalSocksAddr) != "" {
 							_, internalTunPort = splitHostPortWithDefault(e.internalSocksAddr, "127.0.0.1", 0)
 						}
-						finalCfgJSON := prepareXrayConfigForEngineWithProxyOptions(
+						finalCfgJSON := prepareXrayConfigForEngineWithDnsOptions(
 							cand.ConfigJSON,
 							socksListenHost,
 							sockPort,
@@ -10613,6 +11058,7 @@ func (e *Engine) verifyXrayConnectivity() {
 							internalTunPort,
 							e.profile.AdBlocker,
 							domesticSplit,
+							e.profile.xrayDnsPolicy(),
 						)
 						if fCfg, fLoadErr := xraycore.LoadConfig("json", strings.NewReader(finalCfgJSON)); fLoadErr == nil {
 							if fSrv, fNewErr := xraycore.New(fCfg); fNewErr == nil {
@@ -11700,6 +12146,22 @@ func prepareXrayConfigForEngineWithAllOptions(rawJSON string, overridePort int, 
 	return prepareXrayConfigForEngineWithProxyOptions(rawJSON, "127.0.0.1", overridePort, "", "", "", 0, adBlocker, domesticSplit)
 }
 
+type xrayDnsPolicy struct {
+	CustomDnsEnabled bool
+	CustomDns        string
+	AiUnlockEnabled  bool
+	AiUnlockDns      string
+}
+
+func (p ClientProfile) xrayDnsPolicy() xrayDnsPolicy {
+	return xrayDnsPolicy{
+		CustomDnsEnabled: p.CustomDnsEnabled,
+		CustomDns:        p.CustomDns,
+		AiUnlockEnabled:  p.AiUnlockEnabled,
+		AiUnlockDns:      p.AiUnlockDns,
+	}
+}
+
 func prepareXrayConfigForEngineWithProxyOptions(
 	rawJSON string,
 	socksListen string,
@@ -11710,6 +12172,32 @@ func prepareXrayConfigForEngineWithProxyOptions(
 	internalTunPort int,
 	adBlocker bool,
 	domesticSplit bool,
+) string {
+	return prepareXrayConfigForEngineWithDnsOptions(
+		rawJSON,
+		socksListen,
+		overridePort,
+		httpAddr,
+		authUser,
+		authPass,
+		internalTunPort,
+		adBlocker,
+		domesticSplit,
+		xrayDnsPolicy{},
+	)
+}
+
+func prepareXrayConfigForEngineWithDnsOptions(
+	rawJSON string,
+	socksListen string,
+	overridePort int,
+	httpAddr string,
+	authUser string,
+	authPass string,
+	internalTunPort int,
+	adBlocker bool,
+	domesticSplit bool,
+	dnsPolicy xrayDnsPolicy,
 ) string {
 	cfg, ok := unwrapCustomXrayConfigMap(rawJSON)
 	if !ok || cfg == nil {
@@ -11936,8 +12424,9 @@ func prepareXrayConfigForEngineWithProxyOptions(
 
 	isSocksOrHttpUpstream := primaryProto == "socks" || primaryProto == "http"
 
+	hasCustomDns := dnsPolicy.CustomDnsEnabled && strings.TrimSpace(dnsPolicy.CustomDns) != ""
 	// Ensure domestic DNS servers resolve via direct when domesticSplit is enabled so Iranian domains never leak foreign CDN IPs.
-	if domesticSplit || len(serverHosts) > 0 {
+	if domesticSplit || len(serverHosts) > 0 || hasCustomDns || dnsPolicy.AiUnlockEnabled {
 		dnsMap, _ := cfg["dns"].(map[string]any)
 		if dnsMap == nil {
 			if isSocksOrHttpUpstream {
@@ -12014,6 +12503,53 @@ func prepareXrayConfigForEngineWithProxyOptions(
 				})
 				dnsMap["servers"] = srvList
 			}
+		}
+		if hasCustomDns {
+			cIPs, cDoHs := parseCustomDnsSpec(dnsPolicy.CustomDns)
+			customEntries := make([]any, 0, len(cIPs)+len(cDoHs))
+			for _, u := range cDoHs {
+				customEntries = append(customEntries, u)
+			}
+			for _, ip := range cIPs {
+				if isSocksOrHttpUpstream {
+					customEntries = append(customEntries, "tcp://"+ip)
+				} else {
+					customEntries = append(customEntries, ip)
+				}
+			}
+			if len(customEntries) > 0 {
+				srvList, _ := dnsMap["servers"].([]any)
+				dnsMap["servers"] = append(customEntries, srvList...)
+			}
+		}
+		if dnsPolicy.AiUnlockEnabled {
+			aiDomainsAny := make([]any, 0, len(defaultAiUnlockDomains))
+			for _, d := range defaultAiUnlockDomains {
+				aiDomainsAny = append(aiDomainsAny, "domain:"+d)
+			}
+			aiDnsAddr := "https://1.1.1.1/dns-query"
+			if isSocksOrHttpUpstream {
+				aiDnsAddr = "tcp://1.1.1.1"
+			}
+			if strings.TrimSpace(dnsPolicy.AiUnlockDns) != "" {
+				aIPs, aDoHs := parseCustomDnsSpec(dnsPolicy.AiUnlockDns)
+				if len(aDoHs) > 0 {
+					aiDnsAddr = aDoHs[0]
+				} else if len(aIPs) > 0 {
+					if isSocksOrHttpUpstream {
+						aiDnsAddr = "tcp://" + aIPs[0]
+					} else {
+						aiDnsAddr = aIPs[0]
+					}
+				}
+			}
+			srvList, _ := dnsMap["servers"].([]any)
+			aiEntry := map[string]any{
+				"address":       aiDnsAddr,
+				"domains":       aiDomainsAny,
+				"queryStrategy": "UseIPv4",
+			}
+			dnsMap["servers"] = append([]any{aiEntry}, srvList...)
 		}
 	}
 
@@ -12095,6 +12631,18 @@ func prepareXrayConfigForEngineWithProxyOptions(
 			},
 		)
 		rulesList = append(prepRules, rulesList...)
+	}
+	if dnsPolicy.AiUnlockEnabled {
+		aiDomainsAny := make([]any, 0, len(defaultAiUnlockDomains))
+		for _, d := range defaultAiUnlockDomains {
+			aiDomainsAny = append(aiDomainsAny, "domain:"+d)
+		}
+		// Ensure AI services always traverse the active VPN outbound and never bypass via split-tunnel.
+		rulesList = append([]any{map[string]any{
+			"type":        "field",
+			"domain":      aiDomainsAny,
+			"outboundTag": primaryTag,
+		}}, rulesList...)
 	}
 	if adBlocker {
 		adXrayDomains := make([]any, 0, len(adDomainsSuffixes))
@@ -12227,7 +12775,11 @@ func buildXrayAdaptiveCandidateConfigs(rawJSON string, regime string, overridePo
 }
 
 func buildXrayAdaptiveCandidateConfigsWithOptions(rawJSON string, regime string, overridePort int, adBlocker bool, domesticSplit bool) []xrayCandidateSpec {
-	basePrepared := prepareXrayConfigForEngineWithAllOptions(rawJSON, overridePort, adBlocker, domesticSplit)
+	return buildXrayAdaptiveCandidateConfigsWithDnsOptions(rawJSON, regime, overridePort, adBlocker, domesticSplit, xrayDnsPolicy{})
+}
+
+func buildXrayAdaptiveCandidateConfigsWithDnsOptions(rawJSON string, regime string, overridePort int, adBlocker bool, domesticSplit bool, dnsPolicy xrayDnsPolicy) []xrayCandidateSpec {
+	basePrepared := prepareXrayConfigForEngineWithDnsOptions(rawJSON, "127.0.0.1", overridePort, "", "", "", 0, adBlocker, domesticSplit, dnsPolicy)
 	candidates := []xrayCandidateSpec{
 		{Label: "مستقیم", ConfigJSON: basePrepared},
 	}
@@ -16669,10 +17221,34 @@ func (e *Engine) pipeBidirectional(client net.Conn, remote io.ReadWriteCloser) {
 
 func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 	defer func() { _ = recover() }()
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	bindIP := net.IPv4(127, 0, 0, 1)
+	replyIP := net.IPv4(127, 0, 0, 1)
+	if tcpLocal, ok := ctrlConn.LocalAddr().(*net.TCPAddr); ok && tcpLocal != nil && tcpLocal.IP != nil {
+		if ip4 := tcpLocal.IP.To4(); ip4 != nil {
+			if ip4.IsUnspecified() {
+				bindIP = net.IPv4zero
+				replyIP = net.IPv4(127, 0, 0, 1)
+			} else {
+				bindIP = ip4
+				replyIP = ip4
+			}
+		} else if tcpLocal.IP.To16() != nil && !tcpLocal.IP.IsUnspecified() {
+			bindIP = tcpLocal.IP
+			replyIP = tcpLocal.IP
+		}
+	}
+	udpNet := "udp4"
+	if bindIP.To4() == nil {
+		udpNet = "udp6"
+	}
+	udpConn, err := net.ListenUDP(udpNet, &net.UDPAddr{IP: bindIP, Port: 0})
 	if err != nil {
-		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
+		udpConn, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		replyIP = net.IPv4(127, 0, 0, 1)
 	}
 	defer udpConn.Close()
 
@@ -16681,7 +17257,17 @@ func (e *Engine) handleUDPAssociate(ctrlConn net.Conn) {
 		_, _ = ctrlConn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	reply := []byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(localAddr.Port >> 8), byte(localAddr.Port & 0xff)}
+	var reply []byte
+	if r4 := replyIP.To4(); r4 != nil {
+		reply = []byte{0x05, 0x00, 0x00, 0x01, r4[0], r4[1], r4[2], r4[3], byte(localAddr.Port >> 8), byte(localAddr.Port & 0xff)}
+	} else {
+		r16 := replyIP.To16()
+		reply = make([]byte, 22)
+		reply[0], reply[1], reply[2], reply[3] = 0x05, 0x00, 0x00, 0x04
+		copy(reply[4:20], r16)
+		reply[20] = byte(localAddr.Port >> 8)
+		reply[21] = byte(localAddr.Port & 0xff)
+	}
 	if _, err := ctrlConn.Write(reply); err != nil {
 		return
 	}
@@ -16768,7 +17354,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 
 	if e.hasDomesticBypassEnabled() {
 		if port == 53 {
-			if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) {
+			if qDom := extractDNSQueryDomain(payload); qDom != "" && isDomesticDomain(qDom, e.profile.DomesticSuffixes) && !(e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom)) {
 				if resp, err := e.resolveDomesticDirectDNS(payload); err == nil && len(resp) > 0 {
 					for _, ansIP := range extractAllARecords(resp) {
 						cacheDomesticIP(ansIP)
@@ -16779,7 +17365,7 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 					return
 				}
 			}
-		} else if isDomesticDomain(host, e.profile.DomesticSuffixes) || isDomesticTargetIP(host) {
+		} else if !(e.profile.AiUnlockEnabled && isAiUnlockDomain(host)) && (isDomesticDomain(host, e.profile.DomesticSuffixes) || isDomesticTargetIP(host)) {
 			// Direct UDP (e.g. QUIC UDP:443 to Iranian domains/IPs) bypasses foreign VPN tunnels cleanly
 			dstAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
 			if err == nil {
@@ -17028,6 +17614,22 @@ func (e *Engine) resolvePsiphonTunneledDNS(query []byte) ([]byte, error) {
 	}
 
 	resolvers := []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
+	qDom := extractDNSQueryDomain(query)
+	var priority []string
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, _ := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		for _, ip := range aIPs {
+			priority = append(priority, net.JoinHostPort(ip, "53"))
+		}
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, _ := parseCustomDnsSpec(e.profile.CustomDns)
+		for _, ip := range cIPs {
+			priority = append(priority, net.JoinHostPort(ip, "53"))
+		}
+	}
+	if len(priority) > 0 {
+		resolvers = appendUniqueStrings(priority, resolvers)
+	}
 	socksAddr := e.getPsiphonSocksAddr()
 	sshCli := e.getSshClient()
 	if socksAddr == "" && sshCli == nil {
@@ -17103,11 +17705,20 @@ func (e *Engine) resolvePsiphonTunneledDNS(query []byte) ([]byte, error) {
 }
 
 func (e *Engine) resolveViaUDPResolvers(query []byte) ([]byte, error) {
-	if len(e.profile.Resolvers) == 0 {
+	list := append([]string(nil), e.profile.Resolvers...)
+	qDom := extractDNSQueryDomain(query)
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, _ := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		list = appendUniqueStrings(aIPs, list)
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, _ := parseCustomDnsSpec(e.profile.CustomDns)
+		list = appendUniqueStrings(cIPs, list)
+	}
+	if len(list) == 0 {
 		return nil, errors.New("no configured resolvers")
 	}
 	var lastErr error
-	for _, r := range e.profile.Resolvers {
+	for _, r := range list {
 		addr, err := net.ResolveUDPAddr("udp", net.JoinHostPort(strings.TrimSpace(r), "53"))
 		if err != nil {
 			lastErr = err
@@ -17142,6 +17753,16 @@ func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
 		"https://162.159.198.1/dns-query",
 		"https://1.0.0.1/dns-query",
 	}
+	qDom := extractDNSQueryDomain(query)
+	var customDoHs []string
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		_, customDoHs = parseCustomDnsSpec(e.profile.AiUnlockDns)
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		_, customDoHs = parseCustomDnsSpec(e.profile.CustomDns)
+	}
+	if len(customDoHs) > 0 {
+		endpoints = appendUniqueStrings(customDoHs, endpoints)
+	}
 	var lastErr error
 	for _, endpoint := range endpoints {
 		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(query))
@@ -17149,7 +17770,11 @@ func (e *Engine) resolveViaDoH(query []byte) ([]byte, error) {
 			lastErr = err
 			continue
 		}
-		req.Host = "cloudflare-dns.com"
+		if endpoint == "https://188.114.97.3/dns-query" || endpoint == "https://162.159.198.1/dns-query" || endpoint == "https://1.0.0.1/dns-query" {
+			req.Host = "cloudflare-dns.com"
+		} else if parsedURL, uErr := url.Parse(endpoint); uErr == nil && parsedURL.Host != "" {
+			req.Host = parsedURL.Host
+		}
 		req.Header.Set("Content-Type", "application/dns-message")
 		req.Header.Set("Accept", "application/dns-message")
 		resp, err := e.httpClient.Do(req)
@@ -17685,6 +18310,131 @@ func extractInitialHostFromPayload(data []byte) string {
 		return sni
 	}
 	return extractHTTPHostHeader(data)
+}
+
+var defaultAiUnlockDomains = []string{
+	"openai.com",
+	"chatgpt.com",
+	"oaistatic.com",
+	"oaiusercontent.com",
+	"sora.com",
+	"anthropic.com",
+	"claude.ai",
+	"claude.com",
+	"gemini.google.com",
+	"aistudio.google.com",
+	"generativelanguage.googleapis.com",
+	"makersuite.google.com",
+	"alkalimakersuite-pa.clients6.google.com",
+	"notebooklm.google.com",
+	"ai.google.dev",
+	"deepmind.google",
+	"perplexity.ai",
+	"x.ai",
+	"grok.com",
+	"copilot.microsoft.com",
+	"poe.com",
+	"mistral.ai",
+	"deepseek.com",
+	"huggingface.co",
+	"cursor.sh",
+	"cursor.com",
+	"midjourney.com",
+	"cohere.com",
+	"meta.ai",
+	"openrouter.ai",
+}
+
+func isAiUnlockDomain(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	for _, d := range defaultAiUnlockDomains {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCustomDnsSpec(raw string) (ips []string, dohURLs []string) {
+	seenIP := make(map[string]bool)
+	seenDoH := make(map[string]bool)
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\\n' || r == '\\r' || r == '\\t'
+	})
+	for _, tok := range tokens {
+		t := strings.TrimSpace(tok)
+		if t == "" {
+			continue
+		}
+		lt := strings.ToLower(t)
+		if strings.HasPrefix(lt, "https://") {
+			if u, err := url.Parse(t); err == nil && u.Host != "" && !seenDoH[t] {
+				seenDoH[t] = true
+				dohURLs = append(dohURLs, t)
+			}
+			continue
+		}
+		clean := t
+		if strings.HasPrefix(lt, "udp://") || strings.HasPrefix(lt, "tcp://") {
+			clean = t[6:]
+		}
+		if host, _, err := net.SplitHostPort(clean); err == nil {
+			clean = host
+		}
+		clean = strings.Trim(clean, "[]")
+		if ip := net.ParseIP(clean); ip != nil {
+			norm := ip.String()
+			if !seenIP[norm] {
+				seenIP[norm] = true
+				ips = append(ips, norm)
+			}
+		}
+	}
+	return ips, dohURLs
+}
+
+func (e *Engine) preferredCustomDnsIPsForQuery(query []byte) (ips []string, hasCustomOnlyDoH bool) {
+	qDom := extractDNSQueryDomain(query)
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, aDoHs := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		if len(aIPs) > 0 {
+			return aIPs, false
+		}
+		if len(aDoHs) > 0 {
+			return nil, true
+		}
+	}
+	if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, cDoHs := parseCustomDnsSpec(e.profile.CustomDns)
+		if len(cIPs) > 0 {
+			return cIPs, false
+		}
+		if len(cDoHs) > 0 {
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+func appendUniqueStrings(primary, fallback []string) []string {
+	out := make([]string, 0, len(primary)+len(fallback))
+	seen := make(map[string]bool, len(primary)+len(fallback))
+	for _, s := range primary {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range fallback {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 var defaultIranianDirectDomains = []string{
@@ -22200,8 +22950,16 @@ func (e *Engine) handleIkev2UDP(udpConn *net.UDPConn, clientAddr *net.UDPAddr, h
 	if sess == nil || sess.tnet == nil || sess.closed.Load() {
 		return false
 	}
+	targetHost := host
+	var prefDns []string
+	if port == 53 && len(payload) > 0 {
+		prefDns, _ = e.preferredCustomDnsIPsForQuery(payload)
+		if len(prefDns) > 0 {
+			targetHost = prefDns[0]
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	wgUDP, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	wgUDP, err := sess.tnet.DialContext(ctx, "udp", net.JoinHostPort(targetHost, strconv.Itoa(port)))
 	cancel()
 	if err == nil {
 		_ = wgUDP.SetDeadline(time.Now().Add(3500 * time.Millisecond))
@@ -22223,7 +22981,14 @@ func (e *Engine) handleIkev2UDP(udpConn *net.UDPConn, clientAddr *net.UDPAddr, h
 
 	// DNS-over-TCP fallback inside IKEv2 tunnel if UDP:53 times out or is blocked upstream
 	if port == 53 && len(payload) > 0 {
-		tcpTargets := []string{net.JoinHostPort(host, "53"), "1.1.1.1:53", "8.8.8.8:53"}
+		tcpTargets := []string{net.JoinHostPort(targetHost, "53"), "1.1.1.1:53", "8.8.8.8:53"}
+		if len(prefDns) > 0 {
+			var prefTcp []string
+			for _, ip := range prefDns {
+				prefTcp = append(prefTcp, net.JoinHostPort(ip, "53"))
+			}
+			tcpTargets = appendUniqueStrings(prefTcp, tcpTargets)
+		}
 		for _, tgt := range tcpTargets {
 			tCtx, tCancel := context.WithTimeout(context.Background(), 4*time.Second)
 			tc, tErr := sess.tnet.DialContext(tCtx, "tcp", tgt)
@@ -23540,8 +24305,12 @@ func (e *Engine) handleAmneziaWgUDP(udpConn *net.UDPConn, clientAddr *net.UDPAdd
 		return
 	}
 	targetHost := host
-	if port == 53 && len(sess.dnsAddrs) > 0 {
-		targetHost = sess.dnsAddrs[0].String()
+	if port == 53 {
+		if prefDns, _ := e.preferredCustomDnsIPsForQuery(payload); len(prefDns) > 0 {
+			targetHost = prefDns[0]
+		} else if len(sess.dnsAddrs) > 0 {
+			targetHost = sess.dnsAddrs[0].String()
+		}
 	}
 	ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 	remote, err := sess.Dial(ctx, "udp", net.JoinHostPort(targetHost, strconv.Itoa(port)))
@@ -28979,12 +29748,27 @@ func (e *Engine) resolveDnsViaActiveTunnel(query []byte) ([]byte, error) {
 
 	ctx, cancel := e.contextWithStopTimeout(8 * time.Second)
 	defer cancel()
-	conn, err := e.dialDnsTunnelTarget(ctx, "1.1.1.1:53")
-	if err != nil {
-		conn, err = e.dialDnsTunnelTarget(ctx, "8.8.8.8:53")
-		if err != nil {
-			return nil, err
+	dnsTargets := []string{"1.1.1.1:53", "8.8.8.8:53"}
+	if prefDns, _ := e.preferredCustomDnsIPsForQuery(query); len(prefDns) > 0 {
+		var prefTargets []string
+		for _, ip := range prefDns {
+			prefTargets = append(prefTargets, net.JoinHostPort(ip, "53"))
 		}
+		dnsTargets = appendUniqueStrings(prefTargets, dnsTargets)
+	}
+	var conn net.Conn
+	var err error
+	for _, tgt := range dnsTargets {
+		conn, err = e.dialDnsTunnelTarget(ctx, tgt)
+		if err == nil && conn != nil {
+			break
+		}
+	}
+	if err != nil || conn == nil {
+		if err == nil {
+			err = errors.New("dns tunnel tcp dns dial failed")
+		}
+		return nil, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(7 * time.Second))
@@ -32472,6 +33256,141 @@ func TestPsiphonHttpProxyAndStrictAetherCustomSpec(t *testing.T) {
 	}
 }
 
+func TestAetherV250Helpers(t *testing.T) {
+	if got := normalizeAetherH3Opener(""); got != "auto" {
+		t.Fatalf("expected empty opener to default to auto, got %q", got)
+	}
+	if got := normalizeAetherH3Opener("STUN"); got != "stun" {
+		t.Fatalf("expected STUN opener, got %q", got)
+	}
+	if got := normalizeAetherH3Opener("quicv2"); got != "quic-v2" {
+		t.Fatalf("expected quic-v2 opener, got %q", got)
+	}
+	if got := normalizeAetherH3Opener("off"); got != "off" {
+		t.Fatalf("expected off opener, got %q", got)
+	}
+
+	if got := normalizeAetherNat64Country("uk"); got != "GB" {
+		t.Fatalf("expected uk to normalize to GB, got %q", got)
+	}
+	if got := normalizeAetherNat64Country("invalid"); got != "off" {
+		t.Fatalf("expected invalid nat64 country to normalize to off, got %q", got)
+	}
+	if got := normalizeAetherHandshakeVia("off"); got != "" {
+		t.Fatalf("expected off handshake-via to normalize empty, got %q", got)
+	}
+	if got := normalizeAetherHandshakeVia(" 127.0.0.1:10808 "); got != "127.0.0.1:10808" {
+		t.Fatalf("expected trimmed handshake-via proxy, got %q", got)
+	}
+
+	synthEp, cc, ok := synthesizeNat64Endpoint("162.159.192.1:2408", "NL")
+	if !ok || cc != "NL" || !strings.Contains(synthEp, ":2408") || !strings.Contains(synthEp, "2a00:1098:2b::") {
+		t.Fatalf("unexpected NL NAT64 endpoint: ep=%q cc=%q ok=%v", synthEp, cc, ok)
+	}
+	if _, _, offOk := synthesizeNat64Endpoint("162.159.192.1:2408", "off"); offOk {
+		t.Fatalf("expected NAT64 off to return ok=false")
+	}
+
+	stun := buildAetherRfc8445StunBindingRequest()
+	if len(stun) != 40 || stun[0] != 0x00 || stun[1] != 0x01 ||
+		stun[4] != 0x21 || stun[5] != 0x12 || stun[6] != 0xa4 || stun[7] != 0x42 {
+		t.Fatalf("unexpected RFC 8445 STUN Binding Request packet: len=%d head=%x", len(stun), stun[:8])
+	}
+
+	// Verify 8-slot MRU cache separates h2 and h3 cleanly
+	recordMasqueWorkingGateway("h2", "162.159.198.1:443")
+	recordMasqueWorkingGateway("h3", "188.114.97.3:443")
+	h2Only := getRememberedMasqueGateways(true, false)
+	h3Only := getRememberedMasqueGateways(false, true)
+	if len(h2Only) == 0 || h2Only[0] != "162.159.198.1:443" {
+		t.Fatalf("expected remembered h2 gateway at head, got %v", h2Only)
+	}
+	if len(h3Only) == 0 || h3Only[0] != "188.114.97.3:443" {
+		t.Fatalf("expected remembered h3 gateway at head, got %v", h3Only)
+	}
+
+	// Multi-SNI comma list preserved cleanly
+	snis, isCustom := resolveAetherMasqueSniCandidatesWithDeep("chatgpt.com, discord.com, cloudflare.com", "", false)
+	if !isCustom || len(snis) < 3 {
+		t.Fatalf("expected >=3 multi-SNI candidates with custom=true, got custom=%v snis=%v", isCustom, snis)
+	}
+}
+
+func TestCustomDnsAndAiUnlockHelpers(t *testing.T) {
+	// 1. parseCustomDnsSpec extracts IPv4, IPv6, tcp/udp prefixes (case-insensitive), ports, and DoH URLs
+	ips, dohs := parseCustomDnsSpec("1.1.1.1, TCP://8.8.8.8:53; UDP://9.9.9.9 https://dns.quad9.net/dns-query [2606:4700:4700::1111]:53 invalid_host")
+	if len(ips) != 4 || ips[0] != "1.1.1.1" || ips[1] != "8.8.8.8" || ips[2] != "9.9.9.9" || ips[3] != "2606:4700:4700::1111" {
+		t.Fatalf("unexpected parsed custom DNS IPs: %v", ips)
+	}
+	if len(dohs) != 1 || dohs[0] != "https://dns.quad9.net/dns-query" {
+		t.Fatalf("unexpected parsed custom DoH URLs: %v", dohs)
+	}
+
+	// 2. isAiUnlockDomain matches major AI services and subdomains only
+	for _, aiHost := range []string{"chatgpt.com", "api.openai.com", "claude.ai", "gemini.google.com", "aistudio.google.com", "perplexity.ai", "grok.com"} {
+		if !isAiUnlockDomain(aiHost) {
+			t.Fatalf("expected %q to be classified as an AI domain", aiHost)
+		}
+	}
+	for _, otherHost := range []string{"google.com", "example.org", "notopenai.com", ""} {
+		if isAiUnlockDomain(otherHost) {
+			t.Fatalf("expected %q NOT to be classified as an AI domain", otherHost)
+		}
+	}
+
+	// 3. prepareXrayConfigForEngineWithDnsOptions injects Custom DNS and AI Unlock (UseIPv4 + top-priority outbound rule)
+	rawCfg := \`{
+		"inbounds": [{"tag":"socks-in","port":10808,"listen":"127.0.0.1","protocol":"socks"}],
+		"outbounds": [
+			{"tag":"proxy","protocol":"vless","settings":{}},
+			{"tag":"direct","protocol":"freedom","settings":{}}
+		]
+	}\`
+	prepared := prepareXrayConfigForEngineWithDnsOptions(
+		rawCfg,
+		"127.0.0.1",
+		10808,
+		"",
+		"",
+		"",
+		0,
+		false,
+		true,
+		xrayDnsPolicy{
+			CustomDnsEnabled: true,
+			CustomDns:        "https://dns.adguard-dns.com/dns-query, 9.9.9.9",
+			AiUnlockEnabled:  true,
+			AiUnlockDns:      "178.22.122.100",
+		},
+	)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(prepared), &parsed); err != nil {
+		t.Fatalf("prepared Xray config is invalid JSON: %v", err)
+	}
+	dnsMap, _ := parsed["dns"].(map[string]any)
+	servers, _ := dnsMap["servers"].([]any)
+	if len(servers) < 3 {
+		t.Fatalf("expected AI + custom DNS servers injected into Xray dns.servers, got %v", servers)
+	}
+	firstSrv, _ := servers[0].(map[string]any)
+	if firstSrv["address"] != "178.22.122.100" || firstSrv["queryStrategy"] != "UseIPv4" {
+		t.Fatalf("expected first DNS entry to use custom AI Smart DNS with UseIPv4, got %v", firstSrv)
+	}
+	if servers[1] != "https://dns.adguard-dns.com/dns-query" || servers[2] != "9.9.9.9" {
+		t.Fatalf("expected custom DoH/IP prepended after AI entry, got %v", servers)
+	}
+	routingMap, _ := parsed["routing"].(map[string]any)
+	rules, _ := routingMap["rules"].([]any)
+	if len(rules) == 0 {
+		t.Fatalf("expected routing rules injected for AI Unlock")
+	}
+	topRule, _ := rules[0].(map[string]any)
+	if topRule["outboundTag"] != "proxy" {
+		t.Fatalf("expected AI Unlock routing rule at top pointing to proxy outbound, got %v", topRule)
+	}
+}
+
+
 `;
 
   const rootGradle = `plugins {
@@ -35936,7 +36855,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="encryption (none / PQ)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="encryption ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -35952,7 +36875,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="flow (xtls-rprx-vision)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="flow ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -35976,7 +36903,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="Network (tcp/xhttp/ws/grpc/kcp)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="Network ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -35992,7 +36923,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="XHTTP Mode (auto/stream-up/packet-up)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="XHTTP Mode ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36088,7 +37023,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="dialMode (default)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="dialMode ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36104,7 +37043,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="targetStrategy (AsIs / IPIfNonMatch)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="targetStrategy ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36138,7 +37081,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="security (tls / reality / none)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="security ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36178,7 +37125,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="alpn (h2,http/1.1)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="alpn ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36194,7 +37145,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="fingerprint (chrome)"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="fingerprint ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36274,7 +37229,11 @@ dependencies {
                                         android:layout_weight="0.7"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="echForceQuery"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="echForceQuery ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -36298,7 +37257,11 @@ dependencies {
                                         android:layout_weight="1"
                                         android:background="@drawable/bg_input"
                                         android:tag="bg_input"
-                                        android:hint="curvePreferences"
+                                        android:clickable="true"
+                                        android:cursorVisible="false"
+                                        android:focusable="false"
+                                        android:hint="curvePreferences ▾"
+                                        android:longClickable="false"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
                                         android:singleLine="true"
@@ -37194,6 +38157,114 @@ dependencies {
                         </LinearLayout>
 
                         <LinearLayout
+                            android:id="@+id/aetherH3OpenerPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherH3OpenerValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="افتتاحگر H3: خودکار (STUN تماس + QUIC v2 + Mimicry)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/aetherNat64PickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherNat64ValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="کشور خروجی Gool (NAT64): خاموش"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/aetherHandshakeViaPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp">
+
+                            <TextView
+                                android:id="@+id/aetherHandshakeViaValueText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="هندشیک H3 خارجی (handshake-via): خاموش"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="▾"
+                                android:textColor="#38BDF8"
+                                android:textSize="15sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginBottom="8dp"
@@ -37320,7 +38391,7 @@ dependencies {
                                 android:layout_marginTop="8dp"
                                 android:background="@drawable/bg_input"
                                 android:tag="bg_input"
-                                android:hint="MASQUE SNI دلخواه (خالی = تست خودکار ۲۳ دامنه مجاز)"
+                                android:hint="چند SNI با کاما برای MASQUE (خالی = تست خودکار)"
                                 android:inputType="textNoSuggestions"
                                 android:paddingStart="12dp"
                                 android:paddingEnd="12dp"
@@ -40011,6 +41082,122 @@ dependencies {
                             android:textColor="#CBD5E1"
                             android:textSize="12sp" />
                     </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
+                        android:orientation="vertical"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="8dp">
+
+                        <CheckBox
+                            android:id="@+id/chkCustomDns"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="DNS دلخواه (Custom DNS)"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="آدرس IPv4/IPv6 یا DoH (با کاما جدا کنید) تا اتصال از طریق DNS دلخواه شما انجام شود."
+                            android:textColor="#94A3B8"
+                            android:textSize="10sp" />
+
+                        <LinearLayout
+                            android:id="@+id/customDnsBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <EditText
+                                android:id="@+id/customDnsInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="1.1.1.1, 8.8.8.8 یا https://dns.quad9.net/dns-query"
+                                android:inputType="textUri|textNoSuggestions"
+                                android:paddingStart="12dp"
+                                android:paddingTop="9dp"
+                                android:paddingEnd="12dp"
+                                android:paddingBottom="9dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_switch_card"
+                        android:tag="bg_switch_card"
+                        android:orientation="vertical"
+                        android:paddingStart="10dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="10dp"
+                        android:paddingBottom="8dp">
+
+                        <CheckBox
+                            android:id="@+id/chkAiUnlock"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:checked="false"
+                            android:text="فعال‌سازی هوش مصنوعی (ChatGPT, Gemini, Claude و ...)"
+                            android:textColor="#CBD5E1"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="4dp"
+                            android:text="تمام دامنه‌های هوش مصنوعی را با DNS تمیز و ترجیح IPv4 داخل تونل نگه می‌دارد تا خطای لو رفتن DNS یا ناسازگاری منطقه رفع شود. توجه: اگر IP سرور فعلی مستقیماً مسدود باشد، تغییر سرور یا کشور همچنان لازم است."
+                            android:textColor="#94A3B8"
+                            android:textSize="10sp" />
+
+                        <LinearLayout
+                            android:id="@+id/aiUnlockDnsBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <EditText
+                                android:id="@+id/aiUnlockDnsInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:hint="اختیاری: Smart DNS یا DoH مخصوص هوش مصنوعی (خالی = خودکار 1.1.1.1)"
+                                android:inputType="textUri|textNoSuggestions"
+                                android:paddingStart="12dp"
+                                android:paddingTop="9dp"
+                                android:paddingEnd="12dp"
+                                android:paddingBottom="9dp"
+                                android:singleLine="true"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textDirection="ltr"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- Brand Identity and Core Diagnostics -->
@@ -42112,7 +43299,11 @@ data class ParsedProxy(
     val awgI4: String = "",
     val awgI5: String = "",
     val socksVersion: String = "socks5",
-    val rawConfigText: String = ""
+    val rawConfigText: String = "",
+    val awgH1Range: String = "",
+    val awgH2Range: String = "",
+    val awgH3Range: String = "",
+    val awgH4Range: String = ""
 )
 
 data class SafetyGuardrailsState(
@@ -42636,6 +43827,123 @@ object RamerConfigEngine {
         "auto" to "خودکار سریع (HTTP/2 TCP + UDPQUIC همزمان)",
         "h2" to "HTTP/2 (TCP Anti-DPI)",
         "h3" to "HTTP/3 (QUIC Decoy UDP)"
+    )
+
+    val AETHER_H3_OPENERS = listOf(
+        "auto" to "خودکار (STUN تماس + QUIC v2 + Mimicry)",
+        "stun" to "فقط STUN (رفع قطع UDP بعد از ۱۵ پکت)",
+        "quic-v2" to "فقط QUIC v2 Bait",
+        "off" to "خاموش (بدون بسته پیش‌افتتاح)"
+    )
+
+    val AETHER_NAT64_COUNTRIES = listOf(
+        "off" to "خاموش (مسیر پیش‌فرض بدون NAT64)",
+        "auto" to "خودکار (انتخاب هوشمند کشور NAT64)",
+        "NL" to "هلند (NL) — NAT64",
+        "GB" to "انگلیس (GB) — NAT64",
+        "FI" to "فنلاند (FI) — NAT64",
+        "US" to "آمریکا (US) — NAT64",
+        "DE" to "آلمان (DE) — NAT64"
+    )
+
+    val AETHER_HANDSHAKE_VIA_OPTIONS = listOf(
+        "off" to "خاموش (هندشیک مستقیم H3)",
+        "DE" to "آلمان (DE) — نیازمند پروکسی UDP",
+        "NL" to "هلند (NL) — نیازمند پروکسی UDP",
+        "GB" to "انگلیس (GB) — نیازمند پروکسی UDP",
+        "FR" to "فرانسه (FR) — نیازمند پروکسی UDP",
+        "US" to "آمریکا (US) — نیازمند پروکسی UDP",
+        "FI" to "فنلاند (FI) — نیازمند پروکسی UDP"
+    )
+
+    val V2RAY_FINGERPRINTS = listOf(
+        "chrome" to "chrome (پیشنهادی)",
+        "firefox" to "firefox",
+        "safari" to "safari",
+        "ios" to "ios",
+        "android" to "android",
+        "edge" to "edge",
+        "360" to "360",
+        "qq" to "qq",
+        "random" to "random",
+        "randomized" to "randomized",
+        "unsafe" to "unsafe",
+        "" to "خالی (پیش‌فرض Go/Xray)"
+    )
+
+    val V2RAY_NETWORKS = listOf(
+        "tcp" to "tcp (RAW)",
+        "xhttp" to "xhttp (SplitHTTP)",
+        "ws" to "ws (WebSocket)",
+        "grpc" to "grpc",
+        "httpupgrade" to "httpupgrade",
+        "kcp" to "kcp (mKCP)",
+        "quic" to "quic",
+        "h2" to "h2 (HTTP/2)"
+    )
+
+    val V2RAY_SECURITIES = listOf(
+        "none" to "none (بدون TLS)",
+        "tls" to "tls",
+        "reality" to "reality"
+    )
+
+    val V2RAY_ENCRYPTIONS = listOf(
+        "none" to "none",
+        "auto" to "auto (VMess)",
+        "zero" to "zero (VMess)",
+        "aes-128-gcm" to "aes-128-gcm",
+        "chacha20-poly1305" to "chacha20-poly1305"
+    )
+
+    val V2RAY_FLOWS = listOf(
+        "" to "خالی (بدون Flow)",
+        "xtls-rprx-vision" to "xtls-rprx-vision",
+        "xtls-rprx-vision-udp443" to "xtls-rprx-vision-udp443"
+    )
+
+    val V2RAY_XHTTP_MODES = listOf(
+        "auto" to "auto (پیشنهادی)",
+        "packet-up" to "packet-up",
+        "stream-up" to "stream-up",
+        "stream-one" to "stream-one"
+    )
+
+    val V2RAY_ALPNS = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "h3" to "h3",
+        "h2" to "h2",
+        "http/1.1" to "http/1.1",
+        "h2,http/1.1" to "h2,http/1.1",
+        "h3,h2,http/1.1" to "h3,h2,http/1.1",
+        "h3,h2" to "h3,h2"
+    )
+
+    val V2RAY_TARGET_STRATEGIES = listOf(
+        "AsIs" to "AsIs (پیش‌فرض)",
+        "IPIfNonMatch" to "IPIfNonMatch",
+        "IPOnDemand" to "IPOnDemand"
+    )
+
+    val V2RAY_ECH_FORCE_QUERIES = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "none" to "none",
+        "half" to "half",
+        "full" to "full"
+    )
+
+    val V2RAY_DIAL_MODES = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "direct" to "direct",
+        "proxy" to "proxy"
+    )
+
+    val V2RAY_CURVES = listOf(
+        "" to "خالی (پیش‌فرض)",
+        "X25519MLKEM768:X25519" to "X25519MLKEM768:X25519 (PQ)",
+        "X25519" to "X25519",
+        "P-256" to "P-256",
+        "P-384" to "P-384"
     )
 
     val DEFAULT_DOMESTIC_RESOLVERS = listOf(
@@ -44531,10 +45839,14 @@ object RamerConfigEngine {
         val jmax = iface["jmax"]?.toIntOrNull() ?: 0
         val s1 = iface["s1"]?.toIntOrNull() ?: 0
         val s2 = iface["s2"]?.toIntOrNull() ?: 0
-        val h1 = iface["h1"]?.toLongOrNull() ?: 1L
-        val h2 = iface["h2"]?.toLongOrNull() ?: 2L
-        val h3 = iface["h3"]?.toLongOrNull() ?: 3L
-        val h4 = iface["h4"]?.toLongOrNull() ?: 4L
+        val h1Raw = iface["h1"]?.trim().orEmpty()
+        val h2Raw = iface["h2"]?.trim().orEmpty()
+        val h3Raw = iface["h3"]?.trim().orEmpty()
+        val h4Raw = iface["h4"]?.trim().orEmpty()
+        val h1 = h1Raw.substringBefore("-").trim().toLongOrNull() ?: 1L
+        val h2 = h2Raw.substringBefore("-").trim().toLongOrNull() ?: 2L
+        val h3 = h3Raw.substringBefore("-").trim().toLongOrNull() ?: 3L
+        val h4 = h4Raw.substringBefore("-").trim().toLongOrNull() ?: 4L
         val i1 = iface["i1"]?.trim().orEmpty()
         val i2 = iface["i2"]?.trim().orEmpty()
         val i3 = iface["i3"]?.trim().orEmpty()
@@ -44579,7 +45891,11 @@ object RamerConfigEngine {
                 awgI3 = i3,
                 awgI4 = i4,
                 awgI5 = i5,
-                rawConfigText = clean
+                rawConfigText = clean,
+                awgH1Range = h1Raw,
+                awgH2Range = h2Raw,
+                awgH3Range = h3Raw,
+                awgH4Range = h4Raw
             ),
             null
         )
@@ -44829,10 +46145,14 @@ object RamerConfigEngine {
                 val jmax = qp["jmax"]?.toIntOrNull() ?: 0
                 val s1 = qp["s1"]?.toIntOrNull() ?: 0
                 val s2 = qp["s2"]?.toIntOrNull() ?: 0
-                val h1 = qp["h1"]?.toLongOrNull() ?: 1L
-                val h2 = qp["h2"]?.toLongOrNull() ?: 2L
-                val h3 = qp["h3"]?.toLongOrNull() ?: 3L
-                val h4 = qp["h4"]?.toLongOrNull() ?: 4L
+                val h1Raw = qp["h1"]?.trim().orEmpty()
+                val h2Raw = qp["h2"]?.trim().orEmpty()
+                val h3Raw = qp["h3"]?.trim().orEmpty()
+                val h4Raw = qp["h4"]?.trim().orEmpty()
+                val h1 = h1Raw.substringBefore("-").trim().toLongOrNull() ?: 1L
+                val h2 = h2Raw.substringBefore("-").trim().toLongOrNull() ?: 2L
+                val h3 = h3Raw.substringBefore("-").trim().toLongOrNull() ?: 3L
+                val h4 = h4Raw.substringBefore("-").trim().toLongOrNull() ?: 4L
                 val i1 = qp["i1"] ?: ""
                 val i2 = qp["i2"] ?: ""
                 val i3 = qp["i3"] ?: ""
@@ -44877,7 +46197,11 @@ object RamerConfigEngine {
                         awgI3 = i3,
                         awgI4 = i4,
                         awgI5 = i5,
-                        rawConfigText = trimmed
+                        rawConfigText = trimmed,
+                        awgH1Range = h1Raw,
+                        awgH2Range = h2Raw,
+                        awgH3Range = h3Raw,
+                        awgH4Range = h4Raw
                     ),
                     null
                 )
@@ -45016,26 +46340,87 @@ object RamerConfigEngine {
             val fragPart = withoutScheme.substringAfter("#", "")
             val tag = urlDecodePreservePlus(fragPart).ifEmpty { "Shadowsocks" }
             val beforeFrag = withoutScheme.substringBefore("#")
-            val mainPart = beforeFrag.substringBefore("?")
+            val rawQuery = beforeFrag.substringAfter("?", "")
+            val mainPart = beforeFrag.substringBefore("?").trim().trimEnd('/')
 
             val methodPassHostPort = if (mainPart.contains("@")) {
-                val userPart = mainPart.substringBefore("@")
-                val hostPortPart = mainPart.substringAfter("@")
-                val decodedUser = if (userPart.contains(":")) userPart else decodeBase64Flexible(userPart)
+                val atIdx = mainPart.lastIndexOf('@')
+                val rawUserPart = urlDecodePreservePlus(mainPart.substring(0, atIdx))
+                val hostPortPart = mainPart.substring(atIdx + 1).trimEnd('/')
+                val decodedUser = if (rawUserPart.contains(":") && !rawUserPart.startsWith("2022-blake3") && rawUserPart.substringBefore(":").lowercase(Locale.US) in setOf(
+                        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+                        "aes-128-cfb", "aes-192-cfb", "aes-256-cfb", "aes-128-ctr", "aes-192-ctr", "aes-256-ctr",
+                        "rc4-md5", "chacha20-ietf", "chacha20", "salsa20", "none", "plain"
+                    )
+                ) {
+                    rawUserPart
+                } else {
+                    try {
+                        val b64Decoded = decodeBase64Flexible(rawUserPart)
+                        if (b64Decoded.contains(":")) b64Decoded else rawUserPart
+                    } catch (_: Throwable) {
+                        rawUserPart
+                    }
+                }
                 "$decodedUser@$hostPortPart"
             } else {
                 decodeBase64Flexible(mainPart)
             }
 
-            val creds = methodPassHostPort.substringBefore("@")
-            val hostPort = methodPassHostPort.substringAfter("@")
-            val method = creds.substringBefore(":")
+            val splitAt = methodPassHostPort.lastIndexOf('@')
+            if (splitAt <= 0 || splitAt >= methodPassHostPort.length - 1) {
+                return Pair(null, "ساختار لینک Shadowsocks نامعتبر است.")
+            }
+            val creds = methodPassHostPort.substring(0, splitAt)
+            val hostPort = methodPassHostPort.substring(splitAt + 1).trim().trimEnd('/')
+            val method = creds.substringBefore(":").trim().lowercase(Locale.US)
             val password = creds.substringAfter(":")
-            val host = hostPort.substringBeforeLast(":").trim('[', ']')
-            val port = hostPort.substringAfterLast(":").toIntOrNull() ?: 8388
+            val (host, port) = splitEndpointHostPort(hostPort, 8388)
 
-            if (host.isEmpty() || method.isEmpty() || password.isEmpty()) {
+            if (host.isEmpty() || port !in 1..65535 || method.isEmpty() || password.isEmpty()) {
                 return Pair(null, "پارامترهای لینک Shadowsocks ناقص است.")
+            }
+
+            val qp = parseRawQueryMap(rawQuery)
+            val pluginRaw = (qp["plugin"] ?: "").trim()
+            var network = "tcp"
+            var security = "none"
+            var sni = ""
+            var wsHost = ""
+            var path = "/"
+            var headerType = ""
+            if (pluginRaw.isNotEmpty()) {
+                val pParts = pluginRaw.split(";")
+                val pName = pParts.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
+                val pOpts = mutableMapOf<String, String>()
+                pParts.drop(1).forEach { seg ->
+                    val eq = seg.indexOf('=')
+                    if (eq > 0) {
+                        pOpts[seg.substring(0, eq).trim().lowercase(Locale.US)] = seg.substring(eq + 1).trim()
+                    } else if (seg.trim().isNotEmpty()) {
+                        pOpts[seg.trim().lowercase(Locale.US)] = "true"
+                    }
+                }
+                when {
+                    pName.contains("v2ray-plugin") -> {
+                        val pMode = pOpts["mode"]?.lowercase(Locale.US) ?: "websocket"
+                        if (pMode == "websocket" || pMode == "ws") network = "ws"
+                        if (pOpts.containsKey("tls")) security = "tls"
+                        wsHost = pOpts["host"].orEmpty()
+                        sni = pOpts["sni"] ?: wsHost
+                        val pPath = pOpts["path"].orEmpty()
+                        if (pPath.isNotEmpty()) path = if (pPath.startsWith("/")) pPath else "/$pPath"
+                    }
+                    pName.contains("obfs") -> {
+                        val obfsMode = pOpts["obfs"]?.lowercase(Locale.US).orEmpty()
+                        if (obfsMode == "http") {
+                            headerType = "http"
+                            wsHost = pOpts["obfs-host"].orEmpty()
+                        } else if (obfsMode == "tls") {
+                            sni = pOpts["obfs-host"].orEmpty()
+                        }
+                    }
+                }
             }
 
             Pair(
@@ -45045,10 +46430,12 @@ object RamerConfigEngine {
                     host = host,
                     port = port,
                     idOrPassword = password,
-                    sni = "",
-                    network = "tcp",
-                    security = "none",
-                    path = "/",
+                    sni = sni,
+                    network = network,
+                    security = security,
+                    path = path,
+                    wsHost = wsHost,
+                    headerType = headerType,
                     method = method
                 ),
                 null
@@ -45163,10 +46550,10 @@ object RamerConfigEngine {
                 qParts.add("jmax=\${p.awgJmax}")
                 qParts.add("s1=\${p.awgS1}")
                 qParts.add("s2=\${p.awgS2}")
-                qParts.add("h1=\${p.awgH1}")
-                qParts.add("h2=\${p.awgH2}")
-                qParts.add("h3=\${p.awgH3}")
-                qParts.add("h4=\${p.awgH4}")
+                qParts.add("h1=\${p.awgH1Range.ifEmpty { p.awgH1.toString() }}")
+                qParts.add("h2=\${p.awgH2Range.ifEmpty { p.awgH2.toString() }}")
+                qParts.add("h3=\${p.awgH3Range.ifEmpty { p.awgH3.toString() }}")
+                qParts.add("h4=\${p.awgH4Range.ifEmpty { p.awgH4.toString() }}")
                 addWg("i1", p.awgI1)
                 addWg("i2", p.awgI2)
                 addWg("i3", p.awgI3)
@@ -45343,7 +46730,7 @@ object RamerConfigEngine {
                     put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
                         put("address", parsed.host)
                         put("port", parsed.port)
-                        put("method", parsed.method ?: "aes-256-gcm")
+                        put("method", (parsed.method ?: "aes-256-gcm").trim().lowercase(Locale.US))
                         put("password", parsed.idOrPassword)
                     })))
                 }
@@ -45364,7 +46751,7 @@ object RamerConfigEngine {
                         put("peers", JSONArray().put(JSONObject().apply {
                             put("publicKey", parsed.peerPublicKey)
                             if (parsed.presharedKey.isNotEmpty()) put("preSharedKey", parsed.presharedKey)
-                            put("endpoint", "\${parsed.host}:\${parsed.port}")
+                            put("endpoint", formatEndpoint(parsed.host, parsed.port))
                             put("keepAlive", 20)
                         }))
                     })
@@ -46009,7 +47396,14 @@ object RamerConfigEngine {
         masqueSni: String = "",
         masqueDeepSni: Boolean = false,
         proxyViaWarpInWarp: Boolean = false,
-        warpLocationHint: String = "DE"
+        warpLocationHint: String = "DE",
+        aetherH3Opener: String = "auto",
+        aetherNat64Country: String = "off",
+        aetherHandshakeVia: String = "off",
+        customDnsEnabled: Boolean = false,
+        customDns: String = "",
+        aiUnlockEnabled: Boolean = false,
+        aiUnlockDns: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -46052,6 +47446,10 @@ object RamerConfigEngine {
             put("anti_amplification_lock", antiAmp)
             put("kill_switch", killSwitch)
             put("ad_blocker", adBlocker)
+            put("custom_dns_enabled", customDnsEnabled)
+            put("custom_dns", customDns.trim())
+            put("ai_unlock_enabled", aiUnlockEnabled)
+            put("ai_unlock_dns", aiUnlockDns.trim())
             put("local_socks_addr", "$cleanListenIp:$effSocksPort")
             put("local_http_addr", "$cleanListenIp:$effHttpPort")
             if (proxyAuthUser.trim().isNotEmpty()) {
@@ -46088,6 +47486,9 @@ object RamerConfigEngine {
                 put("masque_deep_sni", masqueDeepSni)
                 put("aether_proto", aetherProto.ifEmpty { "auto" })
                 put("aether_transport", aetherTransport.ifEmpty { "auto" })
+                put("aether_h3_opener", aetherH3Opener.ifEmpty { "auto" })
+                put("aether_nat64_country", aetherNat64Country.ifEmpty { "off" })
+                put("aether_handshake_via", aetherHandshakeVia.trim().ifEmpty { "off" })
                 put("warp_fallbacks", fallbacksArr)
                 if (warpCreds != null) {
                     put("warp_registration_ok", warpCreds.registrationMode == "cloudflare-live")
@@ -46182,20 +47583,24 @@ object RamerConfigEngine {
                         put("wg_private_key", parsedWireguard.idOrPassword)
                         put("wg_peer_public_key", parsedWireguard.peerPublicKey)
                         put("wg_preshared_key", parsedWireguard.presharedKey)
-                        put("wg_endpoint", "\${parsedWireguard.host}:\${parsedWireguard.port}")
+                        put("wg_endpoint", formatEndpoint(parsedWireguard.host, parsedWireguard.port))
                         put("wg_local_ip", parsedWireguard.localIp.ifEmpty { "172.16.0.2/32" })
                         put("wg_dns", parsedWireguard.wgDns.ifEmpty { "1.1.1.1,8.8.8.8" })
                         put("wg_mtu", parsedWireguard.mtu)
-                        if (parsedWireguard.reserved.isNotEmpty()) put("wg_reserved", parsedWireguard.reserved)
+                        if (parsedWireguard.reserved.isNotEmpty()) {
+                            val resArr = JSONArray()
+                            parsedWireguard.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }.forEach { resArr.put(it) }
+                            if (resArr.length() == 3) put("wg_reserved", resArr)
+                        }
                         put("awg_jc", parsedWireguard.awgJc)
                         put("awg_jmin", parsedWireguard.awgJmin)
                         put("awg_jmax", parsedWireguard.awgJmax)
                         put("awg_s1", parsedWireguard.awgS1)
                         put("awg_s2", parsedWireguard.awgS2)
-                        put("awg_h1", parsedWireguard.awgH1)
-                        put("awg_h2", parsedWireguard.awgH2)
-                        put("awg_h3", parsedWireguard.awgH3)
-                        put("awg_h4", parsedWireguard.awgH4)
+                        put("awg_h1", parsedWireguard.awgH1Range.ifEmpty { parsedWireguard.awgH1.toString() })
+                        put("awg_h2", parsedWireguard.awgH2Range.ifEmpty { parsedWireguard.awgH2.toString() })
+                        put("awg_h3", parsedWireguard.awgH3Range.ifEmpty { parsedWireguard.awgH3.toString() })
+                        put("awg_h4", parsedWireguard.awgH4Range.ifEmpty { parsedWireguard.awgH4.toString() })
                         if (parsedWireguard.awgI1.isNotEmpty()) put("awg_i1", parsedWireguard.awgI1)
                         if (parsedWireguard.awgI2.isNotEmpty()) put("awg_i2", parsedWireguard.awgI2)
                         if (parsedWireguard.awgI3.isNotEmpty()) put("awg_i3", parsedWireguard.awgI3)
@@ -47679,11 +49084,18 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_WARP_SCAN_IP_MODE = "warp_scan_ip_mode"
         private const val KEY_AETHER_PROTO = "aether_proto"
         private const val KEY_AETHER_TRANSPORT = "aether_transport"
+        private const val KEY_AETHER_H3_OPENER = "aether_h3_opener"
+        private const val KEY_AETHER_NAT64_COUNTRY = "aether_nat64_country"
+        private const val KEY_AETHER_HANDSHAKE_VIA = "aether_handshake_via"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_SPLIT_TUNNEL_MODE = "opt_split_tunnel_mode"
         private const val KEY_SPLIT_TUNNEL_PACKAGES = "opt_split_tunnel_packages"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_AD_BLOCKER = "opt_ad_blocker"
+        private const val KEY_CUSTOM_DNS_ENABLED = "opt_custom_dns_enabled"
+        private const val KEY_CUSTOM_DNS = "opt_custom_dns"
+        private const val KEY_AI_UNLOCK_ENABLED = "opt_ai_unlock_enabled"
+        private const val KEY_AI_UNLOCK_DNS = "opt_ai_unlock_dns"
         private const val KEY_GUARDRAILS_DEFAULT_ON_V119 = "opt_guardrails_default_on_v119"
         private const val KEY_LEGACY_HOST = "legacy_host"
         private const val KEY_LEGACY_PORT = "legacy_port"
@@ -47805,6 +49217,9 @@ class MainActivity : AppCompatActivity() {
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
+    private var aetherH3Opener = "auto"
+    private var aetherNat64Country = "off"
+    private var aetherHandshakeVia = "off"
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -48150,6 +49565,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherProtoValueText: TextView
     private lateinit var aetherTransportPickerBtn: LinearLayout
     private lateinit var aetherTransportValueText: TextView
+    private lateinit var aetherH3OpenerPickerBtn: LinearLayout
+    private lateinit var aetherH3OpenerValueText: TextView
+    private lateinit var aetherNat64PickerBtn: LinearLayout
+    private lateinit var aetherNat64ValueText: TextView
+    private lateinit var aetherHandshakeViaPickerBtn: LinearLayout
+    private lateinit var aetherHandshakeViaValueText: TextView
     private lateinit var switchWarpCustomOverride: SwitchCompat
     private lateinit var warpCustomOverrideSection: LinearLayout
     private lateinit var warpEndpointPickerBtn: LinearLayout
@@ -48349,6 +49770,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkDomesticSplit: CheckBox
     private lateinit var chkKillSwitch: CheckBox
     private lateinit var chkAdBlocker: CheckBox
+    private lateinit var chkCustomDns: CheckBox
+    private lateinit var customDnsBox: LinearLayout
+    private lateinit var customDnsInput: EditText
+    private lateinit var chkAiUnlock: CheckBox
+    private lateinit var aiUnlockDnsBox: LinearLayout
+    private lateinit var aiUnlockDnsInput: EditText
     private lateinit var coreVersionText: TextView
     private lateinit var btnToggleRawProfile: Button
     private lateinit var rawProfileBox: LinearLayout
@@ -49275,6 +50702,12 @@ class MainActivity : AppCompatActivity() {
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
         aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
         aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
+        aetherH3OpenerPickerBtn = findViewById(R.id.aetherH3OpenerPickerBtn)
+        aetherH3OpenerValueText = findViewById(R.id.aetherH3OpenerValueText)
+        aetherNat64PickerBtn = findViewById(R.id.aetherNat64PickerBtn)
+        aetherNat64ValueText = findViewById(R.id.aetherNat64ValueText)
+        aetherHandshakeViaPickerBtn = findViewById(R.id.aetherHandshakeViaPickerBtn)
+        aetherHandshakeViaValueText = findViewById(R.id.aetherHandshakeViaValueText)
         switchWarpCustomOverride = findViewById(R.id.switchWarpCustomOverride)
         warpCustomOverrideSection = findViewById(R.id.warpCustomOverrideSection)
         warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
@@ -49470,6 +50903,12 @@ class MainActivity : AppCompatActivity() {
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
         chkKillSwitch = findViewById(R.id.chkKillSwitch)
         chkAdBlocker = findViewById(R.id.chkAdBlocker)
+        chkCustomDns = findViewById(R.id.chkCustomDns)
+        customDnsBox = findViewById(R.id.customDnsBox)
+        customDnsInput = findViewById(R.id.customDnsInput)
+        chkAiUnlock = findViewById(R.id.chkAiUnlock)
+        aiUnlockDnsBox = findViewById(R.id.aiUnlockDnsBox)
+        aiUnlockDnsInput = findViewById(R.id.aiUnlockDnsInput)
         coreVersionText = findViewById(R.id.coreVersionText)
         btnToggleRawProfile = findViewById(R.id.btnToggleRawProfile)
         rawProfileBox = findViewById(R.id.rawProfileBox)
@@ -49495,6 +50934,11 @@ class MainActivity : AppCompatActivity() {
         if (RamerConfigEngine.AETHER_PROTOCOLS.none { it.first == aetherProto }) aetherProto = "auto"
         aetherTransport = prefs.getString(KEY_AETHER_TRANSPORT, "auto") ?: "auto"
         if (RamerConfigEngine.AETHER_TRANSPORTS.none { it.first == aetherTransport }) aetherTransport = "auto"
+        aetherH3Opener = prefs.getString(KEY_AETHER_H3_OPENER, "auto") ?: "auto"
+        if (RamerConfigEngine.AETHER_H3_OPENERS.none { it.first == aetherH3Opener }) aetherH3Opener = "auto"
+        aetherNat64Country = prefs.getString(KEY_AETHER_NAT64_COUNTRY, "off") ?: "off"
+        if (RamerConfigEngine.AETHER_NAT64_COUNTRIES.none { it.first == aetherNat64Country }) aetherNat64Country = "off"
+        aetherHandshakeVia = prefs.getString(KEY_AETHER_HANDSHAKE_VIA, "off") ?: "off"
         if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V108, false)) {
             connectTimeoutSec = 300
             prefs.edit()
@@ -49537,6 +50981,12 @@ class MainActivity : AppCompatActivity() {
             chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
             chkAdBlocker.isChecked = prefs.getBoolean(KEY_AD_BLOCKER, false)
         }
+        chkCustomDns.isChecked = prefs.getBoolean(KEY_CUSTOM_DNS_ENABLED, false)
+        customDnsInput.setText(prefs.getString(KEY_CUSTOM_DNS, "") ?: "")
+        customDnsBox.visibility = if (chkCustomDns.isChecked) View.VISIBLE else View.GONE
+        chkAiUnlock.isChecked = prefs.getBoolean(KEY_AI_UNLOCK_ENABLED, false)
+        aiUnlockDnsInput.setText(prefs.getString(KEY_AI_UNLOCK_DNS, "") ?: "")
+        aiUnlockDnsBox.visibility = if (chkAiUnlock.isChecked) View.VISIBLE else View.GONE
 
         val lastUri = prefs.getString(KEY_LAST_V2RAY_URI, "") ?: ""
         if (lastUri.isNotEmpty()) {
@@ -49853,6 +51303,9 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
+            .putString(KEY_AETHER_H3_OPENER, aetherH3Opener)
+            .putString(KEY_AETHER_NAT64_COUNTRY, aetherNat64Country)
+            .putString(KEY_AETHER_HANDSHAKE_VIA, aetherHandshakeVia)
             .putBoolean(KEY_AETHER_CUSTOM_ENABLED, if (::switchWarpCustomOverride.isInitialized) switchWarpCustomOverride.isChecked else false)
             .putString(KEY_AETHER_CUSTOM_IP, if (::warpIpInput.isInitialized) warpIpInput.text.toString().trim() else "")
             .putString(KEY_AETHER_CUSTOM_PORT, if (::warpPortInput.isInitialized) warpPortInput.text.toString().trim() else "")
@@ -49873,6 +51326,10 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_SPLIT_TUNNEL_PACKAGES, splitPkgJson)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
             .putBoolean(KEY_AD_BLOCKER, chkAdBlocker.isChecked)
+            .putBoolean(KEY_CUSTOM_DNS_ENABLED, chkCustomDns.isChecked)
+            .putString(KEY_CUSTOM_DNS, customDnsInput.text.toString().trim())
+            .putBoolean(KEY_AI_UNLOCK_ENABLED, chkAiUnlock.isChecked)
+            .putString(KEY_AI_UNLOCK_DNS, aiUnlockDnsInput.text.toString().trim())
             .apply()
     }
 
@@ -50446,6 +51903,58 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // v2rayNG-style clickable pickers for V2Ray manual editor enum fields
+        fun attachV2rayOptionPicker(
+            field: EditText,
+            title: String,
+            options: List<Pair<String, String>>,
+            allowCustom: Boolean = false
+        ) {
+            field.setOnClickListener {
+                val cur = field.text.toString().trim()
+                val fullOptions = if (allowCustom) {
+                    options + ("__custom__" to "مقدار دلخواه (تایپ دستی...)")
+                } else {
+                    options
+                }
+                showOptionPickerDialog(
+                    title = title,
+                    options = fullOptions,
+                    selectedKey = cur,
+                    searchable = fullOptions.size > 6
+                ) { _, key ->
+                    if (allowCustom && key == "__custom__") {
+                        val customInput = EditText(this).apply {
+                            setText(cur)
+                            setSingleLine(true)
+                            hint = title
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(title)
+                            .setView(customInput)
+                            .setPositiveButton("تأیید") { _, _ ->
+                                field.setText(customInput.text.toString().trim())
+                            }
+                            .setNegativeButton("انصراف", null)
+                            .show()
+                    } else {
+                        field.setText(key)
+                    }
+                }
+            }
+        }
+        attachV2rayOptionPicker(v2rayAdvFpInput, "انتخاب Fingerprint (uTLS)", RamerConfigEngine.V2RAY_FINGERPRINTS)
+        attachV2rayOptionPicker(v2rayAdvNetworkInput, "انتخاب Network / Transport", RamerConfigEngine.V2RAY_NETWORKS)
+        attachV2rayOptionPicker(v2rayAdvSecurityInput, "انتخاب Security", RamerConfigEngine.V2RAY_SECURITIES)
+        attachV2rayOptionPicker(v2rayAdvEncryptionInput, "انتخاب Encryption (VLESS / VMess)", RamerConfigEngine.V2RAY_ENCRYPTIONS, allowCustom = true)
+        attachV2rayOptionPicker(v2rayAdvFlowInput, "انتخاب Flow", RamerConfigEngine.V2RAY_FLOWS)
+        attachV2rayOptionPicker(v2rayAdvXhttpModeInput, "انتخاب XHTTP Mode", RamerConfigEngine.V2RAY_XHTTP_MODES)
+        attachV2rayOptionPicker(v2rayAdvAlpnInput, "انتخاب ALPN", RamerConfigEngine.V2RAY_ALPNS, allowCustom = true)
+        attachV2rayOptionPicker(v2rayAdvTargetStrategyInput, "انتخاب Target Strategy", RamerConfigEngine.V2RAY_TARGET_STRATEGIES)
+        attachV2rayOptionPicker(v2rayAdvEchForceQueryInput, "انتخاب ECH Force Query", RamerConfigEngine.V2RAY_ECH_FORCE_QUERIES)
+        attachV2rayOptionPicker(v2rayAdvDialModeInput, "انتخاب Dial Mode", RamerConfigEngine.V2RAY_DIAL_MODES)
+        attachV2rayOptionPicker(v2rayAdvCurveInput, "انتخاب Curve Preferences", RamerConfigEngine.V2RAY_CURVES, allowCustom = true)
+
         btnApplyAdvancedFieldsToUri.setOnClickListener {
             val baseRaw = proxyUriInput.text.toString().trim()
             val (existing, _) = RamerConfigEngine.parseProxyUri(baseRaw)
@@ -50907,6 +52416,89 @@ class MainActivity : AppCompatActivity() {
                         updateProtocolUI()
                     }
                 )
+            }
+        }
+
+        aetherH3OpenerPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب افتتاحگر H3 (رفع قطع UDP)",
+                options = RamerConfigEngine.AETHER_H3_OPENERS,
+                selectedKey = aetherH3Opener,
+                searchable = false
+            ) { _, key ->
+                if (key == aetherH3Opener) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر افتتاحگر H3 در Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        aetherH3Opener = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                    }
+                )
+            }
+        }
+
+        aetherNat64PickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب کشور خروجی Gool (NAT64)",
+                options = RamerConfigEngine.AETHER_NAT64_COUNTRIES,
+                selectedKey = aetherNat64Country,
+                searchable = false
+            ) { _, key ->
+                if (key == aetherNat64Country) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر کشور خروجی NAT64 در Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        aetherNat64Country = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                    }
+                )
+            }
+        }
+
+        aetherHandshakeViaPickerBtn.setOnClickListener {
+            val opts = RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS +
+                ("__custom__" to "پروکسی دلخواه SOCKS5 (host:port)...")
+            val selKey = if (RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS.any { it.first == aetherHandshakeVia }) {
+                aetherHandshakeVia
+            } else {
+                "__custom__"
+            }
+            showOptionPickerDialog(
+                title = "هندشیک H3 خارجی (handshake-via)",
+                options = opts,
+                selectedKey = selKey,
+                searchable = false
+            ) { _, key ->
+                if (key == "__custom__") {
+                    val customInput = EditText(this).apply {
+                        setText(if (aetherHandshakeVia.contains(":")) aetherHandshakeVia else "")
+                        setSingleLine(true)
+                        hint = "مثال: 127.0.0.1:10808"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("آدرس پروکسی SOCKS5 (host:port)")
+                        .setView(customInput)
+                        .setPositiveButton("ذخیره") { _, _ ->
+                            val entered = customInput.text.toString().trim().ifEmpty { "off" }
+                            aetherHandshakeVia = entered
+                            saveSelectionPrefs()
+                            updatePickerValueLabels()
+                        }
+                        .setNegativeButton("انصراف", null)
+                        .show()
+                } else {
+                    if (key == aetherHandshakeVia) return@showOptionPickerDialog
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر مسیر هندشیک H3 باید اتصال دوباره برقرار شود.",
+                        onConfirmApply = {
+                            aetherHandshakeVia = key
+                            saveSelectionPrefs()
+                            updatePickerValueLabels()
+                        }
+                    )
+                }
             }
         }
 
@@ -53158,6 +54750,34 @@ class MainActivity : AppCompatActivity() {
         ) {
             refreshDnsConfigSection()
         }
+        bindRestartableCheckBox(
+            chkCustomDns,
+            "برای تغییر وضعیت DNS دلخواه باید اتصال دوباره برقرار شود."
+        ) {
+            customDnsBox.visibility = if (chkCustomDns.isChecked) View.VISIBLE else View.GONE
+            refreshDnsConfigSection()
+        }
+        bindRestartableCheckBox(
+            chkAiUnlock,
+            "برای تغییر وضعیت فعال‌سازی هوش مصنوعی باید اتصال دوباره برقرار شود."
+        ) {
+            aiUnlockDnsBox.visibility = if (chkAiUnlock.isChecked) View.VISIBLE else View.GONE
+            refreshDnsConfigSection()
+        }
+        customDnsInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                appPrefs().edit().putString(KEY_CUSTOM_DNS, s?.toString()?.trim() ?: "").apply()
+            }
+        })
+        aiUnlockDnsInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                appPrefs().edit().putString(KEY_AI_UNLOCK_DNS, s?.toString()?.trim() ?: "").apply()
+            }
+        })
 
         btnToggleRawProfile.setOnClickListener {
             rawProfileVisible = !rawProfileVisible
@@ -56974,7 +58594,14 @@ class MainActivity : AppCompatActivity() {
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
             masqueSni = if (customEnabled) aetherMasqueSniValue() else "",
-            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
+            aetherH3Opener = aetherH3Opener,
+            aetherNat64Country = aetherNat64Country,
+            aetherHandshakeVia = aetherHandshakeVia,
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -57078,7 +58705,14 @@ class MainActivity : AppCompatActivity() {
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
             masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
-            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
+            aetherH3Opener = aetherH3Opener,
+            aetherNat64Country = aetherNat64Country,
+            aetherHandshakeVia = aetherHandshakeVia,
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -57656,7 +59290,11 @@ class MainActivity : AppCompatActivity() {
             parsedWireguard = parsed,
             masqueSni = "",
             proxyViaWarpInWarp = false,
-            warpLocationHint = ""
+            warpLocationHint = "",
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -58016,6 +59654,10 @@ class MainActivity : AppCompatActivity() {
         val snapAutoCa = switchIkev2AutoCa.isChecked
         val snapKill = chkKillSwitch.isChecked
         val snapAdBlock = chkAdBlocker.isChecked
+        val snapCustomDnsEnabled = chkCustomDns.isChecked
+        val snapCustomDns = customDnsInput.text.toString().trim()
+        val snapAiUnlockEnabled = chkAiUnlock.isChecked
+        val snapAiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         val snapSplitMode = splitTunnelMode
         val snapSplitPkgs = splitTunnelPackages.toList()
         val snapConnMode = connectionMode
@@ -58061,7 +59703,11 @@ class MainActivity : AppCompatActivity() {
                 localSocksPort = snapSocksPort,
                 localHttpPort = snapHttpPort,
                 proxyAuthUser = snapAuthUser,
-                proxyAuthPass = snapAuthPass
+                proxyAuthPass = snapAuthPass,
+                customDnsEnabled = snapCustomDnsEnabled,
+                customDns = snapCustomDns,
+                aiUnlockEnabled = snapAiUnlockEnabled,
+                aiUnlockDns = snapAiUnlockDns
             )
             runOnUiThread {
                 if (attempt == connectAttemptId && !isFinishing && !isDestroyed && connectionState != "disconnected") {
@@ -58145,7 +59791,11 @@ class MainActivity : AppCompatActivity() {
             localSocksPort = proxySocksPortValue(),
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
-            proxyAuthPass = proxyAuthPassValue()
+            proxyAuthPass = proxyAuthPassValue(),
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -60246,6 +61896,15 @@ class MainActivity : AppCompatActivity() {
             ?: RamerConfigEngine.AETHER_PROTOCOLS.first().second
         aetherTransportValueText.text = RamerConfigEngine.AETHER_TRANSPORTS.firstOrNull { it.first == aetherTransport }?.second
             ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
+        val openerLbl = RamerConfigEngine.AETHER_H3_OPENERS.firstOrNull { it.first == aetherH3Opener }?.second
+            ?: RamerConfigEngine.AETHER_H3_OPENERS.first().second
+        aetherH3OpenerValueText.text = "افتتاحگر H3: $openerLbl"
+        val nat64Lbl = RamerConfigEngine.AETHER_NAT64_COUNTRIES.firstOrNull { it.first == aetherNat64Country }?.second
+            ?: RamerConfigEngine.AETHER_NAT64_COUNTRIES.first().second
+        aetherNat64ValueText.text = "کشور خروجی Gool (NAT64): $nat64Lbl"
+        val viaLbl = RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS.firstOrNull { it.first == aetherHandshakeVia }?.second
+            ?: "پروکسی: $aetherHandshakeVia"
+        aetherHandshakeViaValueText.text = "هندشیک H3 خارجی: $viaLbl"
 
         val curIp = warpIpInput.text.toString().trim()
         val curPort = warpPortInput.text.toString().trim()
@@ -61277,6 +62936,9 @@ class RamerVpnService : VpnService() {
         var psiphonViaAether = true
         var ikev2ViaAether = false
         var killSwitch = true
+        var customDnsEnabled = false
+        var customDnsRaw = ""
+        var aiUnlockEnabled = false
         var bypassIran = true
         var splitTunnelMode = "all"
         val splitTunnelPackages = LinkedHashSet<String>()
@@ -61294,6 +62956,9 @@ class RamerVpnService : VpnService() {
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
             killSwitch = obj.optBoolean("kill_switch", true)
+            customDnsEnabled = obj.optBoolean("custom_dns_enabled", false)
+            customDnsRaw = obj.optString("custom_dns", "").trim()
+            aiUnlockEnabled = obj.optBoolean("ai_unlock_enabled", false)
             val domArr = obj.optJSONArray("domestic_suffixes")
             bypassIran = obj.optBoolean("bypass_iran", domArr == null || domArr.length() > 0)
             splitTunnelMode = obj.optString("split_tunnel_mode", "all").lowercase(java.util.Locale.US)
@@ -61371,14 +63036,47 @@ class RamerVpnService : VpnService() {
                 emptyList()
             }
 
+            fun parseRawDnsIps(raw: String): List<String> {
+                val ipv4Regex = Regex("^((25[0-5]|2[0-4]\\\\d|1\\\\d\\\\d|[1-9]?\\\\d)\\\\.){3}(25[0-5]|2[0-4]\\\\d|1\\\\d\\\\d|[1-9]?\\\\d)$")
+                val out = LinkedHashSet<String>()
+                raw.split(Regex("[,;\\\\s]+")).forEach { token ->
+                    var t = token.trim()
+                    if (t.isEmpty() || t.startsWith("https://", ignoreCase = true) || t.startsWith("http://", ignoreCase = true)) {
+                        return@forEach
+                    }
+                    t = t.removePrefix("tcp://").removePrefix("udp://").removePrefix("TCP://").removePrefix("UDP://")
+                    if (t.startsWith("[") && t.contains("]")) {
+                        t = t.substringAfter("[").substringBefore("]")
+                    } else if (t.count { it == ':' } == 1 && !t.startsWith(":")) {
+                        t = t.substringBeforeLast(":")
+                    }
+                    if (ipv4Regex.matches(t) || (t.count { it == ':' } >= 2 && !t.contains(":::") && t.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' || it == ':' })) {
+                        out.add(t)
+                    }
+                }
+                return out.toList()
+            }
+
             fun configureTunBuilder(ipv6PrefixLen: Int, useBlocking: Boolean): Builder? {
+                val parsedCustomDnsIps = if (customDnsEnabled) parseRawDnsIps(customDnsRaw) else emptyList()
+                val customIpv6Dns = parsedCustomDnsIps.filter { it.contains(":") }
+                val effectiveDnsIps = if (parsedCustomDnsIps.isNotEmpty()) {
+                    parsedCustomDnsIps
+                } else {
+                    listOf("1.1.1.1", "8.8.8.8")
+                }
+
                 val b = Builder()
                     .setSession("RAM VPN")
                     .setMtu(tunMtu)
                     .addAddress("172.19.0.1", 30)
-                    .addDnsServer("1.1.1.1")
-                    .addDnsServer("8.8.8.8")
                     .addRoute("0.0.0.0", 0)
+                effectiveDnsIps.forEach { dnsIp ->
+                    try {
+                        b.addDnsServer(dnsIp)
+                    } catch (_: Throwable) {
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
                         b.setMetered(false)
@@ -61394,7 +63092,9 @@ class RamerVpnService : VpnService() {
                         } else {
                             b.addAddress("fdfe:dcba:9876::1", ipv6PrefixLen)
                         }
-                        b.addDnsServer("2606:4700:4700::1111")
+                        if (!aiUnlockEnabled && customIpv6Dns.isEmpty()) {
+                            b.addDnsServer("2606:4700:4700::1111")
+                        }
                         b.addRoute("::", 0)
                     } catch (_: Throwable) {
                         ipv6AndBlockingConfigured = false

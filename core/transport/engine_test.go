@@ -2579,3 +2579,138 @@ func TestPsiphonHttpProxyAndStrictAetherCustomSpec(t *testing.T) {
 	}
 }
 
+func TestAetherV250Helpers(t *testing.T) {
+	if got := normalizeAetherH3Opener(""); got != "auto" {
+		t.Fatalf("expected empty opener to default to auto, got %q", got)
+	}
+	if got := normalizeAetherH3Opener("STUN"); got != "stun" {
+		t.Fatalf("expected STUN opener, got %q", got)
+	}
+	if got := normalizeAetherH3Opener("quicv2"); got != "quic-v2" {
+		t.Fatalf("expected quic-v2 opener, got %q", got)
+	}
+	if got := normalizeAetherH3Opener("off"); got != "off" {
+		t.Fatalf("expected off opener, got %q", got)
+	}
+
+	if got := normalizeAetherNat64Country("uk"); got != "GB" {
+		t.Fatalf("expected uk to normalize to GB, got %q", got)
+	}
+	if got := normalizeAetherNat64Country("invalid"); got != "off" {
+		t.Fatalf("expected invalid nat64 country to normalize to off, got %q", got)
+	}
+	if got := normalizeAetherHandshakeVia("off"); got != "" {
+		t.Fatalf("expected off handshake-via to normalize empty, got %q", got)
+	}
+	if got := normalizeAetherHandshakeVia(" 127.0.0.1:10808 "); got != "127.0.0.1:10808" {
+		t.Fatalf("expected trimmed handshake-via proxy, got %q", got)
+	}
+
+	synthEp, cc, ok := synthesizeNat64Endpoint("162.159.192.1:2408", "NL")
+	if !ok || cc != "NL" || !strings.Contains(synthEp, ":2408") || !strings.Contains(synthEp, "2a00:1098:2b::") {
+		t.Fatalf("unexpected NL NAT64 endpoint: ep=%q cc=%q ok=%v", synthEp, cc, ok)
+	}
+	if _, _, offOk := synthesizeNat64Endpoint("162.159.192.1:2408", "off"); offOk {
+		t.Fatalf("expected NAT64 off to return ok=false")
+	}
+
+	stun := buildAetherRfc8445StunBindingRequest()
+	if len(stun) != 40 || stun[0] != 0x00 || stun[1] != 0x01 ||
+		stun[4] != 0x21 || stun[5] != 0x12 || stun[6] != 0xa4 || stun[7] != 0x42 {
+		t.Fatalf("unexpected RFC 8445 STUN Binding Request packet: len=%d head=%x", len(stun), stun[:8])
+	}
+
+	// Verify 8-slot MRU cache separates h2 and h3 cleanly
+	recordMasqueWorkingGateway("h2", "162.159.198.1:443")
+	recordMasqueWorkingGateway("h3", "188.114.97.3:443")
+	h2Only := getRememberedMasqueGateways(true, false)
+	h3Only := getRememberedMasqueGateways(false, true)
+	if len(h2Only) == 0 || h2Only[0] != "162.159.198.1:443" {
+		t.Fatalf("expected remembered h2 gateway at head, got %v", h2Only)
+	}
+	if len(h3Only) == 0 || h3Only[0] != "188.114.97.3:443" {
+		t.Fatalf("expected remembered h3 gateway at head, got %v", h3Only)
+	}
+
+	// Multi-SNI comma list preserved cleanly
+	snis, isCustom := resolveAetherMasqueSniCandidatesWithDeep("chatgpt.com, discord.com, cloudflare.com", "", false)
+	if !isCustom || len(snis) < 3 {
+		t.Fatalf("expected >=3 multi-SNI candidates with custom=true, got custom=%v snis=%v", isCustom, snis)
+	}
+}
+
+func TestCustomDnsAndAiUnlockHelpers(t *testing.T) {
+	// 1. parseCustomDnsSpec extracts IPv4, IPv6, tcp/udp prefixes (case-insensitive), ports, and DoH URLs
+	ips, dohs := parseCustomDnsSpec("1.1.1.1, TCP://8.8.8.8:53; UDP://9.9.9.9 https://dns.quad9.net/dns-query [2606:4700:4700::1111]:53 invalid_host")
+	if len(ips) != 4 || ips[0] != "1.1.1.1" || ips[1] != "8.8.8.8" || ips[2] != "9.9.9.9" || ips[3] != "2606:4700:4700::1111" {
+		t.Fatalf("unexpected parsed custom DNS IPs: %v", ips)
+	}
+	if len(dohs) != 1 || dohs[0] != "https://dns.quad9.net/dns-query" {
+		t.Fatalf("unexpected parsed custom DoH URLs: %v", dohs)
+	}
+
+	// 2. isAiUnlockDomain matches major AI services and subdomains only
+	for _, aiHost := range []string{"chatgpt.com", "api.openai.com", "claude.ai", "gemini.google.com", "aistudio.google.com", "perplexity.ai", "grok.com"} {
+		if !isAiUnlockDomain(aiHost) {
+			t.Fatalf("expected %q to be classified as an AI domain", aiHost)
+		}
+	}
+	for _, otherHost := range []string{"google.com", "example.org", "notopenai.com", ""} {
+		if isAiUnlockDomain(otherHost) {
+			t.Fatalf("expected %q NOT to be classified as an AI domain", otherHost)
+		}
+	}
+
+	// 3. prepareXrayConfigForEngineWithDnsOptions injects Custom DNS and AI Unlock (UseIPv4 + top-priority outbound rule)
+	rawCfg := `{
+		"inbounds": [{"tag":"socks-in","port":10808,"listen":"127.0.0.1","protocol":"socks"}],
+		"outbounds": [
+			{"tag":"proxy","protocol":"vless","settings":{}},
+			{"tag":"direct","protocol":"freedom","settings":{}}
+		]
+	}`
+	prepared := prepareXrayConfigForEngineWithDnsOptions(
+		rawCfg,
+		"127.0.0.1",
+		10808,
+		"",
+		"",
+		"",
+		0,
+		false,
+		true,
+		xrayDnsPolicy{
+			CustomDnsEnabled: true,
+			CustomDns:        "https://dns.adguard-dns.com/dns-query, 9.9.9.9",
+			AiUnlockEnabled:  true,
+			AiUnlockDns:      "178.22.122.100",
+		},
+	)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(prepared), &parsed); err != nil {
+		t.Fatalf("prepared Xray config is invalid JSON: %v", err)
+	}
+	dnsMap, _ := parsed["dns"].(map[string]any)
+	servers, _ := dnsMap["servers"].([]any)
+	if len(servers) < 3 {
+		t.Fatalf("expected AI + custom DNS servers injected into Xray dns.servers, got %v", servers)
+	}
+	firstSrv, _ := servers[0].(map[string]any)
+	if firstSrv["address"] != "178.22.122.100" || firstSrv["queryStrategy"] != "UseIPv4" {
+		t.Fatalf("expected first DNS entry to use custom AI Smart DNS with UseIPv4, got %v", firstSrv)
+	}
+	if servers[1] != "https://dns.adguard-dns.com/dns-query" || servers[2] != "9.9.9.9" {
+		t.Fatalf("expected custom DoH/IP prepended after AI entry, got %v", servers)
+	}
+	routingMap, _ := parsed["routing"].(map[string]any)
+	rules, _ := routingMap["rules"].([]any)
+	if len(rules) == 0 {
+		t.Fatalf("expected routing rules injected for AI Unlock")
+	}
+	topRule, _ := rules[0].(map[string]any)
+	if topRule["outboundTag"] != "proxy" {
+		t.Fatalf("expected AI Unlock routing rule at top pointing to proxy outbound, got %v", topRule)
+	}
+}
+
+

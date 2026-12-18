@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, Download, KeyRound, ShieldCheck } from 'lucide-react';
 import { ConfigMoreMenu } from './ConfigMoreMenu';
 import type {
+  AetherH3Opener,
+  AetherNat64Country,
   AetherProto,
   AetherTransport,
   ProxyModeSettings,
@@ -40,6 +42,23 @@ const AETHER_PROTO_OPTIONS: Array<{ id: AetherProto; label: string }> = [
   { id: 'masque-in-masque', label: 'MASQUE-in-MASQUE (H2 تو در تو)' },
 ];
 
+const AETHER_OPENER_OPTIONS: Array<{ id: AetherH3Opener; label: string }> = [
+  { id: 'auto', label: 'خودکار (STUN تماس + QUIC v2 + Mimicry)' },
+  { id: 'stun', label: 'فقط STUN (رفع قطع UDP بعد از ۱۵ پکت)' },
+  { id: 'quic-v2', label: 'فقط QUIC v2 Bait' },
+  { id: 'off', label: 'خاموش' },
+];
+
+const AETHER_NAT64_OPTIONS: Array<{ id: AetherNat64Country; label: string }> = [
+  { id: 'off', label: 'خاموش (مسیر پیش‌فرض)' },
+  { id: 'auto', label: 'خودکار (انتخاب هوشمند)' },
+  { id: 'NL', label: 'هلند (NL)' },
+  { id: 'GB', label: 'انگلیس (GB)' },
+  { id: 'FI', label: 'فنلاند (FI)' },
+  { id: 'US', label: 'آمریکا (US)' },
+  { id: 'DE', label: 'آلمان (DE)' },
+];
+
 const AETHER_TRANSPORT_OPTIONS: Array<{ id: AetherTransport; label: string }> = [
   { id: 'auto', label: 'خودکار (HTTP/2 + HTTP/3)' },
   { id: 'h2', label: 'HTTP/2 (TCP Anti-DPI)' },
@@ -60,6 +79,9 @@ export function WarpStudio({
   const [endpointPort, setEndpointPort] = useState<string>('');
   const [aetherProto, setAetherProto] = useState<AetherProto>('auto');
   const [aetherTransport, setAetherTransport] = useState<AetherTransport>('auto');
+  const [aetherH3Opener, setAetherH3Opener] = useState<AetherH3Opener>('auto');
+  const [aetherNat64Country, setAetherNat64Country] = useState<AetherNat64Country>('off');
+  const [aetherHandshakeVia, setAetherHandshakeVia] = useState<string>('off');
   const [masqueSni, setMasqueSni] = useState<string>('');
   const [preferIpv6, setPreferIpv6] = useState<boolean>(false);
   const [scanIpMode, setScanIpMode] = useState<WarpScanIpMode>('all');
@@ -95,6 +117,9 @@ export function WarpStudio({
       regime: effectiveRegime,
       aetherProto,
       aetherTransport,
+      aetherH3Opener,
+      aetherNat64Country,
+      aetherHandshakeVia,
       customOverrideEnabled,
       endpointIp: customOverrideEnabled ? endpointIp : '',
       endpointPort: customOverrideEnabled ? parsedCustomPort : 443,
@@ -114,6 +139,9 @@ export function WarpStudio({
     effectiveRegime,
     aetherProto,
     aetherTransport,
+    aetherH3Opener,
+    aetherNat64Country,
+    aetherHandshakeVia,
     customOverrideEnabled,
     endpointIp,
     parsedCustomPort,
@@ -356,6 +384,57 @@ export function WarpStudio({
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-slate-100 pt-3">
+            <div>
+              <label htmlFor="aether-h3-opener" className="block text-xs font-medium text-slate-700 mb-1">
+                افتتاحگر H3 (STUN)
+              </label>
+              <select
+                id="aether-h3-opener"
+                value={aetherH3Opener}
+                onChange={(e) => setAetherH3Opener(e.target.value as AetherH3Opener)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+              >
+                {AETHER_OPENER_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="aether-nat64-country" className="block text-xs font-medium text-slate-700 mb-1">
+                کشور خروجی Gool (NAT64)
+              </label>
+              <select
+                id="aether-nat64-country"
+                value={aetherNat64Country}
+                onChange={(e) => setAetherNat64Country(e.target.value as AetherNat64Country)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+              >
+                {AETHER_NAT64_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="aether-handshake-via" className="block text-xs font-medium text-slate-700 mb-1">
+                هندشیک H3 خارجی (handshake-via)
+              </label>
+              <input
+                id="aether-handshake-via"
+                type="text"
+                dir="ltr"
+                value={aetherHandshakeVia}
+                onChange={(e) => setAetherHandshakeVia(e.target.value)}
+                placeholder="off یا DE یا host:port"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-teal-600 focus:outline-none"
+              />
             </div>
           </div>
 

@@ -455,7 +455,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.0',
+    version: '1.2.1',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -520,7 +520,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
   assert.match(goMod.content, /^go 1\.26\.3$/m);
   assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tls v0\.0\.0-20261019151451-3e697502354d/);
-  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.260327\.0/);
+  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.261109\.0/);
   assert.match(goMod.content, /github\.com\/quic-go\/quic-go v0\.63\.0/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20260522210424-ecfc5a8d5446/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);
@@ -675,7 +675,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
   assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
   assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
-  assert.match(appBuildGradle.content, /versionName '1\.2\.0'/);
+  assert.match(appBuildGradle.content, /versionName '1\.2\.1'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
@@ -1679,7 +1679,7 @@ test('templates & disk implement IKEv2-only anti-throttle, animated launch splas
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.0',
+    version: '1.2.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2160,7 +2160,7 @@ test('SlipNet/Unbar full resolver pool, 9 RR types, encrypted URIs, DNS ping, an
   assert.match(FREE_V2RAY_WARNING_TEXT, /مخزن های رایگان/);
 
   const pickerCalls = [...mainKt.matchAll(/showOptionPickerDialog\(([\s\S]*?)\)\s*\{([^->\n]+)->/g)];
-  assert.equal(pickerCalls.length, 25);
+  assert.equal(pickerCalls.length, 29);
   for (const call of pickerCalls) {
     assert.ok(
       call[2].includes(','),
@@ -2418,7 +2418,7 @@ Endpoint = 188.114.98.5:51820 # endpoint`);
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.0',
+    version: '1.2.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2669,7 +2669,7 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.0',
+    version: '1.2.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2739,7 +2739,7 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
   assert.match(wfYml, /contents:\s*write/);
   assert.match(wfYml, /softprops\/action-gh-release@v3/);
   assert.match(wfYml, /RELEASE_NOTES\.md/);
-  assert.match(wfYml, /v\$\{APP_VERSION\}-b\$\{GITHUB_RUN_NUMBER\}/);
+  assert.match(wfYml, /v\$\{APP_VERSION\}(?:-pre)?-b\$\{GITHUB_RUN_NUMBER\}/);
   assert.match(wfYml, /Cannot find a parameter/);
 
   // 5. Verify buildServerPingProfileForIp uses RamerConfigEngine.buildNativeTunnelProfile DNS parameter names
@@ -2783,9 +2783,9 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
   const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
-  // 1. Version 1.2.0 across Android & Web
-  assert.match(buildGradle, /versionName '1\.2\.0'/);
-  assert.match(appTsx, /version: '1\.2\.0'/);
+  // 1. Version 1.2.1 across Android & Web
+  assert.match(buildGradle, /versionName '1\.2\.1'/);
+  assert.match(appTsx, /version: '1\.2\.1'/);
   const generatedDefault = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -2796,7 +2796,7 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
     defaultRegime: 'auto',
   });
   const defaultGradle = generatedDefault.find((f) => f.path === 'android/app/build.gradle')!;
-  assert.match(defaultGradle.content, /versionName '1\.2\.0'/);
+  assert.match(defaultGradle.content, /versionName '1\.2\.1'/);
 
   // 2. WARP & Psiphon first-run + on-demand clickable privacy consent modal (blocks usage on decline)
   assert.match(mainKt, /fun maybeShowFirstRunWarpPsiphonPrivacyPrompt\(\)/);
@@ -3040,7 +3040,7 @@ test('v1.1.9 Batch B: H2 vs H3 real-data verification, dual-stack IPv4/IPv6 scan
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.0',
+    version: '1.2.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3332,9 +3332,9 @@ test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, RE
   const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
   const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
 
-  assert.match(readmeDisk, /v1\.2\.0/);
+  assert.match(readmeDisk, /v1\.2\.1/);
   assert.doesNotMatch(readmeDisk, /شیر و خورشید/);
-  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.2\.0\}"/);
+  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.2\.1\}"/);
   assert.match(workflowDisk, /تغییرات اپلیکیشن در نسخه/);
   assert.match(workflowDisk, /تنظیمات پروکسی/);
   assert.match(workflowDisk, /تنظیم شخصی/);
@@ -3352,23 +3352,173 @@ test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, RE
   assert.match(mainKt, /fun updateWarpCustomOverrideUI\(/);
   assert.match(mainKt, /fun updatePsiphonProxyUI\(/);
 
-  // 6. Full generated repository matches disk byte-for-byte at v1.2.0
+  // 6. Full generated repository matches disk byte-for-byte at v1.2.1
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.0',
+    version: '1.2.1',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
   for (const gen of files) {
     if (!gen.content || gen.isBase64) continue;
     if (fs.existsSync(gen.path)) {
-      assert.equal(gen.content, fs.readFileSync(gen.path, 'utf8'), `v1.2.0 parity mismatch for ${gen.path}`);
+      assert.equal(gen.content, fs.readFileSync(gen.path, 'utf8'), `v1.2.1 parity mismatch for ${gen.path}`);
     }
   }
 });
+
+test('Aether v2.5.0, WireGuard/Shadowsocks fixes, and v2rayNG-style manual editor pickers pass full parity checks', () => {
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.2.1',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+
+  const creds = {
+    deviceId: 'dev-1',
+    privateKey: 'priv-1',
+    publicKey: 'pub-1',
+    ipv4: '172.16.0.2/32',
+    ipv6: 'fd00::2/128',
+    peerPublicKey: 'peer-1',
+    registrationMode: 'local-x25519' as const,
+    statusNote: 'ok',
+  };
+  const cfg = buildWarpMasqueConfig(creds, {
+    regime: 'auto',
+    aetherProto: 'warp-in-masque',
+    aetherTransport: 'h3',
+    aetherH3Opener: 'stun',
+    aetherNat64Country: 'GB',
+    aetherHandshakeVia: 'DE',
+    endpointIp: '',
+    endpointPort: 443,
+    preferIpv6: false,
+    enableCryptoSplit: true,
+    paddingRange: [64, 256],
+    enableH2Fallback: true,
+    domesticSplitTunnel: true,
+  });
+  const ob0 = (cfg as { outbounds: Array<Record<string, unknown>> }).outbounds[0];
+  assert.equal(ob0.aether_h3_opener, 'stun');
+  assert.equal(ob0.aether_nat64_country, 'GB');
+  assert.equal(ob0.aether_handshake_via, 'DE');
+
+  const aetherGo = byPath.get('core/transport/aether_engine.go') || '';
+  const engineGo = byPath.get('core/transport/engine.go') || '';
+  const testGo = byPath.get('core/transport/engine_test.go') || '';
+  assert.match(aetherGo, /buildAetherRfc8445StunBindingRequest/);
+  assert.match(aetherGo, /synthesizeNat64Endpoint/);
+  assert.match(aetherGo, /recordMasqueWorkingGateway\("h3"/);
+  assert.match(aetherGo, /dialAetherHandshakeViaSocks5Udp/);
+  assert.match(engineGo, /ctrlConn\.LocalAddr\(\)/);
+  assert.match(engineGo, /aether_h3_opener/);
+  assert.match(engineGo, /aether_nat64_country/);
+  assert.match(engineGo, /aether_handshake_via/);
+  assert.match(testGo, /func TestAetherV250Helpers/);
+
+  const cfgKt = byPath.get('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt') || '';
+  const mainKt = byPath.get('android/app/src/main/java/org/ramer/client/MainActivity.kt') || '';
+  const xml = byPath.get('android/app/src/main/res/layout/activity_main.xml') || '';
+
+  assert.match(cfgKt, /put\("wg_reserved", resArr\)/);
+  assert.match(cfgKt, /put\("awg_h1", parsedWireguard\.awgH1Range\.ifEmpty/);
+  assert.match(cfgKt, /put\("wg_endpoint", formatEndpoint\(parsedWireguard\.host, parsedWireguard\.port\)\)/);
+  assert.match(cfgKt, /put\("endpoint", formatEndpoint\(parsed\.host, parsed\.port\)\)/);
+  assert.match(cfgKt, /pName\.contains\("v2ray-plugin"\)/);
+  assert.match(cfgKt, /val V2RAY_FINGERPRINTS = listOf/);
+  assert.match(cfgKt, /val AETHER_H3_OPENERS = listOf/);
+  assert.match(cfgKt, /val AETHER_NAT64_COUNTRIES = listOf/);
+
+  for (const id of [
+    'aetherH3OpenerPickerBtn',
+    'aetherNat64PickerBtn',
+    'aetherHandshakeViaPickerBtn',
+    'v2rayAdvFpInput',
+    'v2rayAdvNetworkInput',
+    'v2rayAdvSecurityInput',
+    'v2rayAdvEncryptionInput',
+    'v2rayAdvFlowInput',
+    'v2rayAdvXhttpModeInput',
+    'v2rayAdvAlpnInput',
+    'v2rayAdvTargetStrategyInput',
+    'v2rayAdvEchForceQueryInput',
+    'v2rayAdvDialModeInput',
+    'v2rayAdvCurveInput',
+  ]) {
+    assert.ok(xml.includes(`@+id/${id}`), `Missing XML id ${id}`);
+    assert.ok(mainKt.includes(`R.id.${id}`), `Missing Kotlin findViewById for ${id}`);
+  }
+  assert.match(mainKt, /attachV2rayOptionPicker\(v2rayAdvFpInput/);
+  assert.doesNotMatch(aetherGo + engineGo + cfgKt + mainKt, /mramer/i);
+});
+
+test('v1.2.1: Custom DNS, AI Unlock settings, and Android/Go/Web parity', () => {
+  const bundle = buildBlackoutDnsBundle({
+    engine: 'soar',
+    tunnelDomain: 't.example.org',
+    resolvers: ['178.22.122.100'],
+    qpsPerResolver: 2,
+    maxConcurrentPaths: 2,
+    fallbackTurnRelay: 'turn:relay.example.org:3478',
+    guardrails: {
+      domesticSplitTunnel: true,
+      batterySafeQpsCap: 10,
+      enforceE2eEncryption: true,
+      nonRootVpnService: true,
+      killSwitch: true,
+      adBlocker: false,
+      customDnsEnabled: true,
+      customDns: '1.1.1.1, https://dns.quad9.net/dns-query',
+      aiUnlockEnabled: true,
+      aiUnlockDns: '178.22.122.100',
+      antiAmplification: true,
+      dnsLeakProtection: true,
+    },
+  });
+  const safetyJson = (bundle as { device_safety: Record<string, unknown> }).device_safety;
+  assert.equal(safetyJson.custom_dns_enabled, true);
+  assert.equal(safetyJson.custom_dns, '1.1.1.1, https://dns.quad9.net/dns-query');
+  assert.equal(safetyJson.ai_unlock_enabled, true);
+  assert.equal(safetyJson.ai_unlock_dns, '178.22.122.100');
+
+  const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+  const xml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const vpnKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
+  const workflowDisk = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
+
+  assert.match(gradle, /versionName '1\.2\.1'/);
+  assert.match(workflowDisk, /prerelease:\s*true/);
+  assert.match(workflowDisk, /make_latest:\s*false/);
+  assert.match(workflowDisk, /Pre-release/);
+  assert.match(workflowDisk, /RELEASE_TAG="v\$\{APP_VERSION\}-pre-b\$\{GITHUB_RUN_NUMBER\}"/);
+  for (const id of ['chkCustomDns', 'customDnsBox', 'customDnsInput', 'chkAiUnlock', 'aiUnlockDnsBox', 'aiUnlockDnsInput']) {
+    assert.ok(xml.includes(`@+id/${id}`), `Missing XML id ${id}`);
+    assert.ok(mainKt.includes(`R.id.${id}`), `Missing Kotlin findViewById for ${id}`);
+  }
+  assert.match(cfgKt, /put\("custom_dns_enabled", customDnsEnabled\)/);
+  assert.match(cfgKt, /put\("ai_unlock_enabled", aiUnlockEnabled\)/);
+  assert.match(vpnKt, /parseRawDnsIps/);
+  assert.match(vpnKt, /if \(!aiUnlockEnabled && customIpv6Dns\.isEmpty\(\)\)/);
+  assert.match(engineGo, /prepareXrayConfigForEngineWithDnsOptions/);
+  assert.match(engineGo, /defaultAiUnlockDomains/);
+  assert.match(engineGo, /parseCustomDnsSpec/);
+  assert.match(engineTestGo, /TestCustomDnsAndAiUnlockHelpers/);
+});
+
+
 
 
 

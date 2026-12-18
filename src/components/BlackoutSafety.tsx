@@ -1559,6 +1559,54 @@ export function BlackoutSafety({
                 <strong className="font-semibold text-slate-900">مسدودکننده تبلیغات و ردیاب‌ها (AdBlocker):</strong> مسدودسازی دامنه‌های تبلیغاتی و ردیاب در سطح مسیریابی بدون نیاز به فایل خارجی (پیش‌فرض خاموش).
               </span>
             </label>
+
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(guardrails.customDnsEnabled)}
+                  onChange={(e) => updateGuardrail('customDnsEnabled', e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-teal-700 rounded"
+                />
+                <span className="text-xs leading-relaxed text-slate-700">
+                  <strong className="font-semibold text-slate-900">DNS دلخواه (Custom DNS):</strong> آدرس IPv4/IPv6 یا DoH (با کاما جدا کنید) تا اتصال از طریق DNS دلخواه شما انجام شود.
+                </span>
+              </label>
+              {guardrails.customDnsEnabled && (
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={guardrails.customDns || ''}
+                  onChange={(e) => updateGuardrail('customDns', e.target.value)}
+                  placeholder="1.1.1.1, 8.8.8.8 یا https://dns.quad9.net/dns-query"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
+                />
+              )}
+            </div>
+
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(guardrails.aiUnlockEnabled)}
+                  onChange={(e) => updateGuardrail('aiUnlockEnabled', e.target.checked)}
+                  className="mt-1 h-4 w-4 accent-teal-700 rounded"
+                />
+                <span className="text-xs leading-relaxed text-slate-700">
+                  <strong className="font-semibold text-slate-900">فعال‌سازی هوش مصنوعی (ChatGPT, Gemini, Claude و ...):</strong> تمام دامنه‌های هوش مصنوعی را با DNS تمیز و ترجیح IPv4 داخل تونل نگه می‌دارد تا خطای لو رفتن DNS یا ناسازگاری منطقه رفع شود. توجه: اگر IP سرور فعلی مستقیماً مسدود باشد، تغییر سرور یا کشور همچنان لازم است.
+                </span>
+              </label>
+              {guardrails.aiUnlockEnabled && (
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={guardrails.aiUnlockDns || ''}
+                  onChange={(e) => updateGuardrail('aiUnlockDns', e.target.value)}
+                  placeholder="اختیاری: Smart DNS یا DoH مخصوص هوش مصنوعی (خالی = خودکار 1.1.1.1)"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
+                />
+              )}
+            </div>
           </div>
         </div>
 

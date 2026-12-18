@@ -126,11 +126,18 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_WARP_SCAN_IP_MODE = "warp_scan_ip_mode"
         private const val KEY_AETHER_PROTO = "aether_proto"
         private const val KEY_AETHER_TRANSPORT = "aether_transport"
+        private const val KEY_AETHER_H3_OPENER = "aether_h3_opener"
+        private const val KEY_AETHER_NAT64_COUNTRY = "aether_nat64_country"
+        private const val KEY_AETHER_HANDSHAKE_VIA = "aether_handshake_via"
         private const val KEY_DOMESTIC_SPLIT = "opt_domestic_split"
         private const val KEY_SPLIT_TUNNEL_MODE = "opt_split_tunnel_mode"
         private const val KEY_SPLIT_TUNNEL_PACKAGES = "opt_split_tunnel_packages"
         private const val KEY_KILL_SWITCH = "opt_kill_switch"
         private const val KEY_AD_BLOCKER = "opt_ad_blocker"
+        private const val KEY_CUSTOM_DNS_ENABLED = "opt_custom_dns_enabled"
+        private const val KEY_CUSTOM_DNS = "opt_custom_dns"
+        private const val KEY_AI_UNLOCK_ENABLED = "opt_ai_unlock_enabled"
+        private const val KEY_AI_UNLOCK_DNS = "opt_ai_unlock_dns"
         private const val KEY_GUARDRAILS_DEFAULT_ON_V119 = "opt_guardrails_default_on_v119"
         private const val KEY_LEGACY_HOST = "legacy_host"
         private const val KEY_LEGACY_PORT = "legacy_port"
@@ -252,6 +259,9 @@ class MainActivity : AppCompatActivity() {
     private var selectedWarpEndpointIdx = 0
     private var aetherProto = "auto"
     private var aetherTransport = "auto"
+    private var aetherH3Opener = "auto"
+    private var aetherNat64Country = "off"
+    private var aetherHandshakeVia = "off"
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -597,6 +607,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherProtoValueText: TextView
     private lateinit var aetherTransportPickerBtn: LinearLayout
     private lateinit var aetherTransportValueText: TextView
+    private lateinit var aetherH3OpenerPickerBtn: LinearLayout
+    private lateinit var aetherH3OpenerValueText: TextView
+    private lateinit var aetherNat64PickerBtn: LinearLayout
+    private lateinit var aetherNat64ValueText: TextView
+    private lateinit var aetherHandshakeViaPickerBtn: LinearLayout
+    private lateinit var aetherHandshakeViaValueText: TextView
     private lateinit var switchWarpCustomOverride: SwitchCompat
     private lateinit var warpCustomOverrideSection: LinearLayout
     private lateinit var warpEndpointPickerBtn: LinearLayout
@@ -796,6 +812,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chkDomesticSplit: CheckBox
     private lateinit var chkKillSwitch: CheckBox
     private lateinit var chkAdBlocker: CheckBox
+    private lateinit var chkCustomDns: CheckBox
+    private lateinit var customDnsBox: LinearLayout
+    private lateinit var customDnsInput: EditText
+    private lateinit var chkAiUnlock: CheckBox
+    private lateinit var aiUnlockDnsBox: LinearLayout
+    private lateinit var aiUnlockDnsInput: EditText
     private lateinit var coreVersionText: TextView
     private lateinit var btnToggleRawProfile: Button
     private lateinit var rawProfileBox: LinearLayout
@@ -1722,6 +1744,12 @@ class MainActivity : AppCompatActivity() {
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
         aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
         aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
+        aetherH3OpenerPickerBtn = findViewById(R.id.aetherH3OpenerPickerBtn)
+        aetherH3OpenerValueText = findViewById(R.id.aetherH3OpenerValueText)
+        aetherNat64PickerBtn = findViewById(R.id.aetherNat64PickerBtn)
+        aetherNat64ValueText = findViewById(R.id.aetherNat64ValueText)
+        aetherHandshakeViaPickerBtn = findViewById(R.id.aetherHandshakeViaPickerBtn)
+        aetherHandshakeViaValueText = findViewById(R.id.aetherHandshakeViaValueText)
         switchWarpCustomOverride = findViewById(R.id.switchWarpCustomOverride)
         warpCustomOverrideSection = findViewById(R.id.warpCustomOverrideSection)
         warpEndpointPickerBtn = findViewById(R.id.warpEndpointPickerBtn)
@@ -1917,6 +1945,12 @@ class MainActivity : AppCompatActivity() {
         chkDomesticSplit = findViewById(R.id.chkDomesticSplit)
         chkKillSwitch = findViewById(R.id.chkKillSwitch)
         chkAdBlocker = findViewById(R.id.chkAdBlocker)
+        chkCustomDns = findViewById(R.id.chkCustomDns)
+        customDnsBox = findViewById(R.id.customDnsBox)
+        customDnsInput = findViewById(R.id.customDnsInput)
+        chkAiUnlock = findViewById(R.id.chkAiUnlock)
+        aiUnlockDnsBox = findViewById(R.id.aiUnlockDnsBox)
+        aiUnlockDnsInput = findViewById(R.id.aiUnlockDnsInput)
         coreVersionText = findViewById(R.id.coreVersionText)
         btnToggleRawProfile = findViewById(R.id.btnToggleRawProfile)
         rawProfileBox = findViewById(R.id.rawProfileBox)
@@ -1942,6 +1976,11 @@ class MainActivity : AppCompatActivity() {
         if (RamerConfigEngine.AETHER_PROTOCOLS.none { it.first == aetherProto }) aetherProto = "auto"
         aetherTransport = prefs.getString(KEY_AETHER_TRANSPORT, "auto") ?: "auto"
         if (RamerConfigEngine.AETHER_TRANSPORTS.none { it.first == aetherTransport }) aetherTransport = "auto"
+        aetherH3Opener = prefs.getString(KEY_AETHER_H3_OPENER, "auto") ?: "auto"
+        if (RamerConfigEngine.AETHER_H3_OPENERS.none { it.first == aetherH3Opener }) aetherH3Opener = "auto"
+        aetherNat64Country = prefs.getString(KEY_AETHER_NAT64_COUNTRY, "off") ?: "off"
+        if (RamerConfigEngine.AETHER_NAT64_COUNTRIES.none { it.first == aetherNat64Country }) aetherNat64Country = "off"
+        aetherHandshakeVia = prefs.getString(KEY_AETHER_HANDSHAKE_VIA, "off") ?: "off"
         if (!prefs.getBoolean(KEY_TIMEOUT_DEFAULT_V108, false)) {
             connectTimeoutSec = 300
             prefs.edit()
@@ -1984,6 +2023,12 @@ class MainActivity : AppCompatActivity() {
             chkKillSwitch.isChecked = prefs.getBoolean(KEY_KILL_SWITCH, true)
             chkAdBlocker.isChecked = prefs.getBoolean(KEY_AD_BLOCKER, false)
         }
+        chkCustomDns.isChecked = prefs.getBoolean(KEY_CUSTOM_DNS_ENABLED, false)
+        customDnsInput.setText(prefs.getString(KEY_CUSTOM_DNS, "") ?: "")
+        customDnsBox.visibility = if (chkCustomDns.isChecked) View.VISIBLE else View.GONE
+        chkAiUnlock.isChecked = prefs.getBoolean(KEY_AI_UNLOCK_ENABLED, false)
+        aiUnlockDnsInput.setText(prefs.getString(KEY_AI_UNLOCK_DNS, "") ?: "")
+        aiUnlockDnsBox.visibility = if (chkAiUnlock.isChecked) View.VISIBLE else View.GONE
 
         val lastUri = prefs.getString(KEY_LAST_V2RAY_URI, "") ?: ""
         if (lastUri.isNotEmpty()) {
@@ -2300,6 +2345,9 @@ class MainActivity : AppCompatActivity() {
             .putInt(KEY_TIMEOUT_SEC, connectTimeoutSec)
             .putString(KEY_AETHER_PROTO, aetherProto)
             .putString(KEY_AETHER_TRANSPORT, aetherTransport)
+            .putString(KEY_AETHER_H3_OPENER, aetherH3Opener)
+            .putString(KEY_AETHER_NAT64_COUNTRY, aetherNat64Country)
+            .putString(KEY_AETHER_HANDSHAKE_VIA, aetherHandshakeVia)
             .putBoolean(KEY_AETHER_CUSTOM_ENABLED, if (::switchWarpCustomOverride.isInitialized) switchWarpCustomOverride.isChecked else false)
             .putString(KEY_AETHER_CUSTOM_IP, if (::warpIpInput.isInitialized) warpIpInput.text.toString().trim() else "")
             .putString(KEY_AETHER_CUSTOM_PORT, if (::warpPortInput.isInitialized) warpPortInput.text.toString().trim() else "")
@@ -2320,6 +2368,10 @@ class MainActivity : AppCompatActivity() {
             .putString(KEY_SPLIT_TUNNEL_PACKAGES, splitPkgJson)
             .putBoolean(KEY_KILL_SWITCH, chkKillSwitch.isChecked)
             .putBoolean(KEY_AD_BLOCKER, chkAdBlocker.isChecked)
+            .putBoolean(KEY_CUSTOM_DNS_ENABLED, chkCustomDns.isChecked)
+            .putString(KEY_CUSTOM_DNS, customDnsInput.text.toString().trim())
+            .putBoolean(KEY_AI_UNLOCK_ENABLED, chkAiUnlock.isChecked)
+            .putString(KEY_AI_UNLOCK_DNS, aiUnlockDnsInput.text.toString().trim())
             .apply()
     }
 
@@ -2893,6 +2945,58 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // v2rayNG-style clickable pickers for V2Ray manual editor enum fields
+        fun attachV2rayOptionPicker(
+            field: EditText,
+            title: String,
+            options: List<Pair<String, String>>,
+            allowCustom: Boolean = false
+        ) {
+            field.setOnClickListener {
+                val cur = field.text.toString().trim()
+                val fullOptions = if (allowCustom) {
+                    options + ("__custom__" to "مقدار دلخواه (تایپ دستی...)")
+                } else {
+                    options
+                }
+                showOptionPickerDialog(
+                    title = title,
+                    options = fullOptions,
+                    selectedKey = cur,
+                    searchable = fullOptions.size > 6
+                ) { _, key ->
+                    if (allowCustom && key == "__custom__") {
+                        val customInput = EditText(this).apply {
+                            setText(cur)
+                            setSingleLine(true)
+                            hint = title
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(title)
+                            .setView(customInput)
+                            .setPositiveButton("تأیید") { _, _ ->
+                                field.setText(customInput.text.toString().trim())
+                            }
+                            .setNegativeButton("انصراف", null)
+                            .show()
+                    } else {
+                        field.setText(key)
+                    }
+                }
+            }
+        }
+        attachV2rayOptionPicker(v2rayAdvFpInput, "انتخاب Fingerprint (uTLS)", RamerConfigEngine.V2RAY_FINGERPRINTS)
+        attachV2rayOptionPicker(v2rayAdvNetworkInput, "انتخاب Network / Transport", RamerConfigEngine.V2RAY_NETWORKS)
+        attachV2rayOptionPicker(v2rayAdvSecurityInput, "انتخاب Security", RamerConfigEngine.V2RAY_SECURITIES)
+        attachV2rayOptionPicker(v2rayAdvEncryptionInput, "انتخاب Encryption (VLESS / VMess)", RamerConfigEngine.V2RAY_ENCRYPTIONS, allowCustom = true)
+        attachV2rayOptionPicker(v2rayAdvFlowInput, "انتخاب Flow", RamerConfigEngine.V2RAY_FLOWS)
+        attachV2rayOptionPicker(v2rayAdvXhttpModeInput, "انتخاب XHTTP Mode", RamerConfigEngine.V2RAY_XHTTP_MODES)
+        attachV2rayOptionPicker(v2rayAdvAlpnInput, "انتخاب ALPN", RamerConfigEngine.V2RAY_ALPNS, allowCustom = true)
+        attachV2rayOptionPicker(v2rayAdvTargetStrategyInput, "انتخاب Target Strategy", RamerConfigEngine.V2RAY_TARGET_STRATEGIES)
+        attachV2rayOptionPicker(v2rayAdvEchForceQueryInput, "انتخاب ECH Force Query", RamerConfigEngine.V2RAY_ECH_FORCE_QUERIES)
+        attachV2rayOptionPicker(v2rayAdvDialModeInput, "انتخاب Dial Mode", RamerConfigEngine.V2RAY_DIAL_MODES)
+        attachV2rayOptionPicker(v2rayAdvCurveInput, "انتخاب Curve Preferences", RamerConfigEngine.V2RAY_CURVES, allowCustom = true)
+
         btnApplyAdvancedFieldsToUri.setOnClickListener {
             val baseRaw = proxyUriInput.text.toString().trim()
             val (existing, _) = RamerConfigEngine.parseProxyUri(baseRaw)
@@ -3354,6 +3458,89 @@ class MainActivity : AppCompatActivity() {
                         updateProtocolUI()
                     }
                 )
+            }
+        }
+
+        aetherH3OpenerPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب افتتاحگر H3 (رفع قطع UDP)",
+                options = RamerConfigEngine.AETHER_H3_OPENERS,
+                selectedKey = aetherH3Opener,
+                searchable = false
+            ) { _, key ->
+                if (key == aetherH3Opener) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر افتتاحگر H3 در Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        aetherH3Opener = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                    }
+                )
+            }
+        }
+
+        aetherNat64PickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب کشور خروجی Gool (NAT64)",
+                options = RamerConfigEngine.AETHER_NAT64_COUNTRIES,
+                selectedKey = aetherNat64Country,
+                searchable = false
+            ) { _, key ->
+                if (key == aetherNat64Country) return@showOptionPickerDialog
+                confirmApplyWhileConnected(
+                    detail = "برای تغییر کشور خروجی NAT64 در Aether باید اتصال دوباره برقرار شود.",
+                    onConfirmApply = {
+                        aetherNat64Country = key
+                        saveSelectionPrefs()
+                        updatePickerValueLabels()
+                    }
+                )
+            }
+        }
+
+        aetherHandshakeViaPickerBtn.setOnClickListener {
+            val opts = RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS +
+                ("__custom__" to "پروکسی دلخواه SOCKS5 (host:port)...")
+            val selKey = if (RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS.any { it.first == aetherHandshakeVia }) {
+                aetherHandshakeVia
+            } else {
+                "__custom__"
+            }
+            showOptionPickerDialog(
+                title = "هندشیک H3 خارجی (handshake-via)",
+                options = opts,
+                selectedKey = selKey,
+                searchable = false
+            ) { _, key ->
+                if (key == "__custom__") {
+                    val customInput = EditText(this).apply {
+                        setText(if (aetherHandshakeVia.contains(":")) aetherHandshakeVia else "")
+                        setSingleLine(true)
+                        hint = "مثال: 127.0.0.1:10808"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("آدرس پروکسی SOCKS5 (host:port)")
+                        .setView(customInput)
+                        .setPositiveButton("ذخیره") { _, _ ->
+                            val entered = customInput.text.toString().trim().ifEmpty { "off" }
+                            aetherHandshakeVia = entered
+                            saveSelectionPrefs()
+                            updatePickerValueLabels()
+                        }
+                        .setNegativeButton("انصراف", null)
+                        .show()
+                } else {
+                    if (key == aetherHandshakeVia) return@showOptionPickerDialog
+                    confirmApplyWhileConnected(
+                        detail = "برای تغییر مسیر هندشیک H3 باید اتصال دوباره برقرار شود.",
+                        onConfirmApply = {
+                            aetherHandshakeVia = key
+                            saveSelectionPrefs()
+                            updatePickerValueLabels()
+                        }
+                    )
+                }
             }
         }
 
@@ -5605,6 +5792,34 @@ class MainActivity : AppCompatActivity() {
         ) {
             refreshDnsConfigSection()
         }
+        bindRestartableCheckBox(
+            chkCustomDns,
+            "برای تغییر وضعیت DNS دلخواه باید اتصال دوباره برقرار شود."
+        ) {
+            customDnsBox.visibility = if (chkCustomDns.isChecked) View.VISIBLE else View.GONE
+            refreshDnsConfigSection()
+        }
+        bindRestartableCheckBox(
+            chkAiUnlock,
+            "برای تغییر وضعیت فعال‌سازی هوش مصنوعی باید اتصال دوباره برقرار شود."
+        ) {
+            aiUnlockDnsBox.visibility = if (chkAiUnlock.isChecked) View.VISIBLE else View.GONE
+            refreshDnsConfigSection()
+        }
+        customDnsInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                appPrefs().edit().putString(KEY_CUSTOM_DNS, s?.toString()?.trim() ?: "").apply()
+            }
+        })
+        aiUnlockDnsInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                appPrefs().edit().putString(KEY_AI_UNLOCK_DNS, s?.toString()?.trim() ?: "").apply()
+            }
+        })
 
         btnToggleRawProfile.setOnClickListener {
             rawProfileVisible = !rawProfileVisible
@@ -9421,7 +9636,14 @@ class MainActivity : AppCompatActivity() {
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
             masqueSni = if (customEnabled) aetherMasqueSniValue() else "",
-            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
+            aetherH3Opener = aetherH3Opener,
+            aetherNat64Country = aetherNat64Country,
+            aetherHandshakeVia = aetherHandshakeVia,
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -9525,7 +9747,14 @@ class MainActivity : AppCompatActivity() {
             proxyAuthUser = proxyAuthUserValue(),
             proxyAuthPass = proxyAuthPassValue(),
             masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
-            masqueDeepSni = switchWarpMasqueDeepSni.isChecked
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
+            aetherH3Opener = aetherH3Opener,
+            aetherNat64Country = aetherNat64Country,
+            aetherHandshakeVia = aetherHandshakeVia,
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -10103,7 +10332,11 @@ class MainActivity : AppCompatActivity() {
             parsedWireguard = parsed,
             masqueSni = "",
             proxyViaWarpInWarp = false,
-            warpLocationHint = ""
+            warpLocationHint = "",
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -10463,6 +10696,10 @@ class MainActivity : AppCompatActivity() {
         val snapAutoCa = switchIkev2AutoCa.isChecked
         val snapKill = chkKillSwitch.isChecked
         val snapAdBlock = chkAdBlocker.isChecked
+        val snapCustomDnsEnabled = chkCustomDns.isChecked
+        val snapCustomDns = customDnsInput.text.toString().trim()
+        val snapAiUnlockEnabled = chkAiUnlock.isChecked
+        val snapAiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         val snapSplitMode = splitTunnelMode
         val snapSplitPkgs = splitTunnelPackages.toList()
         val snapConnMode = connectionMode
@@ -10508,7 +10745,11 @@ class MainActivity : AppCompatActivity() {
                 localSocksPort = snapSocksPort,
                 localHttpPort = snapHttpPort,
                 proxyAuthUser = snapAuthUser,
-                proxyAuthPass = snapAuthPass
+                proxyAuthPass = snapAuthPass,
+                customDnsEnabled = snapCustomDnsEnabled,
+                customDns = snapCustomDns,
+                aiUnlockEnabled = snapAiUnlockEnabled,
+                aiUnlockDns = snapAiUnlockDns
             )
             runOnUiThread {
                 if (attempt == connectAttemptId && !isFinishing && !isDestroyed && connectionState != "disconnected") {
@@ -10592,7 +10833,11 @@ class MainActivity : AppCompatActivity() {
             localSocksPort = proxySocksPortValue(),
             localHttpPort = proxyHttpPortValue(),
             proxyAuthUser = proxyAuthUserValue(),
-            proxyAuthPass = proxyAuthPassValue()
+            proxyAuthPass = proxyAuthPassValue(),
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
         )
         startVpnWithProfile(nativeJson)
     }
@@ -12693,6 +12938,15 @@ class MainActivity : AppCompatActivity() {
             ?: RamerConfigEngine.AETHER_PROTOCOLS.first().second
         aetherTransportValueText.text = RamerConfigEngine.AETHER_TRANSPORTS.firstOrNull { it.first == aetherTransport }?.second
             ?: RamerConfigEngine.AETHER_TRANSPORTS.first().second
+        val openerLbl = RamerConfigEngine.AETHER_H3_OPENERS.firstOrNull { it.first == aetherH3Opener }?.second
+            ?: RamerConfigEngine.AETHER_H3_OPENERS.first().second
+        aetherH3OpenerValueText.text = "افتتاحگر H3: $openerLbl"
+        val nat64Lbl = RamerConfigEngine.AETHER_NAT64_COUNTRIES.firstOrNull { it.first == aetherNat64Country }?.second
+            ?: RamerConfigEngine.AETHER_NAT64_COUNTRIES.first().second
+        aetherNat64ValueText.text = "کشور خروجی Gool (NAT64): $nat64Lbl"
+        val viaLbl = RamerConfigEngine.AETHER_HANDSHAKE_VIA_OPTIONS.firstOrNull { it.first == aetherHandshakeVia }?.second
+            ?: "پروکسی: $aetherHandshakeVia"
+        aetherHandshakeViaValueText.text = "هندشیک H3 خارجی: $viaLbl"
 
         val curIp = warpIpInput.text.toString().trim()
         val curPort = warpPortInput.text.toString().trim()

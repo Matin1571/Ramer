@@ -382,23 +382,24 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.2.0}"
+          APP_VERSION="${APP_VERSION:-1.2.1}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
-            RELEASE_TAG="v${APP_VERSION}-b${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="v${APP_VERSION}-pre-b${GITHUB_RUN_NUMBER}"
           fi
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## نسخه رسمی Ramer ${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## نسخه آزمایشی (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه ${APP_VERSION}"
-            echo "- **افزودن بخش «تنظیمات پروکسی» در سایفون (Psiphon):** امکان فعال یا غیرفعال‌سازی اتصال از طریق پروکسی HTTP (خاموش به‌صورت پیش‌فرض و قفل هنگام خاموش بودن)، انتخاب بین تنظیمات شبکه سیستم یا تنظیمات دستی (Host Address و Port) و پشتیبانی کامل از احراز هویت پروکسی (نام کاربری، رمز عبور و دامنه اختیاری) در هسته Go."
-            echo "- **افزودن بخش «تنظیم شخصی» در Aether:** کلید روشن/خاموش در بالای تنظیمات IP، پورت و SNI (خاموش به‌صورت پیش‌فرض و غیرقابل ویرایش هنگام خاموش بودن)؛ هنگام فعال بودن هر فیلد خالی به‌صورت خودکار انتخاب می‌شود و در صورت وارد کردن IP و پورت دلخواه، برنامه صرفاً روی همان آی‌پی و پورت تست انجام داده و در صورت عدم پاسخ‌گویی پیام خطای دقیق نمایش می‌دهد."
-            echo "- **بهبود پایداری، امنیت و امضای Release:** استفاده از Release Keystore اختصاصی، بهینه‌سازی R8 و اعمال محدودیت‌های سخت‌گیرانه Kill Switch و اعتبارسنجی گواهی TLS."
+            echo "- **ارتقا به هسته Aether v2.5.0:** پشتیبانی از \`--h3 --handshake-via\` (خروجی کشور دلخواه با Connection Migration در QUIC)، انتخاب کشور NAT64 در \`gool\` (\`NL\`، \`GB\`، \`FI\`، \`US\`)، شروع اتصال H3 با درخواست STUN برای جلوگیری از قطع شدن UDP، بهبود سرعت اسکن و پشتیبانی از چند SNI."
+            echo "- **رفع باگ WireGuard و Shadowsocks + ویرایشگر لیستی V2Ray:** اصلاح ارسال پارامترهای WireGuard/AmneziaWG و Shadowsocks، به‌روزرسانی هسته \`Xray-core\` به نسخه \`v1.261109.0\` و افزودن لیست‌های انتخابگر شبیه v2rayNG (مانند Fingerprint، Network، Security، Flow و...) در تنظیم دستی کانفیگ‌ها."
+            echo "- **افزودن «DNS دلخواه (Custom DNS)» و «فعال‌سازی هوش مصنوعی»:** امکان وارد کردن DNS دلخواه (IP یا DoH) و فعال‌سازی مسیر/DNS سازگار با سرویس‌های هوش مصنوعی (ChatGPT، Gemini، Claude و...) روی تمام پروتکل‌ها (Aether، Psiphon، V2Ray/Xray، IKEv2، WireGuard/AmneziaWG و تونل DNS)."
+            echo "- **حفظ قابلیت‌های نسخه قبل:** بخش «تنظیمات پروکسی» در سایفون (Psiphon) و بخش «تنظیم شخصی» در Aether همچنان با پایداری و اعتبارسنجی کامل فعال هستند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -409,7 +410,7 @@ jobs:
             git log -n 8 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه رسمی" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -417,7 +418,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
