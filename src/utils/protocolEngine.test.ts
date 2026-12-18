@@ -520,7 +520,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(goMod.content, /github\.com\/gorilla\/websocket/);
   assert.match(goMod.content, /^go 1\.26\.3$/m);
   assert.match(goMod.content, /github\.com\/Psiphon-Labs\/psiphon-tls v0\.0\.0-20261019151451-3e697502354d/);
-  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.261109\.0/);
+  assert.match(goMod.content, /github\.com\/xtls\/xray-core v1\.260327\.1-0\.20260728075948-5ca6f4b7d4dc/);
   assert.match(goMod.content, /github\.com\/quic-go\/quic-go v0\.63\.0/);
   assert.match(goMod.content, /golang\.zx2c4\.com\/wireguard v0\.0\.0-20260522210424-ecfc5a8d5446/);
   assert.match(goMod.content, /tun2socks\/v2 v2\.7\.0/);

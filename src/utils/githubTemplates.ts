@@ -415,7 +415,7 @@ jobs:
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
             echo "- **ارتقا به هسته Aether v2.5.0:** پشتیبانی از \\\`--h3 --handshake-via\\\` (خروجی کشور دلخواه با Connection Migration در QUIC)، انتخاب کشور NAT64 در \\\`gool\\\` (\\\`NL\\\`، \\\`GB\\\`، \\\`FI\\\`، \\\`US\\\`)، شروع اتصال H3 با درخواست STUN برای جلوگیری از قطع شدن UDP، بهبود سرعت اسکن و پشتیبانی از چند SNI."
-            echo "- **رفع باگ WireGuard و Shadowsocks + ویرایشگر لیستی V2Ray:** اصلاح ارسال پارامترهای WireGuard/AmneziaWG و Shadowsocks، به‌روزرسانی هسته \\\`Xray-core\\\` به نسخه \\\`v1.261109.0\\\` و افزودن لیست‌های انتخابگر شبیه v2rayNG (مانند Fingerprint، Network، Security، Flow و...) در تنظیم دستی کانفیگ‌ها."
+            echo "- **رفع باگ WireGuard و Shadowsocks + ویرایشگر لیستی V2Ray:** اصلاح ارسال پارامترهای WireGuard/AmneziaWG و Shadowsocks، به‌روزرسانی هسته \\\`Xray-core\\\` به نسخه \\\`v26.7.28\\\` (سازگار با Go 1.26) و افزودن لیست‌های انتخابگر شبیه v2rayNG (مانند Fingerprint، Network، Security، Flow و...) در تنظیم دستی کانفیگ‌ها."
             echo "- **افزودن «DNS دلخواه (Custom DNS)» و «فعال‌سازی هوش مصنوعی»:** امکان وارد کردن DNS دلخواه (IP یا DoH) و فعال‌سازی مسیر/DNS سازگار با سرویس‌های هوش مصنوعی (ChatGPT، Gemini، Claude و...) روی تمام پروتکل‌ها (Aether، Psiphon، V2Ray/Xray، IKEv2، WireGuard/AmneziaWG و تونل DNS)."
             echo "- **حفظ قابلیت‌های نسخه قبل:** بخش «تنظیمات پروکسی» در سایفون (Psiphon) و بخش «تنظیم شخصی» در Aether همچنان با پایداری و اعتبارسنجی کامل فعال هستند."
             echo ""
@@ -457,7 +457,7 @@ require (
 	github.com/net2share/vaydns v0.2.8
 	github.com/quic-go/quic-go v0.63.0
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0
-	github.com/xtls/xray-core v1.261109.0
+	github.com/xtls/xray-core v1.260327.1-0.20260728075948-5ca6f4b7d4dc
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.62.0
 	golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446
