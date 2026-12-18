@@ -6205,12 +6205,7 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 	if handshakeVia != "" && strings.Contains(handshakeVia, ":") {
 		if viaConn, vErr := dialAetherHandshakeViaSocks5Udp(ctx, handshakeVia); vErr == nil {
 			udpConn = viaConn
-			e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via proxy active: %s", handshakeVia))
-		} else {
-			e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via unavailable (%v); using direct H3", vErr))
 		}
-	} else if handshakeVia != "" {
-		e.emitEvent("log", "aether", fmt.Sprintf("H3 handshake-via country %s requires UDP proxy; using direct H3", strings.ToUpper(handshakeVia)))
 	}
 	if udpConn == nil {
 		rawUdp, uErr := net.ListenUDP(udpNet, nil)
