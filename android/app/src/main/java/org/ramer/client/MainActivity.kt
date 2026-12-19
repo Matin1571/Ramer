@@ -172,6 +172,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
+        private const val KEY_TOR_VIA_AETHER = "tor_via_aether"
+        private const val KEY_TOR_EXIT_COUNTRY = "tor_exit_country"
+        private const val KEY_TOR_BRIDGES = "tor_bridges"
         private const val KEY_DNS_ENGINE = "dns_engine"
         private const val KEY_DNS_DOMAIN = "dns_domain"
         private const val KEY_DNS_PUBKEY = "dns_pubkey"
@@ -262,6 +265,10 @@ class MainActivity : AppCompatActivity() {
     private var aetherH3Opener = "auto"
     private var aetherNat64Country = "off"
     private var aetherHandshakeVia = "off"
+    private var aetherAdvancedSectionOpen = false
+    private var ikev2AddConfigSectionOpen = false
+    private var torAdvancedSectionOpen = false
+    private var torExitCountry = "auto"
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -470,6 +477,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var protoWarpBtn: Button
     private lateinit var protoPsiphonBtn: Button
     private lateinit var protoV2rayBtn: Button
+    private lateinit var protoTorBtn: Button
     private lateinit var protoLegacyBtn: Button
     private lateinit var protoDnsBtn: Button
     private lateinit var homeProtocolSummaryText: TextView
@@ -492,13 +500,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var subTabV2ray: Button
     private lateinit var subTabWarp: Button
     private lateinit var subTabPsiphon: Button
+    private lateinit var subTabTor: Button
     private lateinit var subTabLegacy: Button
     private lateinit var subTabDns: Button
     private lateinit var panelConfigV2ray: LinearLayout
     private lateinit var panelConfigWarp: LinearLayout
     private lateinit var panelConfigPsiphon: LinearLayout
+    private lateinit var panelConfigTor: LinearLayout
     private lateinit var panelConfigLegacy: LinearLayout
     private lateinit var panelConfigDns: LinearLayout
+    private lateinit var switchTorViaAether: SwitchCompat
+    private lateinit var torExitCountryPickerBtn: LinearLayout
+    private lateinit var torExitCountryPickerText: TextView
+    private lateinit var btnToggleTorAdvanced: Button
+    private lateinit var torAdvancedSection: LinearLayout
+    private lateinit var torBridgesInput: EditText
+    private lateinit var btnTorNewIdentity: Button
+    private lateinit var torStatusHint: TextView
+    private lateinit var btnApplyTor: Button
 
     // Tab 0: V2Ray Subscription Card (Home)
     private lateinit var homeV2raySubCard: LinearLayout
@@ -607,6 +626,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherProtoValueText: TextView
     private lateinit var aetherTransportPickerBtn: LinearLayout
     private lateinit var aetherTransportValueText: TextView
+    private lateinit var btnToggleAetherAdvanced: Button
+    private lateinit var aetherAdvancedSection: LinearLayout
     private lateinit var aetherH3OpenerPickerBtn: LinearLayout
     private lateinit var aetherH3OpenerValueText: TextView
     private lateinit var aetherNat64PickerBtn: LinearLayout
@@ -670,6 +691,8 @@ class MainActivity : AppCompatActivity() {
     // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnImportIkev2Uri: Button
     private lateinit var btnLoadSampleLegacy: Button
+    private lateinit var btnToggleIkev2AddConfig: Button
+    private lateinit var ikev2AddConfigSection: LinearLayout
     private lateinit var switchIkev2AutoCa: SwitchCompat
     private lateinit var legacyPortInput: EditText
     private lateinit var ikev2ServerNameInput: EditText
@@ -1610,6 +1633,7 @@ class MainActivity : AppCompatActivity() {
         protoWarpBtn = findViewById(R.id.protoWarpBtn)
         protoPsiphonBtn = findViewById(R.id.protoPsiphonBtn)
         protoV2rayBtn = findViewById(R.id.protoV2rayBtn)
+        protoTorBtn = findViewById(R.id.protoTorBtn)
         protoLegacyBtn = findViewById(R.id.protoLegacyBtn)
         protoDnsBtn = findViewById(R.id.protoDnsBtn)
         homeProtocolSummaryText = findViewById(R.id.homeProtocolSummaryText)
@@ -1631,13 +1655,24 @@ class MainActivity : AppCompatActivity() {
         subTabV2ray = findViewById(R.id.subTabV2ray)
         subTabWarp = findViewById(R.id.subTabWarp)
         subTabPsiphon = findViewById(R.id.subTabPsiphon)
+        subTabTor = findViewById(R.id.subTabTor)
         subTabLegacy = findViewById(R.id.subTabLegacy)
         subTabDns = findViewById(R.id.subTabDns)
         panelConfigV2ray = findViewById(R.id.panelConfigV2ray)
         panelConfigWarp = findViewById(R.id.panelConfigWarp)
         panelConfigPsiphon = findViewById(R.id.panelConfigPsiphon)
+        panelConfigTor = findViewById(R.id.panelConfigTor)
         panelConfigLegacy = findViewById(R.id.panelConfigLegacy)
         panelConfigDns = findViewById(R.id.panelConfigDns)
+        switchTorViaAether = findViewById(R.id.switchTorViaAether)
+        torExitCountryPickerBtn = findViewById(R.id.torExitCountryPickerBtn)
+        torExitCountryPickerText = findViewById(R.id.torExitCountryPickerText)
+        btnToggleTorAdvanced = findViewById(R.id.btnToggleTorAdvanced)
+        torAdvancedSection = findViewById(R.id.torAdvancedSection)
+        torBridgesInput = findViewById(R.id.torBridgesInput)
+        btnTorNewIdentity = findViewById(R.id.btnTorNewIdentity)
+        torStatusHint = findViewById(R.id.torStatusHint)
+        btnApplyTor = findViewById(R.id.btnApplyTor)
 
         homeV2raySubCard = findViewById(R.id.homeV2raySubCard)
         homeV2raySubTitleText = findViewById(R.id.homeV2raySubTitleText)
@@ -1744,6 +1779,8 @@ class MainActivity : AppCompatActivity() {
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
         aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
         aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
+        btnToggleAetherAdvanced = findViewById(R.id.btnToggleAetherAdvanced)
+        aetherAdvancedSection = findViewById(R.id.aetherAdvancedSection)
         aetherH3OpenerPickerBtn = findViewById(R.id.aetherH3OpenerPickerBtn)
         aetherH3OpenerValueText = findViewById(R.id.aetherH3OpenerValueText)
         aetherNat64PickerBtn = findViewById(R.id.aetherNat64PickerBtn)
@@ -1805,6 +1842,8 @@ class MainActivity : AppCompatActivity() {
 
         btnImportIkev2Uri = findViewById(R.id.btnImportIkev2Uri)
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
+        btnToggleIkev2AddConfig = findViewById(R.id.btnToggleIkev2AddConfig)
+        ikev2AddConfigSection = findViewById(R.id.ikev2AddConfigSection)
         switchIkev2AutoCa = findViewById(R.id.switchIkev2AutoCa)
         legacyPortInput = findViewById(R.id.legacyPortInput)
         ikev2ServerNameInput = findViewById(R.id.ikev2ServerNameInput)
@@ -2137,6 +2176,11 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
+        switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
+        torExitCountry = prefs.getString(KEY_TOR_EXIT_COUNTRY, "auto") ?: "auto"
+        if (RamerConfigEngine.TOR_EXIT_COUNTRIES.none { it.first == torExitCountry }) torExitCountry = "auto"
+        torBridgesInput.setText(prefs.getString(KEY_TOR_BRIDGES, "") ?: "")
+        updateTorUI()
 
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
         val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
@@ -2622,6 +2666,48 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    private fun animateCollapsibleSection(section: View, expand: Boolean) {
+        section.animate().cancel()
+        if (isDeviceWarmOrSaver()) {
+            section.visibility = if (expand) View.VISIBLE else View.GONE
+            section.alpha = 1f
+            section.scaleY = 1f
+            section.translationY = 0f
+            return
+        }
+        val d = resources.displayMetrics.density
+        if (expand) {
+            section.pivotY = 0f
+            section.alpha = 0f
+            section.scaleY = 0.88f
+            section.translationY = -12f * d
+            section.visibility = View.VISIBLE
+            section.animate()
+                .alpha(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(240L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .withLayer()
+                .start()
+        } else {
+            section.pivotY = 0f
+            section.animate()
+                .alpha(0f)
+                .scaleY(0.92f)
+                .translationY(-8f * d)
+                .setDuration(180L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .withEndAction {
+                    section.visibility = View.GONE
+                    section.alpha = 1f
+                    section.scaleY = 1f
+                    section.translationY = 0f
+                }
+                .start()
+        }
+    }
+
     private fun switchMainTab(idx: Int) {
         val tabChanged = lastMainTabIdx != idx && lastMainTabIdx != -1
         lastMainTabIdx = idx
@@ -2678,7 +2764,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchConfigSubTab(proto: String) {
         val norm = when (proto) {
-            "v2ray", "aether", "psiphon", "relay", "dns" -> proto
+            "v2ray", "aether", "psiphon", "tor", "relay", "dns" -> proto
             "warp" -> "aether"
             else -> "v2ray"
         }
@@ -2686,6 +2772,7 @@ class MainActivity : AppCompatActivity() {
             "v2ray" -> panelConfigV2ray
             "aether" -> panelConfigWarp
             "psiphon" -> panelConfigPsiphon
+            "tor" -> panelConfigTor
             "relay" -> panelConfigLegacy
             else -> panelConfigDns
         }
@@ -2693,6 +2780,7 @@ class MainActivity : AppCompatActivity() {
         panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
         panelConfigWarp.visibility = if (norm == "aether") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
+        panelConfigTor.visibility = if (norm == "tor") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
         if (!wasVisible) {
@@ -2703,12 +2791,17 @@ class MainActivity : AppCompatActivity() {
             "v2ray" to subTabV2ray,
             "aether" to subTabWarp,
             "psiphon" to subTabPsiphon,
+            "tor" to subTabTor,
             "relay" to subTabLegacy,
             "dns" to subTabDns
         )
         map.forEach { (key, btn) ->
             val active = norm == key
-            val activeRes = if (key == "psiphon") R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal
+            val activeRes = when (key) {
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "tor" -> R.drawable.bg_btn_tile_active_purple
+                else -> R.drawable.bg_btn_tile_active_teal
+            }
             applyLayeredTileStyle(
                 btn = btn,
                 bgRes = if (active) activeRes else idleTileBgRes(),
@@ -2817,10 +2910,11 @@ class MainActivity : AppCompatActivity() {
         protoWarpBtn.setOnClickListener { pickProto("aether") }
         protoPsiphonBtn.setOnClickListener { pickProto("psiphon") }
         protoV2rayBtn.setOnClickListener { pickProto("v2ray") }
+        protoTorBtn.setOnClickListener { pickProto("tor") }
         protoLegacyBtn.setOnClickListener { pickProto("relay") }
         protoDnsBtn.setOnClickListener { pickProto("dns") }
         listOf(
-            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoLegacyBtn, protoDnsBtn,
+            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoTorBtn, protoLegacyBtn, protoDnsBtn,
             btnHomeQuickAction, btnHomeV2raySubRefresh, btnHomeV2raySubManage
         ).forEach { attachSubtleButtonSpring(it) }
 
@@ -2898,8 +2992,83 @@ class MainActivity : AppCompatActivity() {
         subTabPsiphon.setOnClickListener {
             ensureWarpPsiphonPrivacyAccepted { switchConfigSubTab("psiphon") }
         }
+        subTabTor.setOnClickListener { switchConfigSubTab("tor") }
         subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
         subTabDns.setOnClickListener { switchConfigSubTab("dns") }
+
+        // Tor Config Manager
+        switchTorViaAether.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            if (isChecked && !isWarpPsiphonPrivacyAccepted()) {
+                ensureWarpPsiphonPrivacyAccepted {
+                    saveTorPrefs()
+                    updateTorUI()
+                    updateProtocolUI()
+                }
+                if (!isWarpPsiphonPrivacyAccepted()) {
+                    suppressSettingChangePrompt = true
+                    switchTorViaAether.isChecked = false
+                    suppressSettingChangePrompt = false
+                }
+                return@setOnCheckedChangeListener
+            }
+            saveTorPrefs()
+            updateTorUI()
+            updateProtocolUI()
+        }
+        torExitCountryPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب کشور خروجی Tor",
+                options = RamerConfigEngine.TOR_EXIT_COUNTRIES,
+                selectedKey = torExitCountry,
+                searchable = true,
+                withCountryFlags = true
+            ) { _, key ->
+                if (key == torExitCountry) return@showOptionPickerDialog
+                torExitCountry = key
+                saveTorPrefs()
+                updateTorUI()
+                updateProtocolUI()
+                if (key != "auto" && !TorProcessManager.hasGeoIpFiles(this)) {
+                    showInAppBanner("کشور ذخیره شد؛ توجه: فایل GeoIP در این بیلد موجود نیست و Tor ممکن است خودکار متصل شود.", isError = false)
+                }
+            }
+        }
+        btnToggleTorAdvanced.setOnClickListener {
+            torAdvancedSectionOpen = !torAdvancedSectionOpen
+            animateCollapsibleSection(torAdvancedSection, torAdvancedSectionOpen)
+            btnToggleTorAdvanced.text = if (torAdvancedSectionOpen) "تنظیمات پیشرفته ▴" else "تنظیمات پیشرفته ▾"
+        }
+        torBridgesInput.addTextChangedListener(simpleWatcher {
+            if (!suppressSettingChangePrompt) saveTorPrefs()
+        })
+        btnTorNewIdentity.setOnClickListener {
+            if (!TorProcessManager.isRunning()) {
+                showInAppBanner("ابتدا به Tor متصل شوید تا بتوانید هویت و IP جدید بگیرید.", isError = true)
+                return@setOnClickListener
+            }
+            Thread({
+                val ok = TorProcessManager.sendNewNym()
+                runOnUiThread {
+                    if (ok) {
+                        showInAppBanner("✓ درخواست مدار و IP جدید Tor ارسال شد.")
+                    } else {
+                        showInAppBanner("ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید.", isError = true)
+                    }
+                }
+            }, "ramer-tor-newnym").start()
+        }
+        btnApplyTor.setOnClickListener {
+            saveTorPrefs()
+            selectedProtocol = "tor"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("tor", currentRegime)
+            saveSelectionPrefs()
+            updateProtocolUI()
+            updateRegimeUI()
+            switchMainTab(0)
+            showInAppBanner("✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید).")
+        }
+        listOf(btnToggleTorAdvanced, btnTorNewIdentity, btnApplyTor).forEach { attachSubtleButtonSpring(it) }
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
@@ -3458,6 +3627,16 @@ class MainActivity : AppCompatActivity() {
                         updateProtocolUI()
                     }
                 )
+            }
+        }
+
+        btnToggleAetherAdvanced.setOnClickListener {
+            aetherAdvancedSectionOpen = !aetherAdvancedSectionOpen
+            animateCollapsibleSection(aetherAdvancedSection, aetherAdvancedSectionOpen)
+            btnToggleAetherAdvanced.text = if (aetherAdvancedSectionOpen) {
+                "بستن تنظیمات پیشرفته ▴"
+            } else {
+                "تنظیمات پیشرفته ▾"
             }
         }
 
@@ -4366,7 +4545,22 @@ class MainActivity : AppCompatActivity() {
             showIkev2UriImportDialog()
         }
 
+        btnToggleIkev2AddConfig.setOnClickListener {
+            ikev2AddConfigSectionOpen = !ikev2AddConfigSectionOpen
+            animateCollapsibleSection(ikev2AddConfigSection, ikev2AddConfigSectionOpen)
+            btnToggleIkev2AddConfig.text = if (ikev2AddConfigSectionOpen) {
+                "بستن فرم کانفیگ ▴"
+            } else {
+                "+ اضافه کردن کانفیگ ▾"
+            }
+        }
+
         btnLoadSampleLegacy.setOnClickListener {
+            if (!ikev2AddConfigSectionOpen) {
+                ikev2AddConfigSectionOpen = true
+                animateCollapsibleSection(ikev2AddConfigSection, true)
+                btnToggleIkev2AddConfig.text = "بستن فرم کانفیگ ▴"
+            }
             ikev2ServerNameInput.setText("Sample-IKEv2")
             legacyPortInput.setText("4500")
             legacyHostInput.setText("vpn.example.com")
@@ -4378,7 +4572,8 @@ class MainActivity : AppCompatActivity() {
         }
         listOf(
             btnApplyV2ray, btnApplyWarp, btnApplyPsiphon, btnApplyLegacy,
-            btnImportIkev2Uri, btnSaveIkev2Server, btnAddV2raySub, btnGenerateWarp
+            btnImportIkev2Uri, btnSaveIkev2Server, btnAddV2raySub, btnGenerateWarp,
+            btnToggleAetherAdvanced, btnToggleIkev2AddConfig
         ).forEach { attachSubtleButtonSpring(it) }
 
         btnClearIkev2Inputs.setOnClickListener {
@@ -9528,6 +9723,7 @@ class MainActivity : AppCompatActivity() {
         updateRegimeUI()
         when (selectedProtocol) {
             "v2ray" -> startIsolatedV2rayConnection(attemptId)
+            "tor" -> startIsolatedTorConnection()
             "relay" -> startIsolatedRelayConnection()
             "dns" -> startIsolatedDnsConnection()
             else -> startIsolatedWarpConnection(attemptId)
@@ -9755,6 +9951,89 @@ class MainActivity : AppCompatActivity() {
             customDns = customDnsInput.text.toString().trim(),
             aiUnlockEnabled = chkAiUnlock.isChecked,
             aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
+        )
+        startVpnWithProfile(nativeJson)
+    }
+
+    private fun saveTorPrefs() {
+        appPrefs().edit()
+            .putBoolean(KEY_TOR_VIA_AETHER, switchTorViaAether.isChecked)
+            .putString(KEY_TOR_EXIT_COUNTRY, torExitCountry)
+            .putString(KEY_TOR_BRIDGES, torBridgesInput.text.toString().trim())
+            .apply()
+    }
+
+    private fun updateTorUI() {
+        if (!::torExitCountryPickerText.isInitialized) return
+        val label = RamerConfigEngine.TOR_EXIT_COUNTRIES.firstOrNull { it.first == torExitCountry }?.second
+            ?: "خودکار (سریع‌ترین مسیر Tor)"
+        torExitCountryPickerText.text = "کشور خروجی Tor: $label"
+        val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
+        torStatusHint.text = "حالت فعلی: $chainText · رایگان و بدون نیاز به کلید"
+    }
+
+    private fun startIsolatedTorConnection() {
+        val viaAether = switchTorViaAether.isChecked
+        if (viaAether && !isWarpPsiphonPrivacyAccepted()) {
+            ensureWarpPsiphonPrivacyAccepted { startIsolatedTorConnection() }
+            return
+        }
+        if (!TorProcessManager.isTorBinaryPresent(this)) {
+            showInAppBanner("هسته بومی Tor (libtor.so) در این نسخه نصبی موجود نیست.", isError = true)
+            return
+        }
+        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
+        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
+        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
+        val torCookiePath = TorProcessManager.getControlCookieFile(this).absolutePath
+
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "tor",
+            regime = "auto",
+            endpoint = "",
+            sni = "",
+            sharedSecret = "ramer-tor-session",
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = effectiveActiveResolvers(),
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = maxOf(connectTimeoutSec, 150),
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customAetherOn,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue(),
+            masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
+            aetherH3Opener = aetherH3Opener,
+            aetherNat64Country = aetherNat64Country,
+            aetherHandshakeVia = aetherHandshakeVia,
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim(),
+            torViaAether = viaAether,
+            torExitCountry = torExitCountry,
+            torBridges = torBridgesInput.text.toString().trim(),
+            torSocksPort = 19050,
+            torControlPort = 19051,
+            torCookiePath = torCookiePath
         )
         startVpnWithProfile(nativeJson)
     }
@@ -10109,6 +10388,11 @@ class MainActivity : AppCompatActivity() {
                     switchIkev2AutoCa.isChecked = parsed.autoCa
                     suppressSettingChangePrompt = false
                     legacyErrorText.visibility = View.GONE
+                    if (!ikev2AddConfigSectionOpen) {
+                        ikev2AddConfigSectionOpen = true
+                        animateCollapsibleSection(ikev2AddConfigSection, true)
+                        btnToggleIkev2AddConfig.text = "بستن فرم کانفیگ ▴"
+                    }
                     val saved = upsertCurrentIkev2Server()
                     selectedProtocol = "relay"
                     currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
@@ -11964,6 +12248,7 @@ class MainActivity : AppCompatActivity() {
             "aether" to protoWarpBtn,
             "psiphon" to protoPsiphonBtn,
             "v2ray" to protoV2rayBtn,
+            "tor" to protoTorBtn,
             "relay" to protoLegacyBtn,
             "dns" to protoDnsBtn
         )
@@ -11971,6 +12256,7 @@ class MainActivity : AppCompatActivity() {
             val active = normalizedProto == key
             val activeBg = when (key) {
                 "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "tor" -> R.drawable.bg_btn_tile_active_purple
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
             }
@@ -11978,6 +12264,7 @@ class MainActivity : AppCompatActivity() {
                 "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
+                "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
                 else -> if (isDayTheme) "#0284C7" else "#38BDF8"
             }
@@ -12054,6 +12341,13 @@ class MainActivity : AppCompatActivity() {
                 homeProtocolSummaryText.text = "$chainPrefix · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
+            }
+            "tor" -> {
+                val ccText = if (torExitCountry == "auto") "خودکار" else torExitCountry.uppercase(Locale.US)
+                val chainPrefix = if (switchTorViaAether.isChecked) "Aether ← Tor" else "Tor مستقیم"
+                homeProtocolSummaryText.text = "$chainPrefix · خروجی: $ccText (رایگان، بدون نیاز به کلید)"
+                homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#6D28D9" else "#C4B5FD"))
+                btnHomeQuickAction.text = "تنظیم Tor"
             }
             "relay" -> {
                 val host = legacyHostInput.text.toString().trim()
@@ -12253,6 +12547,11 @@ class MainActivity : AppCompatActivity() {
                 else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
             }
             "dns" -> "در پروتکل تونل DNS فقط حالت مستقیم (Direct) فعال است تا در زمان قطعی بدون وابستگی به شبکه‌های دیگر کار کند."
+            "tor" -> if (switchTorViaAether.isChecked) {
+                "Aether ← Tor: ابتدا تونل رمزنگاری‌شده Aether برقرار می‌شود، سپس شبکه Tor از داخل آن متصل می‌گردد (رایگان، بدون نیاز به کلید)."
+            } else {
+                "Tor مستقیم: اتصال بدون واسطه به شبکه Tor (در صورت اختلال اپراتور، گزینه «اتصال از طریق Aether» را روشن کنید)."
+            }
             "psiphon" -> when (currentRegime) {
                 "auto" -> "Psiphon خودکار هوشمند (Auto): رقابت همزمان پروتکل‌ها و سرورهای Psiphon در یک پاس سریع بدون معطلی کشوربه‌کشور."
                 "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB بدون افت سرعت."
@@ -13233,7 +13532,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initThemeBaseline() {
         val validBgKeys = setOf(
-            "bg_card", "bg_card_indigo", "bg_card_accent", "bg_section_glass",
+            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_accent", "bg_section_glass",
             "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
             "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
             "bg_nav_idle", "bg_header_glass", "bg_bottom_dock", "bg_picker_dialog"
@@ -13242,6 +13541,7 @@ class MainActivity : AppCompatActivity() {
         val mapped = listOf(
             R.drawable.bg_card to "bg_card",
             R.drawable.bg_card_indigo to "bg_card_indigo",
+            R.drawable.bg_card_purple to "bg_card_purple",
             R.drawable.bg_card_accent to "bg_card_accent",
             R.drawable.bg_section_glass to "bg_section_glass",
             R.drawable.bg_switch_card to "bg_switch_card",
@@ -13323,6 +13623,7 @@ class MainActivity : AppCompatActivity() {
         val bgResLookup = mapOf(
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
             "bg_card_indigo" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo),
+            "bg_card_purple" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_purple),
             "bg_card_accent" to (if (isDay) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent),
             "bg_section_glass" to (if (isDay) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass),
             "bg_switch_card" to (if (isDay) R.drawable.bg_switch_card_day else R.drawable.bg_switch_card),
@@ -13431,6 +13732,7 @@ class MainActivity : AppCompatActivity() {
                     btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
@@ -13449,7 +13751,7 @@ class MainActivity : AppCompatActivity() {
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
@@ -13458,7 +13760,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }

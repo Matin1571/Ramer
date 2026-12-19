@@ -45,3 +45,7 @@
 # AndroidX core & appcompat
 -keepclassmembers class * extends androidx.appcompat.app.AppCompatActivity { *; }
 -dontwarn androidx.**
+
+# Bundled Tor binary wrapper (libtor.so executed directly via ProcessBuilder)
+-keep class org.ramer.client.TorProcessManager { *; }
+-dontwarn org.torproject.**

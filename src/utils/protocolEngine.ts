@@ -2154,22 +2154,40 @@ function splitEndpointHostPort(rawEp: string, defaultPort = 51820): { host: stri
   if (clean.startsWith('[')) {
     const endBracket = clean.indexOf(']');
     if (endBracket > 0) {
-      const host = clean.slice(1, endBracket).trim();
-      const rest = clean.slice(endBracket + 1);
-      const port = rest.startsWith(':') ? Number(rest.slice(1)) || defaultPort : defaultPort;
-      return { host, port };
+      const innerRaw = clean.slice(1, endBracket).trim();
+      const innerNoPath = innerRaw.split('/')[0].trim();
+      const rest = clean.slice(endBracket + 1).trim().split('/')[0].trim();
+      const outerRaw = rest.startsWith(':') ? Number(rest.slice(1).trim()) : NaN;
+      const outerPort =
+        Number.isFinite(outerRaw) && outerRaw >= 1 && outerRaw <= 65535 ? outerRaw : undefined;
+      // Handle malformed bracketed host:port/ links like [example.xyz:51821/]:51820
+      const innerFirstColon = innerNoPath.indexOf(':');
+      const innerLastColon = innerNoPath.lastIndexOf(':');
+      if (innerLastColon > 0 && innerFirstColon === innerLastColon) {
+        const innerHost = innerNoPath.slice(0, innerLastColon).trim();
+        const innerPortNum = Number(innerNoPath.slice(innerLastColon + 1).trim());
+        const innerPort =
+          Number.isFinite(innerPortNum) && innerPortNum >= 1 && innerPortNum <= 65535
+            ? innerPortNum
+            : undefined;
+        if (innerHost) {
+          return { host: innerHost, port: innerPort ?? outerPort ?? defaultPort };
+        }
+      }
+      return { host: innerNoPath, port: outerPort ?? defaultPort };
     }
   }
-  const firstColon = clean.indexOf(':');
-  const lastColon = clean.lastIndexOf(':');
+  const noPath = clean.split('/')[0].trim();
+  const firstColon = noPath.indexOf(':');
+  const lastColon = noPath.lastIndexOf(':');
   if (lastColon > 0 && firstColon === lastColon) {
-    const host = clean.slice(0, lastColon).trim();
-    const port = Number(clean.slice(lastColon + 1).trim());
+    const host = noPath.slice(0, lastColon).trim();
+    const port = Number(noPath.slice(lastColon + 1).trim());
     if (Number.isFinite(port) && port >= 1 && port <= 65535) {
       return { host, port };
     }
   }
-  return { host: clean.replace(/^\[|\]$/g, ''), port: defaultPort };
+  return { host: noPath.replace(/^\[|\]$/g, ''), port: defaultPort };
 }
 
 function parseWireguardOrAmneziaIni(

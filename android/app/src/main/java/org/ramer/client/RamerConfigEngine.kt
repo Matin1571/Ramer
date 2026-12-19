@@ -596,23 +596,34 @@ object RamerConfigEngine {
         if (ep.startsWith("[")) {
             val closeIdx = ep.indexOf(']')
             if (closeIdx > 1) {
-                val host = ep.substring(0, closeIdx + 1)
-                val rem = ep.substring(closeIdx + 1).trim()
-                val port = if (rem.startsWith(":")) rem.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } else null
-                return host to port
+                val innerRaw = ep.substring(1, closeIdx).trim()
+                val innerNoPath = innerRaw.substringBefore('/').trim()
+                val rem = ep.substring(closeIdx + 1).trim().substringBefore('/').trim()
+                val outerPort = if (rem.startsWith(":")) rem.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } else null
+                val innerFirstColon = innerNoPath.indexOf(':')
+                val innerLastColon = innerNoPath.lastIndexOf(':')
+                if (innerLastColon > 0 && innerFirstColon == innerLastColon) {
+                    val innerHost = innerNoPath.substring(0, innerLastColon).trim()
+                    val innerPort = innerNoPath.substring(innerLastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                    if (innerHost.isNotEmpty() && innerPort != null) {
+                        return innerHost to innerPort
+                    }
+                }
+                return "[$innerNoPath]" to outerPort
             }
         }
-        val firstColon = ep.indexOf(':')
-        val lastColon = ep.lastIndexOf(':')
+        val noPath = ep.substringBefore('/').trim()
+        val firstColon = noPath.indexOf(':')
+        val lastColon = noPath.lastIndexOf(':')
         if (lastColon > 0 && firstColon == lastColon) {
-            val host = ep.substring(0, lastColon).trim()
-            val port = ep.substring(lastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
+            val host = noPath.substring(0, lastColon).trim()
+            val port = noPath.substring(lastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
             return host to port
         }
         if (firstColon != lastColon && firstColon >= 0) {
-            return "[$ep]" to null
+            return "[$noPath]" to null
         }
-        return ep to null
+        return noPath to null
     }
 
     fun formatEndpoint(host: String, port: Int?): String {
@@ -645,7 +656,7 @@ object RamerConfigEngine {
     )
 
     val AETHER_TRANSPORTS = listOf(
-        "auto" to "خودکار سریع (HTTP/2 TCP + UDPQUIC همزمان)",
+        "auto" to "خودکار سریع (HTTP/2 TCP + UDP/QUIC همزمان)",
         "h2" to "HTTP/2 (TCP Anti-DPI)",
         "h3" to "HTTP/3 (QUIC Decoy UDP)"
     )
@@ -908,6 +919,28 @@ object RamerConfigEngine {
         "in" to "هند (IN · India)",
         "id" to "اندونزی (ID · Indonesia)",
         "au" to "استرالیا (AU · Australia)"
+    )
+
+    val TOR_EXIT_COUNTRIES = listOf(
+        "auto" to "خودکار (سریع‌ترین مسیر Tor)",
+        "de" to "آلمان (DE · Germany)",
+        "nl" to "هلند (NL · Netherlands)",
+        "ch" to "سوئیس (CH · Switzerland)",
+        "se" to "سوئد (SE · Sweden)",
+        "fi" to "فنلاند (FI · Finland)",
+        "fr" to "فرانسه (FR · France)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "us" to "آمریکا (US · United States)",
+        "ca" to "کانادا (CA · Canada)",
+        "at" to "اتریش (AT · Austria)",
+        "ro" to "رومانی (RO · Romania)",
+        "no" to "نروژ (NO · Norway)",
+        "pl" to "لهستان (PL · Poland)",
+        "cz" to "جمهوری چک (CZ · Czechia)",
+        "lu" to "لوکزامبورگ (LU · Luxembourg)",
+        "is" to "ایسلند (IS · Iceland)",
+        "jp" to "ژاپن (JP · Japan)",
+        "sg" to "سنگاپور (SG · Singapore)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -1302,6 +1335,7 @@ object RamerConfigEngine {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("direct")
+        "tor" -> listOf("auto")
         "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
@@ -1312,6 +1346,7 @@ object RamerConfigEngine {
         return when (proto) {
             "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
+            "tor" -> "auto"
             "dns" -> "direct"
             else -> "auto"
         }
@@ -1337,6 +1372,7 @@ object RamerConfigEngine {
                 "v2ray" -> "خودکار V2Ray (انتخاب هوشمند مسیر شبکه)"
                 "relay", "ikev2", "ikev2-eap" -> "خودکار IKEv2 (انتخاب هوشمند مسیر شبکه)"
                 "psiphon" -> "خودکار هوشمند Psiphon (Auto)"
+                "tor" -> "خودکار هوشمند Tor (رایگان)"
                 else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
             }
         }
@@ -1349,6 +1385,7 @@ object RamerConfigEngine {
     fun protocolTitle(proto: String): String = when (proto) {
         "v2ray" -> "کانفیگ V2Ray / Xray"
         "psiphon" -> "Psiphon رایگان"
+        "tor" -> "Tor رایگان"
         "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل کامل DNS (ضدقطعی)"
         else -> "Aether رایگان"
@@ -2596,22 +2633,34 @@ object RamerConfigEngine {
         if (clean.startsWith("[")) {
             val endBr = clean.indexOf(']')
             if (endBr > 0) {
-                val h = clean.substring(1, endBr).trim()
-                val rest = clean.substring(endBr + 1)
-                val p = if (rest.startsWith(":")) rest.substring(1).trim().toIntOrNull() ?: defaultPort else defaultPort
-                return Pair(h, p.coerceIn(1, 65535))
+                val innerRaw = clean.substring(1, endBr).trim()
+                val innerNoPath = innerRaw.substringBefore('/').trim()
+                val rest = clean.substring(endBr + 1).trim().substringBefore('/').trim()
+                val outerPort = if (rest.startsWith(":")) rest.substring(1).trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+                // Handle malformed bracketed host:port/ links like [example.xyz:51821/]:51820
+                val innerFirstColon = innerNoPath.indexOf(':')
+                val innerLastColon = innerNoPath.lastIndexOf(':')
+                if (innerLastColon > 0 && innerFirstColon == innerLastColon) {
+                    val innerHost = innerNoPath.substring(0, innerLastColon).trim()
+                    val innerPort = innerNoPath.substring(innerLastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                    if (innerHost.isNotEmpty()) {
+                        return Pair(innerHost, innerPort ?: outerPort ?: defaultPort)
+                    }
+                }
+                return Pair(innerNoPath, (outerPort ?: defaultPort).coerceIn(1, 65535))
             }
         }
-        val firstColon = clean.indexOf(':')
-        val lastColon = clean.lastIndexOf(':')
+        val noPath = clean.substringBefore('/').trim()
+        val firstColon = noPath.indexOf(':')
+        val lastColon = noPath.lastIndexOf(':')
         if (lastColon > 0 && firstColon == lastColon) {
-            val h = clean.substring(0, lastColon).trim()
-            val p = clean.substring(lastColon + 1).trim().toIntOrNull()
+            val h = noPath.substring(0, lastColon).trim()
+            val p = noPath.substring(lastColon + 1).trim().toIntOrNull()
             if (p != null && p in 1..65535) {
                 return Pair(h, p)
             }
         }
-        return Pair(clean.trim('[', ']'), defaultPort)
+        return Pair(noPath.trim('[', ']'), defaultPort)
     }
 
     fun parseWireguardOrAmneziaIni(rawIni: String, tagHint: String = ""): Pair<ParsedProxy?, String?> {
@@ -2956,8 +3005,10 @@ object RamerConfigEngine {
                 }
                 val qp = parseRawQueryMap(rawQuery)
                 val tag = urlDecodePreservePlus(rawFrag).ifEmpty { "${scheme.uppercase(Locale.US)}-$host" }
-                val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: qp["secretKey"] ?: "" }
-                val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: ""
+                val privKey = rawUserInfo.ifEmpty {
+                    qp["privatekey"] ?: qp["privateKey"] ?: qp["private_key"] ?: qp["secretKey"] ?: qp["secretkey"] ?: ""
+                }
+                val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: qp["peer_public_key"] ?: qp["peer"] ?: ""
                 if (privKey.isEmpty() || peerPub.isEmpty()) {
                     return Pair(null, "کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard/AmneziaWG پیدا نشد.")
                 }
@@ -3566,15 +3617,28 @@ object RamerConfigEngine {
                         put("mtu", parsed.mtu.coerceIn(576, 1500))
                         if (parsed.reserved.isNotEmpty()) {
                             val resArr = JSONArray()
-                            parsed.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }.forEach { resArr.put(it) }
+                            val intParts = parsed.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }
+                            if (intParts.size == 3) {
+                                intParts.forEach { resArr.put(it.coerceIn(0, 255)) }
+                            } else {
+                                try {
+                                    val dec = Base64.decode(parsed.reserved.trim(), Base64.DEFAULT)
+                                    if (dec.size >= 3) {
+                                        for (idx in 0 until 3) resArr.put(dec[idx].toInt() and 0xff)
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
                             if (resArr.length() == 3) put("reserved", resArr)
                         }
                         put("peers", JSONArray().put(JSONObject().apply {
                             put("publicKey", parsed.peerPublicKey)
                             if (parsed.presharedKey.isNotEmpty()) put("preSharedKey", parsed.presharedKey)
+                            put("allowedIPs", JSONArray().put("0.0.0.0/0").put("::/0"))
                             put("endpoint", formatEndpoint(parsed.host, parsed.port))
                             put("keepAlive", 20)
                         }))
+                        put("noKernelTun", true)
                     })
                 }
                 "socks", "http" -> {
@@ -4224,7 +4288,13 @@ object RamerConfigEngine {
         customDnsEnabled: Boolean = false,
         customDns: String = "",
         aiUnlockEnabled: Boolean = false,
-        aiUnlockDns: String = ""
+        aiUnlockDns: String = "",
+        torViaAether: Boolean = true,
+        torExitCountry: String = "auto",
+        torBridges: String = "",
+        torSocksPort: Int = 19050,
+        torControlPort: Int = 19051,
+        torCookiePath: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -4367,6 +4437,17 @@ object RamerConfigEngine {
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
+                }
+                "tor", "onion", "tor-aether" -> {
+                    put("tor_via_aether", torViaAether)
+                    put("tor_exit_country", if (torExitCountry.equals("auto", ignoreCase = true)) "" else torExitCountry.trim().uppercase(Locale.US))
+                    put("tor_bridges", torBridges.trim())
+                    put("tor_socks_port", torSocksPort.coerceIn(1024, 65535))
+                    put("tor_control_port", torControlPort.coerceIn(1024, 65535))
+                    if (torCookiePath.isNotEmpty()) put("tor_cookie_path", torCookiePath)
+                    if (torViaAether) {
+                        appendAetherOptions()
+                    }
                 }
                 "ikev2", "relay", "ikev2-eap" -> {
                     val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }

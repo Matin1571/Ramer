@@ -100,6 +100,10 @@ class RamerVpnService : VpnService() {
         private fun fastInterruptNativeTunnelAsync() {
             Thread({
                 try {
+                    TorProcessManager.stopTor()
+                } catch (_: Throwable) {
+                }
+                try {
                     RamerNative.stopTunnel()
                 } catch (_: Throwable) {
                 }
@@ -347,6 +351,11 @@ class RamerVpnService : VpnService() {
         var localSocksAddr = "127.0.0.1:10808"
         var localHttpAddr = "127.0.0.1:10809"
         var psiphonViaAether = true
+        var torViaAether = true
+        var torSocksPort = 19050
+        var torControlPort = 19051
+        var torExitCountry = ""
+        var torBridges = ""
         var ikev2ViaAether = false
         var killSwitch = true
         var customDnsEnabled = false
@@ -367,6 +376,11 @@ class RamerVpnService : VpnService() {
             localSocksAddr = obj.optString("local_socks_addr", "127.0.0.1:10808")
             localHttpAddr = obj.optString("local_http_addr", "127.0.0.1:10809")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
+            torViaAether = obj.optBoolean("tor_via_aether", true)
+            torSocksPort = obj.optInt("tor_socks_port", 19050).coerceIn(1024, 65535)
+            torControlPort = obj.optInt("tor_control_port", 19051).coerceIn(1024, 65535)
+            torExitCountry = obj.optString("tor_exit_country", "").trim()
+            torBridges = obj.optString("tor_bridges", "")
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
             killSwitch = obj.optBoolean("kill_switch", true)
             customDnsEnabled = obj.optBoolean("custom_dns_enabled", false)
@@ -390,6 +404,7 @@ class RamerVpnService : VpnService() {
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
+                "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
@@ -433,6 +448,7 @@ class RamerVpnService : VpnService() {
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
                 tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
+                tunnelMode in listOf("tor", "onion", "tor-aether") -> if (torViaAether) 1180 else 1280
                 (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
                 tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
                 tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
@@ -659,6 +675,8 @@ class RamerVpnService : VpnService() {
             val deadlineMs = startWaitMs + (timeoutSec + 4) * 1000L
             var hasConnected = false
             var hasSeenNonIdleState = false
+            var torSpawned = false
+            val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -672,7 +690,32 @@ class RamerVpnService : VpnService() {
                     val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode)
                     val bytesDown = obj.optLong("bytes_down", 0L).coerceAtLeast(0L)
                     val bytesUp = obj.optLong("bytes_up", 0L).coerceAtLeast(0L)
+                    val torUpstreamSocks = obj.optString("tor_upstream_socks", "").trim()
                     val nowMs = System.currentTimeMillis()
+
+                    if (isTorSession && !torSpawned && torUpstreamSocks.isNotEmpty() && state == "connecting") {
+                        torSpawned = true
+                        val upstreamArg = if (torUpstreamSocks.equals("direct", ignoreCase = true)) null else torUpstreamSocks
+                        Thread({
+                            val ok = TorProcessManager.startTor(
+                                context = applicationContext,
+                                socksPort = torSocksPort,
+                                controlPort = torControlPort,
+                                upstreamSocksProxy = upstreamArg,
+                                exitCountry = torExitCountry,
+                                rawBridges = torBridges
+                            )
+                            if (!ok && sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+                                shutdownTunnelAndService(
+                                    TorProcessManager.lastError.ifEmpty { "اجرای هسته Tor ناموفق بود." },
+                                    "failed"
+                                )
+                            }
+                        }, "ramer-tor-launch").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
 
                     if (state == "idle") {
                         // Never exit prematurely at t=0 while nativeExecutor is still running stopActiveCoreLocked/StartTunnel!
@@ -808,6 +851,10 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        try {
+            TorProcessManager.stopTor()
+        } catch (_: Throwable) {
+        }
         unregisterUnderlyingNetworkCallback()
         watchdogThread?.interrupt()
         watchdogThread = null

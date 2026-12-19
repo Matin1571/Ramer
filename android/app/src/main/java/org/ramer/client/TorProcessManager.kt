@@ -1,0 +1,282 @@
+package org.ramer.client
+
+import android.content.Context
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Manages the bundled native Tor binary (libtor.so from info.guardianproject:tor-android)
+ * directly out of applicationInfo.nativeLibraryDir to comply with Android W^X / SELinux policies.
+ */
+object TorProcessManager {
+    private val lock = Any()
+    private val runningFlag = AtomicBoolean(false)
+
+    @Volatile
+    private var torProcess: Process? = null
+
+    @Volatile
+    private var activeControlPort: Int = 19051
+
+    @Volatile
+    private var activeCookieFile: File? = null
+
+    @Volatile
+    var lastBootstrapLine: String = ""
+        private set
+
+    @Volatile
+    var lastError: String = ""
+        private set
+
+    fun getTorBaseDir(context: Context): File =
+        File(context.noBackupFilesDir, "tor").apply { mkdirs() }
+
+    fun getControlCookieFile(context: Context): File =
+        File(File(getTorBaseDir(context), "data"), "control_auth_cookie")
+
+    fun isTorBinaryPresent(context: Context): Boolean {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
+        return bin.exists() && bin.length() > 100_000L
+    }
+
+    fun hasGeoIpFiles(context: Context): Boolean {
+        val base = getTorBaseDir(context)
+        val v4 = File(base, "geoip")
+        return v4.exists() && v4.length() > 10_000L
+    }
+
+    private fun copyAssetIfNeeded(context: Context, assetPath: String, dest: File) {
+        try {
+            if (dest.exists() && dest.length() > 10_000L) return
+            context.assets.open(assetPath).use { input ->
+                val tmp = File(dest.parentFile, "${dest.name}.tmp")
+                tmp.outputStream().use { out -> input.copyTo(out) }
+                if (tmp.length() > 10_000L) {
+                    if (dest.exists()) dest.delete()
+                    tmp.renameTo(dest)
+                } else {
+                    tmp.delete()
+                }
+            }
+        } catch (_: Throwable) {
+            // Asset may not be bundled in offline/local builds; Tor still runs in Auto country mode.
+        }
+    }
+
+    fun startTor(
+        context: Context,
+        socksPort: Int,
+        controlPort: Int,
+        upstreamSocksProxy: String?,
+        exitCountry: String,
+        rawBridges: String,
+        onLog: ((String) -> Unit)? = null
+    ): Boolean {
+        synchronized(lock) {
+            stopTorLocked()
+            lastError = ""
+            lastBootstrapLine = ""
+
+            val torBin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
+            if (!torBin.exists()) {
+                lastError = "فایل هسته Tor (libtor.so) در بسته نصبی یافت نشد."
+                return false
+            }
+
+            val baseDir = getTorBaseDir(context)
+            val dataDir = File(baseDir, "data").apply { mkdirs() }
+            val cookieFile = File(dataDir, "control_auth_cookie")
+            if (cookieFile.exists()) {
+                try {
+                    cookieFile.delete()
+                } catch (_: Throwable) {
+                }
+            }
+
+            copyAssetIfNeeded(context, "tor/geoip", File(baseDir, "geoip"))
+            copyAssetIfNeeded(context, "tor/geoip6", File(baseDir, "geoip6"))
+
+            val geoipV4 = File(baseDir, "geoip")
+            val geoipV6 = File(baseDir, "geoip6")
+            val hasGeoV4 = geoipV4.exists() && geoipV4.length() > 10_000L
+            val hasGeoV6 = geoipV6.exists() && geoipV6.length() > 10_000L
+
+            val sb = StringBuilder()
+            sb.appendLine("SocksPort 127.0.0.1:$socksPort")
+            sb.appendLine("ControlPort 127.0.0.1:$controlPort")
+            sb.appendLine("CookieAuthentication 1")
+            sb.appendLine("CookieAuthFile ${cookieFile.absolutePath}")
+            sb.appendLine("DataDirectory ${dataDir.absolutePath}")
+            sb.appendLine("AvoidDiskWrites 1")
+            sb.appendLine("ClientOnly 1")
+            sb.appendLine("SafeLogging 1")
+            sb.appendLine("NumEntryGuards 4")
+            sb.appendLine("CircuitBuildTimeout 25")
+            sb.appendLine("LearnCircuitBuildTimeout 1")
+            sb.appendLine("KeepalivePeriod 60")
+            if (hasGeoV4) {
+                sb.appendLine("GeoIPFile ${geoipV4.absolutePath}")
+            }
+            if (hasGeoV6) {
+                sb.appendLine("GeoIP6File ${geoipV6.absolutePath}")
+            }
+
+            val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
+            if (cleanUpstream.isNotEmpty() && !cleanUpstream.equals("direct", ignoreCase = true) && cleanUpstream.contains(":")) {
+                sb.appendLine("Socks5Proxy $cleanUpstream")
+            }
+
+            val cc = exitCountry.trim().lowercase(Locale.US)
+            if (cc.length == 2 && cc != "au" && cc.all { it in 'a'..'z' } && hasGeoV4) {
+                sb.appendLine("ExitNodes {$cc}")
+                sb.appendLine("StrictNodes 1")
+            }
+
+            val bridgeLines = rawBridges
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .map { line ->
+                    if (line.lowercase(Locale.US).startsWith("bridge ")) {
+                        line.substring(7).trim()
+                    } else {
+                        line
+                    }
+                }
+                .filter { it.length >= 6 && !it.contains("\n") && !it.contains("\r") }
+                .toList()
+
+            if (bridgeLines.isNotEmpty()) {
+                sb.appendLine("UseBridges 1")
+                for (bl in bridgeLines.take(24)) {
+                    sb.appendLine("Bridge $bl")
+                }
+            }
+
+            val torrc = File(baseDir, "torrc")
+            torrc.writeText(sb.toString())
+
+            return try {
+                val pb = ProcessBuilder(
+                    torBin.absolutePath,
+                    "-f",
+                    torrc.absolutePath
+                )
+                pb.directory(baseDir)
+                pb.redirectErrorStream(true)
+                val proc = pb.start()
+                torProcess = proc
+                activeControlPort = controlPort
+                activeCookieFile = cookieFile
+                runningFlag.set(true)
+
+                Thread({
+                    try {
+                        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                            var line = reader.readLine()
+                            while (line != null) {
+                                if (line.contains("Bootstrapped ") || line.contains("[err]") || line.contains("[warn]")) {
+                                    lastBootstrapLine = line.take(220)
+                                    if (line.contains("[err]")) {
+                                        lastError = line.take(200)
+                                    }
+                                    onLog?.invoke(line)
+                                }
+                                line = reader.readLine()
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        if (torProcess === proc) {
+                            runningFlag.set(false)
+                        }
+                    }
+                }, "ramer-tor-stdout").apply {
+                    isDaemon = true
+                    start()
+                }
+                true
+            } catch (t: Throwable) {
+                lastError = "خطا در اجرای هسته Tor: ${t.message ?: "نامشخص"}"
+                runningFlag.set(false)
+                false
+            }
+        }
+    }
+
+    fun isRunning(): Boolean {
+        val p = torProcess ?: return false
+        return try {
+            p.isAlive && runningFlag.get()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun sendNewNym(): Boolean {
+        val port = activeControlPort
+        val cookieFile = activeCookieFile
+        if (port <= 0) return false
+        return try {
+            val cookieHex = if (cookieFile != null && cookieFile.exists() && cookieFile.length() == 32L) {
+                cookieFile.readBytes().joinToString("") { "%02x".format(it) }
+            } else {
+                ""
+            }
+            val authCmd = if (cookieHex.isNotEmpty()) {
+                "AUTHENTICATE $cookieHex\r\n"
+            } else {
+                "AUTHENTICATE \"\"\r\n"
+            }
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 1500)
+                sock.soTimeout = 2000
+                val out = sock.getOutputStream()
+                val inp = BufferedReader(InputStreamReader(sock.getInputStream()))
+                out.write(authCmd.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val authResp = inp.readLine().orEmpty()
+                if (!authResp.startsWith("250")) return false
+                out.write("SIGNAL NEWNYM\r\nQUIT\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val sigResp = inp.readLine().orEmpty()
+                sigResp.startsWith("250")
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun stopTor() {
+        synchronized(lock) {
+            stopTorLocked()
+        }
+    }
+
+    private fun stopTorLocked() {
+        runningFlag.set(false)
+        val p = torProcess
+        torProcess = null
+        activeCookieFile = null
+        if (p != null) {
+            try {
+                p.destroy()
+                if (!p.waitFor(1200, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly()
+                }
+            } catch (_: Throwable) {
+                try {
+                    p.destroyForcibly()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+}

@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.2.1';
+  const safeVersion = cfg.version.trim() || '1.2.2';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -146,7 +146,7 @@ jobs:
             exit 1
           fi
           KS_PATH="$RUNNER_TEMP/ramer-release.keystore"
-          DETECTED_TYPE=\$(python3 - "$KS_PATH" <<'PYEOF'
+          DETECTED_TYPE=$(python3 - "$KS_PATH" <<'PYEOF'
           import base64, os, re, sys
 
           out_path = sys.argv[1]
@@ -266,6 +266,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Fetch Official Tor GeoIP Databases (for Exit Country Selection)
+        run: |
+          mkdir -p android/app/src/main/assets/tor
+          curl -fsSL --retry 2 --max-time 30 "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip" -o android/app/src/main/assets/tor/geoip || rm -f android/app/src/main/assets/tor/geoip
+          curl -fsSL --retry 2 --max-time 30 "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip6" -o android/app/src/main/assets/tor/geoip6 || rm -f android/app/src/main/assets/tor/geoip6
+          ls -lh android/app/src/main/assets/tor/ || true
+
       - name: Build & R8-Obfuscate Release APKs and AAB
         working-directory: android
         env:
@@ -348,7 +355,7 @@ jobs:
               echo "ERROR: Missing Release APK for ABI=$ABI"
               exit 1
             fi
-            verify_apk "$ABI_APK" "${safeName}-Android-\${ABI}-Release.apk" "$ABI"
+            verify_apk "$ABI_APK" "Ramer-Android-\${ABI}-Release.apk" "$ABI"
           done
 
           UNI_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name '*-universal-release*.apk' ! -name '*-unsigned.apk' 2>/dev/null | head -n 1 || true)
@@ -356,16 +363,16 @@ jobs:
             echo "ERROR: Missing Universal Release APK"
             exit 1
           fi
-          verify_apk "$UNI_APK" "${safeName}-Android-Universal-Release.apk" "\${RAMER_SUPPORTED_ABIS}"
+          verify_apk "$UNI_APK" "Ramer-Android-Universal-Release.apk" "\${RAMER_SUPPORTED_ABIS}"
 
           AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -type f -name '*.aab' 2>/dev/null | head -n 1 || true)
           if [ -z "$AAB_SRC" ] || [ ! -f "$AAB_SRC" ]; then
             echo "ERROR: Missing signed Release AAB"
             exit 1
           fi
-          cp -f "$AAB_SRC" "release-outputs/${safeName}-Android-Release.aab"
-          jarsigner -verify -verbose -certs "release-outputs/${safeName}-Android-Release.aab" | tail -n 15
-          python3 - "release-outputs/${safeName}-Android-Release.aab" "\${RAMER_SUPPORTED_ABIS}" <<'PYEOF'
+          cp -f "$AAB_SRC" "release-outputs/Ramer-Android-Release.aab"
+          jarsigner -verify -verbose -certs "release-outputs/Ramer-Android-Release.aab" | tail -n 15
+          python3 - "release-outputs/Ramer-Android-Release.aab" "\${RAMER_SUPPORTED_ABIS}" <<'PYEOF'
           import sys, zipfile
           aab_path, expected_csv = sys.argv[1], sys.argv[2]
           expected_abis = [a.strip() for a in expected_csv.split(",") if a.strip()]
@@ -379,7 +386,7 @@ jobs:
               print(f"Verified AAB native libs OK: {expected_abis}")
           PYEOF
 
-          (cd release-outputs && sha256sum ${safeName}-Android-*.apk ${safeName}-Android-Release.aab | tee ramer-release.sha256)
+          (cd release-outputs && sha256sum Ramer-Android-*.apk Ramer-Android-Release.aab | tee ramer-release.sha256)
 
       - name: Cleanup Temporary Release Keystore
         if: always()
@@ -391,7 +398,7 @@ jobs:
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${safeName}-Android-Release-Bundle
+          name: Ramer-Android-Release-Bundle
           path: release-outputs/
           retention-days: 30
 
@@ -400,7 +407,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.2.1}"
+          APP_VERSION="\${APP_VERSION:-1.2.2}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -408,16 +415,16 @@ jobs:
           fi
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## نسخه آزمایشی (Pre-release) ${safeName} \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## نسخه آزمایشی (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
-            echo "- **ارتقا به هسته Aether v2.5.0:** پشتیبانی از \\\`--h3 --handshake-via\\\` (خروجی کشور دلخواه با Connection Migration در QUIC)، انتخاب کشور NAT64 در \\\`gool\\\` (\\\`NL\\\`، \\\`GB\\\`، \\\`FI\\\`، \\\`US\\\`)، شروع اتصال H3 با درخواست STUN برای جلوگیری از قطع شدن UDP، بهبود سرعت اسکن و پشتیبانی از چند SNI."
-            echo "- **رفع باگ WireGuard و Shadowsocks + ویرایشگر لیستی V2Ray:** اصلاح ارسال پارامترهای WireGuard/AmneziaWG و Shadowsocks، به‌روزرسانی هسته \\\`Xray-core\\\` به نسخه \\\`v26.7.28\\\` (سازگار با Go 1.26) و افزودن لیست‌های انتخابگر شبیه v2rayNG (مانند Fingerprint، Network، Security، Flow و...) در تنظیم دستی کانفیگ‌ها."
-            echo "- **افزودن «DNS دلخواه (Custom DNS)» و «فعال‌سازی هوش مصنوعی»:** امکان وارد کردن DNS دلخواه (IP یا DoH) و فعال‌سازی مسیر/DNS سازگار با سرویس‌های هوش مصنوعی (ChatGPT، Gemini، Claude و...) روی تمام پروتکل‌ها (Aether، Psiphon، V2Ray/Xray، IKEv2، WireGuard/AmneziaWG و تونل DNS)."
-            echo "- **حفظ قابلیت‌های نسخه قبل:** بخش «تنظیمات پروکسی» در سایفون (Psiphon) و بخش «تنظیم شخصی» در Aether همچنان با پایداری و اعتبارسنجی کامل فعال هستند."
+            echo "- **افزودن پروتکل رایگان Tor (کنار V2Ray):** پشتیبانی کامل از شبکه Tor داخلی (\\\`libtor.so\\\`) بدون نیاز به کلید یا اپلیکیشن جانبی، با قابلیت **اتصال از طریق Aether (Aether ← Tor)** روشن به‌صورت پیش‌فرض، انتخاب کشور خروجی، پل‌های سفارشی (اختیاری) و دکمه تغییر هویت / IP جدید (\\\`NEWNYM\\\`)."
+            echo "- **مرتب‌سازی بخش‌های شلوغ با انیمیشن کشویی:** افزودن دکمه «تنظیمات پیشرفته» در بخش Aether، دکمه «+ اضافه کردن کانفیگ» در بخش IKEv2 و بخش کشویی پیشرفته در Tor با انیمیشن نرم رو به پایین."
+            echo "- **رفع باگ WireGuard و بهبود NAT64 در Aether:** پشتیبانی از آدرس‌های براکت‌دار غیرمعمول \\\`[host:port/]:port\\\`، افزودن \\\`noKernelTun\\\` و \\\`allowedIPs\\\` برای سازگاری بهتر با v2rayNG، اصلاح تایپوی \\\`UDP/QUIC\\\` و افزودن IPv6 به تانل بیرونی MASQUE فقط در زمان انتخاب کشور NAT64."
+            echo "- **حفظ قابلیت‌های نسخه قبل:** Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال و پایدار باقی مانده‌اند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -791,6 +798,743 @@ func Java_${jniPkg}_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstr
 }
 
 func main() {}
+`;
+
+  const goTorEngine = `package transport
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type torWireDnsCacheEntry struct {
+	resp      []byte
+	expiresAt time.Time
+}
+
+var (
+	torWireDnsMu       sync.Mutex
+	torWireDnsCache    = make(map[string]torWireDnsCacheEntry)
+	torBootstrapProgRe = regexp.MustCompile(\`PROGRESS=(\\d+)\`)
+	torBootstrapSumRe  = regexp.MustCompile(\`SUMMARY="([^"]*)"\`)
+)
+
+func isTorMode(mode string) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	return m == "tor" || m == "onion" || m == "tor-aether"
+}
+
+func (p ClientProfile) isTorViaAether() bool {
+	if p.TorViaAether == nil {
+		return true
+	}
+	return *p.TorViaAether
+}
+
+func (e *Engine) getTorSocksAddr() string {
+	v, _ := e.torSocksAddr.Load().(string)
+	return strings.TrimSpace(v)
+}
+
+func (e *Engine) getTorUpstreamSocksAddr() string {
+	v, _ := e.torUpstreamSocks.Load().(string)
+	return strings.TrimSpace(v)
+}
+
+// queryTorBootstrap queries Tor's local ControlPort for bootstrap progress (0..100),
+// authenticating with Tor's app-private 32-byte cookie file when available.
+func queryTorBootstrap(controlAddr, cookiePath string) (int, string, error) {
+	conn, err := net.DialTimeout("tcp", controlAddr, 1200*time.Millisecond)
+	if err != nil {
+		return -1, "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(1800 * time.Millisecond))
+
+	authCmd := "AUTHENTICATE \\"\\"\\r\\n"
+	if cp := strings.TrimSpace(cookiePath); cp != "" {
+		raw, rErr := os.ReadFile(cp)
+		if rErr != nil || len(raw) != 32 {
+			return -1, "", errors.New("tor control cookie not ready")
+		}
+		authCmd = "AUTHENTICATE " + hex.EncodeToString(raw) + "\\r\\n"
+	}
+
+	if _, err := io.WriteString(conn, authCmd+"GETINFO status/bootstrap-phase\\r\\nQUIT\\r\\n"); err != nil {
+		return -1, "", err
+	}
+	br := bufio.NewReader(conn)
+	prog := -1
+	summary := ""
+	for {
+		line, rErr := br.ReadString('\\n')
+		if len(line) > 0 {
+			if strings.Contains(line, "status/bootstrap-phase=") {
+				if m := torBootstrapProgRe.FindStringSubmatch(line); len(m) == 2 {
+					if v, cErr := strconv.Atoi(m[1]); cErr == nil {
+						prog = v
+					}
+				}
+				if m := torBootstrapSumRe.FindStringSubmatch(line); len(m) == 2 {
+					summary = m[1]
+				}
+			}
+			if strings.HasPrefix(line, "250 OK") && prog >= 0 {
+				break
+			}
+			if strings.HasPrefix(line, "515 ") || strings.HasPrefix(line, "510 ") || strings.HasPrefix(line, "551 ") {
+				return -1, "", errors.New(strings.TrimSpace(line))
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	if prog < 0 {
+		return -1, "", errors.New("tor control status unavailable")
+	}
+	return prog, summary, nil
+}
+
+// startTorSession connects Tor directly OR chained over Aether (Aether -> Tor, default ON).
+// Go handles Stage 1 Aether upstream (if enabled), exposes "tor_upstream_socks" in GetStatsJSON()
+// for Android's bundled libtor.so process, polls Tor ControlPort for real 0..100% bootstrap progress,
+// and marks the tunnel connected once Tor SOCKS5 is actually ready.
+func (e *Engine) startTorSession() {
+	defer func() { _ = recover() }()
+	timeout := e.timeoutSec
+	if timeout < 90 {
+		// Tor bootstrap (especially chained over Aether on filtered networks) needs generous room.
+		timeout = 150
+	}
+	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
+	viaAether := e.profile.isTorViaAether()
+
+	socksPort := e.profile.TorSocksPort
+	if socksPort <= 0 || socksPort > 65535 {
+		socksPort = 19050
+	}
+	ctrlPort := e.profile.TorControlPort
+	if ctrlPort <= 0 || ctrlPort > 65535 {
+		ctrlPort = 19051
+	}
+	socksAddr := fmt.Sprintf("127.0.0.1:%d", socksPort)
+	ctrlAddr := fmt.Sprintf("127.0.0.1:%d", ctrlPort)
+	e.torSocksAddr.Store(socksAddr)
+
+	if viaAether {
+		e.torUpstreamSocks.Store("")
+		e.activeTransport.Store("مرحله ۱/۲ (Aether ← Tor): در حال اتصال اولیه به هسته Aether...")
+		aetherDeadline := deadline
+		if maxFirst := time.Now().Add(75 * time.Second); maxFirst.Before(aetherDeadline) {
+			aetherDeadline = maxFirst
+		}
+		ap, _, aErr := e.startAetherUpstreamForPsiphon(aetherDeadline)
+		if aErr != nil {
+			if e.running.Load() {
+				e.markFailed(
+					"اتصال مرحله اول (Aether) برقرار نشد: "+aErr.Error()+" (می‌توانید در بخش کانفیگ Tor گزینه اتصال از طریق Aether را خاموش کنید)",
+					"خطای مرحله اول Aether",
+				)
+			}
+			return
+		}
+		e.torUpstreamSocks.Store(ap.String())
+		e.activeTransport.Store("مرحله ۲/۲ (Aether ← Tor): Aether متصل شد · در حال راه‌اندازی هسته Tor...")
+	} else {
+		e.torUpstreamSocks.Store("direct")
+		e.activeTransport.Store("Tor مستقیم: در حال راه‌اندازی هسته Tor...")
+	}
+
+	// Ensure Android has plenty of time to spawn libtor.so and finish bootstrapping.
+	if time.Until(deadline) < 75*time.Second {
+		deadline = time.Now().Add(75 * time.Second)
+	}
+
+	lastProg := -1
+	socksOpen := false
+	for e.running.Load() && !e.stopping.Load() && time.Now().Before(deadline) {
+		prog, summary, cErr := queryTorBootstrap(ctrlAddr, e.profile.TorCookiePath)
+		if cErr == nil && prog >= 0 {
+			if prog != lastProg {
+				lastProg = prog
+				prefix := "Tor مستقیم"
+				if viaAether {
+					prefix = "مرحله ۲/۲ (Aether ← Tor)"
+				}
+				if summary != "" {
+					e.activeTransport.Store(fmt.Sprintf("%s: راه‌اندازی شبکه تور %d%% (%s)", prefix, prog, summary))
+				} else {
+					e.activeTransport.Store(fmt.Sprintf("%s: راه‌اندازی شبکه تور %d%%", prefix, prog))
+				}
+			}
+			if prog >= 100 {
+				if conn, dErr := net.DialTimeout("tcp", socksAddr, 1200*time.Millisecond); dErr == nil {
+					_ = conn.Close()
+					socksOpen = true
+					break
+				}
+			}
+		} else if prog < 0 {
+			// Fallback: if ControlPort isn't responding yet, check SOCKS only after a short wait
+			// so we never falsely report connected before Tor bootstrap hits 100%.
+		}
+		select {
+		case <-e.stopCh:
+			return
+		case <-time.After(650 * time.Millisecond):
+		}
+	}
+
+	if !e.running.Load() || e.stopping.Load() {
+		return
+	}
+	if !socksOpen {
+		if viaAether {
+			e.markFailed(
+				fmt.Sprintf("هسته Tor از طریق Aether نتوانست به ۱۰۰٪ برسد (آخرین وضعیت: %d%%). یک‌بار دیگر تلاش کنید یا از پل‌های Tor استفاده کنید.", maxInt(0, lastProg)),
+				"تایم‌اوت راه‌اندازی Tor",
+			)
+		} else {
+			e.markFailed(
+				fmt.Sprintf("اتصال مستقیم Tor برقرار نشد (آخرین وضعیت: %d%%). گزینه «اتصال از طریق Aether» را روشن کنید یا پل Tor وارد کنید.", maxInt(0, lastProg)),
+				"تایم‌اوت راه‌اندازی Tor",
+			)
+		}
+		return
+	}
+
+	ccLabel := strings.ToUpper(strings.TrimSpace(e.profile.TorExitCountry))
+	if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+		e.activeCountry.Store(ccLabel)
+	}
+	e.torReady.Store(true)
+	if viaAether {
+		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+			e.activeTransport.Store(fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel))
+		} else {
+			e.activeTransport.Store("Aether ← Tor متصل شد (رایگان · ضد سانسور)")
+		}
+	} else {
+		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+			e.activeTransport.Store(fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel))
+		} else {
+			e.activeTransport.Store("Tor مستقیم متصل شد (رایگان)")
+		}
+	}
+	e.activeWarpEP.Store(socksAddr)
+	e.connectState.Store("connected")
+	e.triggerCountryProbeAsync()
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (e *Engine) handleTorStream(clientConn net.Conn, targetAddr string) {
+	if !e.torReady.Load() {
+		replySocks5Outcome(clientConn, 0x05)
+		return
+	}
+	sAddr := e.getTorSocksAddr()
+	if sAddr == "" {
+		replySocks5Outcome(clientConn, 0x05)
+		return
+	}
+	upstream, err := dialViaSocks5(sAddr, targetAddr, 20*time.Second)
+	if err != nil {
+		replySocks5Outcome(clientConn, 0x04)
+		return
+	}
+	defer upstream.Close()
+	replySocks5Outcome(clientConn, 0x00)
+	if fErr := flushPeekedToRemote(clientConn, upstream); fErr != nil {
+		return
+	}
+	e.pipeBidirectional(clientConn, upstream)
+}
+
+// resolveTorTunneledDNS resolves raw UDP:53 queries strictly inside Tor via RFC 1035 DNS-over-TCP,
+// honoring Custom DNS and AI Unlock DNS settings while avoiding any ISP DNS leaks.
+func (e *Engine) resolveTorTunneledDNS(query []byte) ([]byte, error) {
+	if len(query) <= 12 {
+		return nil, errors.New("invalid dns query")
+	}
+	if !e.torReady.Load() {
+		return nil, errors.New("tor tunnel not ready")
+	}
+	socksAddr := e.getTorSocksAddr()
+	if socksAddr == "" {
+		return nil, errors.New("tor socks unavailable")
+	}
+
+	qKey := dnsWireQuestionKey(query)
+	if qKey != "" {
+		torWireDnsMu.Lock()
+		ent, ok := torWireDnsCache[qKey]
+		torWireDnsMu.Unlock()
+		if ok && time.Now().Before(ent.expiresAt) && len(ent.resp) >= 12 {
+			cloned := append([]byte(nil), ent.resp...)
+			cloned[0] = query[0]
+			cloned[1] = query[1]
+			return cloned, nil
+		}
+	}
+
+	resolvers := []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
+	qDom := extractDNSQueryDomain(query)
+	var priority []string
+	if e.profile.AiUnlockEnabled && isAiUnlockDomain(qDom) && strings.TrimSpace(e.profile.AiUnlockDns) != "" {
+		aIPs, _ := parseCustomDnsSpec(e.profile.AiUnlockDns)
+		for _, ip := range aIPs {
+			priority = append(priority, net.JoinHostPort(ip, "53"))
+		}
+	} else if e.profile.CustomDnsEnabled && strings.TrimSpace(e.profile.CustomDns) != "" {
+		cIPs, _ := parseCustomDnsSpec(e.profile.CustomDns)
+		for _, ip := range cIPs {
+			priority = append(priority, net.JoinHostPort(ip, "53"))
+		}
+	}
+	if len(priority) > 0 {
+		resolvers = appendUniqueStrings(priority, resolvers)
+	}
+
+	tcpPkt := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(tcpPkt[:2], uint16(len(query)))
+	copy(tcpPkt[2:], query)
+
+	var lastErr error
+	for _, rAddr := range resolvers {
+		if !e.running.Load() || e.stopping.Load() {
+			break
+		}
+		c, dErr := dialViaSocks5(socksAddr, rAddr, 8*time.Second)
+		if dErr != nil || c == nil {
+			lastErr = dErr
+			continue
+		}
+		_ = c.SetDeadline(time.Now().Add(8 * time.Second))
+		if _, wErr := c.Write(tcpPkt); wErr != nil {
+			_ = c.Close()
+			lastErr = wErr
+			continue
+		}
+		var lenBuf [2]byte
+		if _, rErr := io.ReadFull(c, lenBuf[:]); rErr != nil {
+			_ = c.Close()
+			lastErr = rErr
+			continue
+		}
+		respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+		if respLen < 12 || respLen > 4096 {
+			_ = c.Close()
+			lastErr = errors.New("invalid tor dns response length")
+			continue
+		}
+		respBuf := make([]byte, respLen)
+		if _, rErr := io.ReadFull(c, respBuf); rErr != nil {
+			_ = c.Close()
+			lastErr = rErr
+			continue
+		}
+		_ = c.Close()
+		if dnsWireHasSinkholeIP(respBuf) {
+			lastErr = errors.New("dns sinkhole rejected")
+			continue
+		}
+		if qKey != "" {
+			torWireDnsMu.Lock()
+			if len(torWireDnsCache) > 512 {
+				torWireDnsCache = make(map[string]torWireDnsCacheEntry)
+			}
+			torWireDnsCache[qKey] = torWireDnsCacheEntry{
+				resp:      append([]byte(nil), respBuf...),
+				expiresAt: time.Now().Add(60 * time.Second),
+			}
+			torWireDnsMu.Unlock()
+		}
+		return respBuf, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("tor tunneled dns failed")
+	}
+	return nil, lastErr
+}
+`;
+
+  const torProcessManagerKt = `package ${safePkg}
+
+import android.content.Context
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Manages the bundled native Tor binary (libtor.so from info.guardianproject:tor-android)
+ * directly out of applicationInfo.nativeLibraryDir to comply with Android W^X / SELinux policies.
+ */
+object TorProcessManager {
+    private val lock = Any()
+    private val runningFlag = AtomicBoolean(false)
+
+    @Volatile
+    private var torProcess: Process? = null
+
+    @Volatile
+    private var activeControlPort: Int = 19051
+
+    @Volatile
+    private var activeCookieFile: File? = null
+
+    @Volatile
+    var lastBootstrapLine: String = ""
+        private set
+
+    @Volatile
+    var lastError: String = ""
+        private set
+
+    fun getTorBaseDir(context: Context): File =
+        File(context.noBackupFilesDir, "tor").apply { mkdirs() }
+
+    fun getControlCookieFile(context: Context): File =
+        File(File(getTorBaseDir(context), "data"), "control_auth_cookie")
+
+    fun isTorBinaryPresent(context: Context): Boolean {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
+        return bin.exists() && bin.length() > 100_000L
+    }
+
+    fun hasGeoIpFiles(context: Context): Boolean {
+        val base = getTorBaseDir(context)
+        val v4 = File(base, "geoip")
+        return v4.exists() && v4.length() > 10_000L
+    }
+
+    private fun copyAssetIfNeeded(context: Context, assetPath: String, dest: File) {
+        try {
+            if (dest.exists() && dest.length() > 10_000L) return
+            context.assets.open(assetPath).use { input ->
+                val tmp = File(dest.parentFile, "\${dest.name}.tmp")
+                tmp.outputStream().use { out -> input.copyTo(out) }
+                if (tmp.length() > 10_000L) {
+                    if (dest.exists()) dest.delete()
+                    tmp.renameTo(dest)
+                } else {
+                    tmp.delete()
+                }
+            }
+        } catch (_: Throwable) {
+            // Asset may not be bundled in offline/local builds; Tor still runs in Auto country mode.
+        }
+    }
+
+    fun startTor(
+        context: Context,
+        socksPort: Int,
+        controlPort: Int,
+        upstreamSocksProxy: String?,
+        exitCountry: String,
+        rawBridges: String,
+        onLog: ((String) -> Unit)? = null
+    ): Boolean {
+        synchronized(lock) {
+            stopTorLocked()
+            lastError = ""
+            lastBootstrapLine = ""
+
+            val torBin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
+            if (!torBin.exists()) {
+                lastError = "فایل هسته Tor (libtor.so) در بسته نصبی یافت نشد."
+                return false
+            }
+
+            val baseDir = getTorBaseDir(context)
+            val dataDir = File(baseDir, "data").apply { mkdirs() }
+            val cookieFile = File(dataDir, "control_auth_cookie")
+            if (cookieFile.exists()) {
+                try {
+                    cookieFile.delete()
+                } catch (_: Throwable) {
+                }
+            }
+
+            copyAssetIfNeeded(context, "tor/geoip", File(baseDir, "geoip"))
+            copyAssetIfNeeded(context, "tor/geoip6", File(baseDir, "geoip6"))
+
+            val geoipV4 = File(baseDir, "geoip")
+            val geoipV6 = File(baseDir, "geoip6")
+            val hasGeoV4 = geoipV4.exists() && geoipV4.length() > 10_000L
+            val hasGeoV6 = geoipV6.exists() && geoipV6.length() > 10_000L
+
+            val sb = StringBuilder()
+            sb.appendLine("SocksPort 127.0.0.1:$socksPort")
+            sb.appendLine("ControlPort 127.0.0.1:$controlPort")
+            sb.appendLine("CookieAuthentication 1")
+            sb.appendLine("CookieAuthFile \${cookieFile.absolutePath}")
+            sb.appendLine("DataDirectory \${dataDir.absolutePath}")
+            sb.appendLine("AvoidDiskWrites 1")
+            sb.appendLine("ClientOnly 1")
+            sb.appendLine("SafeLogging 1")
+            sb.appendLine("NumEntryGuards 4")
+            sb.appendLine("CircuitBuildTimeout 25")
+            sb.appendLine("LearnCircuitBuildTimeout 1")
+            sb.appendLine("KeepalivePeriod 60")
+            if (hasGeoV4) {
+                sb.appendLine("GeoIPFile \${geoipV4.absolutePath}")
+            }
+            if (hasGeoV6) {
+                sb.appendLine("GeoIP6File \${geoipV6.absolutePath}")
+            }
+
+            val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
+            if (cleanUpstream.isNotEmpty() && !cleanUpstream.equals("direct", ignoreCase = true) && cleanUpstream.contains(":")) {
+                sb.appendLine("Socks5Proxy $cleanUpstream")
+            }
+
+            val cc = exitCountry.trim().lowercase(Locale.US)
+            if (cc.length == 2 && cc != "au" && cc.all { it in 'a'..'z' } && hasGeoV4) {
+                sb.appendLine("ExitNodes {$cc}")
+                sb.appendLine("StrictNodes 1")
+            }
+
+            val bridgeLines = rawBridges
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .map { line ->
+                    if (line.lowercase(Locale.US).startsWith("bridge ")) {
+                        line.substring(7).trim()
+                    } else {
+                        line
+                    }
+                }
+                .filter { it.length >= 6 && !it.contains("\\n") && !it.contains("\\r") }
+                .toList()
+
+            if (bridgeLines.isNotEmpty()) {
+                sb.appendLine("UseBridges 1")
+                for (bl in bridgeLines.take(24)) {
+                    sb.appendLine("Bridge $bl")
+                }
+            }
+
+            val torrc = File(baseDir, "torrc")
+            torrc.writeText(sb.toString())
+
+            return try {
+                val pb = ProcessBuilder(
+                    torBin.absolutePath,
+                    "-f",
+                    torrc.absolutePath
+                )
+                pb.directory(baseDir)
+                pb.redirectErrorStream(true)
+                val proc = pb.start()
+                torProcess = proc
+                activeControlPort = controlPort
+                activeCookieFile = cookieFile
+                runningFlag.set(true)
+
+                Thread({
+                    try {
+                        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                            var line = reader.readLine()
+                            while (line != null) {
+                                if (line.contains("Bootstrapped ") || line.contains("[err]") || line.contains("[warn]")) {
+                                    lastBootstrapLine = line.take(220)
+                                    if (line.contains("[err]")) {
+                                        lastError = line.take(200)
+                                    }
+                                    onLog?.invoke(line)
+                                }
+                                line = reader.readLine()
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        if (torProcess === proc) {
+                            runningFlag.set(false)
+                        }
+                    }
+                }, "ramer-tor-stdout").apply {
+                    isDaemon = true
+                    start()
+                }
+                true
+            } catch (t: Throwable) {
+                lastError = "خطا در اجرای هسته Tor: \${t.message ?: "نامشخص"}"
+                runningFlag.set(false)
+                false
+            }
+        }
+    }
+
+    fun isRunning(): Boolean {
+        val p = torProcess ?: return false
+        return try {
+            p.isAlive && runningFlag.get()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun sendNewNym(): Boolean {
+        val port = activeControlPort
+        val cookieFile = activeCookieFile
+        if (port <= 0) return false
+        return try {
+            val cookieHex = if (cookieFile != null && cookieFile.exists() && cookieFile.length() == 32L) {
+                cookieFile.readBytes().joinToString("") { "%02x".format(it) }
+            } else {
+                ""
+            }
+            val authCmd = if (cookieHex.isNotEmpty()) {
+                "AUTHENTICATE $cookieHex\\r\\n"
+            } else {
+                "AUTHENTICATE \\"\\"\\r\\n"
+            }
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 1500)
+                sock.soTimeout = 2000
+                val out = sock.getOutputStream()
+                val inp = BufferedReader(InputStreamReader(sock.getInputStream()))
+                out.write(authCmd.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val authResp = inp.readLine().orEmpty()
+                if (!authResp.startsWith("250")) return false
+                out.write("SIGNAL NEWNYM\\r\\nQUIT\\r\\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val sigResp = inp.readLine().orEmpty()
+                sigResp.startsWith("250")
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun stopTor() {
+        synchronized(lock) {
+            stopTorLocked()
+        }
+    }
+
+    private fun stopTorLocked() {
+        runningFlag.set(false)
+        val p = torProcess
+        torProcess = null
+        activeCookieFile = null
+        if (p != null) {
+            try {
+                p.destroy()
+                if (!p.waitFor(1200, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly()
+                }
+            } catch (_: Throwable) {
+                try {
+                    p.destroyForcibly()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+}
+`;
+
+  const icProtoTorXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M12,3C16.97,3 21,7.03 21,12C21,16.97 16.97,21 12,21C7.03,21 3,16.97 3,12C3,7.03 7.03,3 12,3Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.9" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M12,6.2C15.2,6.2 17.8,8.8 17.8,12C17.8,15.2 15.2,17.8 12,17.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M12,9.2C13.55,9.2 14.8,10.45 14.8,12C14.8,13.55 13.55,14.8 12,14.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.7" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,10.8A1.2,1.2 0 1,0 12,13.2A1.2,1.2 0 1,0 12,10.8z" />
+</vector>
+`;
+
+  const bgBtnTileActivePurpleXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:endColor="#5B21B6"
+                android:startColor="#7C3AED" />
+            <stroke
+                android:width="1.2dp"
+                android:color="#C4B5FD" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item
+        android:bottom="1dp"
+        android:left="1dp"
+        android:right="1dp"
+        android:top="1dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:centerColor="#00FFFFFF"
+                android:endColor="#00FFFFFF"
+                android:startColor="#24FFFFFF" />
+            <corners android:radius="13dp" />
+        </shape>
+    </item>
+</layer-list>
+`;
+
+  const bgCardPurpleXml = `<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:endColor="#130D24"
+                android:startColor="#1E1338" />
+            <stroke
+                android:width="1dp"
+                android:color="#4C1D95" />
+            <corners android:radius="18dp" />
+        </shape>
+    </item>
+</layer-list>
 `;
 
   const goAetherEngine = `package transport
@@ -6370,6 +7114,7 @@ type mciMasqueIdentity struct {
 	clientCert    tls.Certificate
 	serverPub     *ecdsa.PublicKey
 	localIPv4     netip.Addr
+	localIPv6     netip.Addr
 	endpoints     []string
 	ipv6Endpoints []string
 }
@@ -6760,6 +7505,7 @@ func enrollMciMasqueIdentityWithDialer(
 					Interface struct {
 						Addresses struct {
 							V4 string \`json:"v4"\`
+							V6 string \`json:"v6"\`
 						} \`json:"addresses"\`
 					} \`json:"interface"\`
 					Peers []struct {
@@ -6780,6 +7526,12 @@ func enrollMciMasqueIdentityWithDialer(
 			localV4, addrErr := netip.ParseAddr(v4Str)
 			if addrErr != nil {
 				localV4 = netip.MustParseAddr("172.16.0.2")
+			}
+			var localV6 netip.Addr
+			if v6Str := strings.TrimSpace(strings.Split(patchParsed.Config.Interface.Addresses.V6, "/")[0]); v6Str != "" {
+				if parsedV6, v6Err := netip.ParseAddr(v6Str); v6Err == nil && parsedV6.Is6() {
+					localV6 = parsedV6
+				}
 			}
 
 			var serverPub *ecdsa.PublicKey
@@ -6813,6 +7565,7 @@ func enrollMciMasqueIdentityWithDialer(
 					clientCert:    clientCert,
 					serverPub:     serverPub,
 					localIPv4:     localV4,
+					localIPv6:     localV6,
 					endpoints:     buildMciMasqueCandidateList(enrolledHost),
 					ipv6Endpoints: enrolledV6,
 				},
@@ -7150,8 +7903,12 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		return nil, errors.New("nil masque h3 response")
 	}
 
+	tunAddrs := []netip.Addr{localAddr}
+	if normalizeAetherNat64Country(e.profile.AetherNat64Country) != "off" && id.localIPv6.IsValid() {
+		tunAddrs = append(tunAddrs, id.localIPv6)
+	}
 	tunDev, tnet, tunErr := netstack.CreateNetTUN(
-		[]netip.Addr{localAddr},
+		tunAddrs,
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
 		mtu,
 	)
@@ -7280,8 +8037,12 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		mtuOverride = e.mciNetMTU()
 	}
 
+	tunAddrs := []netip.Addr{localAddr}
+	if normalizeAetherNat64Country(e.profile.AetherNat64Country) != "off" && id.localIPv6.IsValid() {
+		tunAddrs = append(tunAddrs, id.localIPv6)
+	}
 	tunDev, tnet, err := netstack.CreateNetTUN(
-		[]netip.Addr{localAddr},
+		tunAddrs,
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
 		mtuOverride,
 	)
@@ -9683,6 +10444,12 @@ type ClientProfile struct {
 	AetherH3Opener         string   \`json:"aether_h3_opener"\`
 	AetherNat64Country     string   \`json:"aether_nat64_country"\`
 	AetherHandshakeVia     string   \`json:"aether_handshake_via"\`
+	TorViaAether           *bool    \`json:"tor_via_aether"\`
+	TorSocksPort           int      \`json:"tor_socks_port"\`
+	TorControlPort         int      \`json:"tor_control_port"\`
+	TorExitCountry         string   \`json:"tor_exit_country"\`
+	TorBridges             string   \`json:"tor_bridges"\`
+	TorCookiePath          string   \`json:"tor_cookie_path"\`
 	Ikev2Host           string   \`json:"ikev2_host"\`
 	Ikev2Port           int      \`json:"ikev2_port"\`
 	Ikev2ServerIdentity string   \`json:"ikev2_server_identity"\`
@@ -10235,6 +11002,9 @@ type Engine struct {
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
 	psiphonReady       atomic.Bool
+	torReady           atomic.Bool
+	torSocksAddr       atomic.Value
+	torUpstreamSocks   atomic.Value
 	dnsReady           atomic.Bool
 	proxyReady         atomic.Bool
 	connectState       atomic.Value // "connecting" | "connected" | "failed"
@@ -10489,7 +11259,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
-	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
+	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
 	bindPublicListeners := func() error {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
@@ -10648,6 +11418,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWarpSession()
 		case prof.Mode == "psiphon":
 			go eng.startPsiphonSession()
+		case isTorMode(prof.Mode):
+			go eng.startTorSession()
 		case isIkev2Mode(prof.Mode):
 			go eng.startIkev2Session()
 		case isDnsTunnelMode(prof.Mode):
@@ -10742,6 +11514,7 @@ func (e *Engine) markFailed(errMsg, transportMsg string) {
 	}
 	e.warpReady.Store(false)
 	e.psiphonReady.Store(false)
+	e.torReady.Store(false)
 	e.dnsReady.Store(false)
 	e.proxyReady.Store(false)
 	e.lastError.Store(errMsg)
@@ -10879,6 +11652,12 @@ func (e *Engine) triggerCountryProbeAsync() {
 						if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
 							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
 								return dialViaSocks5(sAddr, addr, 4*time.Second)
+							})
+						}
+					case "tor", "onion", "tor-aether":
+						if sAddr := e.getTorSocksAddr(); sAddr != "" {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								return dialViaSocks5(sAddr, addr, 8*time.Second)
 							})
 						}
 					case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
@@ -16481,8 +17260,9 @@ func GetStatsJSON() string {
 		down = manualDown
 	}
 
+	torUp := eng.getTorUpstreamSocksAddr()
 	return fmt.Sprintf(
-		\`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"country_code":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}\`,
+		\`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"country_code":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q,"tor_upstream_socks":%q}\`,
 		eng.running.Load(),
 		eng.tunActive.Load(),
 		cstate,
@@ -16497,6 +17277,7 @@ func GetStatsJSON() string {
 		up,
 		down,
 		xraycore.Version(),
+		torUp,
 	)
 }
 
@@ -16648,6 +17429,7 @@ func (e *Engine) Stop() {
 		e.running.Store(false)
 		e.warpReady.Store(false)
 		e.psiphonReady.Store(false)
+		e.torReady.Store(false)
 		e.dnsReady.Store(false)
 		e.proxyReady.Store(false)
 		close(e.stopCh)
@@ -17144,6 +17926,10 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 		replySocks5Outcome(clientConn, 0x05)
 		return
 
+	case isTorMode(e.profile.Mode):
+		e.handleTorStream(clientConn, targetAddr)
+		return
+
 	case isIkev2Mode(e.profile.Mode):
 		e.handleIkev2Stream(clientConn, targetAddr)
 		return
@@ -17401,6 +18187,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	if e.profile.Mode == "psiphon" {
 		if port == 53 {
 			if resp, err := e.resolvePsiphonTunneledDNS(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
+	if isTorMode(e.profile.Mode) {
+		if port == 53 {
+			if resp, err := e.resolveTorTunneledDNS(payload); err == nil && len(resp) > 0 {
 				e.bytesDown.Add(int64(len(resp)))
 				out := append(append([]byte(nil), hdr...), resp...)
 				_, _ = udpConn.WriteToUDP(out, clientAddr)
@@ -33556,6 +34353,7 @@ dependencies {
     implementation 'androidx.activity:activity-ktx:1.9.3'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.zxing:core:3.5.3'
+    implementation 'info.guardianproject:tor-android:0.4.8.19'
 }
 `;
 
@@ -33570,7 +34368,7 @@ dependencies {
 -dontwarn java.lang.invoke.StringConcatFactory
 
 # CRITICAL: Preserve JNI Native Bridge & native methods untouched
--keep class ${safePkg}.RamerNative {
+-keep class org.ramer.client.RamerNative {
     *;
 }
 -keepclasseswithmembernames,includedescriptorclasses class * {
@@ -33578,19 +34376,19 @@ dependencies {
 }
 
 # Preserve AndroidManifest entry points (Activity & VpnService)
--keep public class ${safePkg}.MainActivity { *; }
--keep public class ${safePkg}.RamerVpnService { *; }
+-keep public class org.ramer.client.MainActivity { *; }
+-keep public class org.ramer.client.RamerVpnService { *; }
 
 # Keep data structures serialized/deserialized or passed across JNI/JSON boundaries
--keep class ${safePkg}.CleanEndpoint { *; }
--keep class ${safePkg}.EndpointScanResult { *; }
--keep class ${safePkg}.WarpCredentials { *; }
--keep class ${safePkg}.ParsedProxyUri { *; }
--keep class ${safePkg}.PsiphonCdnScanResult { *; }
--keep class ${safePkg}.V2raySubscriptionData { *; }
--keep class ${safePkg}.DnsServerProfile { *; }
--keep class ${safePkg}.LegacyIkev2Server { *; }
--keep class ${safePkg}.InstalledAppEntry { *; }
+-keep class org.ramer.client.CleanEndpoint { *; }
+-keep class org.ramer.client.EndpointScanResult { *; }
+-keep class org.ramer.client.WarpCredentials { *; }
+-keep class org.ramer.client.ParsedProxyUri { *; }
+-keep class org.ramer.client.PsiphonCdnScanResult { *; }
+-keep class org.ramer.client.V2raySubscriptionData { *; }
+-keep class org.ramer.client.DnsServerProfile { *; }
+-keep class org.ramer.client.LegacyIkev2Server { *; }
+-keep class org.ramer.client.InstalledAppEntry { *; }
 
 # Strip verbose/debug logs in Release builds
 -assumenosideeffects class android.util.Log {
@@ -33606,6 +34404,10 @@ dependencies {
 # AndroidX core & appcompat
 -keepclassmembers class * extends androidx.appcompat.app.AppCompatActivity { *; }
 -dontwarn androidx.**
+
+# Bundled Tor binary wrapper (libtor.so executed directly via ProcessBuilder)
+-keep class org.ramer.client.TorProcessManager { *; }
+-dontwarn org.torproject.**
 `;
 
   const networkSecurityConfigXml = `<?xml version="1.0" encoding="utf-8"?>
@@ -35818,10 +36620,36 @@ dependencies {
                             android:textStyle="bold" />
 
                         <Button
-                            android:id="@+id/protoLegacyBtn"
+                            android:id="@+id/protoTorBtn"
                             android:layout_width="0dp"
                             android:layout_height="46dp"
                             android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_tor"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:stateListAnimator="@null"
+                            android:text="Tor رایگان"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/protoLegacyBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
                             android:tag="bg_btn_tile_idle"
@@ -35835,25 +36663,26 @@ dependencies {
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
-                    </LinearLayout>
 
-                    <Button
-                        android:id="@+id/protoDnsBtn"
-                        android:layout_width="match_parent"
-                        android:layout_height="44dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:drawablePadding="6dp"
-                        android:drawableStart="@drawable/ic_proto_dns"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:stateListAnimator="@null"
-                        android:text="تونل کامل DNS (ضدقطعی)"
-                        android:textAllCaps="false"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
+                        <Button
+                            android:id="@+id/protoDnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_dns"
+                            android:gravity="center"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:stateListAnimator="@null"
+                            android:text="تونل کامل DNS"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <!-- Clean 1-box summary of currently selected protocol -->
                     <LinearLayout
@@ -36369,6 +37198,23 @@ dependencies {
                         android:textStyle="bold" />
 
                     <Button
+                        android:id="@+id/subTabTor"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="0.9"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:paddingStart="1dp"
+                        android:paddingEnd="1dp"
+                        android:maxLines="1"
+                        android:stateListAnimator="@null"
+                        android:text="Tor"
+                        android:textAllCaps="false"
+                        android:textSize="9.8sp"
+                        android:textStyle="bold" />
+
+                    <Button
                         android:id="@+id/subTabLegacy"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
@@ -36376,12 +37222,13 @@ dependencies {
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_tile_idle"
                         android:tag="bg_btn_tile_idle"
-                        android:paddingStart="2dp"
-                        android:paddingEnd="2dp"
+                        android:paddingStart="1dp"
+                        android:paddingEnd="1dp"
+                        android:maxLines="1"
                         android:stateListAnimator="@null"
                         android:text="IKEv2"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp"
+                        android:textSize="9.8sp"
                         android:textStyle="bold" />
 
                     <Button
@@ -36389,15 +37236,16 @@ dependencies {
                         android:layout_width="0dp"
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
-                        android:layout_weight="0.9"
+                        android:layout_weight="0.85"
                         android:background="@drawable/bg_btn_tile_idle"
                         android:tag="bg_btn_tile_idle"
-                        android:paddingStart="2dp"
-                        android:paddingEnd="2dp"
+                        android:paddingStart="1dp"
+                        android:paddingEnd="1dp"
+                        android:maxLines="1"
                         android:stateListAnimator="@null"
                         android:text="DNS"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp"
+                        android:textSize="9.8sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -38151,6 +38999,27 @@ dependencies {
                                 android:textStyle="bold" />
                         </LinearLayout>
 
+                        <Button
+                            android:id="@+id/btnToggleAetherAdvanced"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="تنظیمات پیشرفته ▾"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/aetherAdvancedSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
                         <LinearLayout
                             android:id="@+id/aetherH3OpenerPickerBtn"
                             android:layout_width="match_parent"
@@ -38395,6 +39264,7 @@ dependencies {
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
                                 android:textSize="12.5sp" />
+                        </LinearLayout>
                         </LinearLayout>
 
                         <TextView
@@ -39329,6 +40199,207 @@ dependencies {
                         android:textStyle="bold" />
                 </LinearLayout>
 
+                <!-- Sub-panel T: Built-in Free Tor (Direct or Aether to Tor) -->
+                <LinearLayout
+                    android:id="@+id/panelConfigTor"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card_purple"
+                    android:tag="bg_card_purple"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="شبکه آزاد Tor (رایگان و ضد سانسور)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="تور رایگان است و نیازی به دریافت کلید یا ساخت حساب ندارد. به‌صورت پیش‌فرض ابتدا از Aether عبور داده می‌شود تا روی اینترنت‌های محدود هم راحت متصل شود."
+                        android:textColor="#DDD6FE"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="متصل شدن از طریق Aether (Aether ← Tor)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="روشن (پیشنهادی): اول تونل Aether، سپس اتصال ایمن به شبکه Tor"
+                                    android:textColor="#C4B5FD"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchTorViaAether"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:checked="true" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/torExitCountryPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp">
+
+                            <TextView
+                                android:id="@+id/torExitCountryPickerText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="کشور خروجی Tor: خودکار (سریع‌ترین مسیر)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="▾"
+                                android:textColor="#C4B5FD"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
+                        <Button
+                            android:id="@+id/btnToggleTorAdvanced"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="تنظیمات پیشرفته ▾"
+                            android:textAllCaps="false"
+                            android:textColor="#DDD6FE"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/torAdvancedSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="پل‌های سفارشی Tor (اختیاری - هر خط یک Bridge):"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند؛ obfs4/webtunnel نیازمند افزونه خارجی است. در حالت Aether ← Tor معمولاً به پل نیاز ندارید."
+                                android:textColor="#A78BFA"
+                                android:textSize="10.2sp" />
+
+                            <EditText
+                                android:id="@+id/torBridgesInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:gravity="top|start"
+                                android:hint="Bridge IP:PORT FINGERPRINT (اختیاری)"
+                                android:inputType="textMultiLine|textNoSuggestions"
+                                android:minHeight="68dp"
+                                android:padding="10dp"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textSize="11.5sp" />
+
+                            <Button
+                                android:id="@+id/btnTorNewIdentity"
+                                android:layout_width="match_parent"
+                                android:layout_height="40dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="تغییر هویت و IP جدید (New Circuit)"
+                                android:textAllCaps="false"
+                                android:textColor="#DDD6FE"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/torStatusHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="وضعیت: آماده اتصال رایگان Tor (بدون نیاز به کلید)"
+                            android:textColor="#A78BFA"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnApplyTor"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_tile_active_purple"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب Tor برای اتصال"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <!-- Sub-panel C: Native Go strongSwan-Compatible IKEv2 EAP-MSCHAPv2 (Direct or Aether to IKEv2) -->
                 <LinearLayout
                     android:id="@+id/panelConfigLegacy"
@@ -39393,6 +40464,27 @@ dependencies {
                         android:text="مذاکره کامل IKEv2 + EAP-MSCHAPv2 + ترافیک رمزنگاری‌شده ESP با پشتیبانی از چند سرور و تست پینگ واقعی"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/btnToggleIkev2AddConfig"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="+ اضافه کردن کانفیگ ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#38BDF8"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/ikev2AddConfigSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                     <!-- CA Certificate: Select Automatically Toggle (Default ON, matching strongSwan Android) -->
                     <LinearLayout
@@ -39604,6 +40696,7 @@ dependencies {
                             android:textAllCaps="false"
                             android:textColor="#F87171"
                             android:textSize="11.5sp" />
+                    </LinearLayout>
                     </LinearLayout>
 
                     <Button
@@ -43770,23 +44863,34 @@ object RamerConfigEngine {
         if (ep.startsWith("[")) {
             val closeIdx = ep.indexOf(']')
             if (closeIdx > 1) {
-                val host = ep.substring(0, closeIdx + 1)
-                val rem = ep.substring(closeIdx + 1).trim()
-                val port = if (rem.startsWith(":")) rem.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } else null
-                return host to port
+                val innerRaw = ep.substring(1, closeIdx).trim()
+                val innerNoPath = innerRaw.substringBefore('/').trim()
+                val rem = ep.substring(closeIdx + 1).trim().substringBefore('/').trim()
+                val outerPort = if (rem.startsWith(":")) rem.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } else null
+                val innerFirstColon = innerNoPath.indexOf(':')
+                val innerLastColon = innerNoPath.lastIndexOf(':')
+                if (innerLastColon > 0 && innerFirstColon == innerLastColon) {
+                    val innerHost = innerNoPath.substring(0, innerLastColon).trim()
+                    val innerPort = innerNoPath.substring(innerLastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                    if (innerHost.isNotEmpty() && innerPort != null) {
+                        return innerHost to innerPort
+                    }
+                }
+                return "[$innerNoPath]" to outerPort
             }
         }
-        val firstColon = ep.indexOf(':')
-        val lastColon = ep.lastIndexOf(':')
+        val noPath = ep.substringBefore('/').trim()
+        val firstColon = noPath.indexOf(':')
+        val lastColon = noPath.lastIndexOf(':')
         if (lastColon > 0 && firstColon == lastColon) {
-            val host = ep.substring(0, lastColon).trim()
-            val port = ep.substring(lastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
+            val host = noPath.substring(0, lastColon).trim()
+            val port = noPath.substring(lastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
             return host to port
         }
         if (firstColon != lastColon && firstColon >= 0) {
-            return "[$ep]" to null
+            return "[$noPath]" to null
         }
-        return ep to null
+        return noPath to null
     }
 
     fun formatEndpoint(host: String, port: Int?): String {
@@ -43819,7 +44923,7 @@ object RamerConfigEngine {
     )
 
     val AETHER_TRANSPORTS = listOf(
-        "auto" to "خودکار سریع (HTTP/2 TCP + UDPQUIC همزمان)",
+        "auto" to "خودکار سریع (HTTP/2 TCP + UDP/QUIC همزمان)",
         "h2" to "HTTP/2 (TCP Anti-DPI)",
         "h3" to "HTTP/3 (QUIC Decoy UDP)"
     )
@@ -44082,6 +45186,28 @@ object RamerConfigEngine {
         "in" to "هند (IN · India)",
         "id" to "اندونزی (ID · Indonesia)",
         "au" to "استرالیا (AU · Australia)"
+    )
+
+    val TOR_EXIT_COUNTRIES = listOf(
+        "auto" to "خودکار (سریع‌ترین مسیر Tor)",
+        "de" to "آلمان (DE · Germany)",
+        "nl" to "هلند (NL · Netherlands)",
+        "ch" to "سوئیس (CH · Switzerland)",
+        "se" to "سوئد (SE · Sweden)",
+        "fi" to "فنلاند (FI · Finland)",
+        "fr" to "فرانسه (FR · France)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "us" to "آمریکا (US · United States)",
+        "ca" to "کانادا (CA · Canada)",
+        "at" to "اتریش (AT · Austria)",
+        "ro" to "رومانی (RO · Romania)",
+        "no" to "نروژ (NO · Norway)",
+        "pl" to "لهستان (PL · Poland)",
+        "cz" to "جمهوری چک (CZ · Czechia)",
+        "lu" to "لوکزامبورگ (LU · Luxembourg)",
+        "is" to "ایسلند (IS · Iceland)",
+        "jp" to "ژاپن (JP · Japan)",
+        "sg" to "سنگاپور (SG · Singapore)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -44476,6 +45602,7 @@ object RamerConfigEngine {
         "aether", "warp" -> listOf("auto", "normal", "severe", "blackout")
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("direct")
+        "tor" -> listOf("auto")
         "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
@@ -44486,6 +45613,7 @@ object RamerConfigEngine {
         return when (proto) {
             "aether", "warp" -> "auto"
             "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
+            "tor" -> "auto"
             "dns" -> "direct"
             else -> "auto"
         }
@@ -44511,6 +45639,7 @@ object RamerConfigEngine {
                 "v2ray" -> "خودکار V2Ray (انتخاب هوشمند مسیر شبکه)"
                 "relay", "ikev2", "ikev2-eap" -> "خودکار IKEv2 (انتخاب هوشمند مسیر شبکه)"
                 "psiphon" -> "خودکار هوشمند Psiphon (Auto)"
+                "tor" -> "خودکار هوشمند Tor (رایگان)"
                 else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
             }
         }
@@ -44523,6 +45652,7 @@ object RamerConfigEngine {
     fun protocolTitle(proto: String): String = when (proto) {
         "v2ray" -> "کانفیگ V2Ray / Xray"
         "psiphon" -> "Psiphon رایگان"
+        "tor" -> "Tor رایگان"
         "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل کامل DNS (ضدقطعی)"
         else -> "Aether رایگان"
@@ -45770,22 +46900,34 @@ object RamerConfigEngine {
         if (clean.startsWith("[")) {
             val endBr = clean.indexOf(']')
             if (endBr > 0) {
-                val h = clean.substring(1, endBr).trim()
-                val rest = clean.substring(endBr + 1)
-                val p = if (rest.startsWith(":")) rest.substring(1).trim().toIntOrNull() ?: defaultPort else defaultPort
-                return Pair(h, p.coerceIn(1, 65535))
+                val innerRaw = clean.substring(1, endBr).trim()
+                val innerNoPath = innerRaw.substringBefore('/').trim()
+                val rest = clean.substring(endBr + 1).trim().substringBefore('/').trim()
+                val outerPort = if (rest.startsWith(":")) rest.substring(1).trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+                // Handle malformed bracketed host:port/ links like [example.xyz:51821/]:51820
+                val innerFirstColon = innerNoPath.indexOf(':')
+                val innerLastColon = innerNoPath.lastIndexOf(':')
+                if (innerLastColon > 0 && innerFirstColon == innerLastColon) {
+                    val innerHost = innerNoPath.substring(0, innerLastColon).trim()
+                    val innerPort = innerNoPath.substring(innerLastColon + 1).trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                    if (innerHost.isNotEmpty()) {
+                        return Pair(innerHost, innerPort ?: outerPort ?: defaultPort)
+                    }
+                }
+                return Pair(innerNoPath, (outerPort ?: defaultPort).coerceIn(1, 65535))
             }
         }
-        val firstColon = clean.indexOf(':')
-        val lastColon = clean.lastIndexOf(':')
+        val noPath = clean.substringBefore('/').trim()
+        val firstColon = noPath.indexOf(':')
+        val lastColon = noPath.lastIndexOf(':')
         if (lastColon > 0 && firstColon == lastColon) {
-            val h = clean.substring(0, lastColon).trim()
-            val p = clean.substring(lastColon + 1).trim().toIntOrNull()
+            val h = noPath.substring(0, lastColon).trim()
+            val p = noPath.substring(lastColon + 1).trim().toIntOrNull()
             if (p != null && p in 1..65535) {
                 return Pair(h, p)
             }
         }
-        return Pair(clean.trim('[', ']'), defaultPort)
+        return Pair(noPath.trim('[', ']'), defaultPort)
     }
 
     fun parseWireguardOrAmneziaIni(rawIni: String, tagHint: String = ""): Pair<ParsedProxy?, String?> {
@@ -46130,8 +47272,10 @@ object RamerConfigEngine {
                 }
                 val qp = parseRawQueryMap(rawQuery)
                 val tag = urlDecodePreservePlus(rawFrag).ifEmpty { "\${scheme.uppercase(Locale.US)}-$host" }
-                val privKey = rawUserInfo.ifEmpty { qp["privatekey"] ?: qp["privateKey"] ?: qp["secretKey"] ?: "" }
-                val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: ""
+                val privKey = rawUserInfo.ifEmpty {
+                    qp["privatekey"] ?: qp["privateKey"] ?: qp["private_key"] ?: qp["secretKey"] ?: qp["secretkey"] ?: ""
+                }
+                val peerPub = qp["publickey"] ?: qp["publicKey"] ?: qp["peerPublicKey"] ?: qp["peer_public_key"] ?: qp["peer"] ?: ""
                 if (privKey.isEmpty() || peerPub.isEmpty()) {
                     return Pair(null, "کلید خصوصی یا کلید عمومی (publickey) در لینک WireGuard/AmneziaWG پیدا نشد.")
                 }
@@ -46740,15 +47884,28 @@ object RamerConfigEngine {
                         put("mtu", parsed.mtu.coerceIn(576, 1500))
                         if (parsed.reserved.isNotEmpty()) {
                             val resArr = JSONArray()
-                            parsed.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }.forEach { resArr.put(it) }
+                            val intParts = parsed.reserved.split(",").mapNotNull { it.trim().toIntOrNull() }
+                            if (intParts.size == 3) {
+                                intParts.forEach { resArr.put(it.coerceIn(0, 255)) }
+                            } else {
+                                try {
+                                    val dec = Base64.decode(parsed.reserved.trim(), Base64.DEFAULT)
+                                    if (dec.size >= 3) {
+                                        for (idx in 0 until 3) resArr.put(dec[idx].toInt() and 0xff)
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
                             if (resArr.length() == 3) put("reserved", resArr)
                         }
                         put("peers", JSONArray().put(JSONObject().apply {
                             put("publicKey", parsed.peerPublicKey)
                             if (parsed.presharedKey.isNotEmpty()) put("preSharedKey", parsed.presharedKey)
+                            put("allowedIPs", JSONArray().put("0.0.0.0/0").put("::/0"))
                             put("endpoint", formatEndpoint(parsed.host, parsed.port))
                             put("keepAlive", 20)
                         }))
+                        put("noKernelTun", true)
                     })
                 }
                 "socks", "http" -> {
@@ -47398,7 +48555,13 @@ object RamerConfigEngine {
         customDnsEnabled: Boolean = false,
         customDns: String = "",
         aiUnlockEnabled: Boolean = false,
-        aiUnlockDns: String = ""
+        aiUnlockDns: String = "",
+        torViaAether: Boolean = true,
+        torExitCountry: String = "auto",
+        torBridges: String = "",
+        torSocksPort: Int = 19050,
+        torControlPort: Int = 19051,
+        torCookiePath: String = ""
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -47541,6 +48704,17 @@ object RamerConfigEngine {
                     if (psiphonSshUser.isNotEmpty()) put("psiphon_ssh_user", psiphonSshUser)
                     if (psiphonSshPass.isNotEmpty()) put("psiphon_ssh_pass", psiphonSshPass)
                     if (psiphonDataDir.isNotEmpty()) put("psiphon_data_dir", psiphonDataDir)
+                }
+                "tor", "onion", "tor-aether" -> {
+                    put("tor_via_aether", torViaAether)
+                    put("tor_exit_country", if (torExitCountry.equals("auto", ignoreCase = true)) "" else torExitCountry.trim().uppercase(Locale.US))
+                    put("tor_bridges", torBridges.trim())
+                    put("tor_socks_port", torSocksPort.coerceIn(1024, 65535))
+                    put("tor_control_port", torControlPort.coerceIn(1024, 65535))
+                    if (torCookiePath.isNotEmpty()) put("tor_cookie_path", torCookiePath)
+                    if (torViaAether) {
+                        appendAetherOptions()
+                    }
                 }
                 "ikev2", "relay", "ikev2-eap" -> {
                     val effHost = ikev2Host.trim().ifEmpty { endpoint.substringBefore(":").trim() }
@@ -49125,6 +50299,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_EP = "psiphon_ssh_ep"
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
+        private const val KEY_TOR_VIA_AETHER = "tor_via_aether"
+        private const val KEY_TOR_EXIT_COUNTRY = "tor_exit_country"
+        private const val KEY_TOR_BRIDGES = "tor_bridges"
         private const val KEY_DNS_ENGINE = "dns_engine"
         private const val KEY_DNS_DOMAIN = "dns_domain"
         private const val KEY_DNS_PUBKEY = "dns_pubkey"
@@ -49215,6 +50392,10 @@ class MainActivity : AppCompatActivity() {
     private var aetherH3Opener = "auto"
     private var aetherNat64Country = "off"
     private var aetherHandshakeVia = "off"
+    private var aetherAdvancedSectionOpen = false
+    private var ikev2AddConfigSectionOpen = false
+    private var torAdvancedSectionOpen = false
+    private var torExitCountry = "auto"
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -49423,6 +50604,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var protoWarpBtn: Button
     private lateinit var protoPsiphonBtn: Button
     private lateinit var protoV2rayBtn: Button
+    private lateinit var protoTorBtn: Button
     private lateinit var protoLegacyBtn: Button
     private lateinit var protoDnsBtn: Button
     private lateinit var homeProtocolSummaryText: TextView
@@ -49445,13 +50627,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var subTabV2ray: Button
     private lateinit var subTabWarp: Button
     private lateinit var subTabPsiphon: Button
+    private lateinit var subTabTor: Button
     private lateinit var subTabLegacy: Button
     private lateinit var subTabDns: Button
     private lateinit var panelConfigV2ray: LinearLayout
     private lateinit var panelConfigWarp: LinearLayout
     private lateinit var panelConfigPsiphon: LinearLayout
+    private lateinit var panelConfigTor: LinearLayout
     private lateinit var panelConfigLegacy: LinearLayout
     private lateinit var panelConfigDns: LinearLayout
+    private lateinit var switchTorViaAether: SwitchCompat
+    private lateinit var torExitCountryPickerBtn: LinearLayout
+    private lateinit var torExitCountryPickerText: TextView
+    private lateinit var btnToggleTorAdvanced: Button
+    private lateinit var torAdvancedSection: LinearLayout
+    private lateinit var torBridgesInput: EditText
+    private lateinit var btnTorNewIdentity: Button
+    private lateinit var torStatusHint: TextView
+    private lateinit var btnApplyTor: Button
 
     // Tab 0: V2Ray Subscription Card (Home)
     private lateinit var homeV2raySubCard: LinearLayout
@@ -49560,6 +50753,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var aetherProtoValueText: TextView
     private lateinit var aetherTransportPickerBtn: LinearLayout
     private lateinit var aetherTransportValueText: TextView
+    private lateinit var btnToggleAetherAdvanced: Button
+    private lateinit var aetherAdvancedSection: LinearLayout
     private lateinit var aetherH3OpenerPickerBtn: LinearLayout
     private lateinit var aetherH3OpenerValueText: TextView
     private lateinit var aetherNat64PickerBtn: LinearLayout
@@ -49623,6 +50818,8 @@ class MainActivity : AppCompatActivity() {
     // Tab 1C: IKEv2 EAP (Native Go strongSwan Engine + Multi-Server + Real Delay)
     private lateinit var btnImportIkev2Uri: Button
     private lateinit var btnLoadSampleLegacy: Button
+    private lateinit var btnToggleIkev2AddConfig: Button
+    private lateinit var ikev2AddConfigSection: LinearLayout
     private lateinit var switchIkev2AutoCa: SwitchCompat
     private lateinit var legacyPortInput: EditText
     private lateinit var ikev2ServerNameInput: EditText
@@ -50563,6 +51760,7 @@ class MainActivity : AppCompatActivity() {
         protoWarpBtn = findViewById(R.id.protoWarpBtn)
         protoPsiphonBtn = findViewById(R.id.protoPsiphonBtn)
         protoV2rayBtn = findViewById(R.id.protoV2rayBtn)
+        protoTorBtn = findViewById(R.id.protoTorBtn)
         protoLegacyBtn = findViewById(R.id.protoLegacyBtn)
         protoDnsBtn = findViewById(R.id.protoDnsBtn)
         homeProtocolSummaryText = findViewById(R.id.homeProtocolSummaryText)
@@ -50584,13 +51782,24 @@ class MainActivity : AppCompatActivity() {
         subTabV2ray = findViewById(R.id.subTabV2ray)
         subTabWarp = findViewById(R.id.subTabWarp)
         subTabPsiphon = findViewById(R.id.subTabPsiphon)
+        subTabTor = findViewById(R.id.subTabTor)
         subTabLegacy = findViewById(R.id.subTabLegacy)
         subTabDns = findViewById(R.id.subTabDns)
         panelConfigV2ray = findViewById(R.id.panelConfigV2ray)
         panelConfigWarp = findViewById(R.id.panelConfigWarp)
         panelConfigPsiphon = findViewById(R.id.panelConfigPsiphon)
+        panelConfigTor = findViewById(R.id.panelConfigTor)
         panelConfigLegacy = findViewById(R.id.panelConfigLegacy)
         panelConfigDns = findViewById(R.id.panelConfigDns)
+        switchTorViaAether = findViewById(R.id.switchTorViaAether)
+        torExitCountryPickerBtn = findViewById(R.id.torExitCountryPickerBtn)
+        torExitCountryPickerText = findViewById(R.id.torExitCountryPickerText)
+        btnToggleTorAdvanced = findViewById(R.id.btnToggleTorAdvanced)
+        torAdvancedSection = findViewById(R.id.torAdvancedSection)
+        torBridgesInput = findViewById(R.id.torBridgesInput)
+        btnTorNewIdentity = findViewById(R.id.btnTorNewIdentity)
+        torStatusHint = findViewById(R.id.torStatusHint)
+        btnApplyTor = findViewById(R.id.btnApplyTor)
 
         homeV2raySubCard = findViewById(R.id.homeV2raySubCard)
         homeV2raySubTitleText = findViewById(R.id.homeV2raySubTitleText)
@@ -50697,6 +51906,8 @@ class MainActivity : AppCompatActivity() {
         aetherProtoValueText = findViewById(R.id.aetherProtoValueText)
         aetherTransportPickerBtn = findViewById(R.id.aetherTransportPickerBtn)
         aetherTransportValueText = findViewById(R.id.aetherTransportValueText)
+        btnToggleAetherAdvanced = findViewById(R.id.btnToggleAetherAdvanced)
+        aetherAdvancedSection = findViewById(R.id.aetherAdvancedSection)
         aetherH3OpenerPickerBtn = findViewById(R.id.aetherH3OpenerPickerBtn)
         aetherH3OpenerValueText = findViewById(R.id.aetherH3OpenerValueText)
         aetherNat64PickerBtn = findViewById(R.id.aetherNat64PickerBtn)
@@ -50758,6 +51969,8 @@ class MainActivity : AppCompatActivity() {
 
         btnImportIkev2Uri = findViewById(R.id.btnImportIkev2Uri)
         btnLoadSampleLegacy = findViewById(R.id.btnLoadSampleLegacy)
+        btnToggleIkev2AddConfig = findViewById(R.id.btnToggleIkev2AddConfig)
+        ikev2AddConfigSection = findViewById(R.id.ikev2AddConfigSection)
         switchIkev2AutoCa = findViewById(R.id.switchIkev2AutoCa)
         legacyPortInput = findViewById(R.id.legacyPortInput)
         ikev2ServerNameInput = findViewById(R.id.ikev2ServerNameInput)
@@ -51090,6 +52303,11 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonViaAether.isChecked = prefs.getBoolean(KEY_PSIPHON_VIA_AETHER, true)
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
+        switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
+        torExitCountry = prefs.getString(KEY_TOR_EXIT_COUNTRY, "auto") ?: "auto"
+        if (RamerConfigEngine.TOR_EXIT_COUNTRIES.none { it.first == torExitCountry }) torExitCountry = "auto"
+        torBridgesInput.setText(prefs.getString(KEY_TOR_BRIDGES, "") ?: "")
+        updateTorUI()
 
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
         val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
@@ -51575,6 +52793,48 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
+    private fun animateCollapsibleSection(section: View, expand: Boolean) {
+        section.animate().cancel()
+        if (isDeviceWarmOrSaver()) {
+            section.visibility = if (expand) View.VISIBLE else View.GONE
+            section.alpha = 1f
+            section.scaleY = 1f
+            section.translationY = 0f
+            return
+        }
+        val d = resources.displayMetrics.density
+        if (expand) {
+            section.pivotY = 0f
+            section.alpha = 0f
+            section.scaleY = 0.88f
+            section.translationY = -12f * d
+            section.visibility = View.VISIBLE
+            section.animate()
+                .alpha(1f)
+                .scaleY(1f)
+                .translationY(0f)
+                .setDuration(240L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .withLayer()
+                .start()
+        } else {
+            section.pivotY = 0f
+            section.animate()
+                .alpha(0f)
+                .scaleY(0.92f)
+                .translationY(-8f * d)
+                .setDuration(180L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .withEndAction {
+                    section.visibility = View.GONE
+                    section.alpha = 1f
+                    section.scaleY = 1f
+                    section.translationY = 0f
+                }
+                .start()
+        }
+    }
+
     private fun switchMainTab(idx: Int) {
         val tabChanged = lastMainTabIdx != idx && lastMainTabIdx != -1
         lastMainTabIdx = idx
@@ -51631,7 +52891,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchConfigSubTab(proto: String) {
         val norm = when (proto) {
-            "v2ray", "aether", "psiphon", "relay", "dns" -> proto
+            "v2ray", "aether", "psiphon", "tor", "relay", "dns" -> proto
             "warp" -> "aether"
             else -> "v2ray"
         }
@@ -51639,6 +52899,7 @@ class MainActivity : AppCompatActivity() {
             "v2ray" -> panelConfigV2ray
             "aether" -> panelConfigWarp
             "psiphon" -> panelConfigPsiphon
+            "tor" -> panelConfigTor
             "relay" -> panelConfigLegacy
             else -> panelConfigDns
         }
@@ -51646,6 +52907,7 @@ class MainActivity : AppCompatActivity() {
         panelConfigV2ray.visibility = if (norm == "v2ray") View.VISIBLE else View.GONE
         panelConfigWarp.visibility = if (norm == "aether") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
+        panelConfigTor.visibility = if (norm == "tor") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
         if (!wasVisible) {
@@ -51656,12 +52918,17 @@ class MainActivity : AppCompatActivity() {
             "v2ray" to subTabV2ray,
             "aether" to subTabWarp,
             "psiphon" to subTabPsiphon,
+            "tor" to subTabTor,
             "relay" to subTabLegacy,
             "dns" to subTabDns
         )
         map.forEach { (key, btn) ->
             val active = norm == key
-            val activeRes = if (key == "psiphon") R.drawable.bg_btn_tile_active_indigo else R.drawable.bg_btn_tile_active_teal
+            val activeRes = when (key) {
+                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "tor" -> R.drawable.bg_btn_tile_active_purple
+                else -> R.drawable.bg_btn_tile_active_teal
+            }
             applyLayeredTileStyle(
                 btn = btn,
                 bgRes = if (active) activeRes else idleTileBgRes(),
@@ -51770,10 +53037,11 @@ class MainActivity : AppCompatActivity() {
         protoWarpBtn.setOnClickListener { pickProto("aether") }
         protoPsiphonBtn.setOnClickListener { pickProto("psiphon") }
         protoV2rayBtn.setOnClickListener { pickProto("v2ray") }
+        protoTorBtn.setOnClickListener { pickProto("tor") }
         protoLegacyBtn.setOnClickListener { pickProto("relay") }
         protoDnsBtn.setOnClickListener { pickProto("dns") }
         listOf(
-            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoLegacyBtn, protoDnsBtn,
+            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoTorBtn, protoLegacyBtn, protoDnsBtn,
             btnHomeQuickAction, btnHomeV2raySubRefresh, btnHomeV2raySubManage
         ).forEach { attachSubtleButtonSpring(it) }
 
@@ -51851,8 +53119,83 @@ class MainActivity : AppCompatActivity() {
         subTabPsiphon.setOnClickListener {
             ensureWarpPsiphonPrivacyAccepted { switchConfigSubTab("psiphon") }
         }
+        subTabTor.setOnClickListener { switchConfigSubTab("tor") }
         subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
         subTabDns.setOnClickListener { switchConfigSubTab("dns") }
+
+        // Tor Config Manager
+        switchTorViaAether.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            if (isChecked && !isWarpPsiphonPrivacyAccepted()) {
+                ensureWarpPsiphonPrivacyAccepted {
+                    saveTorPrefs()
+                    updateTorUI()
+                    updateProtocolUI()
+                }
+                if (!isWarpPsiphonPrivacyAccepted()) {
+                    suppressSettingChangePrompt = true
+                    switchTorViaAether.isChecked = false
+                    suppressSettingChangePrompt = false
+                }
+                return@setOnCheckedChangeListener
+            }
+            saveTorPrefs()
+            updateTorUI()
+            updateProtocolUI()
+        }
+        torExitCountryPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب کشور خروجی Tor",
+                options = RamerConfigEngine.TOR_EXIT_COUNTRIES,
+                selectedKey = torExitCountry,
+                searchable = true,
+                withCountryFlags = true
+            ) { _, key ->
+                if (key == torExitCountry) return@showOptionPickerDialog
+                torExitCountry = key
+                saveTorPrefs()
+                updateTorUI()
+                updateProtocolUI()
+                if (key != "auto" && !TorProcessManager.hasGeoIpFiles(this)) {
+                    showInAppBanner("کشور ذخیره شد؛ توجه: فایل GeoIP در این بیلد موجود نیست و Tor ممکن است خودکار متصل شود.", isError = false)
+                }
+            }
+        }
+        btnToggleTorAdvanced.setOnClickListener {
+            torAdvancedSectionOpen = !torAdvancedSectionOpen
+            animateCollapsibleSection(torAdvancedSection, torAdvancedSectionOpen)
+            btnToggleTorAdvanced.text = if (torAdvancedSectionOpen) "تنظیمات پیشرفته ▴" else "تنظیمات پیشرفته ▾"
+        }
+        torBridgesInput.addTextChangedListener(simpleWatcher {
+            if (!suppressSettingChangePrompt) saveTorPrefs()
+        })
+        btnTorNewIdentity.setOnClickListener {
+            if (!TorProcessManager.isRunning()) {
+                showInAppBanner("ابتدا به Tor متصل شوید تا بتوانید هویت و IP جدید بگیرید.", isError = true)
+                return@setOnClickListener
+            }
+            Thread({
+                val ok = TorProcessManager.sendNewNym()
+                runOnUiThread {
+                    if (ok) {
+                        showInAppBanner("✓ درخواست مدار و IP جدید Tor ارسال شد.")
+                    } else {
+                        showInAppBanner("ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید.", isError = true)
+                    }
+                }
+            }, "ramer-tor-newnym").start()
+        }
+        btnApplyTor.setOnClickListener {
+            saveTorPrefs()
+            selectedProtocol = "tor"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("tor", currentRegime)
+            saveSelectionPrefs()
+            updateProtocolUI()
+            updateRegimeUI()
+            switchMainTab(0)
+            showInAppBanner("✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید).")
+        }
+        listOf(btnToggleTorAdvanced, btnTorNewIdentity, btnApplyTor).forEach { attachSubtleButtonSpring(it) }
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
@@ -52411,6 +53754,16 @@ class MainActivity : AppCompatActivity() {
                         updateProtocolUI()
                     }
                 )
+            }
+        }
+
+        btnToggleAetherAdvanced.setOnClickListener {
+            aetherAdvancedSectionOpen = !aetherAdvancedSectionOpen
+            animateCollapsibleSection(aetherAdvancedSection, aetherAdvancedSectionOpen)
+            btnToggleAetherAdvanced.text = if (aetherAdvancedSectionOpen) {
+                "بستن تنظیمات پیشرفته ▴"
+            } else {
+                "تنظیمات پیشرفته ▾"
             }
         }
 
@@ -53319,7 +54672,22 @@ class MainActivity : AppCompatActivity() {
             showIkev2UriImportDialog()
         }
 
+        btnToggleIkev2AddConfig.setOnClickListener {
+            ikev2AddConfigSectionOpen = !ikev2AddConfigSectionOpen
+            animateCollapsibleSection(ikev2AddConfigSection, ikev2AddConfigSectionOpen)
+            btnToggleIkev2AddConfig.text = if (ikev2AddConfigSectionOpen) {
+                "بستن فرم کانفیگ ▴"
+            } else {
+                "+ اضافه کردن کانفیگ ▾"
+            }
+        }
+
         btnLoadSampleLegacy.setOnClickListener {
+            if (!ikev2AddConfigSectionOpen) {
+                ikev2AddConfigSectionOpen = true
+                animateCollapsibleSection(ikev2AddConfigSection, true)
+                btnToggleIkev2AddConfig.text = "بستن فرم کانفیگ ▴"
+            }
             ikev2ServerNameInput.setText("Sample-IKEv2")
             legacyPortInput.setText("4500")
             legacyHostInput.setText("vpn.example.com")
@@ -53331,7 +54699,8 @@ class MainActivity : AppCompatActivity() {
         }
         listOf(
             btnApplyV2ray, btnApplyWarp, btnApplyPsiphon, btnApplyLegacy,
-            btnImportIkev2Uri, btnSaveIkev2Server, btnAddV2raySub, btnGenerateWarp
+            btnImportIkev2Uri, btnSaveIkev2Server, btnAddV2raySub, btnGenerateWarp,
+            btnToggleAetherAdvanced, btnToggleIkev2AddConfig
         ).forEach { attachSubtleButtonSpring(it) }
 
         btnClearIkev2Inputs.setOnClickListener {
@@ -58481,6 +59850,7 @@ class MainActivity : AppCompatActivity() {
         updateRegimeUI()
         when (selectedProtocol) {
             "v2ray" -> startIsolatedV2rayConnection(attemptId)
+            "tor" -> startIsolatedTorConnection()
             "relay" -> startIsolatedRelayConnection()
             "dns" -> startIsolatedDnsConnection()
             else -> startIsolatedWarpConnection(attemptId)
@@ -58708,6 +60078,89 @@ class MainActivity : AppCompatActivity() {
             customDns = customDnsInput.text.toString().trim(),
             aiUnlockEnabled = chkAiUnlock.isChecked,
             aiUnlockDns = aiUnlockDnsInput.text.toString().trim()
+        )
+        startVpnWithProfile(nativeJson)
+    }
+
+    private fun saveTorPrefs() {
+        appPrefs().edit()
+            .putBoolean(KEY_TOR_VIA_AETHER, switchTorViaAether.isChecked)
+            .putString(KEY_TOR_EXIT_COUNTRY, torExitCountry)
+            .putString(KEY_TOR_BRIDGES, torBridgesInput.text.toString().trim())
+            .apply()
+    }
+
+    private fun updateTorUI() {
+        if (!::torExitCountryPickerText.isInitialized) return
+        val label = RamerConfigEngine.TOR_EXIT_COUNTRIES.firstOrNull { it.first == torExitCountry }?.second
+            ?: "خودکار (سریع‌ترین مسیر Tor)"
+        torExitCountryPickerText.text = "کشور خروجی Tor: $label"
+        val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
+        torStatusHint.text = "حالت فعلی: $chainText · رایگان و بدون نیاز به کلید"
+    }
+
+    private fun startIsolatedTorConnection() {
+        val viaAether = switchTorViaAether.isChecked
+        if (viaAether && !isWarpPsiphonPrivacyAccepted()) {
+            ensureWarpPsiphonPrivacyAccepted { startIsolatedTorConnection() }
+            return
+        }
+        if (!TorProcessManager.isTorBinaryPresent(this)) {
+            showInAppBanner("هسته بومی Tor (libtor.so) در این نسخه نصبی موجود نیست.", isError = true)
+            return
+        }
+        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
+        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
+        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
+        val torCookiePath = TorProcessManager.getControlCookieFile(this).absolutePath
+
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "tor",
+            regime = "auto",
+            endpoint = "",
+            sni = "",
+            sharedSecret = "ramer-tor-session",
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = effectiveActiveResolvers(),
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = maxOf(connectTimeoutSec, 150),
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customAetherOn,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue(),
+            masqueSni = if (customAetherOn) aetherMasqueSniValue() else "",
+            masqueDeepSni = switchWarpMasqueDeepSni.isChecked,
+            aetherH3Opener = aetherH3Opener,
+            aetherNat64Country = aetherNat64Country,
+            aetherHandshakeVia = aetherHandshakeVia,
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim(),
+            torViaAether = viaAether,
+            torExitCountry = torExitCountry,
+            torBridges = torBridgesInput.text.toString().trim(),
+            torSocksPort = 19050,
+            torControlPort = 19051,
+            torCookiePath = torCookiePath
         )
         startVpnWithProfile(nativeJson)
     }
@@ -59062,6 +60515,11 @@ class MainActivity : AppCompatActivity() {
                     switchIkev2AutoCa.isChecked = parsed.autoCa
                     suppressSettingChangePrompt = false
                     legacyErrorText.visibility = View.GONE
+                    if (!ikev2AddConfigSectionOpen) {
+                        ikev2AddConfigSectionOpen = true
+                        animateCollapsibleSection(ikev2AddConfigSection, true)
+                        btnToggleIkev2AddConfig.text = "بستن فرم کانفیگ ▴"
+                    }
                     val saved = upsertCurrentIkev2Server()
                     selectedProtocol = "relay"
                     currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("relay", currentRegime)
@@ -60917,6 +62375,7 @@ class MainActivity : AppCompatActivity() {
             "aether" to protoWarpBtn,
             "psiphon" to protoPsiphonBtn,
             "v2ray" to protoV2rayBtn,
+            "tor" to protoTorBtn,
             "relay" to protoLegacyBtn,
             "dns" to protoDnsBtn
         )
@@ -60924,6 +62383,7 @@ class MainActivity : AppCompatActivity() {
             val active = normalizedProto == key
             val activeBg = when (key) {
                 "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "tor" -> R.drawable.bg_btn_tile_active_purple
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
             }
@@ -60931,6 +62391,7 @@ class MainActivity : AppCompatActivity() {
                 "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
+                "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
                 else -> if (isDayTheme) "#0284C7" else "#38BDF8"
             }
@@ -61007,6 +62468,13 @@ class MainActivity : AppCompatActivity() {
                 homeProtocolSummaryText.text = "$chainPrefix · $modeTitle ($detail)"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
                 btnHomeQuickAction.text = "تنظیم Psiphon"
+            }
+            "tor" -> {
+                val ccText = if (torExitCountry == "auto") "خودکار" else torExitCountry.uppercase(Locale.US)
+                val chainPrefix = if (switchTorViaAether.isChecked) "Aether ← Tor" else "Tor مستقیم"
+                homeProtocolSummaryText.text = "$chainPrefix · خروجی: $ccText (رایگان، بدون نیاز به کلید)"
+                homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#6D28D9" else "#C4B5FD"))
+                btnHomeQuickAction.text = "تنظیم Tor"
             }
             "relay" -> {
                 val host = legacyHostInput.text.toString().trim()
@@ -61206,6 +62674,11 @@ class MainActivity : AppCompatActivity() {
                 else -> "Aether قطعی ۱۸-۱۹ دی: حداکثر استتار و تحمل اختلال با چندپورته شدن ترافیک."
             }
             "dns" -> "در پروتکل تونل DNS فقط حالت مستقیم (Direct) فعال است تا در زمان قطعی بدون وابستگی به شبکه‌های دیگر کار کند."
+            "tor" -> if (switchTorViaAether.isChecked) {
+                "Aether ← Tor: ابتدا تونل رمزنگاری‌شده Aether برقرار می‌شود، سپس شبکه Tor از داخل آن متصل می‌گردد (رایگان، بدون نیاز به کلید)."
+            } else {
+                "Tor مستقیم: اتصال بدون واسطه به شبکه Tor (در صورت اختلال اپراتور، گزینه «اتصال از طریق Aether» را روشن کنید)."
+            }
             "psiphon" -> when (currentRegime) {
                 "auto" -> "Psiphon خودکار هوشمند (Auto): رقابت همزمان پروتکل‌ها و سرورهای Psiphon در یک پاس سریع بدون معطلی کشوربه‌کشور."
                 "hyper" -> "Psiphon هایپر پرسرعت (Hyper-Flow): تقطیع سبک ۱۲-۲۲ بایتی ضدتراتل + بافر ۶۴KB بدون افت سرعت."
@@ -62186,7 +63659,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun initThemeBaseline() {
         val validBgKeys = setOf(
-            "bg_card", "bg_card_indigo", "bg_card_accent", "bg_section_glass",
+            "bg_card", "bg_card_indigo", "bg_card_purple", "bg_card_accent", "bg_section_glass",
             "bg_switch_card", "bg_input", "bg_btn_tile_idle", "bg_telemetry_down",
             "bg_telemetry_up", "bg_pill_badge", "bg_code_box", "bg_error_box",
             "bg_nav_idle", "bg_header_glass", "bg_bottom_dock", "bg_picker_dialog"
@@ -62195,6 +63668,7 @@ class MainActivity : AppCompatActivity() {
         val mapped = listOf(
             R.drawable.bg_card to "bg_card",
             R.drawable.bg_card_indigo to "bg_card_indigo",
+            R.drawable.bg_card_purple to "bg_card_purple",
             R.drawable.bg_card_accent to "bg_card_accent",
             R.drawable.bg_section_glass to "bg_section_glass",
             R.drawable.bg_switch_card to "bg_switch_card",
@@ -62276,6 +63750,7 @@ class MainActivity : AppCompatActivity() {
         val bgResLookup = mapOf(
             "bg_card" to (if (isDay) R.drawable.bg_card_day else R.drawable.bg_card),
             "bg_card_indigo" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_indigo),
+            "bg_card_purple" to (if (isDay) R.drawable.bg_card_indigo_day else R.drawable.bg_card_purple),
             "bg_card_accent" to (if (isDay) R.drawable.bg_card_accent_day else R.drawable.bg_card_accent),
             "bg_section_glass" to (if (isDay) R.drawable.bg_section_glass_day else R.drawable.bg_section_glass),
             "bg_switch_card" to (if (isDay) R.drawable.bg_switch_card_day else R.drawable.bg_switch_card),
@@ -62384,6 +63859,7 @@ class MainActivity : AppCompatActivity() {
                     btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu,
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
+                    btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
                     btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
@@ -62402,7 +63878,7 @@ class MainActivity : AppCompatActivity() {
                         btnPasteV2rayUri, btnImportV2rayFile, btnImportV2raySubFile, btnImportDnsFile, btnImportDnsResolversFile, btnToggleV2rayManualEditor, btnToggleV2rayAdvancedFields, btnLoadSampleUri, btnSaveV2rayConfig, btnScanIps, btnLoadSampleLegacy, btnSaveIkev2Server, btnPasteDnsUri, btnToggleDnsSsh, btnToggleDnsAdvanced, btnDnsTransportPicker, btnDnsRecordTypePicker, btnDnsTcpModePicker, btnDnsCountryPicker, btnDnsResolverModePicker, btnDnsDiscoveryListPicker, btnDnsScanSourcePicker, btnDnsScanWorkersPicker, btnCloseDnsServerSettings, btnCopyRawProfile, btnCopyProxyEndpoints, btnHomeV2raySubManage, btnPasteV2raySub, btnV2rayManualMenu, btnV2rayFreeMenu, btnV2raySubMenu, btnWarpConfigMenu, btnPsiphonConfigMenu, btnIkev2ListMenu, btnDnsServersListMenu, btnDnsSearchMenu -> {
                             v.setTextColor(Color.parseColor(idleTileTextHex()))
                         }
-                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer -> {
+                        btnImportV2rayQr, btnImportV2raySubQr, btnImportDnsQr, btnShareActiveV2ray, btnShareCurrentDns, btnShareDnsModalServer, btnToggleTorAdvanced, btnTorNewIdentity -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#A5B4FC"))
                         }
                         btnToggleRawProfile -> {
@@ -62411,7 +63887,7 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
+                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
                         }
                     }
@@ -62682,6 +64158,10 @@ class RamerVpnService : VpnService() {
         private fun fastInterruptNativeTunnelAsync() {
             Thread({
                 try {
+                    TorProcessManager.stopTor()
+                } catch (_: Throwable) {
+                }
+                try {
                     RamerNative.stopTunnel()
                 } catch (_: Throwable) {
                 }
@@ -62929,6 +64409,11 @@ class RamerVpnService : VpnService() {
         var localSocksAddr = "127.0.0.1:10808"
         var localHttpAddr = "127.0.0.1:10809"
         var psiphonViaAether = true
+        var torViaAether = true
+        var torSocksPort = 19050
+        var torControlPort = 19051
+        var torExitCountry = ""
+        var torBridges = ""
         var ikev2ViaAether = false
         var killSwitch = true
         var customDnsEnabled = false
@@ -62949,6 +64434,11 @@ class RamerVpnService : VpnService() {
             localSocksAddr = obj.optString("local_socks_addr", "127.0.0.1:10808")
             localHttpAddr = obj.optString("local_http_addr", "127.0.0.1:10809")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
+            torViaAether = obj.optBoolean("tor_via_aether", true)
+            torSocksPort = obj.optInt("tor_socks_port", 19050).coerceIn(1024, 65535)
+            torControlPort = obj.optInt("tor_control_port", 19051).coerceIn(1024, 65535)
+            torExitCountry = obj.optString("tor_exit_country", "").trim()
+            torBridges = obj.optString("tor_bridges", "")
             ikev2ViaAether = obj.optBoolean("ikev2_via_aether", false)
             killSwitch = obj.optBoolean("kill_switch", true)
             customDnsEnabled = obj.optBoolean("custom_dns_enabled", false)
@@ -62972,6 +64462,7 @@ class RamerVpnService : VpnService() {
             modeLabel = when (tunnelMode) {
                 "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
+                "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
                 "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh" -> "تونل کامل DNS (ضدقطعی)"
                 else -> if (tunnelRegime == "auto") "Aether مستقیم" else "Aether رایگان"
@@ -63015,6 +64506,7 @@ class RamerVpnService : VpnService() {
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime == "mci" -> 1120
                 (tunnelMode == "aether" || tunnelMode == "warp") && tunnelRegime in listOf("auto", "masque", "extreme", "severe", "blackout") -> 1200
                 tunnelMode == "psiphon" && (psiphonViaAether || tunnelRegime in listOf("severe", "blackout")) -> 1200
+                tunnelMode in listOf("tor", "onion", "tor-aether") -> if (torViaAether) 1180 else 1280
                 (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
                 tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
                 tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
@@ -63241,6 +64733,8 @@ class RamerVpnService : VpnService() {
             val deadlineMs = startWaitMs + (timeoutSec + 4) * 1000L
             var hasConnected = false
             var hasSeenNonIdleState = false
+            var torSpawned = false
+            val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -63254,7 +64748,32 @@ class RamerVpnService : VpnService() {
                     val countryLabel = RamerConfigEngine.countryDisplayLabel(countryCode)
                     val bytesDown = obj.optLong("bytes_down", 0L).coerceAtLeast(0L)
                     val bytesUp = obj.optLong("bytes_up", 0L).coerceAtLeast(0L)
+                    val torUpstreamSocks = obj.optString("tor_upstream_socks", "").trim()
                     val nowMs = System.currentTimeMillis()
+
+                    if (isTorSession && !torSpawned && torUpstreamSocks.isNotEmpty() && state == "connecting") {
+                        torSpawned = true
+                        val upstreamArg = if (torUpstreamSocks.equals("direct", ignoreCase = true)) null else torUpstreamSocks
+                        Thread({
+                            val ok = TorProcessManager.startTor(
+                                context = applicationContext,
+                                socksPort = torSocksPort,
+                                controlPort = torControlPort,
+                                upstreamSocksProxy = upstreamArg,
+                                exitCountry = torExitCountry,
+                                rawBridges = torBridges
+                            )
+                            if (!ok && sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+                                shutdownTunnelAndService(
+                                    TorProcessManager.lastError.ifEmpty { "اجرای هسته Tor ناموفق بود." },
+                                    "failed"
+                                )
+                            }
+                        }, "ramer-tor-launch").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
 
                     if (state == "idle") {
                         // Never exit prematurely at t=0 while nativeExecutor is still running stopActiveCoreLocked/StartTunnel!
@@ -63390,6 +64909,10 @@ class RamerVpnService : VpnService() {
 
     override fun onDestroy() {
         serviceDestroyed = true
+        try {
+            TorProcessManager.stopTor()
+        } catch (_: Throwable) {
+        }
         unregisterUnderlyingNetworkCallback()
         watchdogThread?.interrupt()
         watchdogThread = null
@@ -63900,6 +65423,12 @@ class RamerVpnService : VpnService() {
       content: goAetherEngine,
     },
     {
+      path: "core/transport/tor_engine.go",
+      language: "go",
+      description: "هسته رایگان Tor در Go (زنجیره پیش‌فرض Aether ← Tor، احراز هویت امن ControlPort با Cookie، DNS-over-TCP داخل تور و رله SOCKS5)",
+      content: goTorEngine,
+    },
+    {
       path: "core/transport/engine.go",
       language: "go",
       description: "موتور واقعی Go: تونل WireGuard-Chaos با تست صبورانه ۱۵ ثانیه‌ای IP ذخیره، Xray VLESS/VMess/Trojan بهینه، Psiphon چندحالته و قطع امن بدون کرش",
@@ -64068,6 +65597,12 @@ class RamerVpnService : VpnService() {
             description: "استایل کارت بنفش-نیلی گرادیانی برای داشبورد وضعیت و دکمه اتصال",
             content: bgCardIndigoXml,
           },
+    {
+      path: "android/app/src/main/res/drawable/bg_card_purple.xml",
+      language: "xml",
+      description: "کارت شیشه‌ای بنفش تیره برای پنل تنظیمات Tor",
+      content: bgCardPurpleXml,
+    },
           {
             path: "android/app/src/main/res/drawable/bg_input.xml",
             language: "xml",
@@ -64194,6 +65729,12 @@ class RamerVpnService : VpnService() {
             description: "کاشی دکمه فعال با گرادیانت نیلی",
             content: bgBtnTileActiveIndigoXml,
           },
+    {
+      path: "android/app/src/main/res/drawable/bg_btn_tile_active_purple.xml",
+      language: "xml",
+      description: "پس‌زمینه دکمه فعال بنفش برای پروتکل Tor",
+      content: bgBtnTileActivePurpleXml,
+    },
           {
             path: "android/app/src/main/res/drawable/bg_btn_tile_active_sky.xml",
             language: "xml",
@@ -64374,6 +65915,12 @@ class RamerVpnService : VpnService() {
             description: "آیکون برداری پروتکل Psiphon",
             content: icProtoPsiphonXml,
           },
+    {
+      path: "android/app/src/main/res/drawable/ic_proto_tor.xml",
+      language: "xml",
+      description: "آیکون برداری پروتکل Tor",
+      content: icProtoTorXml,
+    },
           {
             path: "android/app/src/main/res/drawable/ic_proto_v2ray.xml",
             language: "xml",
@@ -64491,6 +66038,12 @@ class RamerVpnService : VpnService() {
             description: "سرویس VpnService با انتقال تک‌مالکیت FD (قطع فوری) و دکمه قطع در نوتیفیکیشن",
             content: androidService,
           },
+    {
+      path: `android/app/src/main/java/${pkgPath}/TorProcessManager.kt`,
+      language: "kotlin",
+      description: "مدیریت فرآیند بومی libtor.so (احراز هویت Cookie، کشور خروجی، پل‌های سفارشی و SIGNAL NEWNYM)",
+      content: torProcessManagerKt,
+    },
         ]
       : []),
     {

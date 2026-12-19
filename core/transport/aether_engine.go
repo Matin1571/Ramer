@@ -5575,6 +5575,7 @@ type mciMasqueIdentity struct {
 	clientCert    tls.Certificate
 	serverPub     *ecdsa.PublicKey
 	localIPv4     netip.Addr
+	localIPv6     netip.Addr
 	endpoints     []string
 	ipv6Endpoints []string
 }
@@ -5965,6 +5966,7 @@ func enrollMciMasqueIdentityWithDialer(
 					Interface struct {
 						Addresses struct {
 							V4 string `json:"v4"`
+							V6 string `json:"v6"`
 						} `json:"addresses"`
 					} `json:"interface"`
 					Peers []struct {
@@ -5985,6 +5987,12 @@ func enrollMciMasqueIdentityWithDialer(
 			localV4, addrErr := netip.ParseAddr(v4Str)
 			if addrErr != nil {
 				localV4 = netip.MustParseAddr("172.16.0.2")
+			}
+			var localV6 netip.Addr
+			if v6Str := strings.TrimSpace(strings.Split(patchParsed.Config.Interface.Addresses.V6, "/")[0]); v6Str != "" {
+				if parsedV6, v6Err := netip.ParseAddr(v6Str); v6Err == nil && parsedV6.Is6() {
+					localV6 = parsedV6
+				}
 			}
 
 			var serverPub *ecdsa.PublicKey
@@ -6018,6 +6026,7 @@ func enrollMciMasqueIdentityWithDialer(
 					clientCert:    clientCert,
 					serverPub:     serverPub,
 					localIPv4:     localV4,
+					localIPv6:     localV6,
 					endpoints:     buildMciMasqueCandidateList(enrolledHost),
 					ipv6Endpoints: enrolledV6,
 				},
@@ -6355,8 +6364,12 @@ func (e *Engine) dialMciMasqueH3Leg(ctx context.Context, id *mciMasqueIdentity, 
 		return nil, errors.New("nil masque h3 response")
 	}
 
+	tunAddrs := []netip.Addr{localAddr}
+	if normalizeAetherNat64Country(e.profile.AetherNat64Country) != "off" && id.localIPv6.IsValid() {
+		tunAddrs = append(tunAddrs, id.localIPv6)
+	}
 	tunDev, tnet, tunErr := netstack.CreateNetTUN(
-		[]netip.Addr{localAddr},
+		tunAddrs,
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
 		mtu,
 	)
@@ -6485,8 +6498,12 @@ func (e *Engine) dialMciMasqueLegWithDialer(
 		mtuOverride = e.mciNetMTU()
 	}
 
+	tunAddrs := []netip.Addr{localAddr}
+	if normalizeAetherNat64Country(e.profile.AetherNat64Country) != "off" && id.localIPv6.IsValid() {
+		tunAddrs = append(tunAddrs, id.localIPv6)
+	}
 	tunDev, tnet, err := netstack.CreateNetTUN(
-		[]netip.Addr{localAddr},
+		tunAddrs,
 		[]netip.Addr{netip.MustParseAddr("1.1.1.1")},
 		mtuOverride,
 	)

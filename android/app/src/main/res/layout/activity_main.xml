@@ -578,10 +578,36 @@
                             android:textStyle="bold" />
 
                         <Button
-                            android:id="@+id/protoLegacyBtn"
+                            android:id="@+id/protoTorBtn"
                             android:layout_width="0dp"
                             android:layout_height="46dp"
                             android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_tor"
+                            android:gravity="center"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:stateListAnimator="@null"
+                            android:text="Tor رایگان"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/protoLegacyBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginEnd="4dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_btn_tile_idle"
                             android:tag="bg_btn_tile_idle"
@@ -595,25 +621,26 @@
                             android:textAllCaps="false"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
-                    </LinearLayout>
 
-                    <Button
-                        android:id="@+id/protoDnsBtn"
-                        android:layout_width="match_parent"
-                        android:layout_height="44dp"
-                        android:layout_marginTop="8dp"
-                        android:background="@drawable/bg_btn_tile_idle"
-                        android:tag="bg_btn_tile_idle"
-                        android:drawablePadding="6dp"
-                        android:drawableStart="@drawable/ic_proto_dns"
-                        android:gravity="center"
-                        android:paddingStart="14dp"
-                        android:paddingEnd="14dp"
-                        android:stateListAnimator="@null"
-                        android:text="تونل کامل DNS (ضدقطعی)"
-                        android:textAllCaps="false"
-                        android:textSize="11.5sp"
-                        android:textStyle="bold" />
+                        <Button
+                            android:id="@+id/protoDnsBtn"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginStart="4dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:drawablePadding="6dp"
+                            android:drawableStart="@drawable/ic_proto_dns"
+                            android:gravity="center"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="10dp"
+                            android:stateListAnimator="@null"
+                            android:text="تونل کامل DNS"
+                            android:textAllCaps="false"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
 
                     <!-- Clean 1-box summary of currently selected protocol -->
                     <LinearLayout
@@ -1129,6 +1156,23 @@
                         android:textStyle="bold" />
 
                     <Button
+                        android:id="@+id/subTabTor"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_margin="2dp"
+                        android:layout_weight="0.9"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:paddingStart="1dp"
+                        android:paddingEnd="1dp"
+                        android:maxLines="1"
+                        android:stateListAnimator="@null"
+                        android:text="Tor"
+                        android:textAllCaps="false"
+                        android:textSize="9.8sp"
+                        android:textStyle="bold" />
+
+                    <Button
                         android:id="@+id/subTabLegacy"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
@@ -1136,12 +1180,13 @@
                         android:layout_weight="1"
                         android:background="@drawable/bg_btn_tile_idle"
                         android:tag="bg_btn_tile_idle"
-                        android:paddingStart="2dp"
-                        android:paddingEnd="2dp"
+                        android:paddingStart="1dp"
+                        android:paddingEnd="1dp"
+                        android:maxLines="1"
                         android:stateListAnimator="@null"
                         android:text="IKEv2"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp"
+                        android:textSize="9.8sp"
                         android:textStyle="bold" />
 
                     <Button
@@ -1149,15 +1194,16 @@
                         android:layout_width="0dp"
                         android:layout_height="38dp"
                         android:layout_margin="2dp"
-                        android:layout_weight="0.9"
+                        android:layout_weight="0.85"
                         android:background="@drawable/bg_btn_tile_idle"
                         android:tag="bg_btn_tile_idle"
-                        android:paddingStart="2dp"
-                        android:paddingEnd="2dp"
+                        android:paddingStart="1dp"
+                        android:paddingEnd="1dp"
+                        android:maxLines="1"
                         android:stateListAnimator="@null"
                         android:text="DNS"
                         android:textAllCaps="false"
-                        android:textSize="10.5sp"
+                        android:textSize="9.8sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -2911,6 +2957,27 @@
                                 android:textStyle="bold" />
                         </LinearLayout>
 
+                        <Button
+                            android:id="@+id/btnToggleAetherAdvanced"
+                            android:layout_width="match_parent"
+                            android:layout_height="40dp"
+                            android:layout_marginBottom="8dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="تنظیمات پیشرفته ▾"
+                            android:textAllCaps="false"
+                            android:textColor="#38BDF8"
+                            android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/aetherAdvancedSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
                         <LinearLayout
                             android:id="@+id/aetherH3OpenerPickerBtn"
                             android:layout_width="match_parent"
@@ -3155,6 +3222,7 @@
                                 android:textColorHint="#64748B"
                                 android:textDirection="ltr"
                                 android:textSize="12.5sp" />
+                        </LinearLayout>
                         </LinearLayout>
 
                         <TextView
@@ -4089,6 +4157,207 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
+                <!-- Sub-panel T: Built-in Free Tor (Direct or Aether to Tor) -->
+                <LinearLayout
+                    android:id="@+id/panelConfigTor"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card_purple"
+                    android:tag="bg_card_purple"
+                    android:orientation="vertical"
+                    android:padding="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="شبکه آزاد Tor (رایگان و ضد سانسور)"
+                        android:textColor="#F8FAFC"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="تور رایگان است و نیازی به دریافت کلید یا ساخت حساب ندارد. به‌صورت پیش‌فرض ابتدا از Aether عبور داده می‌شود تا روی اینترنت‌های محدود هم راحت متصل شود."
+                        android:textColor="#DDD6FE"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:background="@drawable/bg_section_glass"
+                        android:tag="bg_section_glass"
+                        android:orientation="vertical"
+                        android:padding="12dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="متصل شدن از طریق Aether (Aether ← Tor)"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12.5sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="روشن (پیشنهادی): اول تونل Aether، سپس اتصال ایمن به شبکه Tor"
+                                    android:textColor="#C4B5FD"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <androidx.appcompat.widget.SwitchCompat
+                                android:id="@+id/switchTorViaAether"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:checked="true" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/torExitCountryPickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp">
+
+                            <TextView
+                                android:id="@+id/torExitCountryPickerText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="کشور خروجی Tor: خودکار (سریع‌ترین مسیر)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="▾"
+                                android:textColor="#C4B5FD"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
+                        <Button
+                            android:id="@+id/btnToggleTorAdvanced"
+                            android:layout_width="match_parent"
+                            android:layout_height="42dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_btn_tile_idle"
+                            android:tag="bg_btn_tile_idle"
+                            android:stateListAnimator="@null"
+                            android:text="تنظیمات پیشرفته ▾"
+                            android:textAllCaps="false"
+                            android:textColor="#DDD6FE"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/torAdvancedSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:text="پل‌های سفارشی Tor (اختیاری - هر خط یک Bridge):"
+                                android:textColor="#CBD5E1"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند؛ obfs4/webtunnel نیازمند افزونه خارجی است. در حالت Aether ← Tor معمولاً به پل نیاز ندارید."
+                                android:textColor="#A78BFA"
+                                android:textSize="10.2sp" />
+
+                            <EditText
+                                android:id="@+id/torBridgesInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:background="@drawable/bg_input"
+                                android:tag="bg_input"
+                                android:gravity="top|start"
+                                android:hint="Bridge IP:PORT FINGERPRINT (اختیاری)"
+                                android:inputType="textMultiLine|textNoSuggestions"
+                                android:minHeight="68dp"
+                                android:padding="10dp"
+                                android:textColor="#F8FAFC"
+                                android:textColorHint="#64748B"
+                                android:textSize="11.5sp" />
+
+                            <Button
+                                android:id="@+id/btnTorNewIdentity"
+                                android:layout_width="match_parent"
+                                android:layout_height="40dp"
+                                android:layout_marginTop="8dp"
+                                android:background="@drawable/bg_btn_tile_idle"
+                                android:tag="bg_btn_tile_idle"
+                                android:stateListAnimator="@null"
+                                android:text="تغییر هویت و IP جدید (New Circuit)"
+                                android:textAllCaps="false"
+                                android:textColor="#DDD6FE"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/torStatusHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="وضعیت: آماده اتصال رایگان Tor (بدون نیاز به کلید)"
+                            android:textColor="#A78BFA"
+                            android:textSize="11sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnApplyTor"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_tile_active_purple"
+                        android:stateListAnimator="@null"
+                        android:text="انتخاب Tor برای اتصال"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <!-- Sub-panel C: Native Go strongSwan-Compatible IKEv2 EAP-MSCHAPv2 (Direct or Aether to IKEv2) -->
                 <LinearLayout
                     android:id="@+id/panelConfigLegacy"
@@ -4153,6 +4422,27 @@
                         android:text="مذاکره کامل IKEv2 + EAP-MSCHAPv2 + ترافیک رمزنگاری‌شده ESP با پشتیبانی از چند سرور و تست پینگ واقعی"
                         android:textColor="#94A3B8"
                         android:textSize="11.5sp" />
+
+                    <Button
+                        android:id="@+id/btnToggleIkev2AddConfig"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_tile_idle"
+                        android:tag="bg_btn_tile_idle"
+                        android:stateListAnimator="@null"
+                        android:text="+ اضافه کردن کانفیگ ▾"
+                        android:textAllCaps="false"
+                        android:textColor="#38BDF8"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:id="@+id/ikev2AddConfigSection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                     <!-- CA Certificate: Select Automatically Toggle (Default ON, matching strongSwan Android) -->
                     <LinearLayout
@@ -4364,6 +4654,7 @@
                             android:textAllCaps="false"
                             android:textColor="#F87171"
                             android:textSize="11.5sp" />
+                    </LinearLayout>
                     </LinearLayout>
 
                     <Button

@@ -248,6 +248,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Fetch Official Tor GeoIP Databases (for Exit Country Selection)
+        run: |
+          mkdir -p android/app/src/main/assets/tor
+          curl -fsSL --retry 2 --max-time 30 "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip" -o android/app/src/main/assets/tor/geoip || rm -f android/app/src/main/assets/tor/geoip
+          curl -fsSL --retry 2 --max-time 30 "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip6" -o android/app/src/main/assets/tor/geoip6 || rm -f android/app/src/main/assets/tor/geoip6
+          ls -lh android/app/src/main/assets/tor/ || true
+
       - name: Build & R8-Obfuscate Release APKs and AAB
         working-directory: android
         env:
@@ -382,7 +389,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.2.1}"
+          APP_VERSION="${APP_VERSION:-1.2.2}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -396,10 +403,10 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه ${APP_VERSION}"
-            echo "- **ارتقا به هسته Aether v2.5.0:** پشتیبانی از \`--h3 --handshake-via\` (خروجی کشور دلخواه با Connection Migration در QUIC)، انتخاب کشور NAT64 در \`gool\` (\`NL\`، \`GB\`، \`FI\`، \`US\`)، شروع اتصال H3 با درخواست STUN برای جلوگیری از قطع شدن UDP، بهبود سرعت اسکن و پشتیبانی از چند SNI."
-            echo "- **رفع باگ WireGuard و Shadowsocks + ویرایشگر لیستی V2Ray:** اصلاح ارسال پارامترهای WireGuard/AmneziaWG و Shadowsocks، به‌روزرسانی هسته \`Xray-core\` به نسخه \`v26.7.28\` (سازگار با Go 1.26) و افزودن لیست‌های انتخابگر شبیه v2rayNG (مانند Fingerprint، Network، Security، Flow و...) در تنظیم دستی کانفیگ‌ها."
-            echo "- **افزودن «DNS دلخواه (Custom DNS)» و «فعال‌سازی هوش مصنوعی»:** امکان وارد کردن DNS دلخواه (IP یا DoH) و فعال‌سازی مسیر/DNS سازگار با سرویس‌های هوش مصنوعی (ChatGPT، Gemini، Claude و...) روی تمام پروتکل‌ها (Aether، Psiphon، V2Ray/Xray، IKEv2، WireGuard/AmneziaWG و تونل DNS)."
-            echo "- **حفظ قابلیت‌های نسخه قبل:** بخش «تنظیمات پروکسی» در سایفون (Psiphon) و بخش «تنظیم شخصی» در Aether همچنان با پایداری و اعتبارسنجی کامل فعال هستند."
+            echo "- **افزودن پروتکل رایگان Tor (کنار V2Ray):** پشتیبانی کامل از شبکه Tor داخلی (\`libtor.so\`) بدون نیاز به کلید یا اپلیکیشن جانبی، با قابلیت **اتصال از طریق Aether (Aether ← Tor)** روشن به‌صورت پیش‌فرض، انتخاب کشور خروجی، پل‌های سفارشی (اختیاری) و دکمه تغییر هویت / IP جدید (\`NEWNYM\`)."
+            echo "- **مرتب‌سازی بخش‌های شلوغ با انیمیشن کشویی:** افزودن دکمه «تنظیمات پیشرفته» در بخش Aether، دکمه «+ اضافه کردن کانفیگ» در بخش IKEv2 و بخش کشویی پیشرفته در Tor با انیمیشن نرم رو به پایین."
+            echo "- **رفع باگ WireGuard و بهبود NAT64 در Aether:** پشتیبانی از آدرس‌های براکت‌دار غیرمعمول \`[host:port/]:port\`، افزودن \`noKernelTun\` و \`allowedIPs\` برای سازگاری بهتر با v2rayNG، اصلاح تایپوی \`UDP/QUIC\` و افزودن IPv6 به تانل بیرونی MASQUE فقط در زمان انتخاب کشور NAT64."
+            echo "- **حفظ قابلیت‌های نسخه قبل:** Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال و پایدار باقی مانده‌اند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"

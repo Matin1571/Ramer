@@ -106,6 +106,12 @@ type ClientProfile struct {
 	AetherH3Opener         string   `json:"aether_h3_opener"`
 	AetherNat64Country     string   `json:"aether_nat64_country"`
 	AetherHandshakeVia     string   `json:"aether_handshake_via"`
+	TorViaAether           *bool    `json:"tor_via_aether"`
+	TorSocksPort           int      `json:"tor_socks_port"`
+	TorControlPort         int      `json:"tor_control_port"`
+	TorExitCountry         string   `json:"tor_exit_country"`
+	TorBridges             string   `json:"tor_bridges"`
+	TorCookiePath          string   `json:"tor_cookie_path"`
 	Ikev2Host           string   `json:"ikev2_host"`
 	Ikev2Port           int      `json:"ikev2_port"`
 	Ikev2ServerIdentity string   `json:"ikev2_server_identity"`
@@ -658,6 +664,9 @@ type Engine struct {
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
 	psiphonReady       atomic.Bool
+	torReady           atomic.Bool
+	torSocksAddr       atomic.Value
+	torUpstreamSocks   atomic.Value
 	dnsReady           atomic.Bool
 	proxyReady         atomic.Bool
 	connectState       atomic.Value // "connecting" | "connected" | "failed"
@@ -912,7 +921,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
-	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
+	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
 	bindPublicListeners := func() error {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
@@ -1071,6 +1080,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWarpSession()
 		case prof.Mode == "psiphon":
 			go eng.startPsiphonSession()
+		case isTorMode(prof.Mode):
+			go eng.startTorSession()
 		case isIkev2Mode(prof.Mode):
 			go eng.startIkev2Session()
 		case isDnsTunnelMode(prof.Mode):
@@ -1165,6 +1176,7 @@ func (e *Engine) markFailed(errMsg, transportMsg string) {
 	}
 	e.warpReady.Store(false)
 	e.psiphonReady.Store(false)
+	e.torReady.Store(false)
 	e.dnsReady.Store(false)
 	e.proxyReady.Store(false)
 	e.lastError.Store(errMsg)
@@ -1302,6 +1314,12 @@ func (e *Engine) triggerCountryProbeAsync() {
 						if sAddr := e.getPsiphonSocksAddr(); sAddr != "" {
 							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
 								return dialViaSocks5(sAddr, addr, 4*time.Second)
+							})
+						}
+					case "tor", "onion", "tor-aether":
+						if sAddr := e.getTorSocksAddr(); sAddr != "" {
+							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+								return dialViaSocks5(sAddr, addr, 8*time.Second)
 							})
 						}
 					case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
@@ -6904,8 +6922,9 @@ func GetStatsJSON() string {
 		down = manualDown
 	}
 
+	torUp := eng.getTorUpstreamSocksAddr()
 	return fmt.Sprintf(
-		`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"country_code":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q}`,
+		`{"running":%t,"tun_active":%t,"connect_state":%q,"connect_timeout_sec":%d,"warp_ready":%t,"proxy_ready":%t,"active_warp_endpoint":%q,"country_code":%q,"transport":%q,"last_error":%q,"regime":%q,"bytes_up":%d,"bytes_down":%d,"xray_version":%q,"tor_upstream_socks":%q}`,
 		eng.running.Load(),
 		eng.tunActive.Load(),
 		cstate,
@@ -6920,6 +6939,7 @@ func GetStatsJSON() string {
 		up,
 		down,
 		xraycore.Version(),
+		torUp,
 	)
 }
 
@@ -7071,6 +7091,7 @@ func (e *Engine) Stop() {
 		e.running.Store(false)
 		e.warpReady.Store(false)
 		e.psiphonReady.Store(false)
+		e.torReady.Store(false)
 		e.dnsReady.Store(false)
 		e.proxyReady.Store(false)
 		close(e.stopCh)
@@ -7567,6 +7588,10 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 		replySocks5Outcome(clientConn, 0x05)
 		return
 
+	case isTorMode(e.profile.Mode):
+		e.handleTorStream(clientConn, targetAddr)
+		return
+
 	case isIkev2Mode(e.profile.Mode):
 		e.handleIkev2Stream(clientConn, targetAddr)
 		return
@@ -7824,6 +7849,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	if e.profile.Mode == "psiphon" {
 		if port == 53 {
 			if resp, err := e.resolvePsiphonTunneledDNS(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
+	if isTorMode(e.profile.Mode) {
+		if port == 53 {
+			if resp, err := e.resolveTorTunneledDNS(payload); err == nil && len(resp) > 0 {
 				e.bytesDown.Add(int64(len(resp)))
 				out := append(append([]byte(nil), hdr...), resp...)
 				_, _ = udpConn.WriteToUDP(out, clientAddr)
