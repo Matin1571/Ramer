@@ -4245,6 +4245,15 @@
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp">
 
+                            <ImageView
+                                android:id="@+id/torExitCountryFlagImage"
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:layout_marginEnd="8dp"
+                                android:contentDescription="پرچم کشور خروجی Tor"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_flag_globe" />
+
                             <TextView
                                 android:id="@+id/torExitCountryPickerText"
                                 android:layout_width="0dp"

@@ -521,6 +521,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelConfigDns: LinearLayout
     private lateinit var switchTorViaAether: SwitchCompat
     private lateinit var torExitCountryPickerBtn: LinearLayout
+    private lateinit var torExitCountryFlagImage: ImageView
     private lateinit var torExitCountryPickerText: TextView
     private lateinit var btnToggleTorAdvanced: Button
     private lateinit var torAdvancedSection: LinearLayout
@@ -1712,6 +1713,7 @@ class MainActivity : AppCompatActivity() {
         panelConfigDns = findViewById(R.id.panelConfigDns)
         switchTorViaAether = findViewById(R.id.switchTorViaAether)
         torExitCountryPickerBtn = findViewById(R.id.torExitCountryPickerBtn)
+        torExitCountryFlagImage = findViewById(R.id.torExitCountryFlagImage)
         torExitCountryPickerText = findViewById(R.id.torExitCountryPickerText)
         btnToggleTorAdvanced = findViewById(R.id.btnToggleTorAdvanced)
         torAdvancedSection = findViewById(R.id.torAdvancedSection)
@@ -10034,6 +10036,9 @@ class MainActivity : AppCompatActivity() {
         val label = RamerConfigEngine.TOR_EXIT_COUNTRIES.firstOrNull { it.first == torExitCountry }?.second
             ?: "خودکار (سریع‌ترین مسیر Tor)"
         torExitCountryPickerText.text = "کشور خروجی Tor: $label"
+        if (::torExitCountryFlagImage.isInitialized) {
+            bindFlagToViews(torExitCountry, torExitCountryFlagImage, null)
+        }
         val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
         torStatusHint.text = "حالت فعلی: $chainText · رایگان و بدون نیاز به کلید"
     }

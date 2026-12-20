@@ -422,7 +422,8 @@ jobs:
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (انتشار رسمی / Release)"
             echo "- **افزودن پروتکل رایگان Tor (کنار V2Ray در صفحه اصلی):** پشتیبانی از اتصال مستقیم و زنجیره‌ای **Aether ← Tor** (به‌صورت پیش‌فرض روشن و بهینه‌سازی‌شده بر اساس هسته Aether برای اتصال سریع‌تر)، احراز هویت \\\`CookieAuthentication\\\` و دکمه «هویت جدید» (\\\`NEWNYM\\\`)."
-            echo "- **تکمیل لیست تمام کشورهای خروجی Tor:** افزودن بیش از ۲۰۰ کشور جهان (از جمله دانمارک \\\`DK\\\`، استرالیا \\\`AU\\\` و تمام ۶۶ پرچم داخلی) با جستجوی سریع فارسی و انگلیسی، نمایش نام فارسی کشور در صفحه اصلی و نوتیفیکیشن، و رفع باگ انتخاب استرالیا (\\\`AU\\\`)."
+            echo "- **لیست واقعی و تاییدشده کشورهای خروجی Tor:** ثبت دقیق **۵۰ کشور واقعی دارای رله خروجی فعال Tor** (بر اساس داده رسمی Onionoo، از جمله دانمارک \\\`DK\\\`، استرالیا \\\`AU\\\`، بوسنی، شیلی، پرو، کاستاریکا، سیشل، جزایر ویرجین بریتانیا و اسرائیل — بدون ایران و کشورهای فاقد سرور خروجی Tor) با جستجوی سریع فارسی و انگلیسی، نمایش نام فارسی کشور و رفع باگ انتخاب استرالیا (\\\`AU\\\`)."
+            echo "- **پرچم‌های رسمی TossFace در تمام بخش‌های Tor:** افزودن ۷ پرچم رسمی TossFace جامانده (\\\`ba\\\`، \\\`cl\\\`، \\\`pe\\\`، \\\`vg\\\`، \\\`sc\\\`، \\\`cr\\\`، \\\`il\\\`) به مجموعه ۷۴ پرچم برداری اپلیکیشن، افزودن پرچم TossFace به دکمه انتخاب کشور Tor و نمایش پرچم TossFace بدون هیچ ایموجی سیستمی هم در لیست کشورها و هم در صفحه اصلی پس از اتصال."
             echo "- **رفع مشکل عدم نمایش کشور متصل‌شده Tor در صفحه اصلی:** تشخیص مطمئن و سه‌لایه کشور خروجی (استعلام فوری از \\\`ControlPort\\\` محلی \\\`circuit-status → ns/id → ip-to-country\\\`، سرورهای کمکی سازگار با Tor مانند \\\`ifconfig.co\\\` و \\\`ipinfo.io\\\` با ۶ تلاش مجدد، و به‌روزرسانی خودکار کشور هنگام زدن «هویت جدید»)."
             echo "- **رفع خطای پیکربندی Tor (\\\`Reading config failed\\\`):** اصلاح گزینه \\\`GeoIPv6File\\\` در \\\`torrc\\\`، حذف گزینه‌های تداخلی، اعتبارسنجی آدرس پروکسی بالادستی و نمایش دقیق هشدارهای \\\`[warn]\\\` برای عیب‌یابی سریع."
             echo "- **بهبود نوار پایین Liquid Glass زنده:** تبدیل افکت شیشه‌ای دکمه‌های پایین به حالت **زنده و واکنش‌گرا** تا هنگام اسکرول صفحه، رنگ و بلور زیر نوار به‌صورت لحظه‌ای با محتوای زیرین تغییر کند."
@@ -40907,6 +40908,15 @@ dependencies {
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp">
 
+                            <ImageView
+                                android:id="@+id/torExitCountryFlagImage"
+                                android:layout_width="20dp"
+                                android:layout_height="20dp"
+                                android:layout_marginEnd="8dp"
+                                android:contentDescription="پرچم کشور خروجی Tor"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_flag_globe" />
+
                             <TextView
                                 android:id="@+id/torExitCountryPickerText"
                                 android:layout_width="0dp"
@@ -45808,226 +45818,61 @@ object RamerConfigEngine {
         "au" to "استرالیا (AU · Australia)"
     )
 
+    // Verified live against Tor Project Onionoo (running=true, flag=Exit):
+    // 50 active exit relay countries — no Iran or countries without Tor exit relays.
+    // Every country code here has a matching TossFace vector drawable (ic_flag_<code>.xml).
     val TOR_EXIT_COUNTRIES = listOf(
         "auto" to "خودکار (سریع‌ترین مسیر Tor)",
-        // Popular / high-capacity Tor exit countries first
-        "de" to "آلمان (DE · Germany)",
-        "nl" to "هلند (NL · Netherlands)",
-        "ch" to "سوئیس (CH · Switzerland)",
-        "se" to "سوئد (SE · Sweden)",
-        "fi" to "فنلاند (FI · Finland)",
-        "dk" to "دانمارک (DK · Denmark)",
-        "no" to "نروژ (NO · Norway)",
-        "fr" to "فرانسه (FR · France)",
-        "gb" to "انگلیس (GB · United Kingdom)",
         "us" to "آمریکا (US · United States)",
-        "ca" to "کانادا (CA · Canada)",
+        "nl" to "هلند (NL · Netherlands)",
+        "de" to "آلمان (DE · Germany)",
+        "se" to "سوئد (SE · Sweden)",
         "at" to "اتریش (AT · Austria)",
-        "be" to "بلژیک (BE · Belgium)",
-        "es" to "اسپانیا (ES · Spain)",
-        "it" to "ایتالیا (IT · Italy)",
-        "ie" to "ایرلند (IE · Ireland)",
-        "pt" to "پرتغال (PT · Portugal)",
-        "pl" to "لهستان (PL · Poland)",
-        "cz" to "جمهوری چک (CZ · Czechia)",
+        "fr" to "فرانسه (FR · France)",
         "ro" to "رومانی (RO · Romania)",
-        "lu" to "لوکزامبورگ (LU · Luxembourg)",
-        "is" to "ایسلند (IS · Iceland)",
-        "bg" to "بلغارستان (BG · Bulgaria)",
-        "hu" to "مجارستان (HU · Hungary)",
-        "sk" to "اسلواکی (SK · Slovakia)",
-        "si" to "اسلوونی (SI · Slovenia)",
-        "hr" to "کرواسی (HR · Croatia)",
-        "gr" to "یونان (GR · Greece)",
-        "ee" to "استونی (EE · Estonia)",
-        "lv" to "لتونی (LV · Latvia)",
-        "lt" to "لیتوانی (LT · Lithuania)",
-        "md" to "مولداوی (MD · Moldova)",
-        "rs" to "صربستان (RS · Serbia)",
-        "al" to "آلبانی (AL · Albania)",
-        "ua" to "اوکراین (UA · Ukraine)",
-        "ru" to "روسیه (RU · Russia)",
-        "tr" to "ترکیه (TR · Turkey)",
-        "cy" to "قبرس (CY · Cyprus)",
-        "jp" to "ژاپن (JP · Japan)",
+        "ch" to "سوئیس (CH · Switzerland)",
+        "no" to "نروژ (NO · Norway)",
+        "pl" to "لهستان (PL · Poland)",
         "sg" to "سنگاپور (SG · Singapore)",
-        "hk" to "هنگ‌کنگ (HK · Hong Kong)",
-        "kr" to "کره جنوبی (KR · South Korea)",
-        "tw" to "تایوان (TW · Taiwan)",
-        "in" to "هند (IN · India)",
-        "id" to "اندونزی (ID · Indonesia)",
-        "my" to "مالزی (MY · Malaysia)",
-        "th" to "تایلند (TH · Thailand)",
-        "vn" to "ویتنام (VN · Vietnam)",
-        "ph" to "فیلیپین (PH · Philippines)",
-        "au" to "استرالیا (AU · Australia)",
-        "nz" to "نیوزیلند (NZ · New Zealand)",
-        "ae" to "امارات (AE · UAE)",
-        "sa" to "عربستان (SA · Saudi Arabia)",
-        "qa" to "قطر (QA · Qatar)",
-        "kw" to "کویت (KW · Kuwait)",
-        "bh" to "بحرین (BH · Bahrain)",
-        "om" to "عمان (OM · Oman)",
-        "am" to "ارمنستان (AM · Armenia)",
-        "ge" to "گرجستان (GE · Georgia)",
-        "az" to "آذربایجان (AZ · Azerbaijan)",
-        "kz" to "قزاقستان (KZ · Kazakhstan)",
-        "br" to "برزیل (BR · Brazil)",
-        "ar" to "آرژانتین (AR · Argentina)",
-        "mx" to "مکزیک (MX · Mexico)",
+        "dk" to "دانمارک (DK · Denmark)",
+        "fi" to "فنلاند (FI · Finland)",
+        "it" to "ایتالیا (IT · Italy)",
+        "hu" to "مجارستان (HU · Hungary)",
+        "cz" to "جمهوری چک (CZ · Czechia)",
+        "ua" to "اوکراین (UA · Ukraine)",
+        "bg" to "بلغارستان (BG · Bulgaria)",
         "za" to "آفریقای جنوبی (ZA · South Africa)",
-        // All remaining world countries & territories (ISO 3166-1 alpha-2)
-        "ad" to "آندورا (AD · Andorra)",
-        "af" to "افغانستان (AF · Afghanistan)",
-        "ag" to "آنتیگوا و باربودا (AG · Antigua & Barbuda)",
-        "ai" to "آنگویلا (AI · Anguilla)",
-        "ao" to "آنگولا (AO · Angola)",
-        "aw" to "آروبا (AW · Aruba)",
-        "ax" to "جزایر آلند (AX · Aland Islands)",
-        "ba" to "بوسنی و هرزگوین (BA · Bosnia & Herzegovina)",
-        "bb" to "باربادوس (BB · Barbados)",
-        "bd" to "بنگلادش (BD · Bangladesh)",
-        "bf" to "بورکینافاسو (BF · Burkina Faso)",
-        "bi" to "بوروندی (BI · Burundi)",
-        "bj" to "بنین (BJ · Benin)",
-        "bm" to "برمودا (BM · Bermuda)",
-        "bn" to "برونئی (BN · Brunei)",
-        "bo" to "بولیوی (BO · Bolivia)",
-        "bs" to "باهاما (BS · Bahamas)",
-        "bt" to "بوتان (BT · Bhutan)",
-        "bw" to "بوتسوانا (BW · Botswana)",
-        "by" to "بلاروس (BY · Belarus)",
-        "bz" to "بلیز (BZ · Belize)",
-        "cd" to "جمهوری دموکراتیک کنگو (CD · DR Congo)",
-        "cf" to "جمهوری آفریقای مرکزی (CF · Central African Republic)",
-        "cg" to "جمهوری کنگو (CG · Congo)",
-        "ci" to "ساحل عاج (CI · Cote d'Ivoire)",
+        "is" to "ایسلند (IS · Iceland)",
+        "ba" to "بوسنی و هرزگوین (BA · Bosnia and Herzegovina)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "hk" to "هنگ‌کنگ (HK · Hong Kong)",
+        "id" to "اندونزی (ID · Indonesia)",
+        "md" to "مولداوی (MD · Moldova)",
+        "lt" to "لیتوانی (LT · Lithuania)",
+        "my" to "مالزی (MY · Malaysia)",
+        "ca" to "کانادا (CA · Canada)",
+        "rs" to "صربستان (RS · Serbia)",
+        "vn" to "ویتنام (VN · Vietnam)",
+        "hr" to "کرواسی (HR · Croatia)",
+        "tw" to "تایوان (TW · Taiwan)",
         "cl" to "شیلی (CL · Chile)",
-        "cm" to "کامرون (CM · Cameroon)",
-        "cn" to "چین (CN · China)",
-        "co" to "کلمبیا (CO · Colombia)",
-        "cr" to "کاستاریکا (CR · Costa Rica)",
-        "cu" to "کوبا (CU · Cuba)",
-        "cv" to "کیپ‌ورد (CV · Cabo Verde)",
-        "cw" to "کوراسائو (CW · Curacao)",
-        "dj" to "جیبوتی (DJ · Djibouti)",
-        "dm" to "دومینیکا (DM · Dominica)",
-        "do" to "جمهوری دومینیکن (DO · Dominican Republic)",
-        "dz" to "الجزایر (DZ · Algeria)",
-        "ec" to "اکوادور (EC · Ecuador)",
-        "eg" to "مصر (EG · Egypt)",
-        "er" to "اریتره (ER · Eritrea)",
-        "et" to "اتیوپی (ET · Ethiopia)",
-        "fj" to "فیجی (FJ · Fiji)",
-        "fo" to "جزایر فارو (FO · Faroe Islands)",
-        "ga" to "گابن (GA · Gabon)",
-        "gd" to "گرنادا (GD · Grenada)",
-        "gf" to "گویان فرانسه (GF · French Guiana)",
-        "gg" to "گرنزی (GG · Guernsey)",
-        "gh" to "غنا (GH · Ghana)",
-        "gi" to "جبل‌الطارق (GI · Gibraltar)",
-        "gl" to "گرینلند (GL · Greenland)",
-        "gm" to "گامبیا (GM · Gambia)",
-        "gn" to "گینه (GN · Guinea)",
-        "gp" to "گوادلوپ (GP · Guadeloupe)",
-        "gq" to "گینه استوایی (GQ · Equatorial Guinea)",
-        "gt" to "گواتمالا (GT · Guatemala)",
-        "gu" to "گوام (GU · Guam)",
-        "gw" to "گینه بیسائو (GW · Guinea-Bissau)",
-        "gy" to "گویان (GY · Guyana)",
-        "hn" to "هندوراس (HN · Honduras)",
-        "ht" to "هائیتی (HT · Haiti)",
-        "il" to "اسرائیل (IL · Israel)",
-        "im" to "جزیره من (IM · Isle of Man)",
-        "iq" to "عراق (IQ · Iraq)",
-        "ir" to "ایران (IR · Iran)",
-        "je" to "جرزی (JE · Jersey)",
-        "jm" to "جامائیکا (JM · Jamaica)",
-        "jo" to "اردن (JO · Jordan)",
-        "ke" to "کنیا (KE · Kenya)",
-        "kg" to "قرقیزستان (KG · Kyrgyzstan)",
-        "kh" to "کامبوج (KH · Cambodia)",
-        "ki" to "کیریباتی (KI · Kiribati)",
-        "km" to "کومور (KM · Comoros)",
-        "kn" to "سنت کیتس و نویس (KN · Saint Kitts & Nevis)",
-        "kp" to "کره شمالی (KP · North Korea)",
-        "ky" to "جزایر کیمن (KY · Cayman Islands)",
-        "la" to "لائوس (LA · Laos)",
-        "lb" to "لبنان (LB · Lebanon)",
-        "lc" to "سنت لوسیا (LC · Saint Lucia)",
-        "li" to "لیختن‌اشتاین (LI · Liechtenstein)",
-        "lk" to "سری‌لانکا (LK · Sri Lanka)",
-        "lr" to "لیبریا (LR · Liberia)",
-        "ls" to "لسوتو (LS · Lesotho)",
-        "ly" to "لیبی (LY · Libya)",
-        "ma" to "مراکش (MA · Morocco)",
-        "mc" to "موناکو (MC · Monaco)",
-        "me" to "مونته‌نگرو (ME · Montenegro)",
-        "mg" to "ماداگاسکار (MG · Madagascar)",
-        "mk" to "مقدونیه شمالی (MK · North Macedonia)",
-        "ml" to "مالی (ML · Mali)",
-        "mm" to "میانمار (MM · Myanmar)",
-        "mn" to "مغولستان (MN · Mongolia)",
-        "mo" to "ماکائو (MO · Macao)",
-        "mq" to "مارتینیک (MQ · Martinique)",
-        "mr" to "موریتانی (MR · Mauritania)",
-        "mt" to "مالت (MT · Malta)",
-        "mu" to "موریس (MU · Mauritius)",
-        "mv" to "مالدیو (MV · Maldives)",
-        "mw" to "مالاوی (MW · Malawi)",
-        "mz" to "موزامبیک (MZ · Mozambique)",
-        "na" to "نامیبیا (NA · Namibia)",
-        "nc" to "کالدونیای جدید (NC · New Caledonia)",
-        "ne" to "نیجر (NE · Niger)",
-        "ng" to "نیجریه (NG · Nigeria)",
-        "ni" to "نیکاراگوئه (NI · Nicaragua)",
-        "np" to "نپال (NP · Nepal)",
-        "pa" to "پاناما (PA · Panama)",
+        "ee" to "استونی (EE · Estonia)",
         "pe" to "پرو (PE · Peru)",
-        "pf" to "پلی‌نزی فرانسه (PF · French Polynesia)",
-        "pg" to "پاپوآ گینه نو (PG · Papua New Guinea)",
-        "pk" to "پاکستان (PK · Pakistan)",
-        "pr" to "پورتوریکو (PR · Puerto Rico)",
-        "ps" to "فلسطین (PS · Palestine)",
-        "py" to "پاراگوئه (PY · Paraguay)",
-        "re" to "رئونیون (RE · Reunion)",
-        "rw" to "رواندا (RW · Rwanda)",
-        "sb" to "جزایر سلیمان (SB · Solomon Islands)",
-        "sc" to "سیشل (SC · Seychelles)",
-        "sd" to "سودان (SD · Sudan)",
-        "sl" to "سیرالئون (SL · Sierra Leone)",
-        "sm" to "سان‌مارینو (SM · San Marino)",
-        "sn" to "سنگال (SN · Senegal)",
-        "so" to "سومالی (SO · Somalia)",
-        "sr" to "سورینام (SR · Suriname)",
-        "ss" to "سودان جنوبی (SS · South Sudan)",
-        "st" to "سائوتومه و پرنسیپ (ST · Sao Tome & Principe)",
-        "sv" to "السالوادور (SV · El Salvador)",
-        "sy" to "سوریه (SY · Syria)",
-        "sz" to "اسواتینی (SZ · Eswatini)",
-        "td" to "چاد (TD · Chad)",
-        "tg" to "توگو (TG · Togo)",
-        "tj" to "تاجیکستان (TJ · Tajikistan)",
-        "tl" to "تیمور شرقی (TL · Timor-Leste)",
-        "tm" to "ترکمنستان (TM · Turkmenistan)",
-        "tn" to "تونس (TN · Tunisia)",
-        "to" to "تونگا (TO · Tonga)",
-        "tt" to "ترینیداد و توباگو (TT · Trinidad & Tobago)",
-        "tz" to "تانزانیا (TZ · Tanzania)",
-        "ug" to "اوگاندا (UG · Uganda)",
-        "uy" to "اروگوئه (UY · Uruguay)",
-        "uz" to "ازبکستان (UZ · Uzbekistan)",
-        "va" to "واتیکان (VA · Vatican City)",
-        "vc" to "سنت وینسنت و گرنادین‌ها (VC · Saint Vincent & Grenadines)",
-        "ve" to "ونزوئلا (VE · Venezuela)",
+        "tr" to "ترکیه (TR · Turkey)",
         "vg" to "جزایر ویرجین بریتانیا (VG · British Virgin Islands)",
-        "vi" to "جزایر ویرجین آمریکا (VI · US Virgin Islands)",
-        "vu" to "وانواتو (VU · Vanuatu)",
-        "ws" to "ساموآ (WS · Samoa)",
-        "xk" to "کوزوو (XK · Kosovo)",
-        "ye" to "یمن (YE · Yemen)",
-        "zm" to "زامبیا (ZM · Zambia)",
-        "zw" to "زیمبابوه (ZW · Zimbabwe)"
+        "nz" to "نیوزیلند (NZ · New Zealand)",
+        "sc" to "سیشل (SC · Seychelles)",
+        "au" to "استرالیا (AU · Australia)",
+        "es" to "اسپانیا (ES · Spain)",
+        "cr" to "کاستاریکا (CR · Costa Rica)",
+        "mx" to "مکزیک (MX · Mexico)",
+        "kr" to "کره جنوبی (KR · South Korea)",
+        "si" to "اسلوونی (SI · Slovenia)",
+        "lu" to "لوکزامبورگ (LU · Luxembourg)",
+        "az" to "آذربایجان (AZ · Azerbaijan)",
+        "jp" to "ژاپن (JP · Japan)",
+        "il" to "اسرائیل (IL · Israel)",
+        "be" to "بلژیک (BE · Belgium)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -51477,6 +51322,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelConfigDns: LinearLayout
     private lateinit var switchTorViaAether: SwitchCompat
     private lateinit var torExitCountryPickerBtn: LinearLayout
+    private lateinit var torExitCountryFlagImage: ImageView
     private lateinit var torExitCountryPickerText: TextView
     private lateinit var btnToggleTorAdvanced: Button
     private lateinit var torAdvancedSection: LinearLayout
@@ -52668,6 +52514,7 @@ class MainActivity : AppCompatActivity() {
         panelConfigDns = findViewById(R.id.panelConfigDns)
         switchTorViaAether = findViewById(R.id.switchTorViaAether)
         torExitCountryPickerBtn = findViewById(R.id.torExitCountryPickerBtn)
+        torExitCountryFlagImage = findViewById(R.id.torExitCountryFlagImage)
         torExitCountryPickerText = findViewById(R.id.torExitCountryPickerText)
         btnToggleTorAdvanced = findViewById(R.id.btnToggleTorAdvanced)
         torAdvancedSection = findViewById(R.id.torAdvancedSection)
@@ -60990,6 +60837,9 @@ class MainActivity : AppCompatActivity() {
         val label = RamerConfigEngine.TOR_EXIT_COUNTRIES.firstOrNull { it.first == torExitCountry }?.second
             ?: "خودکار (سریع‌ترین مسیر Tor)"
         torExitCountryPickerText.text = "کشور خروجی Tor: $label"
+        if (::torExitCountryFlagImage.isInitialized) {
+            bindFlagToViews(torExitCountry, torExitCountryFlagImage, null)
+        }
         val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
         torStatusHint.text = "حالت فعلی: $chainText · رایگان و بدون نیاز به کلید"
     }
@@ -66279,7 +66129,7 @@ class RamerVpnService : VpnService() {
 
 ### ۲. موتور رایگان Tor (جدید در نسخه 1.3.0)
 - قرارگیری دکمه **رایگان Tor** در کنار V2Ray در صفحه اصلی با قابلیت اتصال مستقیم یا زنجیره‌ای **Aether ← Tor** (به‌صورت پیش‌فرض روشن و بهینه‌سازی‌شده بر اساس هسته Aether برای اتصال سریع‌تر).
-- **انتخاب تمام کشورهای جهان (بیش از ۲۰۰ کشور)** از جمله دانمارک (\`DK\`)، استرالیا (\`AU\`) و تمام ۶۶ پرچم داخلی اپلیکیشن، با جستجوی سریع فارسی/انگلیسی و نمایش نام فارسی کشور در صفحه اصلی و نوتیفیکیشن.
+- **انتخاب ۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، از جمله دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد رله خروجی)، با جستجوی سریع فارسی/انگلیسی و **پرچم‌های رسمی TossFace** هم در دکمه انتخاب، هم در لیست و هم در صفحه اصلی.
 - **تشخیص مطمئن و سه‌لایه کشور متصل‌شده در صفحه اصلی**: استعلام فوری از \`ControlPort\` محلی Tor (\`circuit-status → ns/id → ip-to-country\`)، بررسی جایگزین با سرورهای سازگار با Tor (\`ifconfig.co\` و \`ipinfo.io\`) و به‌روزرسانی خودکار هنگام زدن دکمه **هویت جدید (\`NEWNYM\`)**.
 - پشتیبانی از \`CookieAuthentication\`، پیکربندی استاندارد \`GeoIPv6File\` بدون گزینه‌های تداخلی، اعتبارسنجی پروکسی بالادستی و نمایش دقیق هشدارهای \`[warn]\`.
 
@@ -66329,7 +66179,7 @@ class RamerVpnService : VpnService() {
 
 ## خلاصه تغییرات مهم تا نسخه رسمی 1.3.0
 - افزودن پروتکل رایگان **Tor** (کنار V2Ray) همراه با اتصال زنجیره‌ای **Aether ← Tor**، دکمه **هویت جدید (\`NEWNYM\`)**، اصلاح \`GeoIPv6File\` و پیام‌های خطای \`[warn]\`.
-- افزودن **بیش از ۲۰۰ کشور خروجی Tor** (شامل دانمارک \`DK\`، استرالیا \`AU\` و تمام ۶۶ پرچم داخلی) و رفع باگ نمایش ندادن کشور متصل‌شده در صفحه اصلی با تشخیص سه‌لایه (\`ControlPort\` + سرویس‌های کمکی + به‌روزرسانی پس از \`NEWNYM\`).
+- افزودن **۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، شامل دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد سرور خروجی)، تکمیل **پرچم‌های رسمی TossFace** برای تمام ۵۰ کشور هم در لیست/دکمه انتخاب Tor و هم در صفحه اصلی، و رفع باگ نمایش ندادن کشور متصل‌شده با تشخیص سه‌لایه (\`ControlPort\` + سرویس‌های کمکی + به‌روزرسانی پس از \`NEWNYM\`).
 - تبدیل نوار پایین **Liquid Glass** به حالت **زنده و واکنش‌گرا به اسکرول صفحه**.
 - افزودن شبکه جدید **چرخشی ضدتراتل (\`flow-rotate\`)** در **IKEv2** برای جلوگیری از افت سرعت در اتصال‌های طولانی‌مدت.
 - رفع مشکلات **WireGuard** (لینک‌های دارای براکت و خطای \`amnezia bind closed\`)، افزودن ویرایشگر دستی کامل به سبک **v2rayNG**، پشتیبانی از **NAT64 IPv6 Outer TUN**، و بهبود **Shadowsocks**.

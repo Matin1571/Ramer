@@ -665,7 +665,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 185);
+  assert.equal(files.length, 192);
   const keepXmlEntry = files.find((f) => f.path === 'android/app/src/main/res/raw/keep.xml');
   assert.ok(keepXmlEntry);
   assert.match(keepXmlEntry.content, /tools:keep="@drawable\/ic_flag_\*"/);
@@ -3759,12 +3759,13 @@ test('v1.2.4 Tor torrc uses valid GeoIPv6File, drops conflicting options, preser
   }
 });
 
-test('v1.3.0 release: full Tor exit country list (DK/AU/all 66 flags + 200+ countries), reliable exit country detection, and full parity', () => {
+test('v1.3.0 release: real active Tor exit countries only (no IR/non-exit), 100% TossFace flags, reliable exit country detection, and full parity', () => {
   const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
   const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
   const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
   const torMgrKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/TorProcessManager.kt', 'utf8');
   const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
   const torGo = fs.readFileSync('core/transport/tor_engine.go', 'utf8');
   const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
   const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
@@ -3776,22 +3777,30 @@ test('v1.3.0 release: full Tor exit country list (DK/AU/all 66 flags + 200+ coun
   assert.match(wf, /make_latest:\s*true/);
   assert.doesNotMatch(wf, /Pre-release/);
 
-  // 2. Full TOR_EXIT_COUNTRIES list covers DK, AU, every ic_flag_*.xml drawable, and >= 200 countries
+  // 2. Real active Tor Exit relay countries ONLY (verified from Onionoo: auto + 50 countries)
   const torBlockMatch = cfgKt.match(/val TOR_EXIT_COUNTRIES = listOf\(([\s\S]*?)\n    \)/);
   assert.ok(torBlockMatch, 'TOR_EXIT_COUNTRIES block not found');
   const torBlock = torBlockMatch[1];
   const codes = [...torBlock.matchAll(/"([a-z]{2,4})" to "/g)].map((m) => m[1]);
   const codeSet = new Set(codes);
   assert.equal(codes.length, codeSet.size, 'TOR_EXIT_COUNTRIES must not have duplicate country codes');
-  assert.ok(codes.length >= 200, `Expected >= 200 entries in TOR_EXIT_COUNTRIES, got ${codes.length}`);
-  assert.ok(codeSet.has('auto') && codeSet.has('dk') && codeSet.has('au'), 'Missing auto, dk, or au');
-
-  const flagFiles = fs.readdirSync('android/app/src/main/res/drawable')
-    .filter((f) => /^ic_flag_[a-z]{2}\.xml$/.test(f))
-    .map((f) => f.slice('ic_flag_'.length, 'ic_flag_'.length + 2));
-  for (const cc of flagFiles) {
-    assert.ok(codeSet.has(cc), `TOR_EXIT_COUNTRIES missing flag drawable country: ${cc}`);
+  assert.equal(codes.length, 51, `Expected auto + 50 real Tor exit countries, got ${codes.length}`);
+  assert.ok(codeSet.has('auto') && codeSet.has('dk') && codeSet.has('au') && codeSet.has('us') && codeSet.has('de') && codeSet.has('nl'), 'Missing core Tor exit countries');
+  for (const excluded of ['ir', 'iq', 'sa', 'ae', 'qa', 'kw', 'bh', 'om', 'sy', 'ye', 'eg', 'ly', 'sd', 'jo', 'lb', 'kp']) {
+    assert.ok(!codeSet.has(excluded), `TOR_EXIT_COUNTRIES must NOT include non-exit country: ${excluded}`);
   }
+
+  // Every single Tor exit country must have a matching TossFace vector drawable XML
+  for (const cc of codes) {
+    if (cc === 'auto') continue;
+    assert.ok(
+      fs.existsSync(`android/app/src/main/res/drawable/ic_flag_${cc}.xml`),
+      `Missing TossFace drawable for real Tor exit country: ${cc}`
+    );
+  }
+  assert.match(layoutXml, /android:id="@\+id\/torExitCountryFlagImage"/);
+  assert.match(mainKt, /torExitCountryFlagImage = findViewById\(R\.id\.torExitCountryFlagImage\)/);
+  assert.match(mainKt, /bindFlagToViews\(torExitCountry, torExitCountryFlagImage, null\)/);
 
   // Australia bug fixed in TorProcessManager.kt
   assert.doesNotMatch(torMgrKt, /cc\s*!=\s*"au"/);
@@ -3813,7 +3822,7 @@ test('v1.3.0 release: full Tor exit country list (DK/AU/all 66 flags + 200+ coun
   assert.match(mainKt, /TorProcessManager\.detectExitCountryFromControl\(\)/);
   assert.match(mainKt, /torPreferLiveCountryAfterNym = true/);
 
-  // 4. Byte-for-byte parity on all v1.3.0 modified files
+  // 4. Byte-for-byte parity on all v1.3.0 modified files & TossFace flags
   const files = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -3830,11 +3839,19 @@ test('v1.3.0 release: full Tor exit country list (DK/AU/all 66 flags + 200+ coun
     'android/app/src/main/java/org/ramer/client/TorProcessManager.kt',
     'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
     'android/app/src/main/java/org/ramer/client/MainActivity.kt',
+    'android/app/src/main/res/layout/activity_main.xml',
     'android/app/build.gradle',
     '.github/workflows/build-ramer.yml',
+    'README.md',
   ]) {
     const gen = files.find((f) => f.path === rel);
     assert.ok(gen, `Missing generated file ${rel}`);
     assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `v1.3.0 parity mismatch for ${rel}`);
+  }
+  for (const cc of ['ba', 'cl', 'pe', 'vg', 'sc', 'cr', 'il']) {
+    const rel = `android/app/src/main/res/drawable/ic_flag_${cc}.xml`;
+    const gen = files.find((f) => f.path === rel);
+    assert.ok(gen, `Missing generated TossFace flag ${rel}`);
+    assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `TossFace parity mismatch for ${rel}`);
   }
 });
