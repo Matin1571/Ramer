@@ -1601,13 +1601,26 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 	if err != nil || ikCfgAether.MTU != 1140 || ikCfgAether.AntiThrottle {
 		t.Fatalf("expected Aether IKEv2 MTU=1140 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
 	}
-	ikCfgAnti, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
-	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1220 || ikCfgAnti.MaxWireIKE != 1060 {
-		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1220 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
+	ikCfgFlow, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "flow-rotate", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || !ikCfgFlow.FlowRotate || !ikCfgFlow.AntiThrottle || ikCfgFlow.MTU != 1220 || ikCfgFlow.MaxWireIKE != 1060 {
+		t.Fatalf("expected flow-rotate IKEv2 direct MTU=1220 MaxWireIKE=1060 FlowRotate=true, got %+v err=%v", ikCfgFlow, err)
 	}
-	ikCfgAntiAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1120 || ikCfgAntiAether.MaxWireIKE != 1060 {
-		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1120 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
+	ikCfgFlowAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "flow-rotate", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
+	if err != nil || !ikCfgFlowAether.FlowRotate || !ikCfgFlowAether.AntiThrottle || ikCfgFlowAether.MTU != 1120 || ikCfgFlowAether.MaxWireIKE != 1060 {
+		t.Fatalf("expected flow-rotate IKEv2 Aether MTU=1120 MaxWireIKE=1060 FlowRotate=true, got %+v err=%v", ikCfgFlowAether, err)
+	}
+	ikCfgLegacy, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || !ikCfgLegacy.FlowRotate {
+		t.Fatalf("expected legacy anti-throttle regime to migrate seamlessly to FlowRotate=true, got %+v err=%v", ikCfgLegacy, err)
+	}
+	if hit, reason := shouldTriggerIkev2FlowRotate(13*time.Minute, 2*time.Minute, 120, 140, 0, 0, 0); !hit || reason != "preventive" {
+		t.Fatalf("expected preventive rotation after 12m, got hit=%v reason=%q", hit, reason)
+	}
+	if hit, reason := shouldTriggerIkev2FlowRotate(3*time.Minute, 2*time.Minute, 100, 600, 0, 0, 0); !hit || reason != "rtt-spike" {
+		t.Fatalf("expected rtt-spike rotation, got hit=%v reason=%q", hit, reason)
+	}
+	if hit, _ := shouldTriggerIkev2FlowRotate(15*time.Minute, 10*time.Second, 100, 900, 0, 0, 0); hit {
+		t.Fatalf("expected cooldown guard to block rapid back-to-back rotations")
 	}
 }
 
@@ -2052,7 +2065,17 @@ func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
 		H3: parseAwgHeaderRange("300300"),
 		H4: parseAwgHeaderRange("400400"),
 	}
-	bind := &amneziaWgBind{cfg: awgCfg}
+	bind := newAmneziaWgBind(awgCfg)
+	if err := bind.Close(); err != nil {
+		t.Fatalf("amneziaWgBind initial Close failed: %v", err)
+	}
+	if _, epErr := bind.ParseEndpoint("37.202.244.134:51821"); epErr != nil {
+		t.Fatalf("amneziaWgBind ParseEndpoint after Close must succeed (wireguard-go IpcSet/BindUpdate): %v", epErr)
+	}
+	if fns, _, oErr := bind.Open(0); oErr != nil || len(fns) == 0 {
+		t.Fatalf("amneziaWgBind re-Open after Close failed: len=%d err=%v", len(fns), oErr)
+	}
+	_ = bind.Close()
 
 	// Type 1 Handshake Init (148 bytes)
 	pkt1 := make([]byte, 148)

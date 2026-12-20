@@ -930,12 +930,12 @@ export const REGIME_PROFILES: Record<
     transportStrategy: 'Direct UDP/TCP/DoH DNS Tunnel (Soar + VayDNS + DNSTT + Bundled IR Resolvers)',
     expectedThroughput: 'پایدار در شرایط قطعی کامل بین‌الملل با تونل تمام‌سیستم',
   },
-  'anti-throttle': {
-    id: 'anti-throttle',
-    title: 'ضد افت سرعت (Anti-Throttle)',
-    summary: 'مخصوص پروتکل IKEv2: جلوگیری از افت سرعت تدریجی اپراتور در حین اتصال با قفل PMTU ضدتکه‌شدن، نگهداشت پیوسته NAT-T و پایش جریان بدون دستکاری در تست پینگ.',
-    transportStrategy: 'IKEv2 Anti-Throttling ESP Pacing + NAT-T Keepalive + PMTU Lock',
-    expectedThroughput: 'پایداری مداوم سرعت در طول اتصال بدون افت ناگهانی',
+  'flow-rotate': {
+    id: 'flow-rotate',
+    title: 'چرخشی ضدتراتل (تازه‌سازی هوشمند سشن)',
+    summary: 'مخصوص پروتکل IKEv2: جلوگیری از افت سرعت آپلود و دانلود پس از ۲۰-۳۰ دقیقه با تازه‌سازی بدون قطعی سشن (پورت مبدأ و کلیدهای جدید هر ۱۲ دقیقه) و بازیابی خودکار با چرخش ۴۵۰۰↔۵۰۰ هنگام جهش پینگ یا افت سرعت.',
+    transportStrategy: 'IKEv2 Make-Before-Break Flow Rotation (Fresh UDP Src Port + New SPIs + 4500/500 Fallback)',
+    expectedThroughput: 'پایداری مداوم سرعت آپلود و دانلود در اتصال‌های طولانی بدون تراتل اپراتور',
   },
   masque: {
     id: 'masque',
@@ -1008,19 +1008,21 @@ export function allowedRegimesForProtocol(
     return ['direct'];
   }
   if (protocol === 'ikev2') {
-    return ['auto', 'anti-throttle', 'standard', 'normal', 'severe', 'blackout'];
+    return ['auto', 'flow-rotate', 'standard', 'normal', 'severe', 'blackout'];
   }
   return ['auto', 'standard', 'normal', 'severe', 'blackout'];
 }
 
 export function normalizeRegimeForProtocol(
   protocol: 'aether' | 'warp' | 'psiphon' | 'v2ray' | 'ikev2' | 'dns',
-  current: ThreatRegime
+  current: ThreatRegime | 'anti-throttle'
 ): ThreatRegime {
+  const mapped: ThreatRegime =
+    protocol === 'ikev2' && current === 'anti-throttle' ? 'flow-rotate' : (current as ThreatRegime);
   const allowed = allowedRegimesForProtocol(protocol);
-  if (allowed.includes(current)) return current;
+  if (allowed.includes(mapped)) return mapped;
   if (protocol === 'aether' || protocol === 'warp') return 'auto';
-  if (protocol === 'psiphon') return current === 'standard' ? 'hyper' : 'auto';
+  if (protocol === 'psiphon') return mapped === 'standard' ? 'hyper' : 'auto';
   if (protocol === 'dns') return 'direct';
   return 'auto';
 }
@@ -1037,8 +1039,8 @@ export function regimeTitleForProtocol(
     if (protocol === 'ikev2') return 'خودکار IKEv2 (انتخاب هوشمند بهترین مسیر شبکه)';
     if (protocol === 'psiphon') return 'خودکار هوشمند Psiphon (Auto)';
   }
-  if (regime === 'anti-throttle' && protocol === 'ikev2') {
-    return 'ضد افت سرعت IKEv2 (جلوگیری از افت سرعت حین اتصال)';
+  if (regime === 'flow-rotate' && protocol === 'ikev2') {
+    return 'چرخشی ضدتراتل IKEv2 (تازه‌سازی هوشمند سشن)';
   }
   return REGIME_PROFILES[regime]?.title || REGIME_PROFILES.auto.title;
 }

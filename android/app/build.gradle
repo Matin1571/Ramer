@@ -45,7 +45,7 @@ android {
         def epochTenSeconds = (long) (System.currentTimeMillis() / 10000L)
         def monotonicCode = 2050000000L + Math.max(0L, epochTenSeconds - 179600000L)
         versionCode ((int) Math.min(2099999999L, Math.max(monotonicCode, (long) (ciRunNumber + 2050000000))))
-        versionName '1.2.2'
+        versionName '1.2.3'
         ndk {
             abiFilters(*activeAbis)
         }

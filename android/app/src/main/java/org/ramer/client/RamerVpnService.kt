@@ -676,6 +676,7 @@ class RamerVpnService : VpnService() {
             var hasConnected = false
             var hasSeenNonIdleState = false
             var torSpawned = false
+            var torSpawnedAtMs = 0L
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
@@ -695,6 +696,7 @@ class RamerVpnService : VpnService() {
 
                     if (isTorSession && !torSpawned && torUpstreamSocks.isNotEmpty() && state == "connecting") {
                         torSpawned = true
+                        torSpawnedAtMs = nowMs
                         val upstreamArg = if (torUpstreamSocks.equals("direct", ignoreCase = true)) null else torUpstreamSocks
                         Thread({
                             val ok = TorProcessManager.startTor(
@@ -714,6 +716,29 @@ class RamerVpnService : VpnService() {
                         }, "ramer-tor-launch").apply {
                             isDaemon = true
                             start()
+                        }
+                    } else if (isTorSession && torSpawned && state == "connecting") {
+                        if (!TorProcessManager.isRunning() && (nowMs - torSpawnedAtMs) > 3500L && sessionToken == myToken) {
+                            val torErr = TorProcessManager.lastError.ifEmpty {
+                                TorProcessManager.lastBootstrapLine.ifEmpty {
+                                    "هسته Tor به‌طور غیرمنتظره متوقف شد."
+                                }
+                            }
+                            shutdownTunnelAndService(torErr, "failed")
+                            break
+                        }
+                        val pct = TorProcessManager.lastBootstrapProgress
+                        if (pct in 0..100 && sessionToken == myToken) {
+                            updateLiveNotification(
+                                expectedToken = myToken,
+                                title = "در حال اتصال... · $modeLabel",
+                                subtitle = "راه‌اندازی شبکه Tor: $pct%",
+                                isConnected = false,
+                                countryText = countryLabel,
+                                bytesDown = bytesDown,
+                                bytesUp = bytesUp,
+                                force = false
+                            )
                         }
                     }
 

@@ -32,8 +32,14 @@ object TorProcessManager {
         private set
 
     @Volatile
+    var lastBootstrapProgress: Int = -1
+        private set
+
+    @Volatile
     var lastError: String = ""
         private set
+
+    private val bootstrapPercentRegex = Regex("""Bootstrapped\s+(\d+)%""")
 
     fun getTorBaseDir(context: Context): File =
         File(context.noBackupFilesDir, "tor").apply { mkdirs() }
@@ -50,6 +56,18 @@ object TorProcessManager {
         val base = getTorBaseDir(context)
         val v4 = File(base, "geoip")
         return v4.exists() && v4.length() > 10_000L
+    }
+
+    private fun enforceOwnerOnlyDir(dir: File) {
+        try {
+            dir.setReadable(false, false)
+            dir.setWritable(false, false)
+            dir.setExecutable(false, false)
+            dir.setReadable(true, true)
+            dir.setWritable(true, true)
+            dir.setExecutable(true, true)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun copyAssetIfNeeded(context: Context, assetPath: String, dest: File) {
@@ -83,22 +101,31 @@ object TorProcessManager {
             stopTorLocked()
             lastError = ""
             lastBootstrapLine = ""
+            lastBootstrapProgress = -1
 
-            val torBin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
+            val nativeLibDir = File(context.applicationInfo.nativeLibraryDir)
+            val torBin = File(nativeLibDir, "libtor.so")
             if (!torBin.exists()) {
                 lastError = "فایل هسته Tor (libtor.so) در بسته نصبی یافت نشد."
                 return false
             }
 
             val baseDir = getTorBaseDir(context)
+            enforceOwnerOnlyDir(baseDir)
             val dataDir = File(baseDir, "data").apply { mkdirs() }
-            val cookieFile = File(dataDir, "control_auth_cookie")
-            if (cookieFile.exists()) {
-                try {
-                    cookieFile.delete()
-                } catch (_: Throwable) {
+            enforceOwnerOnlyDir(dataDir)
+
+            // Remove stale lock/cookie files so a previous killed daemon never blocks startup.
+            for (staleName in listOf("lock", "control_auth_cookie")) {
+                val f = File(dataDir, staleName)
+                if (f.exists()) {
+                    try {
+                        f.delete()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
+            val cookieFile = File(dataDir, "control_auth_cookie")
 
             copyAssetIfNeeded(context, "tor/geoip", File(baseDir, "geoip"))
             copyAssetIfNeeded(context, "tor/geoip6", File(baseDir, "geoip6"))
@@ -108,18 +135,30 @@ object TorProcessManager {
             val hasGeoV4 = geoipV4.exists() && geoipV4.length() > 10_000L
             val hasGeoV6 = geoipV6.exists() && geoipV6.length() > 10_000L
 
+            val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
+            val viaUpstreamSocks = cleanUpstream.isNotEmpty() &&
+                !cleanUpstream.equals("direct", ignoreCase = true) &&
+                cleanUpstream.contains(":")
+
             val sb = StringBuilder()
+            sb.appendLine("DisableNetwork 0")
             sb.appendLine("SocksPort 127.0.0.1:$socksPort")
             sb.appendLine("ControlPort 127.0.0.1:$controlPort")
             sb.appendLine("CookieAuthentication 1")
             sb.appendLine("CookieAuthFile ${cookieFile.absolutePath}")
             sb.appendLine("DataDirectory ${dataDir.absolutePath}")
-            sb.appendLine("AvoidDiskWrites 1")
+            // Persist consensus/microdescs & guards so repeat connections bootstrap in seconds.
+            sb.appendLine("AvoidDiskWrites 0")
             sb.appendLine("ClientOnly 1")
             sb.appendLine("SafeLogging 1")
+            sb.appendLine("DormantCanceledByStartup 1")
+            sb.appendLine("FetchDirInfoEarly 1")
+            sb.appendLine("FetchUselessDescriptors 0")
+            sb.appendLine("ReducedConnectionPadding 1")
             sb.appendLine("NumEntryGuards 4")
-            sb.appendLine("CircuitBuildTimeout 25")
+            sb.appendLine("CircuitBuildTimeout 45")
             sb.appendLine("LearnCircuitBuildTimeout 1")
+            sb.appendLine("SocksTimeout 60")
             sb.appendLine("KeepalivePeriod 60")
             if (hasGeoV4) {
                 sb.appendLine("GeoIPFile ${geoipV4.absolutePath}")
@@ -128,8 +167,9 @@ object TorProcessManager {
                 sb.appendLine("GeoIP6File ${geoipV6.absolutePath}")
             }
 
-            val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
-            if (cleanUpstream.isNotEmpty() && !cleanUpstream.equals("direct", ignoreCase = true) && cleanUpstream.contains(":")) {
+            if (viaUpstreamSocks) {
+                // Force IPv4 guards cleanly through Aether's local SOCKS5 proxy so Tor never stalls on IPv6.
+                sb.appendLine("ClientUseIPv6 0")
                 sb.appendLine("Socks5Proxy $cleanUpstream")
             }
 
@@ -170,6 +210,9 @@ object TorProcessManager {
                     torrc.absolutePath
                 )
                 pb.directory(baseDir)
+                val env = pb.environment()
+                env["HOME"] = baseDir.absolutePath
+                env["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
                 torProcess = proc
@@ -182,10 +225,16 @@ object TorProcessManager {
                         BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                             var line = reader.readLine()
                             while (line != null) {
+                                val pctMatch = bootstrapPercentRegex.find(line)
+                                if (pctMatch != null) {
+                                    pctMatch.groupValues.getOrNull(1)?.toIntOrNull()?.let { pct ->
+                                        lastBootstrapProgress = pct
+                                    }
+                                }
                                 if (line.contains("Bootstrapped ") || line.contains("[err]") || line.contains("[warn]")) {
                                     lastBootstrapLine = line.take(220)
                                     if (line.contains("[err]")) {
-                                        lastError = line.take(200)
+                                        lastError = line.take(220)
                                     }
                                     onLog?.invoke(line)
                                 }
@@ -195,6 +244,10 @@ object TorProcessManager {
                     } catch (_: Throwable) {
                     } finally {
                         if (torProcess === proc) {
+                            val exitCode = try { proc.exitValue() } catch (_: Throwable) { 0 }
+                            if (exitCode != 0 && lastError.isEmpty()) {
+                                lastError = "هسته Tor با کد $exitCode متوقف شد."
+                            }
                             runningFlag.set(false)
                         }
                     }

@@ -2357,6 +2357,7 @@ type ikev2ClientConfig struct {
 	MTU            int
 	MaxWireIKE     int
 	AntiThrottle   bool
+	FlowRotate     bool
 }
 
 type ikev2Session struct {
@@ -3838,7 +3839,8 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
-	antiThrottle := strings.EqualFold(strings.TrimSpace(prof.Regime), "anti-throttle")
+	regLower := strings.ToLower(strings.TrimSpace(prof.Regime))
+	flowRotate := regLower == "flow-rotate" || regLower == "anti-throttle"
 	// strongSwan-safe PMTU values prevent carrier IP fragmentation stalls after TCP windows open
 	mtu := 1260
 	maxWireIKE := 1160
@@ -3846,7 +3848,7 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		mtu = 1140
 		maxWireIKE = 1080
 	}
-	if antiThrottle {
+	if flowRotate {
 		if viaAether {
 			mtu = 1120
 		} else {
@@ -3865,7 +3867,8 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		CaHashes:       parseIkev2CaHashesHex(prof.Ikev2CaHashesHex),
 		MTU:            mtu,
 		MaxWireIKE:     maxWireIKE,
-		AntiThrottle:   antiThrottle,
+		AntiThrottle:   flowRotate,
+		FlowRotate:     flowRotate,
 	}, nil
 }
 
@@ -4039,17 +4042,19 @@ func (e *Engine) startIkev2Session() {
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 
 	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
-	isAntiThrottle := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "anti-throttle")
+	regLower := strings.ToLower(strings.TrimSpace(e.profile.Regime))
+	isFlowRotate := regLower == "flow-rotate" || regLower == "anti-throttle"
 	aetherOverride := ""
 	var autoFragLimits []int
 	var autoAltPorts []int
-	if isAntiThrottle {
+	if isFlowRotate {
 		cfg.AntiThrottle = true
+		cfg.FlowRotate = true
 		if cfg.ViaAether {
 			aetherOverride = "masque"
-			e.activeTransport.Store("ضد افت سرعت IKEv2: تثبیت کانال ضدتراتل Aether...")
+			e.activeTransport.Store("چرخشی ضدتراتل IKEv2: تثبیت کانال تازه Aether...")
 		} else {
-			e.activeTransport.Store("ضد افت سرعت IKEv2: تثبیت PMTU و جریان ضدافت...")
+			e.activeTransport.Store("چرخشی ضدتراتل IKEv2: برقراری سشن تازه ضدافت سرعت...")
 		}
 	} else if isAutoRegime {
 		e.activeTransport.Store("خودکار IKEv2: تشخیص وضعیت شبکه و انتخاب بهترین مسیر...")
@@ -4152,16 +4157,16 @@ func (e *Engine) startIkev2Session() {
 		}
 
 		if attemptCfg.ViaAether {
-			if isAntiThrottle {
-				e.markConnected("Aether ← IKEv2 ضد افت سرعت متصل", false)
+			if isFlowRotate {
+				e.markConnected("Aether ← IKEv2 چرخشی ضدتراتل متصل", false)
 			} else if isAutoRegime {
 				e.markConnected("Aether ← IKEv2 خودکار متصل", false)
 			} else {
 				e.markConnected("Aether ← IKEv2 متصل", false)
 			}
 		} else {
-			if isAntiThrottle {
-				e.markConnected("IKEv2 ضد افت سرعت متصل", false)
+			if isFlowRotate {
+				e.markConnected("IKEv2 چرخشی ضدتراتل متصل", false)
 			} else if isAutoRegime {
 				e.markConnected("IKEv2 خودکار متصل", false)
 			} else {
@@ -4181,17 +4186,63 @@ func (e *Engine) startIkev2Session() {
 	}
 }
 
-// monitorIkev2Session maintains strongSwan-grade long-session health across ALL IKEv2 regimes
-// using passive inbound timestamps & DPD dead-peer signals instead of disrupting fast downloads.
+const (
+	ikev2FlowRotateMaxAge    = 12 * time.Minute
+	ikev2FlowRotateMinGap    = 45 * time.Second
+	ikev2FlowRotateRttFactor = 3.5
+	ikev2FlowRotateRttFloor  = int64(450)
+)
+
+func ikev2AlternatePort(port int) int {
+	if port == 4500 {
+		return 500
+	}
+	return 4500
+}
+
+func shouldTriggerIkev2FlowRotate(sessionAge, sinceLastRotate time.Duration, baselineRttMs, curRttMs int64, deltaUp, deltaDown int64, peakDownBytes int64) (bool, string) {
+	if sinceLastRotate < ikev2FlowRotateMinGap {
+		return false, ""
+	}
+	if sessionAge >= ikev2FlowRotateMaxAge {
+		return true, "preventive"
+	}
+	if baselineRttMs > 0 && curRttMs >= ikev2FlowRotateRttFloor && float64(curRttMs) >= float64(baselineRttMs)*ikev2FlowRotateRttFactor {
+		return true, "rtt-spike"
+	}
+	if peakDownBytes >= 400*1024 && deltaUp >= 24*1024 && deltaDown < 16*1024 {
+		return true, "speed-drop"
+	}
+	return false, ""
+}
+
+// monitorIkev2Session maintains strongSwan-grade long-session health across ALL IKEv2 regimes.
+// In flow-rotate mode it also defeats 20-30 min ISP UDP flow throttling by proactively rotating
+// to a fresh ephemeral UDP source port + new IKE_SA/ESP SPIs (make-before-break, zero downtime)
+// and automatically recovering whenever upload/download speed degrades or latency spikes.
 func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
 	defer func() { _ = recover() }()
 	current := initialSess
 	stallStrikes := 0
+	rttDegradeStrikes := 0
+	rotateCount := 0
+	sessionStartedAt := time.Now()
+	lastRotateAt := sessionStartedAt
 	lastUp := e.bytesUp.Load()
 	lastDown := e.bytesDown.Load()
+	var peakDownDelta int64
+	var baselineRttMs int64
+	var lastProbeAt time.Time
+
 	checkEvery := 16 * time.Second
-	if baseCfg.AntiThrottle {
-		checkEvery = 12 * time.Second
+	if baseCfg.FlowRotate || baseCfg.AntiThrottle {
+		checkEvery = 10 * time.Second
+		pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if rtt, pErr := probeIkev2NetstackData(pCtx, current.tnet); pErr == nil && rtt > 0 {
+			baselineRttMs = rtt
+		}
+		pCancel()
+		lastProbeAt = time.Now()
 	}
 	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
@@ -4206,22 +4257,82 @@ func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2Cli
 			return
 		}
 
+		now := time.Now()
 		curUp := e.bytesUp.Load()
 		curDown := e.bytesDown.Load()
 		deltaUp := curUp - lastUp
 		deltaDown := curDown - lastDown
 		lastUp = curUp
 		lastDown = curDown
+		if deltaDown > peakDownDelta {
+			peakDownDelta = deltaDown
+		}
+
+		forceRotate := false
+		rotateReason := ""
 
 		if current.closed.Load() || current.dpdDead.Load() {
 			stallStrikes += 2
+			rotateReason = "dead"
 		} else if deltaUp > 24*1024 && deltaDown < 1024 {
 			// Active upload with nearly zero downlink — verify with fast netstack probe
 			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, err := probeIkev2NetstackData(probeCtx, current.tnet)
+			rtt, err := probeIkev2NetstackData(probeCtx, current.tnet)
 			cancel()
+			lastProbeAt = now
 			if err != nil {
 				stallStrikes++
+				rotateReason = "stall"
+			} else {
+				stallStrikes = 0
+				if baseCfg.FlowRotate && baselineRttMs > 0 && rtt >= ikev2FlowRotateRttFloor && float64(rtt) >= float64(baselineRttMs)*ikev2FlowRotateRttFactor {
+					rttDegradeStrikes++
+					if rttDegradeStrikes >= 2 {
+						forceRotate = true
+						rotateReason = "rtt-spike"
+					}
+				} else {
+					rttDegradeStrikes = 0
+				}
+			}
+		} else if baseCfg.FlowRotate && now.Sub(sessionStartedAt) >= ikev2FlowRotateMaxAge && now.Sub(lastRotateAt) >= ikev2FlowRotateMinGap {
+			forceRotate = true
+			rotateReason = "preventive"
+		} else if baseCfg.FlowRotate && now.Sub(lastProbeAt) >= 45*time.Second && (deltaUp+deltaDown) >= 16*1024 {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rtt, err := probeIkev2NetstackData(probeCtx, current.tnet)
+			cancel()
+			lastProbeAt = now
+			if err != nil {
+				stallStrikes++
+				rotateReason = "probe-fail"
+			} else {
+				stallStrikes = 0
+				if baselineRttMs == 0 || rtt < baselineRttMs {
+					baselineRttMs = rtt
+				}
+				if hit, reason := shouldTriggerIkev2FlowRotate(now.Sub(sessionStartedAt), now.Sub(lastRotateAt), baselineRttMs, rtt, deltaUp, deltaDown, peakDownDelta); hit {
+					rttDegradeStrikes++
+					if rttDegradeStrikes >= 2 {
+						forceRotate = true
+						rotateReason = reason
+					}
+				} else {
+					rttDegradeStrikes = 0
+				}
+			}
+		} else if baseCfg.FlowRotate {
+			if hit, reason := shouldTriggerIkev2FlowRotate(now.Sub(sessionStartedAt), now.Sub(lastRotateAt), 0, 0, deltaUp, deltaDown, peakDownDelta); hit && reason == "speed-drop" {
+				probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, err := probeIkev2NetstackData(probeCtx, current.tnet)
+				cancel()
+				lastProbeAt = now
+				if err != nil {
+					stallStrikes++
+					rotateReason = "speed-drop"
+				} else {
+					stallStrikes = 0
+				}
 			} else {
 				stallStrikes = 0
 			}
@@ -4229,24 +4340,54 @@ func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2Cli
 			stallStrikes = 0
 		}
 
-		if stallStrikes < 2 {
+		if !forceRotate && stallStrikes < 2 {
 			continue
 		}
 		stallStrikes = 0
+		rttDegradeStrikes = 0
+		lastRotateAt = now
 
-		reCfg := baseCfg
-		dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		freshSess, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
-		if err != nil {
-			dialCancel()
-			continue
+		if baseCfg.FlowRotate {
+			e.activeTransport.Store(fmt.Sprintf("چرخشی ضدتراتل IKEv2: تازه‌سازی هوشمند سشن (#%d) با پورت جدید...", rotateCount+1))
 		}
-		pCtx, pCancel := context.WithTimeout(dialCtx, 6*time.Second)
-		_, pErr := probeIkev2NetstackData(pCtx, freshSess.tnet)
-		pCancel()
-		dialCancel()
-		if pErr != nil {
-			freshSess.Close()
+
+		// Make-before-break: try primary port first (fresh ephemeral source port + fresh SPIs),
+		// and on recovery from degradation/stall fall back to alternate port (4500 <-> 500).
+		portOrder := []int{baseCfg.Port}
+		if baseCfg.FlowRotate && rotateReason != "preventive" {
+			if alt := ikev2AlternatePort(baseCfg.Port); alt != baseCfg.Port {
+				portOrder = append(portOrder, alt)
+			}
+		}
+
+		var freshSess *ikev2Session
+		var freshRtt int64
+		for _, tryPort := range portOrder {
+			if !e.running.Load() || e.stopping.Load() {
+				return
+			}
+			reCfg := baseCfg
+			reCfg.Port = tryPort
+			dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			cand, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
+			if err != nil {
+				dialCancel()
+				continue
+			}
+			pCtx, pCancel := context.WithTimeout(dialCtx, 6*time.Second)
+			rtt, pErr := probeIkev2NetstackData(pCtx, cand.tnet)
+			pCancel()
+			dialCancel()
+			if pErr != nil {
+				cand.Close()
+				continue
+			}
+			freshSess = cand
+			freshRtt = rtt
+			break
+		}
+
+		if freshSess == nil {
 			continue
 		}
 
@@ -4260,8 +4401,21 @@ func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2Cli
 		e.mu.Unlock()
 		oldSess := current
 		current = freshSess
+		sessionStartedAt = time.Now()
+		rotateCount++
+		if freshRtt > 0 && (baselineRttMs == 0 || rotateReason == "preventive" || freshRtt < baselineRttMs) {
+			baselineRttMs = freshRtt
+		}
+		if baseCfg.FlowRotate {
+			if baseCfg.ViaAether {
+				e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2 چرخشی ضدتراتل متصل (تازه‌سازی #%d)", rotateCount))
+			} else {
+				e.activeTransport.Store(fmt.Sprintf("IKEv2 چرخشی ضدتراتل متصل (تازه‌سازی #%d)", rotateCount))
+			}
+		}
 		go func(s *ikev2Session) {
-			time.Sleep(300 * time.Millisecond)
+			// Keep old session briefly so in-flight packets finish cleanly before closing.
+			time.Sleep(2500 * time.Millisecond)
 			s.Close()
 		}(oldSess)
 	}

@@ -1,7 +1,7 @@
 export type ThreatRegime =
   | 'auto'
   | 'direct'
-  | 'anti-throttle'
+  | 'flow-rotate'
   | 'masque'
   | 'mci'
   | 'extreme'

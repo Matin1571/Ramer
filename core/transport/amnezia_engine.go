@@ -627,14 +627,18 @@ func (b *amneziaWgBind) transformRecvPacket(pkt []byte) ([]byte, bool) {
 	return pkt, false
 }
 
-func (b *amneziaWgBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
-	b.mu.RLock()
-	inner := b.inner
-	closed := b.closed.Load()
-	b.mu.RUnlock()
-	if closed || inner == nil {
-		return nil, 0, errors.New("amnezia bind closed")
+func (b *amneziaWgBind) ensureInnerLocked() conn.Bind {
+	if b.inner == nil {
+		b.inner = conn.NewDefaultBind()
 	}
+	return b.inner
+}
+
+func (b *amneziaWgBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	b.mu.Lock()
+	inner := b.ensureInnerLocked()
+	b.closed.Store(false)
+	b.mu.Unlock()
 	fns, actualPort, err := inner.Open(port)
 	if err != nil {
 		return nil, 0, err
@@ -663,11 +667,13 @@ func (b *amneziaWgBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 }
 
 func (b *amneziaWgBind) Close() error {
+	// wireguard-go calls bind.Close() during IpcSet/BindUpdate and then re-calls
+	// ParseEndpoint() and Open() on the same conn.Bind instance. Keep b.inner intact
+	// so the bind remains re-openable just like conn.StdNetBind.
 	b.closed.Store(true)
-	b.mu.Lock()
+	b.mu.RLock()
 	inner := b.inner
-	b.inner = nil
-	b.mu.Unlock()
+	b.mu.RUnlock()
 	if inner == nil {
 		return nil
 	}
@@ -686,24 +692,16 @@ func (b *amneziaWgBind) SetMark(mark uint32) error {
 }
 
 func (b *amneziaWgBind) ParseEndpoint(s string) (conn.Endpoint, error) {
-	b.mu.RLock()
-	inner := b.inner
-	closed := b.closed.Load()
-	b.mu.RUnlock()
-	if closed || inner == nil {
-		return nil, errors.New("amnezia bind closed")
-	}
+	b.mu.Lock()
+	inner := b.ensureInnerLocked()
+	b.mu.Unlock()
 	return inner.ParseEndpoint(s)
 }
 
 func (b *amneziaWgBind) BatchSize() int {
-	b.mu.RLock()
-	inner := b.inner
-	closed := b.closed.Load()
-	b.mu.RUnlock()
-	if closed || inner == nil {
-		return 1
-	}
+	b.mu.Lock()
+	inner := b.ensureInnerLocked()
+	b.mu.Unlock()
 	return inner.BatchSize()
 }
 

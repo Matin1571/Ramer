@@ -922,7 +922,7 @@
                             android:visibility="gone" />
 
                         <Button
-                            android:id="@+id/regimeAntiThrottleBtn"
+                            android:id="@+id/regimeFlowRotateBtn"
                             android:layout_width="0dp"
                             android:layout_height="42dp"
                             android:layout_marginStart="3dp"
@@ -933,7 +933,7 @@
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="ضد افت سرعت"
+                            android:text="چرخشی ضدتراتل"
                             android:textAllCaps="false"
                             android:textSize="10.5sp"
                             android:textStyle="bold"

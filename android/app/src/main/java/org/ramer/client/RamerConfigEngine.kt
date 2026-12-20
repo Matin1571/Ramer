@@ -1336,16 +1336,21 @@ object RamerConfigEngine {
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("direct")
         "tor" -> listOf("auto")
-        "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
+        "relay", "ikev2", "ikev2-eap" -> listOf("auto", "flow-rotate", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
 
     fun normalizeRegimeForProtocol(proto: String, currentRegime: String): String {
+        val normalized = if (currentRegime == "anti-throttle" && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
+            "flow-rotate"
+        } else {
+            currentRegime
+        }
         val allowed = allowedRegimesForProtocol(proto)
-        if (currentRegime in allowed) return currentRegime
+        if (normalized in allowed) return normalized
         return when (proto) {
             "aether", "warp" -> "auto"
-            "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
+            "psiphon" -> if (normalized == "standard") "hyper" else "auto"
             "tor" -> "auto"
             "dns" -> "direct"
             else -> "auto"
@@ -1355,7 +1360,7 @@ object RamerConfigEngine {
     fun regimeTitle(regime: String): String = when (regime) {
         "direct" -> "مستقیم (Direct · اتصال مستقیم بدون واسطه)"
         "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
-        "anti-throttle" -> "ضد افت سرعت IKEv2"
+        "flow-rotate", "anti-throttle" -> "چرخشی ضدتراتل IKEv2"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
@@ -1376,8 +1381,8 @@ object RamerConfigEngine {
                 else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
             }
         }
-        if (regime == "anti-throttle" && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
-            return "ضد افت سرعت IKEv2"
+        if ((regime == "flow-rotate" || regime == "anti-throttle") && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
+            return "چرخشی ضدتراتل IKEv2"
         }
         return regimeTitle(regime)
     }

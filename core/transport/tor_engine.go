@@ -184,14 +184,11 @@ func (e *Engine) startTorSession() {
 					break
 				}
 			}
-		} else if prog < 0 {
-			// Fallback: if ControlPort isn't responding yet, check SOCKS only after a short wait
-			// so we never falsely report connected before Tor bootstrap hits 100%.
 		}
 		select {
 		case <-e.stopCh:
 			return
-		case <-time.After(650 * time.Millisecond):
+		case <-time.After(350 * time.Millisecond):
 		}
 	}
 
@@ -201,7 +198,7 @@ func (e *Engine) startTorSession() {
 	if !socksOpen {
 		if viaAether {
 			e.markFailed(
-				fmt.Sprintf("هسته Tor از طریق Aether نتوانست به ۱۰۰٪ برسد (آخرین وضعیت: %d%%). یک‌بار دیگر تلاش کنید یا از پل‌های Tor استفاده کنید.", maxInt(0, lastProg)),
+				fmt.Sprintf("هسته Tor از طریق Aether نتوانست به ۱۰۰٪ برسد (آخرین وضعیت: %d%%). یک‌بار دیگر تلاش کنید یا گزینه «اتصال از طریق Aether» را خاموش کرده و از پل‌های Tor استفاده کنید.", maxInt(0, lastProg)),
 				"تایم‌اوت راه‌اندازی Tor",
 			)
 		} else {
@@ -218,22 +215,18 @@ func (e *Engine) startTorSession() {
 		e.activeCountry.Store(ccLabel)
 	}
 	e.torReady.Store(true)
+	statusMsg := "Tor مستقیم متصل شد (رایگان)"
 	if viaAether {
 		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
-			e.activeTransport.Store(fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel))
+			statusMsg = fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel)
 		} else {
-			e.activeTransport.Store("Aether ← Tor متصل شد (رایگان · ضد سانسور)")
+			statusMsg = "Aether ← Tor متصل شد (رایگان · ضد سانسور)"
 		}
-	} else {
-		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
-			e.activeTransport.Store(fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel))
-		} else {
-			e.activeTransport.Store("Tor مستقیم متصل شد (رایگان)")
-		}
+	} else if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+		statusMsg = fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel)
 	}
 	e.activeWarpEP.Store(socksAddr)
-	e.connectState.Store("connected")
-	e.triggerCountryProbeAsync()
+	e.markConnected(statusMsg, false)
 }
 
 func maxInt(a, b int) int {
@@ -253,7 +246,7 @@ func (e *Engine) handleTorStream(clientConn net.Conn, targetAddr string) {
 		replySocks5Outcome(clientConn, 0x05)
 		return
 	}
-	upstream, err := dialViaSocks5(sAddr, targetAddr, 20*time.Second)
+	upstream, err := dialViaSocks5(sAddr, targetAddr, 25*time.Second)
 	if err != nil {
 		replySocks5Outcome(clientConn, 0x04)
 		return

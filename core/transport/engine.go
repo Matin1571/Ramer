@@ -3514,7 +3514,11 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 		oldUpstream.Stop()
 	}
 
-	e.activeTransport.Store("مرحله ۱/۲ (Aether ← Psiphon): در حال اتصال اولیه به هسته Aether...")
+	stageLabel := "Aether ← Psiphon"
+	if isTorMode(e.profile.Mode) {
+		stageLabel = "Aether ← Tor"
+	}
+	e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): در حال اتصال اولیه به هسته Aether...")
 	go child.serveSocksLoopOn(ln, false)
 	go child.startWarpSession()
 
@@ -3537,7 +3541,7 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 			return netip.AddrPort{}, nil, errors.New(errTxt)
 		}
 		if tr, _ := child.activeTransport.Load().(string); strings.TrimSpace(tr) != "" {
-			e.activeTransport.Store("مرحله ۱/۲ (Aether): " + tr)
+			e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): " + tr)
 		}
 		select {
 		case <-e.stopCh:

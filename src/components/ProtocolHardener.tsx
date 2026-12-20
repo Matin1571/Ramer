@@ -95,7 +95,7 @@ const SAMPLE_XRAY_JSON = `{
 const REGIME_SHORT_LABELS: Record<ThreatRegime, string> = {
   auto: 'خودکار (Auto)',
   direct: 'مستقیم (Direct)',
-  'anti-throttle': 'ضد افت سرعت',
+  'flow-rotate': 'چرخشی ضدتراتل',
   standard: 'عادی / مستقیم',
   normal: 'فیلترینگ عادی DPI',
   severe: 'اختلال شدید / بستن UDP',

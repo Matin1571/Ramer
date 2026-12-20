@@ -24,6 +24,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -486,7 +488,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeDirectBtn: Button
     private lateinit var regimeAutoBtn: Button
-    private lateinit var regimeAntiThrottleBtn: Button
+    private lateinit var regimeFlowRotateBtn: Button
     private lateinit var regimeMasqueBtn: Button
     private lateinit var regimeMciBtn: Button
     private lateinit var regimeHyperBtn: Button
@@ -1642,7 +1644,7 @@ class MainActivity : AppCompatActivity() {
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeDirectBtn = findViewById(R.id.regimeDirectBtn)
         regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
-        regimeAntiThrottleBtn = findViewById(R.id.regimeAntiThrottleBtn)
+        regimeFlowRotateBtn = findViewById(R.id.regimeFlowRotateBtn)
         regimeMasqueBtn = findViewById(R.id.regimeMasqueBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
         regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
@@ -2970,7 +2972,7 @@ class MainActivity : AppCompatActivity() {
 
         regimeDirectBtn.setOnClickListener { pickRegime("direct") }
         regimeAutoBtn.setOnClickListener { pickRegime("auto") }
-        regimeAntiThrottleBtn.setOnClickListener { pickRegime("anti-throttle") }
+        regimeFlowRotateBtn.setOnClickListener { pickRegime("flow-rotate") }
         regimeMasqueBtn.setOnClickListener { pickRegime("masque") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
         regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
@@ -12511,7 +12513,7 @@ class MainActivity : AppCompatActivity() {
         val btns = listOf(
             "direct" to regimeDirectBtn,
             "auto" to regimeAutoBtn,
-            "anti-throttle" to regimeAntiThrottleBtn,
+            "flow-rotate" to regimeFlowRotateBtn,
             "masque" to regimeMasqueBtn,
             "mci" to regimeMciBtn,
             "hyper" to regimeHyperBtn,
@@ -12527,7 +12529,7 @@ class MainActivity : AppCompatActivity() {
                 val active = currentRegime == key
                 val activeBg = when (key) {
                     "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "direct", "anti-throttle", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    "direct", "flow-rotate", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
                     else -> R.drawable.bg_btn_tile_active_sky
                 }
                 applyLayeredTileStyle(
@@ -12561,7 +12563,7 @@ class MainActivity : AppCompatActivity() {
             }
             "relay" -> when (currentRegime) {
                 "auto" -> "خودکار IKEv2 (Auto): انتخاب هوشمند مسیر مستقیم یا Aether + بهینه‌سازی خودکار تقطیع SKF و پورت‌های ۴۵۰۰/۵۰۰ متناسب با کیفیت شبکه."
-                "anti-throttle" -> "ضد افت سرعت IKEv2: جلوگیری از افت سرعت تدریجی اپراتور در حین اتصال با قفل PMTU و نگهداشت پیوسته تونل بدون دستکاری پینگ."
+                "flow-rotate" -> "چرخشی ضدتراتل IKEv2: جلوگیری از افت سرعت ۲۰-۳۰ دقیقه‌ای اپراتور با تازه‌سازی بدون قطعی سشن (پورت مبدأ و کلیدهای جدید هر ۱۲ دقیقه) + بازیابی فوری هنگام افت سرعت یا جهش پینگ (چرخش ۴۵۰۰↔۵۰۰)."
                 "standard" -> "عادی / مستقیم: اتصال استاندارد IKEv2 EAP با تنظیمات پایه بدون تقطیع اضافه."
                 "normal" -> "DPI عادی: تست و تطبیق بسته‌های IKEv2 با تقطیع متعادل در صورت وجود اختلال."
                 "severe" -> "اختلال شدید: تقطیع SKF قوی‌تر + چرخش پورت و مسیر Aether برای عبور از DPI سنگین."
@@ -13071,6 +13073,19 @@ class MainActivity : AppCompatActivity() {
         bottomDockBlurBackdrop.outlineProvider = capsuleOutline
         bottomDockBlurBackdrop.clipToOutline = true
 
+        // Subtle saturation lift so colors scrolling underneath (emerald/blue/purple/red cards)
+        // glow unmistakably through the frosted Liquid Glass lens.
+        val satMatrix = ColorMatrix().apply { setSaturation(1.42f) }
+        bottomDockBlurBackdrop.colorFilter = ColorMatrixColorFilter(satMatrix)
+
+        // Direct API 23+ scroll listener fires immediately on every scroll tick (including fling).
+        mainWorkspaceScroll.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            if (isUpdatingDockBlur) return@setOnScrollChangeListener
+            if (scrollY != oldScrollY || scrollY != lastDockBlurScrollY) {
+                lastDockBlurScrollY = scrollY
+                scheduleBottomDockBlurUpdate()
+            }
+        }
         mainWorkspaceScroll.viewTreeObserver.addOnScrollChangedListener {
             if (isUpdatingDockBlur) return@addOnScrollChangedListener
             val curY = mainWorkspaceScroll.scrollY
@@ -13078,6 +13093,9 @@ class MainActivity : AppCompatActivity() {
                 lastDockBlurScrollY = curY
                 scheduleBottomDockBlurUpdate()
             }
+        }
+        mainWorkspaceScroll.getChildAt(0)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            scheduleBottomDockBlurUpdate()
         }
         mainWorkspaceScroll.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
@@ -13094,25 +13112,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleBottomDockBlurUpdate() {
         if (isFinishing || isDestroyed || !::bottomDockGlassShell.isInitialized) return
-        val now = SystemClock.uptimeMillis()
-        val elapsed = now - lastDockBlurAtMs
-        if (elapsed < 56L) {
-            if (dockBlurTailRunnable == null) {
-                val r = Runnable {
-                    dockBlurTailRunnable = null
-                    scheduleBottomDockBlurUpdate()
-                }
-                dockBlurTailRunnable = r
-                uiHandler.postDelayed(r, (64L - elapsed).coerceAtLeast(16L))
-            }
-            return
-        }
         dockBlurTailRunnable?.let {
             uiHandler.removeCallbacks(it)
             dockBlurTailRunnable = null
         }
         if (dockBlurScheduled) return
         dockBlurScheduled = true
+        // VSync-coalesced single update per frame (60fps smooth while scrolling/flinging).
         bottomDockGlassShell.postOnAnimation {
             dockBlurScheduled = false
             lastDockBlurAtMs = SystemClock.uptimeMillis()
@@ -13125,11 +13131,13 @@ class MainActivity : AppCompatActivity() {
         if (!::workspaceFrame.isInitialized || !::mainWorkspaceScroll.isInitialized || !::bottomDockGlassShell.isInitialized) return
         val dockW = bottomDockGlassShell.width
         val dockH = bottomDockGlassShell.height
+        val content = mainWorkspaceScroll.getChildAt(0) ?: return
         if (dockW <= 0 || dockH <= 0 || mainWorkspaceScroll.width <= 0 || mainWorkspaceScroll.height <= 0) return
 
-        val scale = 0.22f
-        val bmpW = (dockW * scale).toInt().coerceIn(32, 320)
-        val bmpH = (dockH * scale).toInt().coerceIn(12, 80)
+        // Downsampled backdrop computes in <0.5ms for silky 60fps real-time refraction.
+        val scale = 0.16f
+        val bmpW = (dockW * scale).toInt().coerceIn(36, 220)
+        val bmpH = (dockH * scale).toInt().coerceIn(14, 56)
 
         var bmp = dockBlurBitmap
         if (bmp == null || bmp.isRecycled || bmp.width != bmpW || bmp.height != bmpH) {
@@ -13146,16 +13154,39 @@ class MainActivity : AppCompatActivity() {
 
         isUpdatingDockBlur = true
         try {
-            canvas.drawColor(Color.parseColor(if (isDayTheme) "#DCE6F4" else "#070E1E"))
-            val saveCount = canvas.save()
             val sx = bmpW.toFloat() / dockW.toFloat()
             val sy = bmpH.toFloat() / dockH.toFloat()
+
+            // 1. Paint the underlying window gradient so transparent gaps reflect the real app base tone.
+            canvas.drawColor(Color.parseColor(if (isDayTheme) "#DCE6F4" else "#070E1E"))
+            val bgSave = canvas.save()
+            val rootView = findViewById<View>(R.id.rootContainer)
+            val rootBg = rootView?.background
+            if (rootBg != null && rootView.width > 0 && rootView.height > 0) {
+                val rootLoc = IntArray(2)
+                val dockLoc = IntArray(2)
+                rootView.getLocationInWindow(rootLoc)
+                bottomDockGlassShell.getLocationInWindow(dockLoc)
+                canvas.scale(sx, sy)
+                canvas.translate((rootLoc[0] - dockLoc[0]).toFloat(), (rootLoc[1] - dockLoc[1]).toFloat())
+                rootBg.draw(canvas)
+            }
+            canvas.restoreToCount(bgSave)
+
+            // 2. Draw the ScrollView's content child with exact (-scrollX, -scrollY) translation!
+            //    Note: calling ScrollView.draw(canvas) directly skips mScrollY on Android, which kept
+            //    the glass backdrop frozen at scrollY=0. Drawing content with explicit offset fixes it.
+            val saveCount = canvas.save()
+            val scrollX = mainWorkspaceScroll.scrollX
+            val scrollY = mainWorkspaceScroll.scrollY
+            val offsetX = (mainWorkspaceScroll.left - bottomDockGlassShell.left - scrollX + content.left).toFloat()
+            val offsetY = (mainWorkspaceScroll.top - bottomDockGlassShell.top - scrollY + content.top).toFloat()
             canvas.scale(sx, sy)
-            canvas.translate(-bottomDockGlassShell.left.toFloat(), -bottomDockGlassShell.top.toFloat())
-            mainWorkspaceScroll.draw(canvas)
+            canvas.translate(offsetX, offsetY)
+            content.draw(canvas)
             canvas.restoreToCount(saveCount)
 
-            fastSeparableBlur(bmp, radius = 9)
+            fastSeparableBlur(bmp, radius = 6)
             if (dockBlurAttachedBitmap !== bmp) {
                 dockBlurAttachedBitmap = bmp
                 bottomDockBlurBackdrop.setImageBitmap(bmp)

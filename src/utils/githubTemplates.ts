@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.2.2';
+  const safeVersion = cfg.version.trim() || '1.2.3';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -407,7 +407,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.2.2}"
+          APP_VERSION="\${APP_VERSION:-1.2.3}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -421,10 +421,11 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
-            echo "- **افزودن پروتکل رایگان Tor (کنار V2Ray):** پشتیبانی کامل از شبکه Tor داخلی (\\\`libtor.so\\\`) بدون نیاز به کلید یا اپلیکیشن جانبی، با قابلیت **اتصال از طریق Aether (Aether ← Tor)** روشن به‌صورت پیش‌فرض، انتخاب کشور خروجی، پل‌های سفارشی (اختیاری) و دکمه تغییر هویت / IP جدید (\\\`NEWNYM\\\`)."
-            echo "- **مرتب‌سازی بخش‌های شلوغ با انیمیشن کشویی:** افزودن دکمه «تنظیمات پیشرفته» در بخش Aether، دکمه «+ اضافه کردن کانفیگ» در بخش IKEv2 و بخش کشویی پیشرفته در Tor با انیمیشن نرم رو به پایین."
-            echo "- **رفع باگ WireGuard و بهبود NAT64 در Aether:** پشتیبانی از آدرس‌های براکت‌دار غیرمعمول \\\`[host:port/]:port\\\`، افزودن \\\`noKernelTun\\\` و \\\`allowedIPs\\\` برای سازگاری بهتر با v2rayNG، اصلاح تایپوی \\\`UDP/QUIC\\\` و افزودن IPv6 به تانل بیرونی MASQUE فقط در زمان انتخاب کشور NAT64."
-            echo "- **حفظ قابلیت‌های نسخه قبل:** Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال و پایدار باقی مانده‌اند."
+            echo "- **شبکه جدید «چرخشی ضدتراتل» در IKEv2 (جایگزین ضد افت سرعت):** تازه‌سازی بدون قطعی سشن (پورت مبدأ و کلیدهای جدید هر ۱۲ دقیقه) برای جلوگیری از افت سرعت ۲۰-۳۰ دقیقه‌ای اپراتور + پایش زنده و بازیابی فوری با چرخش \\\`4500↔500\\\` هنگام افت سرعت یا جهش پینگ."
+            echo "- **رفع خطای WireGuard (\\\`amnezia bind closed\\\`):** بازطراحی \\\`amneziaWgBind\\\` مطابق \\\`StdNetBind\\\` برای سازگاری کامل با \\\`wireguard-go IpcSet/BindUpdate\\\`."
+            echo "- **بهبود و تسریع اتصال Tor از طریق Aether:** دسترسی انحصاری \\\`0700\\\` برای \\\`DataDirectory\\\`، فعال‌سازی کش دیسکی کانسنسوس، \\\`ClientUseIPv6 0\\\` روی پروکسی \\\`Socks5Proxy\\\` اِیتر، تنظیم \\\`LD_LIBRARY_PATH\\\` و تشخیص سریع خطا یا درصد بوت‌استرپ زنده."
+            echo "- **زنده شدن Liquid Glass نوار پایین:** اصلاح محاسبه \\\`scrollY\\\` محتوای زیر شیشه با به‌روزرسانی فریم‌به‌فریم ۶۰fps و شفافیت بهینه‌تر در حالت تاریک و روشن."
+            echo "- **حفظ قابلیت‌های نسخه‌های قبل:** Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -986,14 +987,11 @@ func (e *Engine) startTorSession() {
 					break
 				}
 			}
-		} else if prog < 0 {
-			// Fallback: if ControlPort isn't responding yet, check SOCKS only after a short wait
-			// so we never falsely report connected before Tor bootstrap hits 100%.
 		}
 		select {
 		case <-e.stopCh:
 			return
-		case <-time.After(650 * time.Millisecond):
+		case <-time.After(350 * time.Millisecond):
 		}
 	}
 
@@ -1003,7 +1001,7 @@ func (e *Engine) startTorSession() {
 	if !socksOpen {
 		if viaAether {
 			e.markFailed(
-				fmt.Sprintf("هسته Tor از طریق Aether نتوانست به ۱۰۰٪ برسد (آخرین وضعیت: %d%%). یک‌بار دیگر تلاش کنید یا از پل‌های Tor استفاده کنید.", maxInt(0, lastProg)),
+				fmt.Sprintf("هسته Tor از طریق Aether نتوانست به ۱۰۰٪ برسد (آخرین وضعیت: %d%%). یک‌بار دیگر تلاش کنید یا گزینه «اتصال از طریق Aether» را خاموش کرده و از پل‌های Tor استفاده کنید.", maxInt(0, lastProg)),
 				"تایم‌اوت راه‌اندازی Tor",
 			)
 		} else {
@@ -1020,22 +1018,18 @@ func (e *Engine) startTorSession() {
 		e.activeCountry.Store(ccLabel)
 	}
 	e.torReady.Store(true)
+	statusMsg := "Tor مستقیم متصل شد (رایگان)"
 	if viaAether {
 		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
-			e.activeTransport.Store(fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel))
+			statusMsg = fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel)
 		} else {
-			e.activeTransport.Store("Aether ← Tor متصل شد (رایگان · ضد سانسور)")
+			statusMsg = "Aether ← Tor متصل شد (رایگان · ضد سانسور)"
 		}
-	} else {
-		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
-			e.activeTransport.Store(fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel))
-		} else {
-			e.activeTransport.Store("Tor مستقیم متصل شد (رایگان)")
-		}
+	} else if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+		statusMsg = fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel)
 	}
 	e.activeWarpEP.Store(socksAddr)
-	e.connectState.Store("connected")
-	e.triggerCountryProbeAsync()
+	e.markConnected(statusMsg, false)
 }
 
 func maxInt(a, b int) int {
@@ -1055,7 +1049,7 @@ func (e *Engine) handleTorStream(clientConn net.Conn, targetAddr string) {
 		replySocks5Outcome(clientConn, 0x05)
 		return
 	}
-	upstream, err := dialViaSocks5(sAddr, targetAddr, 20*time.Second)
+	upstream, err := dialViaSocks5(sAddr, targetAddr, 25*time.Second)
 	if err != nil {
 		replySocks5Outcome(clientConn, 0x04)
 		return
@@ -1210,8 +1204,14 @@ object TorProcessManager {
         private set
 
     @Volatile
+    var lastBootstrapProgress: Int = -1
+        private set
+
+    @Volatile
     var lastError: String = ""
         private set
+
+    private val bootstrapPercentRegex = Regex("""Bootstrapped\\s+(\\d+)%""")
 
     fun getTorBaseDir(context: Context): File =
         File(context.noBackupFilesDir, "tor").apply { mkdirs() }
@@ -1228,6 +1228,18 @@ object TorProcessManager {
         val base = getTorBaseDir(context)
         val v4 = File(base, "geoip")
         return v4.exists() && v4.length() > 10_000L
+    }
+
+    private fun enforceOwnerOnlyDir(dir: File) {
+        try {
+            dir.setReadable(false, false)
+            dir.setWritable(false, false)
+            dir.setExecutable(false, false)
+            dir.setReadable(true, true)
+            dir.setWritable(true, true)
+            dir.setExecutable(true, true)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun copyAssetIfNeeded(context: Context, assetPath: String, dest: File) {
@@ -1261,22 +1273,31 @@ object TorProcessManager {
             stopTorLocked()
             lastError = ""
             lastBootstrapLine = ""
+            lastBootstrapProgress = -1
 
-            val torBin = File(context.applicationInfo.nativeLibraryDir, "libtor.so")
+            val nativeLibDir = File(context.applicationInfo.nativeLibraryDir)
+            val torBin = File(nativeLibDir, "libtor.so")
             if (!torBin.exists()) {
                 lastError = "فایل هسته Tor (libtor.so) در بسته نصبی یافت نشد."
                 return false
             }
 
             val baseDir = getTorBaseDir(context)
+            enforceOwnerOnlyDir(baseDir)
             val dataDir = File(baseDir, "data").apply { mkdirs() }
-            val cookieFile = File(dataDir, "control_auth_cookie")
-            if (cookieFile.exists()) {
-                try {
-                    cookieFile.delete()
-                } catch (_: Throwable) {
+            enforceOwnerOnlyDir(dataDir)
+
+            // Remove stale lock/cookie files so a previous killed daemon never blocks startup.
+            for (staleName in listOf("lock", "control_auth_cookie")) {
+                val f = File(dataDir, staleName)
+                if (f.exists()) {
+                    try {
+                        f.delete()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
+            val cookieFile = File(dataDir, "control_auth_cookie")
 
             copyAssetIfNeeded(context, "tor/geoip", File(baseDir, "geoip"))
             copyAssetIfNeeded(context, "tor/geoip6", File(baseDir, "geoip6"))
@@ -1286,18 +1307,30 @@ object TorProcessManager {
             val hasGeoV4 = geoipV4.exists() && geoipV4.length() > 10_000L
             val hasGeoV6 = geoipV6.exists() && geoipV6.length() > 10_000L
 
+            val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
+            val viaUpstreamSocks = cleanUpstream.isNotEmpty() &&
+                !cleanUpstream.equals("direct", ignoreCase = true) &&
+                cleanUpstream.contains(":")
+
             val sb = StringBuilder()
+            sb.appendLine("DisableNetwork 0")
             sb.appendLine("SocksPort 127.0.0.1:$socksPort")
             sb.appendLine("ControlPort 127.0.0.1:$controlPort")
             sb.appendLine("CookieAuthentication 1")
             sb.appendLine("CookieAuthFile \${cookieFile.absolutePath}")
             sb.appendLine("DataDirectory \${dataDir.absolutePath}")
-            sb.appendLine("AvoidDiskWrites 1")
+            // Persist consensus/microdescs & guards so repeat connections bootstrap in seconds.
+            sb.appendLine("AvoidDiskWrites 0")
             sb.appendLine("ClientOnly 1")
             sb.appendLine("SafeLogging 1")
+            sb.appendLine("DormantCanceledByStartup 1")
+            sb.appendLine("FetchDirInfoEarly 1")
+            sb.appendLine("FetchUselessDescriptors 0")
+            sb.appendLine("ReducedConnectionPadding 1")
             sb.appendLine("NumEntryGuards 4")
-            sb.appendLine("CircuitBuildTimeout 25")
+            sb.appendLine("CircuitBuildTimeout 45")
             sb.appendLine("LearnCircuitBuildTimeout 1")
+            sb.appendLine("SocksTimeout 60")
             sb.appendLine("KeepalivePeriod 60")
             if (hasGeoV4) {
                 sb.appendLine("GeoIPFile \${geoipV4.absolutePath}")
@@ -1306,8 +1339,9 @@ object TorProcessManager {
                 sb.appendLine("GeoIP6File \${geoipV6.absolutePath}")
             }
 
-            val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
-            if (cleanUpstream.isNotEmpty() && !cleanUpstream.equals("direct", ignoreCase = true) && cleanUpstream.contains(":")) {
+            if (viaUpstreamSocks) {
+                // Force IPv4 guards cleanly through Aether's local SOCKS5 proxy so Tor never stalls on IPv6.
+                sb.appendLine("ClientUseIPv6 0")
                 sb.appendLine("Socks5Proxy $cleanUpstream")
             }
 
@@ -1348,6 +1382,9 @@ object TorProcessManager {
                     torrc.absolutePath
                 )
                 pb.directory(baseDir)
+                val env = pb.environment()
+                env["HOME"] = baseDir.absolutePath
+                env["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
                 torProcess = proc
@@ -1360,10 +1397,16 @@ object TorProcessManager {
                         BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                             var line = reader.readLine()
                             while (line != null) {
+                                val pctMatch = bootstrapPercentRegex.find(line)
+                                if (pctMatch != null) {
+                                    pctMatch.groupValues.getOrNull(1)?.toIntOrNull()?.let { pct ->
+                                        lastBootstrapProgress = pct
+                                    }
+                                }
                                 if (line.contains("Bootstrapped ") || line.contains("[err]") || line.contains("[warn]")) {
                                     lastBootstrapLine = line.take(220)
                                     if (line.contains("[err]")) {
-                                        lastError = line.take(200)
+                                        lastError = line.take(220)
                                     }
                                     onLog?.invoke(line)
                                 }
@@ -1373,6 +1416,10 @@ object TorProcessManager {
                     } catch (_: Throwable) {
                     } finally {
                         if (torProcess === proc) {
+                            val exitCode = try { proc.exitValue() } catch (_: Throwable) { 0 }
+                            if (exitCode != 0 && lastError.isEmpty()) {
+                                lastError = "هسته Tor با کد $exitCode متوقف شد."
+                            }
                             runningFlag.set(false)
                         }
                     }
@@ -13852,7 +13899,11 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 		oldUpstream.Stop()
 	}
 
-	e.activeTransport.Store("مرحله ۱/۲ (Aether ← Psiphon): در حال اتصال اولیه به هسته Aether...")
+	stageLabel := "Aether ← Psiphon"
+	if isTorMode(e.profile.Mode) {
+		stageLabel = "Aether ← Tor"
+	}
+	e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): در حال اتصال اولیه به هسته Aether...")
 	go child.serveSocksLoopOn(ln, false)
 	go child.startWarpSession()
 
@@ -13875,7 +13926,7 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 			return netip.AddrPort{}, nil, errors.New(errTxt)
 		}
 		if tr, _ := child.activeTransport.Load().(string); strings.TrimSpace(tr) != "" {
-			e.activeTransport.Store("مرحله ۱/۲ (Aether): " + tr)
+			e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): " + tr)
 		}
 		select {
 		case <-e.stopCh:
@@ -21806,6 +21857,7 @@ type ikev2ClientConfig struct {
 	MTU            int
 	MaxWireIKE     int
 	AntiThrottle   bool
+	FlowRotate     bool
 }
 
 type ikev2Session struct {
@@ -23287,7 +23339,8 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 	}
 	viaAether := prof.isIkev2ViaAether()
 	autoCA := prof.isIkev2AutoCA()
-	antiThrottle := strings.EqualFold(strings.TrimSpace(prof.Regime), "anti-throttle")
+	regLower := strings.ToLower(strings.TrimSpace(prof.Regime))
+	flowRotate := regLower == "flow-rotate" || regLower == "anti-throttle"
 	// strongSwan-safe PMTU values prevent carrier IP fragmentation stalls after TCP windows open
 	mtu := 1260
 	maxWireIKE := 1160
@@ -23295,7 +23348,7 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		mtu = 1140
 		maxWireIKE = 1080
 	}
-	if antiThrottle {
+	if flowRotate {
 		if viaAether {
 			mtu = 1120
 		} else {
@@ -23314,7 +23367,8 @@ func parseIkev2ConfigFromProfile(prof ClientProfile) (ikev2ClientConfig, error) 
 		CaHashes:       parseIkev2CaHashesHex(prof.Ikev2CaHashesHex),
 		MTU:            mtu,
 		MaxWireIKE:     maxWireIKE,
-		AntiThrottle:   antiThrottle,
+		AntiThrottle:   flowRotate,
+		FlowRotate:     flowRotate,
 	}, nil
 }
 
@@ -23488,17 +23542,19 @@ func (e *Engine) startIkev2Session() {
 	deadline := time.Now().Add(time.Duration(e.timeoutSec) * time.Second)
 
 	isAutoRegime := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "auto")
-	isAntiThrottle := strings.EqualFold(strings.TrimSpace(e.profile.Regime), "anti-throttle")
+	regLower := strings.ToLower(strings.TrimSpace(e.profile.Regime))
+	isFlowRotate := regLower == "flow-rotate" || regLower == "anti-throttle"
 	aetherOverride := ""
 	var autoFragLimits []int
 	var autoAltPorts []int
-	if isAntiThrottle {
+	if isFlowRotate {
 		cfg.AntiThrottle = true
+		cfg.FlowRotate = true
 		if cfg.ViaAether {
 			aetherOverride = "masque"
-			e.activeTransport.Store("ضد افت سرعت IKEv2: تثبیت کانال ضدتراتل Aether...")
+			e.activeTransport.Store("چرخشی ضدتراتل IKEv2: تثبیت کانال تازه Aether...")
 		} else {
-			e.activeTransport.Store("ضد افت سرعت IKEv2: تثبیت PMTU و جریان ضدافت...")
+			e.activeTransport.Store("چرخشی ضدتراتل IKEv2: برقراری سشن تازه ضدافت سرعت...")
 		}
 	} else if isAutoRegime {
 		e.activeTransport.Store("خودکار IKEv2: تشخیص وضعیت شبکه و انتخاب بهترین مسیر...")
@@ -23601,16 +23657,16 @@ func (e *Engine) startIkev2Session() {
 		}
 
 		if attemptCfg.ViaAether {
-			if isAntiThrottle {
-				e.markConnected("Aether ← IKEv2 ضد افت سرعت متصل", false)
+			if isFlowRotate {
+				e.markConnected("Aether ← IKEv2 چرخشی ضدتراتل متصل", false)
 			} else if isAutoRegime {
 				e.markConnected("Aether ← IKEv2 خودکار متصل", false)
 			} else {
 				e.markConnected("Aether ← IKEv2 متصل", false)
 			}
 		} else {
-			if isAntiThrottle {
-				e.markConnected("IKEv2 ضد افت سرعت متصل", false)
+			if isFlowRotate {
+				e.markConnected("IKEv2 چرخشی ضدتراتل متصل", false)
 			} else if isAutoRegime {
 				e.markConnected("IKEv2 خودکار متصل", false)
 			} else {
@@ -23630,17 +23686,63 @@ func (e *Engine) startIkev2Session() {
 	}
 }
 
-// monitorIkev2Session maintains strongSwan-grade long-session health across ALL IKEv2 regimes
-// using passive inbound timestamps & DPD dead-peer signals instead of disrupting fast downloads.
+const (
+	ikev2FlowRotateMaxAge    = 12 * time.Minute
+	ikev2FlowRotateMinGap    = 45 * time.Second
+	ikev2FlowRotateRttFactor = 3.5
+	ikev2FlowRotateRttFloor  = int64(450)
+)
+
+func ikev2AlternatePort(port int) int {
+	if port == 4500 {
+		return 500
+	}
+	return 4500
+}
+
+func shouldTriggerIkev2FlowRotate(sessionAge, sinceLastRotate time.Duration, baselineRttMs, curRttMs int64, deltaUp, deltaDown int64, peakDownBytes int64) (bool, string) {
+	if sinceLastRotate < ikev2FlowRotateMinGap {
+		return false, ""
+	}
+	if sessionAge >= ikev2FlowRotateMaxAge {
+		return true, "preventive"
+	}
+	if baselineRttMs > 0 && curRttMs >= ikev2FlowRotateRttFloor && float64(curRttMs) >= float64(baselineRttMs)*ikev2FlowRotateRttFactor {
+		return true, "rtt-spike"
+	}
+	if peakDownBytes >= 400*1024 && deltaUp >= 24*1024 && deltaDown < 16*1024 {
+		return true, "speed-drop"
+	}
+	return false, ""
+}
+
+// monitorIkev2Session maintains strongSwan-grade long-session health across ALL IKEv2 regimes.
+// In flow-rotate mode it also defeats 20-30 min ISP UDP flow throttling by proactively rotating
+// to a fresh ephemeral UDP source port + new IKE_SA/ESP SPIs (make-before-break, zero downtime)
+// and automatically recovering whenever upload/download speed degrades or latency spikes.
 func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2ClientConfig, aetherNet *netstack.Net) {
 	defer func() { _ = recover() }()
 	current := initialSess
 	stallStrikes := 0
+	rttDegradeStrikes := 0
+	rotateCount := 0
+	sessionStartedAt := time.Now()
+	lastRotateAt := sessionStartedAt
 	lastUp := e.bytesUp.Load()
 	lastDown := e.bytesDown.Load()
+	var peakDownDelta int64
+	var baselineRttMs int64
+	var lastProbeAt time.Time
+
 	checkEvery := 16 * time.Second
-	if baseCfg.AntiThrottle {
-		checkEvery = 12 * time.Second
+	if baseCfg.FlowRotate || baseCfg.AntiThrottle {
+		checkEvery = 10 * time.Second
+		pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if rtt, pErr := probeIkev2NetstackData(pCtx, current.tnet); pErr == nil && rtt > 0 {
+			baselineRttMs = rtt
+		}
+		pCancel()
+		lastProbeAt = time.Now()
 	}
 	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
@@ -23655,22 +23757,82 @@ func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2Cli
 			return
 		}
 
+		now := time.Now()
 		curUp := e.bytesUp.Load()
 		curDown := e.bytesDown.Load()
 		deltaUp := curUp - lastUp
 		deltaDown := curDown - lastDown
 		lastUp = curUp
 		lastDown = curDown
+		if deltaDown > peakDownDelta {
+			peakDownDelta = deltaDown
+		}
+
+		forceRotate := false
+		rotateReason := ""
 
 		if current.closed.Load() || current.dpdDead.Load() {
 			stallStrikes += 2
+			rotateReason = "dead"
 		} else if deltaUp > 24*1024 && deltaDown < 1024 {
 			// Active upload with nearly zero downlink — verify with fast netstack probe
 			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_, err := probeIkev2NetstackData(probeCtx, current.tnet)
+			rtt, err := probeIkev2NetstackData(probeCtx, current.tnet)
 			cancel()
+			lastProbeAt = now
 			if err != nil {
 				stallStrikes++
+				rotateReason = "stall"
+			} else {
+				stallStrikes = 0
+				if baseCfg.FlowRotate && baselineRttMs > 0 && rtt >= ikev2FlowRotateRttFloor && float64(rtt) >= float64(baselineRttMs)*ikev2FlowRotateRttFactor {
+					rttDegradeStrikes++
+					if rttDegradeStrikes >= 2 {
+						forceRotate = true
+						rotateReason = "rtt-spike"
+					}
+				} else {
+					rttDegradeStrikes = 0
+				}
+			}
+		} else if baseCfg.FlowRotate && now.Sub(sessionStartedAt) >= ikev2FlowRotateMaxAge && now.Sub(lastRotateAt) >= ikev2FlowRotateMinGap {
+			forceRotate = true
+			rotateReason = "preventive"
+		} else if baseCfg.FlowRotate && now.Sub(lastProbeAt) >= 45*time.Second && (deltaUp+deltaDown) >= 16*1024 {
+			probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rtt, err := probeIkev2NetstackData(probeCtx, current.tnet)
+			cancel()
+			lastProbeAt = now
+			if err != nil {
+				stallStrikes++
+				rotateReason = "probe-fail"
+			} else {
+				stallStrikes = 0
+				if baselineRttMs == 0 || rtt < baselineRttMs {
+					baselineRttMs = rtt
+				}
+				if hit, reason := shouldTriggerIkev2FlowRotate(now.Sub(sessionStartedAt), now.Sub(lastRotateAt), baselineRttMs, rtt, deltaUp, deltaDown, peakDownDelta); hit {
+					rttDegradeStrikes++
+					if rttDegradeStrikes >= 2 {
+						forceRotate = true
+						rotateReason = reason
+					}
+				} else {
+					rttDegradeStrikes = 0
+				}
+			}
+		} else if baseCfg.FlowRotate {
+			if hit, reason := shouldTriggerIkev2FlowRotate(now.Sub(sessionStartedAt), now.Sub(lastRotateAt), 0, 0, deltaUp, deltaDown, peakDownDelta); hit && reason == "speed-drop" {
+				probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, err := probeIkev2NetstackData(probeCtx, current.tnet)
+				cancel()
+				lastProbeAt = now
+				if err != nil {
+					stallStrikes++
+					rotateReason = "speed-drop"
+				} else {
+					stallStrikes = 0
+				}
 			} else {
 				stallStrikes = 0
 			}
@@ -23678,24 +23840,54 @@ func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2Cli
 			stallStrikes = 0
 		}
 
-		if stallStrikes < 2 {
+		if !forceRotate && stallStrikes < 2 {
 			continue
 		}
 		stallStrikes = 0
+		rttDegradeStrikes = 0
+		lastRotateAt = now
 
-		reCfg := baseCfg
-		dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		freshSess, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
-		if err != nil {
-			dialCancel()
-			continue
+		if baseCfg.FlowRotate {
+			e.activeTransport.Store(fmt.Sprintf("چرخشی ضدتراتل IKEv2: تازه‌سازی هوشمند سشن (#%d) با پورت جدید...", rotateCount+1))
 		}
-		pCtx, pCancel := context.WithTimeout(dialCtx, 6*time.Second)
-		_, pErr := probeIkev2NetstackData(pCtx, freshSess.tnet)
-		pCancel()
-		dialCancel()
-		if pErr != nil {
-			freshSess.Close()
+
+		// Make-before-break: try primary port first (fresh ephemeral source port + fresh SPIs),
+		// and on recovery from degradation/stall fall back to alternate port (4500 <-> 500).
+		portOrder := []int{baseCfg.Port}
+		if baseCfg.FlowRotate && rotateReason != "preventive" {
+			if alt := ikev2AlternatePort(baseCfg.Port); alt != baseCfg.Port {
+				portOrder = append(portOrder, alt)
+			}
+		}
+
+		var freshSess *ikev2Session
+		var freshRtt int64
+		for _, tryPort := range portOrder {
+			if !e.running.Load() || e.stopping.Load() {
+				return
+			}
+			reCfg := baseCfg
+			reCfg.Port = tryPort
+			dialCtx, dialCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			cand, err := dialAndHandshakeIkev2(dialCtx, reCfg, aetherNet)
+			if err != nil {
+				dialCancel()
+				continue
+			}
+			pCtx, pCancel := context.WithTimeout(dialCtx, 6*time.Second)
+			rtt, pErr := probeIkev2NetstackData(pCtx, cand.tnet)
+			pCancel()
+			dialCancel()
+			if pErr != nil {
+				cand.Close()
+				continue
+			}
+			freshSess = cand
+			freshRtt = rtt
+			break
+		}
+
+		if freshSess == nil {
 			continue
 		}
 
@@ -23709,8 +23901,21 @@ func (e *Engine) monitorIkev2Session(initialSess *ikev2Session, baseCfg ikev2Cli
 		e.mu.Unlock()
 		oldSess := current
 		current = freshSess
+		sessionStartedAt = time.Now()
+		rotateCount++
+		if freshRtt > 0 && (baselineRttMs == 0 || rotateReason == "preventive" || freshRtt < baselineRttMs) {
+			baselineRttMs = freshRtt
+		}
+		if baseCfg.FlowRotate {
+			if baseCfg.ViaAether {
+				e.activeTransport.Store(fmt.Sprintf("Aether ← IKEv2 چرخشی ضدتراتل متصل (تازه‌سازی #%d)", rotateCount))
+			} else {
+				e.activeTransport.Store(fmt.Sprintf("IKEv2 چرخشی ضدتراتل متصل (تازه‌سازی #%d)", rotateCount))
+			}
+		}
 		go func(s *ikev2Session) {
-			time.Sleep(300 * time.Millisecond)
+			// Keep old session briefly so in-flight packets finish cleanly before closing.
+			time.Sleep(2500 * time.Millisecond)
 			s.Close()
 		}(oldSess)
 	}
@@ -24606,14 +24811,18 @@ func (b *amneziaWgBind) transformRecvPacket(pkt []byte) ([]byte, bool) {
 	return pkt, false
 }
 
-func (b *amneziaWgBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
-	b.mu.RLock()
-	inner := b.inner
-	closed := b.closed.Load()
-	b.mu.RUnlock()
-	if closed || inner == nil {
-		return nil, 0, errors.New("amnezia bind closed")
+func (b *amneziaWgBind) ensureInnerLocked() conn.Bind {
+	if b.inner == nil {
+		b.inner = conn.NewDefaultBind()
 	}
+	return b.inner
+}
+
+func (b *amneziaWgBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	b.mu.Lock()
+	inner := b.ensureInnerLocked()
+	b.closed.Store(false)
+	b.mu.Unlock()
 	fns, actualPort, err := inner.Open(port)
 	if err != nil {
 		return nil, 0, err
@@ -24642,11 +24851,13 @@ func (b *amneziaWgBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 }
 
 func (b *amneziaWgBind) Close() error {
+	// wireguard-go calls bind.Close() during IpcSet/BindUpdate and then re-calls
+	// ParseEndpoint() and Open() on the same conn.Bind instance. Keep b.inner intact
+	// so the bind remains re-openable just like conn.StdNetBind.
 	b.closed.Store(true)
-	b.mu.Lock()
+	b.mu.RLock()
 	inner := b.inner
-	b.inner = nil
-	b.mu.Unlock()
+	b.mu.RUnlock()
 	if inner == nil {
 		return nil
 	}
@@ -24665,24 +24876,16 @@ func (b *amneziaWgBind) SetMark(mark uint32) error {
 }
 
 func (b *amneziaWgBind) ParseEndpoint(s string) (conn.Endpoint, error) {
-	b.mu.RLock()
-	inner := b.inner
-	closed := b.closed.Load()
-	b.mu.RUnlock()
-	if closed || inner == nil {
-		return nil, errors.New("amnezia bind closed")
-	}
+	b.mu.Lock()
+	inner := b.ensureInnerLocked()
+	b.mu.Unlock()
 	return inner.ParseEndpoint(s)
 }
 
 func (b *amneziaWgBind) BatchSize() int {
-	b.mu.RLock()
-	inner := b.inner
-	closed := b.closed.Load()
-	b.mu.RUnlock()
-	if closed || inner == nil {
-		return 1
-	}
+	b.mu.Lock()
+	inner := b.ensureInnerLocked()
+	b.mu.Unlock()
 	return inner.BatchSize()
 }
 
@@ -33070,13 +33273,26 @@ func TestV2rayAndIkev2AutoRegimeSelection(t *testing.T) {
 	if err != nil || ikCfgAether.MTU != 1140 || ikCfgAether.AntiThrottle {
 		t.Fatalf("expected Aether IKEv2 MTU=1140 and AntiThrottle=false, got mtu=%d anti=%v err=%v", ikCfgAether.MTU, ikCfgAether.AntiThrottle, err)
 	}
-	ikCfgAnti, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
-	if err != nil || !ikCfgAnti.AntiThrottle || ikCfgAnti.MTU != 1220 || ikCfgAnti.MaxWireIKE != 1060 {
-		t.Fatalf("expected anti-throttle IKEv2 direct MTU=1220 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAnti, err)
+	ikCfgFlow, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "flow-rotate", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || !ikCfgFlow.FlowRotate || !ikCfgFlow.AntiThrottle || ikCfgFlow.MTU != 1220 || ikCfgFlow.MaxWireIKE != 1060 {
+		t.Fatalf("expected flow-rotate IKEv2 direct MTU=1220 MaxWireIKE=1060 FlowRotate=true, got %+v err=%v", ikCfgFlow, err)
 	}
-	ikCfgAntiAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
-	if err != nil || !ikCfgAntiAether.AntiThrottle || ikCfgAntiAether.MTU != 1120 || ikCfgAntiAether.MaxWireIKE != 1060 {
-		t.Fatalf("expected anti-throttle IKEv2 Aether MTU=1120 MaxWireIKE=1060 AntiThrottle=true, got %+v err=%v", ikCfgAntiAether, err)
+	ikCfgFlowAether, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "flow-rotate", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: &viaTrue})
+	if err != nil || !ikCfgFlowAether.FlowRotate || !ikCfgFlowAether.AntiThrottle || ikCfgFlowAether.MTU != 1120 || ikCfgFlowAether.MaxWireIKE != 1060 {
+		t.Fatalf("expected flow-rotate IKEv2 Aether MTU=1120 MaxWireIKE=1060 FlowRotate=true, got %+v err=%v", ikCfgFlowAether, err)
+	}
+	ikCfgLegacy, err := parseIkev2ConfigFromProfile(ClientProfile{Regime: "anti-throttle", Ikev2Host: "1.2.3.4", Ikev2User: "u", Ikev2Pass: "p", Ikev2ViaAether: new(bool)})
+	if err != nil || !ikCfgLegacy.FlowRotate {
+		t.Fatalf("expected legacy anti-throttle regime to migrate seamlessly to FlowRotate=true, got %+v err=%v", ikCfgLegacy, err)
+	}
+	if hit, reason := shouldTriggerIkev2FlowRotate(13*time.Minute, 2*time.Minute, 120, 140, 0, 0, 0); !hit || reason != "preventive" {
+		t.Fatalf("expected preventive rotation after 12m, got hit=%v reason=%q", hit, reason)
+	}
+	if hit, reason := shouldTriggerIkev2FlowRotate(3*time.Minute, 2*time.Minute, 100, 600, 0, 0, 0); !hit || reason != "rtt-spike" {
+		t.Fatalf("expected rtt-spike rotation, got hit=%v reason=%q", hit, reason)
+	}
+	if hit, _ := shouldTriggerIkev2FlowRotate(15*time.Minute, 10*time.Second, 100, 900, 0, 0, 0); hit {
+		t.Fatalf("expected cooldown guard to block rapid back-to-back rotations")
 	}
 }
 
@@ -33521,7 +33737,17 @@ func TestAmneziaWgSocksAndProxyMode(t *testing.T) {
 		H3: parseAwgHeaderRange("300300"),
 		H4: parseAwgHeaderRange("400400"),
 	}
-	bind := &amneziaWgBind{cfg: awgCfg}
+	bind := newAmneziaWgBind(awgCfg)
+	if err := bind.Close(); err != nil {
+		t.Fatalf("amneziaWgBind initial Close failed: %v", err)
+	}
+	if _, epErr := bind.ParseEndpoint("37.202.244.134:51821"); epErr != nil {
+		t.Fatalf("amneziaWgBind ParseEndpoint after Close must succeed (wireguard-go IpcSet/BindUpdate): %v", epErr)
+	}
+	if fns, _, oErr := bind.Open(0); oErr != nil || len(fns) == 0 {
+		t.Fatalf("amneziaWgBind re-Open after Close failed: len=%d err=%v", len(fns), oErr)
+	}
+	_ = bind.Close()
 
 	// Type 1 Handshake Init (148 bytes)
 	pkt1 := make([]byte, 148)
@@ -34854,21 +35080,21 @@ dependencies {
 
   const bgBottomDockXml = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Outer translucent liquid tint + luminous Fresnel rim -->
+    <!-- Outer ultra-translucent liquid lens tint + luminous Fresnel rim -->
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:centerColor="#450A142B"
-                android:endColor="#610E1E3C"
-                android:startColor="#5717284B" />
+                android:centerColor="#260A142B"
+                android:endColor="#3A0E1E3C"
+                android:startColor="#3317284B" />
             <stroke
                 android:width="1.3dp"
-                android:color="#80E0F2FE" />
+                android:color="#99E0F2FE" />
             <corners android:radius="33dp" />
         </shape>
     </item>
-    <!-- Upper specular curved highlight + lower chromatic caustic bounce -->
+    <!-- Upper specular curved highlight + subtle chromatic caustic bounce -->
     <item
         android:bottom="1.3dp"
         android:left="1.3dp"
@@ -34877,9 +35103,9 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#08FFFFFF"
-                android:endColor="#2938BDF8"
-                android:startColor="#48FFFFFF" />
+                android:centerColor="#05FFFFFF"
+                android:endColor="#1F38BDF8"
+                android:startColor="#36FFFFFF" />
             <stroke
                 android:width="0.6dp"
                 android:color="#40FFFFFF" />
@@ -35347,9 +35573,9 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:centerColor="#61F8FBFF"
-                android:endColor="#54E2ECF9"
-                android:startColor="#78FFFFFF" />
+                android:centerColor="#3DF8FBFF"
+                android:endColor="#36E2ECF9"
+                android:startColor="#52FFFFFF" />
             <stroke
                 android:width="1.3dp"
                 android:color="#F2FFFFFF" />
@@ -35365,9 +35591,9 @@ dependencies {
         <shape android:shape="rectangle">
             <gradient
                 android:angle="270"
-                android:centerColor="#14FFFFFF"
-                android:endColor="#38BAE6FD"
-                android:startColor="#CCFFFFFF" />
+                android:centerColor="#0AFFFFFF"
+                android:endColor="#26BAE6FD"
+                android:startColor="#78FFFFFF" />
             <stroke
                 android:width="0.6dp"
                 android:color="#3894A3B8" />
@@ -36964,7 +37190,7 @@ dependencies {
                             android:visibility="gone" />
 
                         <Button
-                            android:id="@+id/regimeAntiThrottleBtn"
+                            android:id="@+id/regimeFlowRotateBtn"
                             android:layout_width="0dp"
                             android:layout_height="42dp"
                             android:layout_marginStart="3dp"
@@ -36975,7 +37201,7 @@ dependencies {
                             android:paddingStart="4dp"
                             android:paddingEnd="4dp"
                             android:stateListAnimator="@null"
-                            android:text="ضد افت سرعت"
+                            android:text="چرخشی ضدتراتل"
                             android:textAllCaps="false"
                             android:textSize="10.5sp"
                             android:textStyle="bold"
@@ -45603,16 +45829,21 @@ object RamerConfigEngine {
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("direct")
         "tor" -> listOf("auto")
-        "relay", "ikev2", "ikev2-eap" -> listOf("auto", "anti-throttle", "standard", "normal", "severe", "blackout")
+        "relay", "ikev2", "ikev2-eap" -> listOf("auto", "flow-rotate", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
 
     fun normalizeRegimeForProtocol(proto: String, currentRegime: String): String {
+        val normalized = if (currentRegime == "anti-throttle" && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
+            "flow-rotate"
+        } else {
+            currentRegime
+        }
         val allowed = allowedRegimesForProtocol(proto)
-        if (currentRegime in allowed) return currentRegime
+        if (normalized in allowed) return normalized
         return when (proto) {
             "aether", "warp" -> "auto"
-            "psiphon" -> if (currentRegime == "standard") "hyper" else "auto"
+            "psiphon" -> if (normalized == "standard") "hyper" else "auto"
             "tor" -> "auto"
             "dns" -> "direct"
             else -> "auto"
@@ -45622,7 +45853,7 @@ object RamerConfigEngine {
     fun regimeTitle(regime: String): String = when (regime) {
         "direct" -> "مستقیم (Direct · اتصال مستقیم بدون واسطه)"
         "auto" -> "خودکار هوشمند (انتخاب بهترین شبکه)"
-        "anti-throttle" -> "ضد افت سرعت IKEv2"
+        "flow-rotate", "anti-throttle" -> "چرخشی ضدتراتل IKEv2"
         "hyper" -> "هایپر پرسرعت و پایدار (Hyper-Flow)"
         "standard" -> "عادی / مستقیم (بدون دستکاری)"
         "normal" -> "فیلترینگ عادی DPI"
@@ -45643,8 +45874,8 @@ object RamerConfigEngine {
                 else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
             }
         }
-        if (regime == "anti-throttle" && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
-            return "ضد افت سرعت IKEv2"
+        if ((regime == "flow-rotate" || regime == "anti-throttle") && (proto == "relay" || proto == "ikev2" || proto == "ikev2-eap")) {
+            return "چرخشی ضدتراتل IKEv2"
         }
         return regimeTitle(regime)
     }
@@ -50151,6 +50382,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
@@ -50613,7 +50846,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeRegimeHintText: TextView
     private lateinit var regimeDirectBtn: Button
     private lateinit var regimeAutoBtn: Button
-    private lateinit var regimeAntiThrottleBtn: Button
+    private lateinit var regimeFlowRotateBtn: Button
     private lateinit var regimeMasqueBtn: Button
     private lateinit var regimeMciBtn: Button
     private lateinit var regimeHyperBtn: Button
@@ -51769,7 +52002,7 @@ class MainActivity : AppCompatActivity() {
         homeRegimeHintText = findViewById(R.id.homeRegimeHintText)
         regimeDirectBtn = findViewById(R.id.regimeDirectBtn)
         regimeAutoBtn = findViewById(R.id.regimeAutoBtn)
-        regimeAntiThrottleBtn = findViewById(R.id.regimeAntiThrottleBtn)
+        regimeFlowRotateBtn = findViewById(R.id.regimeFlowRotateBtn)
         regimeMasqueBtn = findViewById(R.id.regimeMasqueBtn)
         regimeMciBtn = findViewById(R.id.regimeMciBtn)
         regimeHyperBtn = findViewById(R.id.regimeHyperBtn)
@@ -53097,7 +53330,7 @@ class MainActivity : AppCompatActivity() {
 
         regimeDirectBtn.setOnClickListener { pickRegime("direct") }
         regimeAutoBtn.setOnClickListener { pickRegime("auto") }
-        regimeAntiThrottleBtn.setOnClickListener { pickRegime("anti-throttle") }
+        regimeFlowRotateBtn.setOnClickListener { pickRegime("flow-rotate") }
         regimeMasqueBtn.setOnClickListener { pickRegime("masque") }
         regimeMciBtn.setOnClickListener { pickRegime("mci") }
         regimeHyperBtn.setOnClickListener { pickRegime("hyper") }
@@ -62638,7 +62871,7 @@ class MainActivity : AppCompatActivity() {
         val btns = listOf(
             "direct" to regimeDirectBtn,
             "auto" to regimeAutoBtn,
-            "anti-throttle" to regimeAntiThrottleBtn,
+            "flow-rotate" to regimeFlowRotateBtn,
             "masque" to regimeMasqueBtn,
             "mci" to regimeMciBtn,
             "hyper" to regimeHyperBtn,
@@ -62654,7 +62887,7 @@ class MainActivity : AppCompatActivity() {
                 val active = currentRegime == key
                 val activeBg = when (key) {
                     "auto" -> R.drawable.bg_btn_tile_active_indigo
-                    "direct", "anti-throttle", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
+                    "direct", "flow-rotate", "masque", "mci", "extreme", "hyper" -> R.drawable.bg_btn_tile_active_teal
                     else -> R.drawable.bg_btn_tile_active_sky
                 }
                 applyLayeredTileStyle(
@@ -62688,7 +62921,7 @@ class MainActivity : AppCompatActivity() {
             }
             "relay" -> when (currentRegime) {
                 "auto" -> "خودکار IKEv2 (Auto): انتخاب هوشمند مسیر مستقیم یا Aether + بهینه‌سازی خودکار تقطیع SKF و پورت‌های ۴۵۰۰/۵۰۰ متناسب با کیفیت شبکه."
-                "anti-throttle" -> "ضد افت سرعت IKEv2: جلوگیری از افت سرعت تدریجی اپراتور در حین اتصال با قفل PMTU و نگهداشت پیوسته تونل بدون دستکاری پینگ."
+                "flow-rotate" -> "چرخشی ضدتراتل IKEv2: جلوگیری از افت سرعت ۲۰-۳۰ دقیقه‌ای اپراتور با تازه‌سازی بدون قطعی سشن (پورت مبدأ و کلیدهای جدید هر ۱۲ دقیقه) + بازیابی فوری هنگام افت سرعت یا جهش پینگ (چرخش ۴۵۰۰↔۵۰۰)."
                 "standard" -> "عادی / مستقیم: اتصال استاندارد IKEv2 EAP با تنظیمات پایه بدون تقطیع اضافه."
                 "normal" -> "DPI عادی: تست و تطبیق بسته‌های IKEv2 با تقطیع متعادل در صورت وجود اختلال."
                 "severe" -> "اختلال شدید: تقطیع SKF قوی‌تر + چرخش پورت و مسیر Aether برای عبور از DPI سنگین."
@@ -63198,6 +63431,19 @@ class MainActivity : AppCompatActivity() {
         bottomDockBlurBackdrop.outlineProvider = capsuleOutline
         bottomDockBlurBackdrop.clipToOutline = true
 
+        // Subtle saturation lift so colors scrolling underneath (emerald/blue/purple/red cards)
+        // glow unmistakably through the frosted Liquid Glass lens.
+        val satMatrix = ColorMatrix().apply { setSaturation(1.42f) }
+        bottomDockBlurBackdrop.colorFilter = ColorMatrixColorFilter(satMatrix)
+
+        // Direct API 23+ scroll listener fires immediately on every scroll tick (including fling).
+        mainWorkspaceScroll.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+            if (isUpdatingDockBlur) return@setOnScrollChangeListener
+            if (scrollY != oldScrollY || scrollY != lastDockBlurScrollY) {
+                lastDockBlurScrollY = scrollY
+                scheduleBottomDockBlurUpdate()
+            }
+        }
         mainWorkspaceScroll.viewTreeObserver.addOnScrollChangedListener {
             if (isUpdatingDockBlur) return@addOnScrollChangedListener
             val curY = mainWorkspaceScroll.scrollY
@@ -63205,6 +63451,9 @@ class MainActivity : AppCompatActivity() {
                 lastDockBlurScrollY = curY
                 scheduleBottomDockBlurUpdate()
             }
+        }
+        mainWorkspaceScroll.getChildAt(0)?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            scheduleBottomDockBlurUpdate()
         }
         mainWorkspaceScroll.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
@@ -63221,25 +63470,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleBottomDockBlurUpdate() {
         if (isFinishing || isDestroyed || !::bottomDockGlassShell.isInitialized) return
-        val now = SystemClock.uptimeMillis()
-        val elapsed = now - lastDockBlurAtMs
-        if (elapsed < 56L) {
-            if (dockBlurTailRunnable == null) {
-                val r = Runnable {
-                    dockBlurTailRunnable = null
-                    scheduleBottomDockBlurUpdate()
-                }
-                dockBlurTailRunnable = r
-                uiHandler.postDelayed(r, (64L - elapsed).coerceAtLeast(16L))
-            }
-            return
-        }
         dockBlurTailRunnable?.let {
             uiHandler.removeCallbacks(it)
             dockBlurTailRunnable = null
         }
         if (dockBlurScheduled) return
         dockBlurScheduled = true
+        // VSync-coalesced single update per frame (60fps smooth while scrolling/flinging).
         bottomDockGlassShell.postOnAnimation {
             dockBlurScheduled = false
             lastDockBlurAtMs = SystemClock.uptimeMillis()
@@ -63252,11 +63489,13 @@ class MainActivity : AppCompatActivity() {
         if (!::workspaceFrame.isInitialized || !::mainWorkspaceScroll.isInitialized || !::bottomDockGlassShell.isInitialized) return
         val dockW = bottomDockGlassShell.width
         val dockH = bottomDockGlassShell.height
+        val content = mainWorkspaceScroll.getChildAt(0) ?: return
         if (dockW <= 0 || dockH <= 0 || mainWorkspaceScroll.width <= 0 || mainWorkspaceScroll.height <= 0) return
 
-        val scale = 0.22f
-        val bmpW = (dockW * scale).toInt().coerceIn(32, 320)
-        val bmpH = (dockH * scale).toInt().coerceIn(12, 80)
+        // Downsampled backdrop computes in <0.5ms for silky 60fps real-time refraction.
+        val scale = 0.16f
+        val bmpW = (dockW * scale).toInt().coerceIn(36, 220)
+        val bmpH = (dockH * scale).toInt().coerceIn(14, 56)
 
         var bmp = dockBlurBitmap
         if (bmp == null || bmp.isRecycled || bmp.width != bmpW || bmp.height != bmpH) {
@@ -63273,16 +63512,39 @@ class MainActivity : AppCompatActivity() {
 
         isUpdatingDockBlur = true
         try {
-            canvas.drawColor(Color.parseColor(if (isDayTheme) "#DCE6F4" else "#070E1E"))
-            val saveCount = canvas.save()
             val sx = bmpW.toFloat() / dockW.toFloat()
             val sy = bmpH.toFloat() / dockH.toFloat()
+
+            // 1. Paint the underlying window gradient so transparent gaps reflect the real app base tone.
+            canvas.drawColor(Color.parseColor(if (isDayTheme) "#DCE6F4" else "#070E1E"))
+            val bgSave = canvas.save()
+            val rootView = findViewById<View>(R.id.rootContainer)
+            val rootBg = rootView?.background
+            if (rootBg != null && rootView.width > 0 && rootView.height > 0) {
+                val rootLoc = IntArray(2)
+                val dockLoc = IntArray(2)
+                rootView.getLocationInWindow(rootLoc)
+                bottomDockGlassShell.getLocationInWindow(dockLoc)
+                canvas.scale(sx, sy)
+                canvas.translate((rootLoc[0] - dockLoc[0]).toFloat(), (rootLoc[1] - dockLoc[1]).toFloat())
+                rootBg.draw(canvas)
+            }
+            canvas.restoreToCount(bgSave)
+
+            // 2. Draw the ScrollView's content child with exact (-scrollX, -scrollY) translation!
+            //    Note: calling ScrollView.draw(canvas) directly skips mScrollY on Android, which kept
+            //    the glass backdrop frozen at scrollY=0. Drawing content with explicit offset fixes it.
+            val saveCount = canvas.save()
+            val scrollX = mainWorkspaceScroll.scrollX
+            val scrollY = mainWorkspaceScroll.scrollY
+            val offsetX = (mainWorkspaceScroll.left - bottomDockGlassShell.left - scrollX + content.left).toFloat()
+            val offsetY = (mainWorkspaceScroll.top - bottomDockGlassShell.top - scrollY + content.top).toFloat()
             canvas.scale(sx, sy)
-            canvas.translate(-bottomDockGlassShell.left.toFloat(), -bottomDockGlassShell.top.toFloat())
-            mainWorkspaceScroll.draw(canvas)
+            canvas.translate(offsetX, offsetY)
+            content.draw(canvas)
             canvas.restoreToCount(saveCount)
 
-            fastSeparableBlur(bmp, radius = 9)
+            fastSeparableBlur(bmp, radius = 6)
             if (dockBlurAttachedBitmap !== bmp) {
                 dockBlurAttachedBitmap = bmp
                 bottomDockBlurBackdrop.setImageBitmap(bmp)
@@ -64734,6 +64996,7 @@ class RamerVpnService : VpnService() {
             var hasConnected = false
             var hasSeenNonIdleState = false
             var torSpawned = false
+            var torSpawnedAtMs = 0L
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
@@ -64753,6 +65016,7 @@ class RamerVpnService : VpnService() {
 
                     if (isTorSession && !torSpawned && torUpstreamSocks.isNotEmpty() && state == "connecting") {
                         torSpawned = true
+                        torSpawnedAtMs = nowMs
                         val upstreamArg = if (torUpstreamSocks.equals("direct", ignoreCase = true)) null else torUpstreamSocks
                         Thread({
                             val ok = TorProcessManager.startTor(
@@ -64772,6 +65036,29 @@ class RamerVpnService : VpnService() {
                         }, "ramer-tor-launch").apply {
                             isDaemon = true
                             start()
+                        }
+                    } else if (isTorSession && torSpawned && state == "connecting") {
+                        if (!TorProcessManager.isRunning() && (nowMs - torSpawnedAtMs) > 3500L && sessionToken == myToken) {
+                            val torErr = TorProcessManager.lastError.ifEmpty {
+                                TorProcessManager.lastBootstrapLine.ifEmpty {
+                                    "هسته Tor به‌طور غیرمنتظره متوقف شد."
+                                }
+                            }
+                            shutdownTunnelAndService(torErr, "failed")
+                            break
+                        }
+                        val pct = TorProcessManager.lastBootstrapProgress
+                        if (pct in 0..100 && sessionToken == myToken) {
+                            updateLiveNotification(
+                                expectedToken = myToken,
+                                title = "در حال اتصال... · $modeLabel",
+                                subtitle = "راه‌اندازی شبکه Tor: $pct%",
+                                isConnected = false,
+                                countryText = countryLabel,
+                                bytesDown = bytesDown,
+                                bytesUp = bytesUp,
+                                force = false
+                            )
                         }
                     }
 
