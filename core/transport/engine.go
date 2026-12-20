@@ -1271,6 +1271,45 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	return parseCloudflareTraceCountry(string(buf[:n]))
 }
 
+func fetchPlainCountryOverConn(rawConn net.Conn, host, path string) string {
+	if rawConn == nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(5 * time.Second))
+	tConn := tls.Client(rawConn, &tls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
+	})
+	if err := tConn.Handshake(); err != nil {
+		_ = tConn.Close()
+		return ""
+	}
+	defer tConn.Close()
+	req := "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: curl/8.5.0\r\nAccept: text/plain\r\nConnection: close\r\n\r\n"
+	if _, wErr := io.WriteString(tConn, req); wErr != nil {
+		return ""
+	}
+	buf := make([]byte, 2048)
+	n, _ := io.ReadFull(tConn, buf)
+	if n <= 0 {
+		return ""
+	}
+	raw := string(buf[:n])
+	body := raw
+	if sep := strings.Index(raw, "\r\n\r\n"); sep >= 0 {
+		body = raw[sep+4:]
+	}
+	for _, line := range strings.Split(body, "\n") {
+		cand := strings.ToUpper(strings.TrimSpace(line))
+		if isValidIsoCountry(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
 func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) string {
 	if c, err := dialTarget("api.country.is:443"); err == nil {
 		if cc := fetchCountryIsOverConn(c); cc != "" {
@@ -1279,6 +1318,16 @@ func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) stri
 	}
 	if c, err := dialTarget("1.1.1.1:443"); err == nil {
 		if cc := fetchCloudflareTraceCountry(c); cc != "" {
+			return cc
+		}
+	}
+	if c, err := dialTarget("ifconfig.co:443"); err == nil {
+		if cc := fetchPlainCountryOverConn(c, "ifconfig.co", "/country-iso"); cc != "" {
+			return cc
+		}
+	}
+	if c, err := dialTarget("ipinfo.io:443"); err == nil {
+		if cc := fetchPlainCountryOverConn(c, "ipinfo.io", "/country"); cc != "" {
 			return cc
 		}
 	}
@@ -1295,7 +1344,12 @@ func (e *Engine) triggerCountryProbeAsync() {
 			if cur, _ := e.activeCountry.Load().(string); cur != "" {
 				return
 			}
-			for attempt := 0; attempt < 2 && e.running.Load(); attempt++ {
+			isTor := isTorMode(e.profile.Mode)
+			maxAttempts := 2
+			if isTor {
+				maxAttempts = 6
+			}
+			for attempt := 0; attempt < maxAttempts && e.running.Load(); attempt++ {
 				if cur, _ := e.activeCountry.Load().(string); cur != "" {
 					return
 				}
@@ -1317,10 +1371,17 @@ func (e *Engine) triggerCountryProbeAsync() {
 							})
 						}
 					case "tor", "onion", "tor-aether":
-						if sAddr := e.getTorSocksAddr(); sAddr != "" {
-							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-								return dialViaSocks5(sAddr, addr, 8*time.Second)
-							})
+						ctrlPort := e.profile.TorControlPort
+						if ctrlPort <= 0 || ctrlPort > 65535 {
+							ctrlPort = 19051
+						}
+						code = queryTorExitCountryFromControl(fmt.Sprintf("127.0.0.1:%d", ctrlPort), e.profile.TorCookiePath)
+						if code == "" {
+							if sAddr := e.getTorSocksAddr(); sAddr != "" {
+								code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+									return dialViaSocks5(sAddr, addr, 12*time.Second)
+								})
+							}
 						}
 					case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
 						sAddr, sUser, sPass := e.activeInternalSocksAddr()
@@ -1367,10 +1428,23 @@ func (e *Engine) triggerCountryProbeAsync() {
 					e.activeCountry.Store(code)
 					return
 				}
+				waitDur := 1200 * time.Millisecond
+				if isTor {
+					switch attempt {
+					case 0:
+						waitDur = 1000 * time.Millisecond
+					case 1:
+						waitDur = 1500 * time.Millisecond
+					case 2:
+						waitDur = 2200 * time.Millisecond
+					default:
+						waitDur = 3500 * time.Millisecond
+					}
+				}
 				select {
 				case <-e.stopCh:
 					return
-				case <-time.After(1200 * time.Millisecond):
+				case <-time.After(waitDur):
 				}
 			}
 		}()

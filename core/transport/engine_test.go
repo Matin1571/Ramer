@@ -2736,4 +2736,29 @@ func TestCustomDnsAndAiUnlockHelpers(t *testing.T) {
 	}
 }
 
-
+func TestTorExitCountryControlParsers(t *testing.T) {
+	if !isValidIsoCountry("dk") || !isValidIsoCountry("DE") || isValidIsoCountry("??") || isValidIsoCountry("A1") || isValidIsoCountry("AUTO") {
+		t.Fatalf("unexpected isValidIsoCountry result")
+	}
+	circStatus := "250+circuit-status=\n" +
+		"12 BUILT $AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA~g1,$BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB~m1,$CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC~hs1 PURPOSE=HS_CLIENT_REND\n" +
+		"15 BUILT $1111111111111111111111111111111111111111~guard,$2222222222222222222222222222222222222222~mid,$3333333333333333333333333333333333333333~dkexit BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL\n" +
+		".\n250 OK\n"
+	fp := extractTorExitFingerprintFromCircuitStatus(circStatus)
+	if fp != "3333333333333333333333333333333333333333" {
+		t.Fatalf("expected GENERAL circuit exit fingerprint, got %q", fp)
+	}
+	nsResp := "250+ns/id/3333333333333333333333333333333333333333=\n" +
+		"r dkexit AAA BBB 2026-12-20 15:00:00 185.220.101.42 443 0\n" +
+		"s Exit Fast Guard Running Stable Valid\n"
+	ip := extractTorRouterIPv4FromNs(nsResp)
+	if ip != "185.220.101.42" {
+		t.Fatalf("expected IPv4 185.220.101.42, got %q", ip)
+	}
+	if cc := parseTorIpToCountry("250-ip-to-country/185.220.101.42=dk"); cc != "DK" {
+		t.Fatalf("expected DK, got %q", cc)
+	}
+	if cc := parseTorIpToCountry("250-ip-to-country/185.220.101.42=??"); cc != "" {
+		t.Fatalf("expected empty for ??, got %q", cc)
+	}
+}

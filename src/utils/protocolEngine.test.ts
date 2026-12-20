@@ -458,7 +458,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -678,7 +678,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
   assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
   assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
-  assert.match(appBuildGradle.content, /versionName '1\.2\.4'/);
+  assert.match(appBuildGradle.content, /versionName '1\.3\.0'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
@@ -1682,7 +1682,7 @@ test('templates & disk implement IKEv2-only flow-rotate, animated launch splash,
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2422,7 +2422,7 @@ Endpoint = 188.114.98.5:51820 # endpoint`);
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2673,7 +2673,7 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2787,9 +2787,9 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
   const appTsx = fs.readFileSync('src/App.tsx', 'utf8');
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
-  // 1. Version 1.2.4 across Android & Web
-  assert.match(buildGradle, /versionName '1\.2\.4'/);
-  assert.match(appTsx, /version: '1\.2\.4'/);
+  // 1. Version 1.3.0 across Android & Web
+  assert.match(buildGradle, /versionName '1\.3\.0'/);
+  assert.match(appTsx, /version: '1\.3\.0'/);
   const generatedDefault = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -2800,7 +2800,7 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
     defaultRegime: 'auto',
   });
   const defaultGradle = generatedDefault.find((f) => f.path === 'android/app/build.gradle')!;
-  assert.match(defaultGradle.content, /versionName '1\.2\.4'/);
+  assert.match(defaultGradle.content, /versionName '1\.3\.0'/);
 
   // 2. WARP & Psiphon first-run + on-demand clickable privacy consent modal (blocks usage on decline)
   assert.match(mainKt, /fun maybeShowFirstRunWarpPsiphonPrivacyPrompt\(\)/);
@@ -3044,7 +3044,7 @@ test('v1.1.9 Batch B: H2 vs H3 real-data verification, dual-stack IPv4/IPv6 scan
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3336,9 +3336,9 @@ test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, RE
   const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
   const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
 
-  assert.match(readmeDisk, /v1\.2\.4/);
+  assert.match(readmeDisk, /v1\.3\.0/);
   assert.doesNotMatch(readmeDisk, /شیر و خورشید/);
-  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.2\.4\}"/);
+  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.3\.0\}"/);
   assert.match(workflowDisk, /تغییرات اپلیکیشن در نسخه/);
   assert.match(workflowDisk, /تنظیمات پروکسی/);
   assert.match(workflowDisk, /تنظیم شخصی/);
@@ -3362,7 +3362,7 @@ test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, RE
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3380,7 +3380,7 @@ test('Aether v2.5.0, WireGuard/Shadowsocks fixes, and v2rayNG-style manual edito
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3503,11 +3503,11 @@ test('v1.2.1: Custom DNS, AI Unlock settings, and Android/Go/Web parity', () => 
   const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
   const workflowDisk = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
 
-  assert.match(gradle, /versionName '1\.2\.4'/);
-  assert.match(workflowDisk, /prerelease:\s*true/);
-  assert.match(workflowDisk, /make_latest:\s*false/);
-  assert.match(workflowDisk, /Pre-release/);
-  assert.match(workflowDisk, /RELEASE_TAG="v\$\{APP_VERSION\}-pre-b\$\{GITHUB_RUN_NUMBER\}"/);
+  assert.match(gradle, /versionName '1\.3\.0'/);
+  assert.match(workflowDisk, /prerelease:\s*false/);
+  assert.match(workflowDisk, /make_latest:\s*true/);
+  assert.match(workflowDisk, /Release/);
+  assert.match(workflowDisk, /RELEASE_TAG="v\$\{APP_VERSION\}-b\$\{GITHUB_RUN_NUMBER\}"/);
   for (const id of ['chkCustomDns', 'customDnsBox', 'customDnsInput', 'chkAiUnlock', 'aiUnlockDnsBox', 'aiUnlockDnsInput']) {
     assert.ok(xml.includes(`@+id/${id}`), `Missing XML id ${id}`);
     assert.ok(mainKt.includes(`R.id.${id}`), `Missing Kotlin findViewById for ${id}`);
@@ -3571,10 +3571,10 @@ test('v1.2.2: Free Tor protocol (Aether -> Tor default ON), CookieAuth, Home pla
   const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
   const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
 
-  assert.match(gradle, /versionName '1\.2\.4'/);
+  assert.match(gradle, /versionName '1\.3\.0'/);
   assert.match(gradle, /info\.guardianproject:tor-android:0\.4\.8\.19/);
-  assert.match(wf, /prerelease:\s*true/);
-  assert.match(wf, /make_latest:\s*false/);
+  assert.match(wf, /prerelease:\s*false/);
+  assert.match(wf, /make_latest:\s*true/);
   assert.match(wf, /Fetch Official Tor GeoIP Databases/);
 
   // Tor button sits right next to V2Ray in Home layout & uses valid bg_input drawables
@@ -3604,7 +3604,7 @@ test('v1.2.2: Free Tor protocol (Aether -> Tor default ON), CookieAuth, Home pla
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3639,11 +3639,11 @@ test('v1.2.3 pre-release: IKEv2 flow-rotate replaces anti-throttle, WireGuard bi
   const typesTs = fs.readFileSync('src/types/ramer.ts', 'utf8');
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
-  // 1. Pre-release v1.2.4 metadata
-  assert.match(gradle, /versionName '1\.2\.4'/);
-  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.2\.4\}"/);
-  assert.match(wf, /prerelease:\s*true/);
-  assert.match(wf, /make_latest:\s*false/);
+  // 1. Release v1.3.0 metadata
+  assert.match(gradle, /versionName '1\.3\.0'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.0\}"/);
+  assert.match(wf, /prerelease:\s*false/);
+  assert.match(wf, /make_latest:\s*true/);
 
   // 2. IKEv2 flow-rotate replaces anti-throttle (with seamless legacy migration)
   assert.ok(!xml.includes('regimeAntiThrottleBtn'), 'Old regimeAntiThrottleBtn must be removed');
@@ -3682,7 +3682,7 @@ test('v1.2.3 pre-release: IKEv2 flow-rotate replaces anti-throttle, WireGuard bi
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3704,19 +3704,19 @@ test('v1.2.3 pre-release: IKEv2 flow-rotate replaces anti-throttle, WireGuard bi
   ]) {
     const gen = files.find((f) => f.path === rel);
     assert.ok(gen, `Missing generated file ${rel}`);
-    assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `v1.2.4 parity mismatch for ${rel}`);
+    assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `v1.3.0 parity mismatch for ${rel}`);
   }
 });
 
-test('v1.2.4 pre-release: Tor torrc uses valid GeoIPv6File, drops conflicting options, preserves [warn] diagnostics, and keeps pre-release parity', () => {
+test('v1.2.4 Tor torrc uses valid GeoIPv6File, drops conflicting options, preserves [warn] diagnostics, and keeps parity', () => {
   const torMgrKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/TorProcessManager.kt', 'utf8');
   const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
   const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
 
-  assert.match(gradle, /versionName '1\.2\.4'/);
-  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.2\.4\}"/);
-  assert.match(wf, /prerelease:\s*true/);
-  assert.match(wf, /make_latest:\s*false/);
+  assert.match(gradle, /versionName '1\.3\.0'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.0\}"/);
+  assert.match(wf, /prerelease:\s*false/);
+  assert.match(wf, /make_latest:\s*true/);
   assert.match(wf, /GeoIPv6File/);
 
   // Must use exact Tor 0.4.8 option GeoIPv6File (NOT invalid GeoIP6File)
@@ -3744,7 +3744,7 @@ test('v1.2.4 pre-release: Tor torrc uses valid GeoIPv6File, drops conflicting op
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.2.4',
+    version: '1.3.0',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3755,6 +3755,86 @@ test('v1.2.4 pre-release: Tor torrc uses valid GeoIPv6File, drops conflicting op
   ]) {
     const gen = files.find((f) => f.path === rel);
     assert.ok(gen, `Missing generated file ${rel}`);
-    assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `v1.2.4 Tor parity mismatch for ${rel}`);
+    assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `v1.3.0 Tor parity mismatch for ${rel}`);
+  }
+});
+
+test('v1.3.0 release: full Tor exit country list (DK/AU/all 66 flags + 200+ countries), reliable exit country detection, and full parity', () => {
+  const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+  const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const torMgrKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/TorProcessManager.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const torGo = fs.readFileSync('core/transport/tor_engine.go', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
+
+  // 1. Official full Release v1.3.0 metadata
+  assert.match(gradle, /versionName '1\.3\.0'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.0\}"/);
+  assert.match(wf, /prerelease:\s*false/);
+  assert.match(wf, /make_latest:\s*true/);
+  assert.doesNotMatch(wf, /Pre-release/);
+
+  // 2. Full TOR_EXIT_COUNTRIES list covers DK, AU, every ic_flag_*.xml drawable, and >= 200 countries
+  const torBlockMatch = cfgKt.match(/val TOR_EXIT_COUNTRIES = listOf\(([\s\S]*?)\n    \)/);
+  assert.ok(torBlockMatch, 'TOR_EXIT_COUNTRIES block not found');
+  const torBlock = torBlockMatch[1];
+  const codes = [...torBlock.matchAll(/"([a-z]{2,4})" to "/g)].map((m) => m[1]);
+  const codeSet = new Set(codes);
+  assert.equal(codes.length, codeSet.size, 'TOR_EXIT_COUNTRIES must not have duplicate country codes');
+  assert.ok(codes.length >= 200, `Expected >= 200 entries in TOR_EXIT_COUNTRIES, got ${codes.length}`);
+  assert.ok(codeSet.has('auto') && codeSet.has('dk') && codeSet.has('au'), 'Missing auto, dk, or au');
+
+  const flagFiles = fs.readdirSync('android/app/src/main/res/drawable')
+    .filter((f) => /^ic_flag_[a-z]{2}\.xml$/.test(f))
+    .map((f) => f.slice('ic_flag_'.length, 'ic_flag_'.length + 2));
+  for (const cc of flagFiles) {
+    assert.ok(codeSet.has(cc), `TOR_EXIT_COUNTRIES missing flag drawable country: ${cc}`);
+  }
+
+  // Australia bug fixed in TorProcessManager.kt
+  assert.doesNotMatch(torMgrKt, /cc\s*!=\s*"au"/);
+  assert.match(torMgrKt, /ccRaw\s*!=\s*"auto"/);
+  assert.match(torMgrKt, /fun detectExitCountryFromControl\(\): String/);
+
+  // countryPersianName falls back to TOR_EXIT_COUNTRIES
+  assert.match(cfgKt, /TOR_EXIT_COUNTRIES\.firstOrNull \{ it\.first\.equals\(code, ignoreCase = true\) \}/);
+
+  // 3. Triple-layer reliable Tor exit country detection
+  assert.match(torGo, /func queryTorExitCountryFromControl\(/);
+  assert.match(torGo, /func isValidIsoCountry\(/);
+  assert.match(torGo, /liveCc := queryTorExitCountryFromControl\(ctrlAddr, e\.profile\.TorCookiePath\)/);
+  assert.match(engineGo, /fetchPlainCountryOverConn\(c, "ifconfig\.co", "\/country-iso"\)/);
+  assert.match(engineGo, /fetchPlainCountryOverConn\(c, "ipinfo\.io", "\/country"\)/);
+  assert.match(engineGo, /maxAttempts = 6/);
+  assert.match(engineTestGo, /TestTorExitCountryControlParsers/);
+  assert.match(mainKt, /private var torLiveExitCountry = ""/);
+  assert.match(mainKt, /TorProcessManager\.detectExitCountryFromControl\(\)/);
+  assert.match(mainKt, /torPreferLiveCountryAfterNym = true/);
+
+  // 4. Byte-for-byte parity on all v1.3.0 modified files
+  const files = generateGithubRepoFiles({
+    githubOwner: 'Matin1571',
+    githubRepo: 'Ramer',
+    appName: 'Ramer',
+    packageId: 'org.ramer.client',
+    version: '1.3.0',
+    includeAndroidApk: true,
+    defaultRegime: 'auto',
+  });
+  for (const rel of [
+    'core/transport/tor_engine.go',
+    'core/transport/engine.go',
+    'core/transport/engine_test.go',
+    'android/app/src/main/java/org/ramer/client/TorProcessManager.kt',
+    'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
+    'android/app/src/main/java/org/ramer/client/MainActivity.kt',
+    'android/app/build.gradle',
+    '.github/workflows/build-ramer.yml',
+  ]) {
+    const gen = files.find((f) => f.path === rel);
+    assert.ok(gen, `Missing generated file ${rel}`);
+    assert.equal(gen.content, fs.readFileSync(rel, 'utf8'), `v1.3.0 parity mismatch for ${rel}`);
   }
 });

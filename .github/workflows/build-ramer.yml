@@ -389,22 +389,23 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.2.4}"
+          APP_VERSION="${APP_VERSION:-1.3.0}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
-            RELEASE_TAG="v${APP_VERSION}-pre-b${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="v${APP_VERSION}-b${GITHUB_RUN_NUMBER}"
           fi
           SHORT_SHA=$(printf "%s" "${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## نسخه آزمایشی (Pre-release) Ramer ${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## انتشار رسمی (Release) Ramer ${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #${GITHUB_RUN_NUMBER} (\`${SHORT_SHA}\` در شاخه \`${GITHUB_REF_NAME:-main}\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه ${APP_VERSION}"
-            echo "- **رفع خطای کانفیگ هسته Tor (\`Reading config failed\`):** اصلاح گزینه نامعتبر \`GeoIP6File\` به \`GeoIPv6File\`، حذف گزینه‌های ناسازگار با Tor 0.4.8 (\`NumEntryGuards 4\`، \`FetchDirInfoEarly\`، محدودیت زودهنگام تایم‌اوت‌ها)، امن‌سازی مسیرهای \`torrc\` و نمایش دقیق پیام‌های \`[warn]\` واقعی در صورت بروز خطا."
-            echo "- **حفظ تغییرات نسخه‌های قبل:** شبکه «چرخشی ضدتراتل» در IKEv2، رفع خطای WireGuard (\`amnezia bind closed\`)، حرکت زنده Liquid Glass نوار پایین، Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
+            echo "- **تکمیل لیست تمام کشورهای خروجی Tor:** افزودن تمام کشورهای جهان (از جمله دانمارک \`DK\`، استرالیا \`AU\`، یونان، ایتالیا، اسپانیا، بلژیک و بیش از ۲۰۰ کشور دیگر) با جستجوی سریع فارسی/انگلیسی و پرچم در بخش کانفیگ Tor، به‌همراه اصلاح انتخاب استرالیا (\`AU\`) در \`TorProcessManager\`."
+            echo "- **رفع مشکل عدم نمایش کشور متصل‌شده در Tor در صفحه اصلی:** تشخیص فوری کشور واقعی خروجی Tor مستقیماً از طریق \`ControlPort\` (\`circuit-status → ns/id → ip-to-country\`) با صفر درخواست خارجی + افزودن سرورهای کمکی دوست‌دار Tor (\`ifconfig.co\` و \`ipinfo.io\`) و تلاش مجدد خودکار تا ۶ بار + به‌روزرسانی خودکار کشور هنگام زدن «هویت جدید»."
+            echo "- **نسخه رسمی پایدار (Release):** شامل تمام اصلاحات قبلی (رفع خطای \`GeoIPv6File\` و پیکربندی Tor، شبکه «چرخشی ضدتراتل» IKEv2، رفع خطای WireGuard \`amnezia bind closed\`، حرکت زنده Liquid Glass، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether v2.5.0)."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"
@@ -415,7 +416,7 @@ jobs:
             git log -n 8 --pretty=format:"- %s (\`%h\`)" || echo "- Build from commit ${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — انتشار رسمی (Release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -423,8 +424,8 @@ jobs:
           tag_name: ${{ steps.release_meta.outputs.tag }}
           name: ${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab

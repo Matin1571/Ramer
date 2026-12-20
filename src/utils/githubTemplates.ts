@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.2.4';
+  const safeVersion = cfg.version.trim() || '1.3.0';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -407,22 +407,23 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.2.4}"
+          APP_VERSION="\${APP_VERSION:-1.3.0}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
-            RELEASE_TAG="v\${APP_VERSION}-pre-b\${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="v\${APP_VERSION}-b\${GITHUB_RUN_NUMBER}"
           fi
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## نسخه آزمایشی (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## انتشار رسمی (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
-            echo "- **رفع خطای کانفیگ هسته Tor (\\\`Reading config failed\\\`):** اصلاح گزینه نامعتبر \\\`GeoIP6File\\\` به \\\`GeoIPv6File\\\`، حذف گزینه‌های ناسازگار با Tor 0.4.8 (\\\`NumEntryGuards 4\\\`، \\\`FetchDirInfoEarly\\\`، محدودیت زودهنگام تایم‌اوت‌ها)، امن‌سازی مسیرهای \\\`torrc\\\` و نمایش دقیق پیام‌های \\\`[warn]\\\` واقعی در صورت بروز خطا."
-            echo "- **حفظ تغییرات نسخه‌های قبل:** شبکه «چرخشی ضدتراتل» در IKEv2، رفع خطای WireGuard (\\\`amnezia bind closed\\\`)، حرکت زنده Liquid Glass نوار پایین، Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
+            echo "- **تکمیل لیست تمام کشورهای خروجی Tor:** افزودن تمام کشورهای جهان (از جمله دانمارک \\\`DK\\\`، استرالیا \\\`AU\\\`، یونان، ایتالیا، اسپانیا، بلژیک و بیش از ۲۰۰ کشور دیگر) با جستجوی سریع فارسی/انگلیسی و پرچم در بخش کانفیگ Tor، به‌همراه اصلاح انتخاب استرالیا (\\\`AU\\\`) در \\\`TorProcessManager\\\`."
+            echo "- **رفع مشکل عدم نمایش کشور متصل‌شده در Tor در صفحه اصلی:** تشخیص فوری کشور واقعی خروجی Tor مستقیماً از طریق \\\`ControlPort\\\` (\\\`circuit-status → ns/id → ip-to-country\\\`) با صفر درخواست خارجی + افزودن سرورهای کمکی دوست‌دار Tor (\\\`ifconfig.co\\\` و \\\`ipinfo.io\\\`) و تلاش مجدد خودکار تا ۶ بار + به‌روزرسانی خودکار کشور هنگام زدن «هویت جدید»."
+            echo "- **نسخه رسمی پایدار (Release):** شامل تمام اصلاحات قبلی (رفع خطای \\\`GeoIPv6File\\\` و پیکربندی Tor، شبکه «چرخشی ضدتراتل» IKEv2، رفع خطای WireGuard \\\`amnezia bind closed\\\`، حرکت زنده Liquid Glass، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether v2.5.0)."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -433,7 +434,7 @@ jobs:
             git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — نسخه آزمایشی (Pre-release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — انتشار رسمی (Release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -441,8 +442,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: true
-          make_latest: false
+          prerelease: false
+          make_latest: true
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -905,6 +906,174 @@ func queryTorBootstrap(controlAddr, cookiePath string) (int, string, error) {
 	return prog, summary, nil
 }
 
+func isValidIsoCountry(code string) bool {
+	cc := strings.ToUpper(strings.TrimSpace(code))
+	if len(cc) != 2 {
+		return false
+	}
+	if cc == "XX" || cc == "A1" || cc == "A2" || cc == "O1" {
+		return false
+	}
+	return cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z'
+}
+
+func extractTorExitFingerprintFromCircuitStatus(body string) string {
+	var fallback string
+	for _, rawLine := range strings.Split(body, "\\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.Contains(line, " BUILT ") {
+			continue
+		}
+		if strings.Contains(line, "PURPOSE=HS_") {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 3 {
+			continue
+		}
+		pathToken := parts[2]
+		hops := strings.Split(pathToken, ",")
+		if len(hops) < 2 {
+			continue
+		}
+		lastHop := strings.TrimSpace(hops[len(hops)-1])
+		if !strings.HasPrefix(lastHop, "$") {
+			continue
+		}
+		fp := strings.TrimPrefix(lastHop, "$")
+		if idx := strings.IndexAny(fp, "~="); idx > 0 {
+			fp = fp[:idx]
+		}
+		fp = strings.ToUpper(strings.TrimSpace(fp))
+		if len(fp) < 16 {
+			continue
+		}
+		if strings.Contains(line, "PURPOSE=GENERAL") && len(hops) >= 3 {
+			return fp
+		}
+		if fallback == "" && len(hops) >= 3 {
+			fallback = fp
+		}
+	}
+	return fallback
+}
+
+func extractTorRouterIPv4FromNs(body string) string {
+	for _, rawLine := range strings.Split(body, "\\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "r ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 7 {
+			ipStr := strings.TrimSpace(fields[6])
+			if ip := net.ParseIP(ipStr); ip != nil && ip.To4() != nil {
+				return ip.String()
+			}
+		}
+	}
+	return ""
+}
+
+func parseTorIpToCountry(line string) string {
+	const prefix = "ip-to-country/"
+	idx := strings.Index(line, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := line[idx+len(prefix):]
+	eq := strings.IndexByte(rest, '=')
+	if eq < 0 || eq+1 >= len(rest) {
+		return ""
+	}
+	val := strings.ToUpper(strings.TrimSpace(rest[eq+1:]))
+	if isValidIsoCountry(val) {
+		return val
+	}
+	return ""
+}
+
+func sendTorControlGetInfo(br *bufio.Reader, conn net.Conn, key string) (string, error) {
+	if _, err := io.WriteString(conn, "GETINFO "+key+"\\r\\n"); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for {
+		line, rErr := br.ReadString('\\n')
+		if len(line) > 0 {
+			if strings.HasPrefix(line, "250 OK") {
+				break
+			}
+			if strings.HasPrefix(line, "5") {
+				return "", errors.New(strings.TrimSpace(line))
+			}
+			out.WriteString(line)
+		}
+		if rErr != nil {
+			if out.Len() > 0 {
+				break
+			}
+			return "", rErr
+		}
+	}
+	return out.String(), nil
+}
+
+// queryTorExitCountryFromControl resolves the actual active exit relay's 2-letter ISO country code
+// directly from Tor's local ControlPort + geoip database (0 external network calls, immune to CDN blocks).
+func queryTorExitCountryFromControl(controlAddr, cookiePath string) string {
+	conn, err := net.DialTimeout("tcp", controlAddr, 1200*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+
+	authCmd := "AUTHENTICATE \\"\\"\\r\\n"
+	if cp := strings.TrimSpace(cookiePath); cp != "" {
+		raw, rErr := os.ReadFile(cp)
+		if rErr != nil || len(raw) != 32 {
+			return ""
+		}
+		authCmd = "AUTHENTICATE " + hex.EncodeToString(raw) + "\\r\\n"
+	}
+	if _, err := io.WriteString(conn, authCmd); err != nil {
+		return ""
+	}
+	br := bufio.NewReader(conn)
+	authLine, err := br.ReadString('\\n')
+	if err != nil || !strings.HasPrefix(authLine, "250") {
+		return ""
+	}
+
+	circBody, err := sendTorControlGetInfo(br, conn, "circuit-status")
+	if err != nil {
+		return ""
+	}
+	fp := extractTorExitFingerprintFromCircuitStatus(circBody)
+	if fp == "" {
+		return ""
+	}
+	nsBody, err := sendTorControlGetInfo(br, conn, "ns/id/"+fp)
+	if err != nil {
+		return ""
+	}
+	ip := extractTorRouterIPv4FromNs(nsBody)
+	if ip == "" {
+		return ""
+	}
+	ccBody, err := sendTorControlGetInfo(br, conn, "ip-to-country/"+ip)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(ccBody, "\\n") {
+		if cc := parseTorIpToCountry(line); cc != "" {
+			return cc
+		}
+	}
+	return ""
+}
+
 // startTorSession connects Tor directly OR chained over Aether (Aether -> Tor, default ON).
 // Go handles Stage 1 Aether upstream (if enabled), exposes "tor_upstream_socks" in GetStatsJSON()
 // for Android's bundled libtor.so process, polls Tor ControlPort for real 0..100% bootstrap progress,
@@ -1011,18 +1180,20 @@ func (e *Engine) startTorSession() {
 	}
 
 	ccLabel := strings.ToUpper(strings.TrimSpace(e.profile.TorExitCountry))
-	if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+	if isValidIsoCountry(ccLabel) {
 		e.activeCountry.Store(ccLabel)
+	} else if liveCc := queryTorExitCountryFromControl(ctrlAddr, e.profile.TorCookiePath); liveCc != "" {
+		e.activeCountry.Store(liveCc)
 	}
 	e.torReady.Store(true)
 	statusMsg := "Tor مستقیم متصل شد (رایگان)"
 	if viaAether {
-		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+		if isValidIsoCountry(ccLabel) {
 			statusMsg = fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel)
 		} else {
 			statusMsg = "Aether ← Tor متصل شد (رایگان · ضد سانسور)"
 		}
-	} else if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+	} else if isValidIsoCountry(ccLabel) {
 		statusMsg = fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel)
 	}
 	e.activeWarpEP.Store(socksAddr)
@@ -1353,9 +1524,9 @@ object TorProcessManager {
                 sb.appendLine("Socks5Proxy $cleanUpstream")
             }
 
-            val cc = exitCountry.trim().lowercase(Locale.US)
-            if (cc.length == 2 && cc != "au" && cc.all { it in 'a'..'z' } && hasGeoV4) {
-                sb.appendLine("ExitNodes {$cc}")
+            val ccRaw = exitCountry.trim().lowercase(Locale.US)
+            if (ccRaw.length == 2 && ccRaw != "auto" && ccRaw.all { it in 'a'..'z' } && hasGeoV4) {
+                sb.appendLine("ExitNodes {$ccRaw}")
                 sb.appendLine("StrictNodes 1")
             }
 
@@ -1466,6 +1637,100 @@ object TorProcessManager {
             p.isAlive && runningFlag.get()
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun detectExitCountryFromControl(): String {
+        val port = activeControlPort
+        val cookieFile = activeCookieFile
+        if (port <= 0 || !isRunning()) return ""
+        return try {
+            val cookieHex = if (cookieFile != null && cookieFile.exists() && cookieFile.length() == 32L) {
+                cookieFile.readBytes().joinToString("") { "%02x".format(it) }
+            } else {
+                ""
+            }
+            val authCmd = if (cookieHex.isNotEmpty()) {
+                "AUTHENTICATE $cookieHex\\r\\n"
+            } else {
+                "AUTHENTICATE \\"\\"\\r\\n"
+            }
+            fun readBlock(inp: BufferedReader): String {
+                val sb = StringBuilder()
+                while (true) {
+                    val line = inp.readLine() ?: break
+                    if (line.startsWith("250 OK")) break
+                    if (line.startsWith("5")) return ""
+                    sb.append(line).append('\\n')
+                }
+                return sb.toString()
+            }
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 1200)
+                sock.soTimeout = 2000
+                val out = sock.getOutputStream()
+                val inp = BufferedReader(InputStreamReader(sock.getInputStream()))
+                out.write(authCmd.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                if (!inp.readLine().orEmpty().startsWith("250")) return ""
+
+                out.write("GETINFO circuit-status\\r\\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val circBody = readBlock(inp)
+                var fp = ""
+                var fallbackFp = ""
+                for (rawLine in circBody.lineSequence()) {
+                    val line = rawLine.trim()
+                    if (!line.contains(" BUILT ") || line.contains("PURPOSE=HS_")) continue
+                    val parts = line.split(Regex("\\\\s+"))
+                    if (parts.size < 3) continue
+                    val hops = parts[2].split(',')
+                    if (hops.size < 3) continue
+                    val lastHop = hops.last().trim()
+                    if (!lastHop.startsWith("$")) continue
+                    val cand = lastHop.removePrefix("$").substringBefore('~').substringBefore('=').uppercase(Locale.US)
+                    if (cand.length < 16) continue
+                    if (line.contains("PURPOSE=GENERAL")) {
+                        fp = cand
+                        break
+                    } else if (fallbackFp.isEmpty()) {
+                        fallbackFp = cand
+                    }
+                }
+                if (fp.isEmpty()) fp = fallbackFp
+                if (fp.isEmpty()) return ""
+
+                out.write("GETINFO ns/id/$fp\\r\\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val nsBody = readBlock(inp)
+                var exitIp = ""
+                for (rawLine in nsBody.lineSequence()) {
+                    val line = rawLine.trim()
+                    if (!line.startsWith("r ")) continue
+                    val fields = line.split(Regex("\\\\s+"))
+                    if (fields.size >= 7 && fields[6].count { it == '.' } == 3) {
+                        exitIp = fields[6].trim()
+                        break
+                    }
+                }
+                if (exitIp.isEmpty()) return ""
+
+                out.write("GETINFO ip-to-country/$exitIp\\r\\nQUIT\\r\\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val ccBody = readBlock(inp)
+                val marker = "ip-to-country/"
+                for (rawLine in ccBody.lineSequence()) {
+                    val idx = rawLine.indexOf(marker)
+                    if (idx < 0) continue
+                    val code = rawLine.substring(idx + marker.length).substringAfter('=', "").trim().uppercase(Locale.US)
+                    if (code.length == 2 && code !in setOf("XX", "A1", "A2", "O1") && code.all { it in 'A'..'Z' }) {
+                        return code
+                    }
+                }
+                ""
+            }
+        } catch (_: Throwable) {
+            ""
         }
     }
 
@@ -11680,6 +11945,45 @@ func fetchCloudflareTraceCountry(rawConn net.Conn) string {
 	return parseCloudflareTraceCountry(string(buf[:n]))
 }
 
+func fetchPlainCountryOverConn(rawConn net.Conn, host, path string) string {
+	if rawConn == nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(5 * time.Second))
+	tConn := tls.Client(rawConn, &tls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    getRamerVerifiedRootCAs(),
+	})
+	if err := tConn.Handshake(); err != nil {
+		_ = tConn.Close()
+		return ""
+	}
+	defer tConn.Close()
+	req := "GET " + path + " HTTP/1.1\\r\\nHost: " + host + "\\r\\nUser-Agent: curl/8.5.0\\r\\nAccept: text/plain\\r\\nConnection: close\\r\\n\\r\\n"
+	if _, wErr := io.WriteString(tConn, req); wErr != nil {
+		return ""
+	}
+	buf := make([]byte, 2048)
+	n, _ := io.ReadFull(tConn, buf)
+	if n <= 0 {
+		return ""
+	}
+	raw := string(buf[:n])
+	body := raw
+	if sep := strings.Index(raw, "\\r\\n\\r\\n"); sep >= 0 {
+		body = raw[sep+4:]
+	}
+	for _, line := range strings.Split(body, "\\n") {
+		cand := strings.ToUpper(strings.TrimSpace(line))
+		if isValidIsoCountry(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
 func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) string {
 	if c, err := dialTarget("api.country.is:443"); err == nil {
 		if cc := fetchCountryIsOverConn(c); cc != "" {
@@ -11688,6 +11992,16 @@ func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) stri
 	}
 	if c, err := dialTarget("1.1.1.1:443"); err == nil {
 		if cc := fetchCloudflareTraceCountry(c); cc != "" {
+			return cc
+		}
+	}
+	if c, err := dialTarget("ifconfig.co:443"); err == nil {
+		if cc := fetchPlainCountryOverConn(c, "ifconfig.co", "/country-iso"); cc != "" {
+			return cc
+		}
+	}
+	if c, err := dialTarget("ipinfo.io:443"); err == nil {
+		if cc := fetchPlainCountryOverConn(c, "ipinfo.io", "/country"); cc != "" {
 			return cc
 		}
 	}
@@ -11704,7 +12018,12 @@ func (e *Engine) triggerCountryProbeAsync() {
 			if cur, _ := e.activeCountry.Load().(string); cur != "" {
 				return
 			}
-			for attempt := 0; attempt < 2 && e.running.Load(); attempt++ {
+			isTor := isTorMode(e.profile.Mode)
+			maxAttempts := 2
+			if isTor {
+				maxAttempts = 6
+			}
+			for attempt := 0; attempt < maxAttempts && e.running.Load(); attempt++ {
 				if cur, _ := e.activeCountry.Load().(string); cur != "" {
 					return
 				}
@@ -11726,10 +12045,17 @@ func (e *Engine) triggerCountryProbeAsync() {
 							})
 						}
 					case "tor", "onion", "tor-aether":
-						if sAddr := e.getTorSocksAddr(); sAddr != "" {
-							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
-								return dialViaSocks5(sAddr, addr, 8*time.Second)
-							})
+						ctrlPort := e.profile.TorControlPort
+						if ctrlPort <= 0 || ctrlPort > 65535 {
+							ctrlPort = 19051
+						}
+						code = queryTorExitCountryFromControl(fmt.Sprintf("127.0.0.1:%d", ctrlPort), e.profile.TorCookiePath)
+						if code == "" {
+							if sAddr := e.getTorSocksAddr(); sAddr != "" {
+								code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+									return dialViaSocks5(sAddr, addr, 12*time.Second)
+								})
+							}
 						}
 					case "xray", "vless", "vmess", "trojan", "ss", "shadowsocks", "socks", "http", "custom", "json":
 						sAddr, sUser, sPass := e.activeInternalSocksAddr()
@@ -11776,10 +12102,23 @@ func (e *Engine) triggerCountryProbeAsync() {
 					e.activeCountry.Store(code)
 					return
 				}
+				waitDur := 1200 * time.Millisecond
+				if isTor {
+					switch attempt {
+					case 0:
+						waitDur = 1000 * time.Millisecond
+					case 1:
+						waitDur = 1500 * time.Millisecond
+					case 2:
+						waitDur = 2200 * time.Millisecond
+					default:
+						waitDur = 3500 * time.Millisecond
+					}
+				}
 				select {
 				case <-e.stopCh:
 					return
-				case <-time.After(1200 * time.Millisecond):
+				case <-time.After(waitDur):
 				}
 			}
 		}()
@@ -34432,7 +34771,32 @@ func TestCustomDnsAndAiUnlockHelpers(t *testing.T) {
 	}
 }
 
-
+func TestTorExitCountryControlParsers(t *testing.T) {
+	if !isValidIsoCountry("dk") || !isValidIsoCountry("DE") || isValidIsoCountry("??") || isValidIsoCountry("A1") || isValidIsoCountry("AUTO") {
+		t.Fatalf("unexpected isValidIsoCountry result")
+	}
+	circStatus := "250+circuit-status=\\n" +
+		"12 BUILT $AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA~g1,$BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB~m1,$CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC~hs1 PURPOSE=HS_CLIENT_REND\\n" +
+		"15 BUILT $1111111111111111111111111111111111111111~guard,$2222222222222222222222222222222222222222~mid,$3333333333333333333333333333333333333333~dkexit BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL\\n" +
+		".\\n250 OK\\n"
+	fp := extractTorExitFingerprintFromCircuitStatus(circStatus)
+	if fp != "3333333333333333333333333333333333333333" {
+		t.Fatalf("expected GENERAL circuit exit fingerprint, got %q", fp)
+	}
+	nsResp := "250+ns/id/3333333333333333333333333333333333333333=\\n" +
+		"r dkexit AAA BBB 2026-12-20 15:00:00 185.220.101.42 443 0\\n" +
+		"s Exit Fast Guard Running Stable Valid\\n"
+	ip := extractTorRouterIPv4FromNs(nsResp)
+	if ip != "185.220.101.42" {
+		t.Fatalf("expected IPv4 185.220.101.42, got %q", ip)
+	}
+	if cc := parseTorIpToCountry("250-ip-to-country/185.220.101.42=dk"); cc != "DK" {
+		t.Fatalf("expected DK, got %q", cc)
+	}
+	if cc := parseTorIpToCountry("250-ip-to-country/185.220.101.42=??"); cc != "" {
+		t.Fatalf("expected empty for ??, got %q", cc)
+	}
+}
 `;
 
   const rootGradle = `plugins {
@@ -45440,24 +45804,224 @@ object RamerConfigEngine {
 
     val TOR_EXIT_COUNTRIES = listOf(
         "auto" to "خودکار (سریع‌ترین مسیر Tor)",
+        // Popular / high-capacity Tor exit countries first
         "de" to "آلمان (DE · Germany)",
         "nl" to "هلند (NL · Netherlands)",
         "ch" to "سوئیس (CH · Switzerland)",
         "se" to "سوئد (SE · Sweden)",
         "fi" to "فنلاند (FI · Finland)",
+        "dk" to "دانمارک (DK · Denmark)",
+        "no" to "نروژ (NO · Norway)",
         "fr" to "فرانسه (FR · France)",
         "gb" to "انگلیس (GB · United Kingdom)",
         "us" to "آمریکا (US · United States)",
         "ca" to "کانادا (CA · Canada)",
         "at" to "اتریش (AT · Austria)",
-        "ro" to "رومانی (RO · Romania)",
-        "no" to "نروژ (NO · Norway)",
+        "be" to "بلژیک (BE · Belgium)",
+        "es" to "اسپانیا (ES · Spain)",
+        "it" to "ایتالیا (IT · Italy)",
+        "ie" to "ایرلند (IE · Ireland)",
+        "pt" to "پرتغال (PT · Portugal)",
         "pl" to "لهستان (PL · Poland)",
         "cz" to "جمهوری چک (CZ · Czechia)",
+        "ro" to "رومانی (RO · Romania)",
         "lu" to "لوکزامبورگ (LU · Luxembourg)",
         "is" to "ایسلند (IS · Iceland)",
+        "bg" to "بلغارستان (BG · Bulgaria)",
+        "hu" to "مجارستان (HU · Hungary)",
+        "sk" to "اسلواکی (SK · Slovakia)",
+        "si" to "اسلوونی (SI · Slovenia)",
+        "hr" to "کرواسی (HR · Croatia)",
+        "gr" to "یونان (GR · Greece)",
+        "ee" to "استونی (EE · Estonia)",
+        "lv" to "لتونی (LV · Latvia)",
+        "lt" to "لیتوانی (LT · Lithuania)",
+        "md" to "مولداوی (MD · Moldova)",
+        "rs" to "صربستان (RS · Serbia)",
+        "al" to "آلبانی (AL · Albania)",
+        "ua" to "اوکراین (UA · Ukraine)",
+        "ru" to "روسیه (RU · Russia)",
+        "tr" to "ترکیه (TR · Turkey)",
+        "cy" to "قبرس (CY · Cyprus)",
         "jp" to "ژاپن (JP · Japan)",
-        "sg" to "سنگاپور (SG · Singapore)"
+        "sg" to "سنگاپور (SG · Singapore)",
+        "hk" to "هنگ‌کنگ (HK · Hong Kong)",
+        "kr" to "کره جنوبی (KR · South Korea)",
+        "tw" to "تایوان (TW · Taiwan)",
+        "in" to "هند (IN · India)",
+        "id" to "اندونزی (ID · Indonesia)",
+        "my" to "مالزی (MY · Malaysia)",
+        "th" to "تایلند (TH · Thailand)",
+        "vn" to "ویتنام (VN · Vietnam)",
+        "ph" to "فیلیپین (PH · Philippines)",
+        "au" to "استرالیا (AU · Australia)",
+        "nz" to "نیوزیلند (NZ · New Zealand)",
+        "ae" to "امارات (AE · UAE)",
+        "sa" to "عربستان (SA · Saudi Arabia)",
+        "qa" to "قطر (QA · Qatar)",
+        "kw" to "کویت (KW · Kuwait)",
+        "bh" to "بحرین (BH · Bahrain)",
+        "om" to "عمان (OM · Oman)",
+        "am" to "ارمنستان (AM · Armenia)",
+        "ge" to "گرجستان (GE · Georgia)",
+        "az" to "آذربایجان (AZ · Azerbaijan)",
+        "kz" to "قزاقستان (KZ · Kazakhstan)",
+        "br" to "برزیل (BR · Brazil)",
+        "ar" to "آرژانتین (AR · Argentina)",
+        "mx" to "مکزیک (MX · Mexico)",
+        "za" to "آفریقای جنوبی (ZA · South Africa)",
+        // All remaining world countries & territories (ISO 3166-1 alpha-2)
+        "ad" to "آندورا (AD · Andorra)",
+        "af" to "افغانستان (AF · Afghanistan)",
+        "ag" to "آنتیگوا و باربودا (AG · Antigua & Barbuda)",
+        "ai" to "آنگویلا (AI · Anguilla)",
+        "ao" to "آنگولا (AO · Angola)",
+        "aw" to "آروبا (AW · Aruba)",
+        "ax" to "جزایر آلند (AX · Aland Islands)",
+        "ba" to "بوسنی و هرزگوین (BA · Bosnia & Herzegovina)",
+        "bb" to "باربادوس (BB · Barbados)",
+        "bd" to "بنگلادش (BD · Bangladesh)",
+        "bf" to "بورکینافاسو (BF · Burkina Faso)",
+        "bi" to "بوروندی (BI · Burundi)",
+        "bj" to "بنین (BJ · Benin)",
+        "bm" to "برمودا (BM · Bermuda)",
+        "bn" to "برونئی (BN · Brunei)",
+        "bo" to "بولیوی (BO · Bolivia)",
+        "bs" to "باهاما (BS · Bahamas)",
+        "bt" to "بوتان (BT · Bhutan)",
+        "bw" to "بوتسوانا (BW · Botswana)",
+        "by" to "بلاروس (BY · Belarus)",
+        "bz" to "بلیز (BZ · Belize)",
+        "cd" to "جمهوری دموکراتیک کنگو (CD · DR Congo)",
+        "cf" to "جمهوری آفریقای مرکزی (CF · Central African Republic)",
+        "cg" to "جمهوری کنگو (CG · Congo)",
+        "ci" to "ساحل عاج (CI · Cote d'Ivoire)",
+        "cl" to "شیلی (CL · Chile)",
+        "cm" to "کامرون (CM · Cameroon)",
+        "cn" to "چین (CN · China)",
+        "co" to "کلمبیا (CO · Colombia)",
+        "cr" to "کاستاریکا (CR · Costa Rica)",
+        "cu" to "کوبا (CU · Cuba)",
+        "cv" to "کیپ‌ورد (CV · Cabo Verde)",
+        "cw" to "کوراسائو (CW · Curacao)",
+        "dj" to "جیبوتی (DJ · Djibouti)",
+        "dm" to "دومینیکا (DM · Dominica)",
+        "do" to "جمهوری دومینیکن (DO · Dominican Republic)",
+        "dz" to "الجزایر (DZ · Algeria)",
+        "ec" to "اکوادور (EC · Ecuador)",
+        "eg" to "مصر (EG · Egypt)",
+        "er" to "اریتره (ER · Eritrea)",
+        "et" to "اتیوپی (ET · Ethiopia)",
+        "fj" to "فیجی (FJ · Fiji)",
+        "fo" to "جزایر فارو (FO · Faroe Islands)",
+        "ga" to "گابن (GA · Gabon)",
+        "gd" to "گرنادا (GD · Grenada)",
+        "gf" to "گویان فرانسه (GF · French Guiana)",
+        "gg" to "گرنزی (GG · Guernsey)",
+        "gh" to "غنا (GH · Ghana)",
+        "gi" to "جبل‌الطارق (GI · Gibraltar)",
+        "gl" to "گرینلند (GL · Greenland)",
+        "gm" to "گامبیا (GM · Gambia)",
+        "gn" to "گینه (GN · Guinea)",
+        "gp" to "گوادلوپ (GP · Guadeloupe)",
+        "gq" to "گینه استوایی (GQ · Equatorial Guinea)",
+        "gt" to "گواتمالا (GT · Guatemala)",
+        "gu" to "گوام (GU · Guam)",
+        "gw" to "گینه بیسائو (GW · Guinea-Bissau)",
+        "gy" to "گویان (GY · Guyana)",
+        "hn" to "هندوراس (HN · Honduras)",
+        "ht" to "هائیتی (HT · Haiti)",
+        "il" to "اسرائیل (IL · Israel)",
+        "im" to "جزیره من (IM · Isle of Man)",
+        "iq" to "عراق (IQ · Iraq)",
+        "ir" to "ایران (IR · Iran)",
+        "je" to "جرزی (JE · Jersey)",
+        "jm" to "جامائیکا (JM · Jamaica)",
+        "jo" to "اردن (JO · Jordan)",
+        "ke" to "کنیا (KE · Kenya)",
+        "kg" to "قرقیزستان (KG · Kyrgyzstan)",
+        "kh" to "کامبوج (KH · Cambodia)",
+        "ki" to "کیریباتی (KI · Kiribati)",
+        "km" to "کومور (KM · Comoros)",
+        "kn" to "سنت کیتس و نویس (KN · Saint Kitts & Nevis)",
+        "kp" to "کره شمالی (KP · North Korea)",
+        "ky" to "جزایر کیمن (KY · Cayman Islands)",
+        "la" to "لائوس (LA · Laos)",
+        "lb" to "لبنان (LB · Lebanon)",
+        "lc" to "سنت لوسیا (LC · Saint Lucia)",
+        "li" to "لیختن‌اشتاین (LI · Liechtenstein)",
+        "lk" to "سری‌لانکا (LK · Sri Lanka)",
+        "lr" to "لیبریا (LR · Liberia)",
+        "ls" to "لسوتو (LS · Lesotho)",
+        "ly" to "لیبی (LY · Libya)",
+        "ma" to "مراکش (MA · Morocco)",
+        "mc" to "موناکو (MC · Monaco)",
+        "me" to "مونته‌نگرو (ME · Montenegro)",
+        "mg" to "ماداگاسکار (MG · Madagascar)",
+        "mk" to "مقدونیه شمالی (MK · North Macedonia)",
+        "ml" to "مالی (ML · Mali)",
+        "mm" to "میانمار (MM · Myanmar)",
+        "mn" to "مغولستان (MN · Mongolia)",
+        "mo" to "ماکائو (MO · Macao)",
+        "mq" to "مارتینیک (MQ · Martinique)",
+        "mr" to "موریتانی (MR · Mauritania)",
+        "mt" to "مالت (MT · Malta)",
+        "mu" to "موریس (MU · Mauritius)",
+        "mv" to "مالدیو (MV · Maldives)",
+        "mw" to "مالاوی (MW · Malawi)",
+        "mz" to "موزامبیک (MZ · Mozambique)",
+        "na" to "نامیبیا (NA · Namibia)",
+        "nc" to "کالدونیای جدید (NC · New Caledonia)",
+        "ne" to "نیجر (NE · Niger)",
+        "ng" to "نیجریه (NG · Nigeria)",
+        "ni" to "نیکاراگوئه (NI · Nicaragua)",
+        "np" to "نپال (NP · Nepal)",
+        "pa" to "پاناما (PA · Panama)",
+        "pe" to "پرو (PE · Peru)",
+        "pf" to "پلی‌نزی فرانسه (PF · French Polynesia)",
+        "pg" to "پاپوآ گینه نو (PG · Papua New Guinea)",
+        "pk" to "پاکستان (PK · Pakistan)",
+        "pr" to "پورتوریکو (PR · Puerto Rico)",
+        "ps" to "فلسطین (PS · Palestine)",
+        "py" to "پاراگوئه (PY · Paraguay)",
+        "re" to "رئونیون (RE · Reunion)",
+        "rw" to "رواندا (RW · Rwanda)",
+        "sb" to "جزایر سلیمان (SB · Solomon Islands)",
+        "sc" to "سیشل (SC · Seychelles)",
+        "sd" to "سودان (SD · Sudan)",
+        "sl" to "سیرالئون (SL · Sierra Leone)",
+        "sm" to "سان‌مارینو (SM · San Marino)",
+        "sn" to "سنگال (SN · Senegal)",
+        "so" to "سومالی (SO · Somalia)",
+        "sr" to "سورینام (SR · Suriname)",
+        "ss" to "سودان جنوبی (SS · South Sudan)",
+        "st" to "سائوتومه و پرنسیپ (ST · Sao Tome & Principe)",
+        "sv" to "السالوادور (SV · El Salvador)",
+        "sy" to "سوریه (SY · Syria)",
+        "sz" to "اسواتینی (SZ · Eswatini)",
+        "td" to "چاد (TD · Chad)",
+        "tg" to "توگو (TG · Togo)",
+        "tj" to "تاجیکستان (TJ · Tajikistan)",
+        "tl" to "تیمور شرقی (TL · Timor-Leste)",
+        "tm" to "ترکمنستان (TM · Turkmenistan)",
+        "tn" to "تونس (TN · Tunisia)",
+        "to" to "تونگا (TO · Tonga)",
+        "tt" to "ترینیداد و توباگو (TT · Trinidad & Tobago)",
+        "tz" to "تانزانیا (TZ · Tanzania)",
+        "ug" to "اوگاندا (UG · Uganda)",
+        "uy" to "اروگوئه (UY · Uruguay)",
+        "uz" to "ازبکستان (UZ · Uzbekistan)",
+        "va" to "واتیکان (VA · Vatican City)",
+        "vc" to "سنت وینسنت و گرنادین‌ها (VC · Saint Vincent & Grenadines)",
+        "ve" to "ونزوئلا (VE · Venezuela)",
+        "vg" to "جزایر ویرجین بریتانیا (VG · British Virgin Islands)",
+        "vi" to "جزایر ویرجین آمریکا (VI · US Virgin Islands)",
+        "vu" to "وانواتو (VU · Vanuatu)",
+        "ws" to "ساموآ (WS · Samoa)",
+        "xk" to "کوزوو (XK · Kosovo)",
+        "ye" to "یمن (YE · Yemen)",
+        "zm" to "زامبیا (ZM · Zambia)",
+        "zw" to "زیمبابوه (ZW · Zimbabwe)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -45970,7 +46534,11 @@ object RamerConfigEngine {
         "PT" -> "پرتغال"
         "UA" -> "اوکراین"
         "IR" -> "ایران"
-        else -> rawCode.trim().uppercase(Locale.US)
+        else -> {
+            val code = rawCode.trim().uppercase(Locale.US)
+            val entry = TOR_EXIT_COUNTRIES.firstOrNull { it.first.equals(code, ignoreCase = true) }?.second
+            if (!entry.isNullOrEmpty()) entry.substringBefore(" (").trim() else code
+        }
     }
 
     fun countryDisplayLabel(rawCode: String): String {
@@ -50653,6 +51221,14 @@ class MainActivity : AppCompatActivity() {
     private var ikev2AddConfigSectionOpen = false
     private var torAdvancedSectionOpen = false
     private var torExitCountry = "auto"
+    @Volatile
+    private var torLiveExitCountry = ""
+    @Volatile
+    private var torLastCountryProbeMs = 0L
+    @Volatile
+    private var torCountryProbeInFlight = false
+    @Volatile
+    private var torPreferLiveCountryAfterNym = false
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -51356,6 +51932,9 @@ class MainActivity : AppCompatActivity() {
 
                                 if (connectionState == "connecting") {
                                     // Never show countdown timer or stale "قطع" while core is starting!
+                                    torLiveExitCountry = ""
+                                    torLastCountryProbeMs = 0L
+                                    torPreferLiveCountryAfterNym = false
                                     statusText.setTextIfChanged("در حال برقراری اتصال...")
                                     if (connectionTimerText.visibility != View.GONE) {
                                         connectionTimerText.visibility = View.GONE
@@ -51382,11 +51961,44 @@ class MainActivity : AppCompatActivity() {
                                         connectionTimerText.visibility = View.VISIBLE
                                     }
                                     connectionTimerText.setTextIfChanged(String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss))
-                                    val cleanCc = countryCode.trim().uppercase(Locale.US)
+                                    var cleanCc = countryCode.trim().uppercase(Locale.US)
+                                    if (selectedProtocol == "tor") {
+                                        if (cleanCc.length == 2) {
+                                            if (torLiveExitCountry.isEmpty()) {
+                                                torLiveExitCountry = cleanCc
+                                            }
+                                        } else if (torLiveExitCountry.length == 2) {
+                                            cleanCc = torLiveExitCountry
+                                        } else if (!torExitCountry.equals("auto", ignoreCase = true) && torExitCountry.length == 2) {
+                                            cleanCc = torExitCountry.uppercase(Locale.US)
+                                        }
+                                        val nowProbe = System.currentTimeMillis()
+                                        if (cleanCc.length != 2 && !torCountryProbeInFlight && (nowProbe - torLastCountryProbeMs) > 2800L && TorProcessManager.isRunning()) {
+                                            torCountryProbeInFlight = true
+                                            torLastCountryProbeMs = nowProbe
+                                            Thread({
+                                                val found = TorProcessManager.detectExitCountryFromControl()
+                                                if (found.length == 2) {
+                                                    torLiveExitCountry = found
+                                                    runOnUiThread {
+                                                        if (!isFinishing && !isDestroyed && connectionState == "connected" && selectedProtocol == "tor") {
+                                                            updateHeroCountryBadge(found)
+                                                            RamerVpnService.syncConnectedNotificationFromUi(found, bytesUp, bytesDown)
+                                                        }
+                                                    }
+                                                }
+                                                torCountryProbeInFlight = false
+                                            }, "ramer-tor-country").apply {
+                                                isDaemon = true
+                                                start()
+                                            }
+                                        }
+                                    }
                                     if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
                                         freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
                                     }
-                                    updateHeroCountryBadge(countryCode)
+                                    val badgeCc = if (selectedProtocol == "tor" && torLiveExitCountry.length == 2 && (torPreferLiveCountryAfterNym || countryCode.trim().length != 2)) torLiveExitCountry else cleanCc
+                                    updateHeroCountryBadge(badgeCc)
                                     statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
                                     transportChipText.setTextIfChanged("متصل")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
@@ -53435,7 +54047,27 @@ class MainActivity : AppCompatActivity() {
                 val ok = TorProcessManager.sendNewNym()
                 runOnUiThread {
                     if (ok) {
+                        torLiveExitCountry = ""
+                        torLastCountryProbeMs = 0L
+                        torPreferLiveCountryAfterNym = true
                         showInAppBanner("✓ درخواست مدار و IP جدید Tor ارسال شد.")
+                        uiHandler.postDelayed({
+                            if (isFinishing || isDestroyed || !TorProcessManager.isRunning()) return@postDelayed
+                            Thread({
+                                val found = TorProcessManager.detectExitCountryFromControl()
+                                if (found.length == 2) {
+                                    torLiveExitCountry = found
+                                    runOnUiThread {
+                                        if (!isFinishing && !isDestroyed && connectionState == "connected" && selectedProtocol == "tor") {
+                                            updateHeroCountryBadge(found)
+                                        }
+                                    }
+                                }
+                            }, "ramer-tor-newnym-cc").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }, 2500L)
                     } else {
                         showInAppBanner("ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید.", isError = true)
                     }

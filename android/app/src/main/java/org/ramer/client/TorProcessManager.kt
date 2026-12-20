@@ -184,9 +184,9 @@ object TorProcessManager {
                 sb.appendLine("Socks5Proxy $cleanUpstream")
             }
 
-            val cc = exitCountry.trim().lowercase(Locale.US)
-            if (cc.length == 2 && cc != "au" && cc.all { it in 'a'..'z' } && hasGeoV4) {
-                sb.appendLine("ExitNodes {$cc}")
+            val ccRaw = exitCountry.trim().lowercase(Locale.US)
+            if (ccRaw.length == 2 && ccRaw != "auto" && ccRaw.all { it in 'a'..'z' } && hasGeoV4) {
+                sb.appendLine("ExitNodes {$ccRaw}")
                 sb.appendLine("StrictNodes 1")
             }
 
@@ -297,6 +297,100 @@ object TorProcessManager {
             p.isAlive && runningFlag.get()
         } catch (_: Throwable) {
             false
+        }
+    }
+
+    fun detectExitCountryFromControl(): String {
+        val port = activeControlPort
+        val cookieFile = activeCookieFile
+        if (port <= 0 || !isRunning()) return ""
+        return try {
+            val cookieHex = if (cookieFile != null && cookieFile.exists() && cookieFile.length() == 32L) {
+                cookieFile.readBytes().joinToString("") { "%02x".format(it) }
+            } else {
+                ""
+            }
+            val authCmd = if (cookieHex.isNotEmpty()) {
+                "AUTHENTICATE $cookieHex\r\n"
+            } else {
+                "AUTHENTICATE \"\"\r\n"
+            }
+            fun readBlock(inp: BufferedReader): String {
+                val sb = StringBuilder()
+                while (true) {
+                    val line = inp.readLine() ?: break
+                    if (line.startsWith("250 OK")) break
+                    if (line.startsWith("5")) return ""
+                    sb.append(line).append('\n')
+                }
+                return sb.toString()
+            }
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", port), 1200)
+                sock.soTimeout = 2000
+                val out = sock.getOutputStream()
+                val inp = BufferedReader(InputStreamReader(sock.getInputStream()))
+                out.write(authCmd.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                if (!inp.readLine().orEmpty().startsWith("250")) return ""
+
+                out.write("GETINFO circuit-status\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val circBody = readBlock(inp)
+                var fp = ""
+                var fallbackFp = ""
+                for (rawLine in circBody.lineSequence()) {
+                    val line = rawLine.trim()
+                    if (!line.contains(" BUILT ") || line.contains("PURPOSE=HS_")) continue
+                    val parts = line.split(Regex("\\s+"))
+                    if (parts.size < 3) continue
+                    val hops = parts[2].split(',')
+                    if (hops.size < 3) continue
+                    val lastHop = hops.last().trim()
+                    if (!lastHop.startsWith("$")) continue
+                    val cand = lastHop.removePrefix("$").substringBefore('~').substringBefore('=').uppercase(Locale.US)
+                    if (cand.length < 16) continue
+                    if (line.contains("PURPOSE=GENERAL")) {
+                        fp = cand
+                        break
+                    } else if (fallbackFp.isEmpty()) {
+                        fallbackFp = cand
+                    }
+                }
+                if (fp.isEmpty()) fp = fallbackFp
+                if (fp.isEmpty()) return ""
+
+                out.write("GETINFO ns/id/$fp\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val nsBody = readBlock(inp)
+                var exitIp = ""
+                for (rawLine in nsBody.lineSequence()) {
+                    val line = rawLine.trim()
+                    if (!line.startsWith("r ")) continue
+                    val fields = line.split(Regex("\\s+"))
+                    if (fields.size >= 7 && fields[6].count { it == '.' } == 3) {
+                        exitIp = fields[6].trim()
+                        break
+                    }
+                }
+                if (exitIp.isEmpty()) return ""
+
+                out.write("GETINFO ip-to-country/$exitIp\r\nQUIT\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val ccBody = readBlock(inp)
+                val marker = "ip-to-country/"
+                for (rawLine in ccBody.lineSequence()) {
+                    val idx = rawLine.indexOf(marker)
+                    if (idx < 0) continue
+                    val code = rawLine.substring(idx + marker.length).substringAfter('=', "").trim().uppercase(Locale.US)
+                    if (code.length == 2 && code !in setOf("XX", "A1", "A2", "O1") && code.all { it in 'A'..'Z' }) {
+                        return code
+                    }
+                }
+                ""
+            }
+        } catch (_: Throwable) {
+            ""
         }
     }
 

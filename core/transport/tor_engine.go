@@ -105,6 +105,174 @@ func queryTorBootstrap(controlAddr, cookiePath string) (int, string, error) {
 	return prog, summary, nil
 }
 
+func isValidIsoCountry(code string) bool {
+	cc := strings.ToUpper(strings.TrimSpace(code))
+	if len(cc) != 2 {
+		return false
+	}
+	if cc == "XX" || cc == "A1" || cc == "A2" || cc == "O1" {
+		return false
+	}
+	return cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z'
+}
+
+func extractTorExitFingerprintFromCircuitStatus(body string) string {
+	var fallback string
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.Contains(line, " BUILT ") {
+			continue
+		}
+		if strings.Contains(line, "PURPOSE=HS_") {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 3 {
+			continue
+		}
+		pathToken := parts[2]
+		hops := strings.Split(pathToken, ",")
+		if len(hops) < 2 {
+			continue
+		}
+		lastHop := strings.TrimSpace(hops[len(hops)-1])
+		if !strings.HasPrefix(lastHop, "$") {
+			continue
+		}
+		fp := strings.TrimPrefix(lastHop, "$")
+		if idx := strings.IndexAny(fp, "~="); idx > 0 {
+			fp = fp[:idx]
+		}
+		fp = strings.ToUpper(strings.TrimSpace(fp))
+		if len(fp) < 16 {
+			continue
+		}
+		if strings.Contains(line, "PURPOSE=GENERAL") && len(hops) >= 3 {
+			return fp
+		}
+		if fallback == "" && len(hops) >= 3 {
+			fallback = fp
+		}
+	}
+	return fallback
+}
+
+func extractTorRouterIPv4FromNs(body string) string {
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "r ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 7 {
+			ipStr := strings.TrimSpace(fields[6])
+			if ip := net.ParseIP(ipStr); ip != nil && ip.To4() != nil {
+				return ip.String()
+			}
+		}
+	}
+	return ""
+}
+
+func parseTorIpToCountry(line string) string {
+	const prefix = "ip-to-country/"
+	idx := strings.Index(line, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := line[idx+len(prefix):]
+	eq := strings.IndexByte(rest, '=')
+	if eq < 0 || eq+1 >= len(rest) {
+		return ""
+	}
+	val := strings.ToUpper(strings.TrimSpace(rest[eq+1:]))
+	if isValidIsoCountry(val) {
+		return val
+	}
+	return ""
+}
+
+func sendTorControlGetInfo(br *bufio.Reader, conn net.Conn, key string) (string, error) {
+	if _, err := io.WriteString(conn, "GETINFO "+key+"\r\n"); err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for {
+		line, rErr := br.ReadString('\n')
+		if len(line) > 0 {
+			if strings.HasPrefix(line, "250 OK") {
+				break
+			}
+			if strings.HasPrefix(line, "5") {
+				return "", errors.New(strings.TrimSpace(line))
+			}
+			out.WriteString(line)
+		}
+		if rErr != nil {
+			if out.Len() > 0 {
+				break
+			}
+			return "", rErr
+		}
+	}
+	return out.String(), nil
+}
+
+// queryTorExitCountryFromControl resolves the actual active exit relay's 2-letter ISO country code
+// directly from Tor's local ControlPort + geoip database (0 external network calls, immune to CDN blocks).
+func queryTorExitCountryFromControl(controlAddr, cookiePath string) string {
+	conn, err := net.DialTimeout("tcp", controlAddr, 1200*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2500 * time.Millisecond))
+
+	authCmd := "AUTHENTICATE \"\"\r\n"
+	if cp := strings.TrimSpace(cookiePath); cp != "" {
+		raw, rErr := os.ReadFile(cp)
+		if rErr != nil || len(raw) != 32 {
+			return ""
+		}
+		authCmd = "AUTHENTICATE " + hex.EncodeToString(raw) + "\r\n"
+	}
+	if _, err := io.WriteString(conn, authCmd); err != nil {
+		return ""
+	}
+	br := bufio.NewReader(conn)
+	authLine, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(authLine, "250") {
+		return ""
+	}
+
+	circBody, err := sendTorControlGetInfo(br, conn, "circuit-status")
+	if err != nil {
+		return ""
+	}
+	fp := extractTorExitFingerprintFromCircuitStatus(circBody)
+	if fp == "" {
+		return ""
+	}
+	nsBody, err := sendTorControlGetInfo(br, conn, "ns/id/"+fp)
+	if err != nil {
+		return ""
+	}
+	ip := extractTorRouterIPv4FromNs(nsBody)
+	if ip == "" {
+		return ""
+	}
+	ccBody, err := sendTorControlGetInfo(br, conn, "ip-to-country/"+ip)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(ccBody, "\n") {
+		if cc := parseTorIpToCountry(line); cc != "" {
+			return cc
+		}
+	}
+	return ""
+}
+
 // startTorSession connects Tor directly OR chained over Aether (Aether -> Tor, default ON).
 // Go handles Stage 1 Aether upstream (if enabled), exposes "tor_upstream_socks" in GetStatsJSON()
 // for Android's bundled libtor.so process, polls Tor ControlPort for real 0..100% bootstrap progress,
@@ -211,18 +379,20 @@ func (e *Engine) startTorSession() {
 	}
 
 	ccLabel := strings.ToUpper(strings.TrimSpace(e.profile.TorExitCountry))
-	if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+	if isValidIsoCountry(ccLabel) {
 		e.activeCountry.Store(ccLabel)
+	} else if liveCc := queryTorExitCountryFromControl(ctrlAddr, e.profile.TorCookiePath); liveCc != "" {
+		e.activeCountry.Store(liveCc)
 	}
 	e.torReady.Store(true)
 	statusMsg := "Tor مستقیم متصل شد (رایگان)"
 	if viaAether {
-		if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+		if isValidIsoCountry(ccLabel) {
 			statusMsg = fmt.Sprintf("Aether ← Tor متصل شد (خروجی: %s)", ccLabel)
 		} else {
 			statusMsg = "Aether ← Tor متصل شد (رایگان · ضد سانسور)"
 		}
-	} else if ccLabel != "" && ccLabel != "AUTO" && ccLabel != "OFF" {
+	} else if isValidIsoCountry(ccLabel) {
 		statusMsg = fmt.Sprintf("Tor مستقیم متصل شد (خروجی: %s)", ccLabel)
 	}
 	e.activeWarpEP.Store(socksAddr)

@@ -271,6 +271,14 @@ class MainActivity : AppCompatActivity() {
     private var ikev2AddConfigSectionOpen = false
     private var torAdvancedSectionOpen = false
     private var torExitCountry = "auto"
+    @Volatile
+    private var torLiveExitCountry = ""
+    @Volatile
+    private var torLastCountryProbeMs = 0L
+    @Volatile
+    private var torCountryProbeInFlight = false
+    @Volatile
+    private var torPreferLiveCountryAfterNym = false
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -974,6 +982,9 @@ class MainActivity : AppCompatActivity() {
 
                                 if (connectionState == "connecting") {
                                     // Never show countdown timer or stale "قطع" while core is starting!
+                                    torLiveExitCountry = ""
+                                    torLastCountryProbeMs = 0L
+                                    torPreferLiveCountryAfterNym = false
                                     statusText.setTextIfChanged("در حال برقراری اتصال...")
                                     if (connectionTimerText.visibility != View.GONE) {
                                         connectionTimerText.visibility = View.GONE
@@ -1000,11 +1011,44 @@ class MainActivity : AppCompatActivity() {
                                         connectionTimerText.visibility = View.VISIBLE
                                     }
                                     connectionTimerText.setTextIfChanged(String.format(Locale.US, "%02d:%02d:%02d", hh, mm, ss))
-                                    val cleanCc = countryCode.trim().uppercase(Locale.US)
+                                    var cleanCc = countryCode.trim().uppercase(Locale.US)
+                                    if (selectedProtocol == "tor") {
+                                        if (cleanCc.length == 2) {
+                                            if (torLiveExitCountry.isEmpty()) {
+                                                torLiveExitCountry = cleanCc
+                                            }
+                                        } else if (torLiveExitCountry.length == 2) {
+                                            cleanCc = torLiveExitCountry
+                                        } else if (!torExitCountry.equals("auto", ignoreCase = true) && torExitCountry.length == 2) {
+                                            cleanCc = torExitCountry.uppercase(Locale.US)
+                                        }
+                                        val nowProbe = System.currentTimeMillis()
+                                        if (cleanCc.length != 2 && !torCountryProbeInFlight && (nowProbe - torLastCountryProbeMs) > 2800L && TorProcessManager.isRunning()) {
+                                            torCountryProbeInFlight = true
+                                            torLastCountryProbeMs = nowProbe
+                                            Thread({
+                                                val found = TorProcessManager.detectExitCountryFromControl()
+                                                if (found.length == 2) {
+                                                    torLiveExitCountry = found
+                                                    runOnUiThread {
+                                                        if (!isFinishing && !isDestroyed && connectionState == "connected" && selectedProtocol == "tor") {
+                                                            updateHeroCountryBadge(found)
+                                                            RamerVpnService.syncConnectedNotificationFromUi(found, bytesUp, bytesDown)
+                                                        }
+                                                    }
+                                                }
+                                                torCountryProbeInFlight = false
+                                            }, "ramer-tor-country").apply {
+                                                isDaemon = true
+                                                start()
+                                            }
+                                        }
+                                    }
                                     if (cleanCc.length == 2 && selectedProtocol == "v2ray" && activeFreeRepoServerUri.isNotEmpty()) {
                                         freeRepoCountryCache[activeFreeRepoServerUri] = cleanCc
                                     }
-                                    updateHeroCountryBadge(countryCode)
+                                    val badgeCc = if (selectedProtocol == "tor" && torLiveExitCountry.length == 2 && (torPreferLiveCountryAfterNym || countryCode.trim().length != 2)) torLiveExitCountry else cleanCc
+                                    updateHeroCountryBadge(badgeCc)
                                     statsSubText.setTextIfChanged(sanitizeConnectedTransportLabel(transport))
                                     transportChipText.setTextIfChanged("متصل")
                                     transportChipText.setTextColor(Color.parseColor(if (isDayTheme) "#059669" else "#34D399"))
@@ -3053,7 +3097,27 @@ class MainActivity : AppCompatActivity() {
                 val ok = TorProcessManager.sendNewNym()
                 runOnUiThread {
                     if (ok) {
+                        torLiveExitCountry = ""
+                        torLastCountryProbeMs = 0L
+                        torPreferLiveCountryAfterNym = true
                         showInAppBanner("✓ درخواست مدار و IP جدید Tor ارسال شد.")
+                        uiHandler.postDelayed({
+                            if (isFinishing || isDestroyed || !TorProcessManager.isRunning()) return@postDelayed
+                            Thread({
+                                val found = TorProcessManager.detectExitCountryFromControl()
+                                if (found.length == 2) {
+                                    torLiveExitCountry = found
+                                    runOnUiThread {
+                                        if (!isFinishing && !isDestroyed && connectionState == "connected" && selectedProtocol == "tor") {
+                                            updateHeroCountryBadge(found)
+                                        }
+                                    }
+                                }
+                            }, "ramer-tor-newnym-cc").apply {
+                                isDaemon = true
+                                start()
+                            }
+                        }, 2500L)
                     } else {
                         showInAppBanner("ارسال درخواست هویت جدید ناموفق بود؛ چند ثانیه دیگر تلاش کنید.", isError = true)
                     }
