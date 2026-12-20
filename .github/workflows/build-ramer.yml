@@ -389,7 +389,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.2.3}"
+          APP_VERSION="${APP_VERSION:-1.2.4}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -403,11 +403,8 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه ${APP_VERSION}"
-            echo "- **شبکه جدید «چرخشی ضدتراتل» در IKEv2 (جایگزین ضد افت سرعت):** تازه‌سازی بدون قطعی سشن (پورت مبدأ و کلیدهای جدید هر ۱۲ دقیقه) برای جلوگیری از افت سرعت ۲۰-۳۰ دقیقه‌ای اپراتور + پایش زنده و بازیابی فوری با چرخش \`4500↔500\` هنگام افت سرعت یا جهش پینگ."
-            echo "- **رفع خطای WireGuard (\`amnezia bind closed\`):** بازطراحی \`amneziaWgBind\` مطابق \`StdNetBind\` برای سازگاری کامل با \`wireguard-go IpcSet/BindUpdate\`."
-            echo "- **بهبود و تسریع اتصال Tor از طریق Aether:** دسترسی انحصاری \`0700\` برای \`DataDirectory\`، فعال‌سازی کش دیسکی کانسنسوس، \`ClientUseIPv6 0\` روی پروکسی \`Socks5Proxy\` اِیتر، تنظیم \`LD_LIBRARY_PATH\` و تشخیص سریع خطا یا درصد بوت‌استرپ زنده."
-            echo "- **زنده شدن Liquid Glass نوار پایین:** اصلاح محاسبه \`scrollY\` محتوای زیر شیشه با به‌روزرسانی فریم‌به‌فریم ۶۰fps و شفافیت بهینه‌تر در حالت تاریک و روشن."
-            echo "- **حفظ قابلیت‌های نسخه‌های قبل:** Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
+            echo "- **رفع خطای کانفیگ هسته Tor (\`Reading config failed\`):** اصلاح گزینه نامعتبر \`GeoIP6File\` به \`GeoIPv6File\`، حذف گزینه‌های ناسازگار با Tor 0.4.8 (\`NumEntryGuards 4\`، \`FetchDirInfoEarly\`، محدودیت زودهنگام تایم‌اوت‌ها)، امن‌سازی مسیرهای \`torrc\` و نمایش دقیق پیام‌های \`[warn]\` واقعی در صورت بروز خطا."
+            echo "- **حفظ تغییرات نسخه‌های قبل:** شبکه «چرخشی ضدتراتل» در IKEv2، رفع خطای WireGuard (\`amnezia bind closed\`)، حرکت زنده Liquid Glass نوار پایین، Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"

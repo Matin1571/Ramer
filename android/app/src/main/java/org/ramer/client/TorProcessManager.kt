@@ -70,6 +70,23 @@ object TorProcessManager {
         }
     }
 
+    private fun formatTorPath(path: String): String {
+        val clean = path.trim()
+        return if (clean.any { it.isWhitespace() || it == '"' || it == '\\' }) {
+            "\"" + clean.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        } else {
+            clean
+        }
+    }
+
+    private fun isValidSocksEndpoint(value: String): Boolean {
+        val idx = value.lastIndexOf(':')
+        if (idx <= 0 || idx >= value.length - 1) return false
+        val host = value.substring(0, idx).trim()
+        val port = value.substring(idx + 1).trim().toIntOrNull() ?: return false
+        return host.isNotEmpty() && port in 1..65535 && !host.any { it.isWhitespace() }
+    }
+
     private fun copyAssetIfNeeded(context: Context, assetPath: String, dest: File) {
         try {
             if (dest.exists() && dest.length() > 10_000L) return
@@ -132,39 +149,33 @@ object TorProcessManager {
 
             val geoipV4 = File(baseDir, "geoip")
             val geoipV6 = File(baseDir, "geoip6")
-            val hasGeoV4 = geoipV4.exists() && geoipV4.length() > 10_000L
-            val hasGeoV6 = geoipV6.exists() && geoipV6.length() > 10_000L
+            val hasGeoV4 = geoipV4.exists() && geoipV4.canRead() && geoipV4.length() > 10_000L
+            val hasGeoV6 = geoipV6.exists() && geoipV6.canRead() && geoipV6.length() > 10_000L
 
             val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
             val viaUpstreamSocks = cleanUpstream.isNotEmpty() &&
                 !cleanUpstream.equals("direct", ignoreCase = true) &&
-                cleanUpstream.contains(":")
+                isValidSocksEndpoint(cleanUpstream)
 
             val sb = StringBuilder()
             sb.appendLine("DisableNetwork 0")
             sb.appendLine("SocksPort 127.0.0.1:$socksPort")
             sb.appendLine("ControlPort 127.0.0.1:$controlPort")
             sb.appendLine("CookieAuthentication 1")
-            sb.appendLine("CookieAuthFile ${cookieFile.absolutePath}")
-            sb.appendLine("DataDirectory ${dataDir.absolutePath}")
+            sb.appendLine("CookieAuthFile ${formatTorPath(cookieFile.absolutePath)}")
+            sb.appendLine("DataDirectory ${formatTorPath(dataDir.absolutePath)}")
             // Persist consensus/microdescs & guards so repeat connections bootstrap in seconds.
             sb.appendLine("AvoidDiskWrites 0")
             sb.appendLine("ClientOnly 1")
             sb.appendLine("SafeLogging 1")
             sb.appendLine("DormantCanceledByStartup 1")
-            sb.appendLine("FetchDirInfoEarly 1")
-            sb.appendLine("FetchUselessDescriptors 0")
             sb.appendLine("ReducedConnectionPadding 1")
-            sb.appendLine("NumEntryGuards 4")
-            sb.appendLine("CircuitBuildTimeout 45")
-            sb.appendLine("LearnCircuitBuildTimeout 1")
-            sb.appendLine("SocksTimeout 60")
             sb.appendLine("KeepalivePeriod 60")
             if (hasGeoV4) {
-                sb.appendLine("GeoIPFile ${geoipV4.absolutePath}")
+                sb.appendLine("GeoIPFile ${formatTorPath(geoipV4.absolutePath)}")
             }
             if (hasGeoV6) {
-                sb.appendLine("GeoIP6File ${geoipV6.absolutePath}")
+                sb.appendLine("GeoIPv6File ${formatTorPath(geoipV6.absolutePath)}")
             }
 
             if (viaUpstreamSocks) {
@@ -201,7 +212,7 @@ object TorProcessManager {
             }
 
             val torrc = File(baseDir, "torrc")
-            torrc.writeText(sb.toString())
+            torrc.writeText(sb.toString(), Charsets.UTF_8)
 
             return try {
                 val pb = ProcessBuilder(
@@ -221,6 +232,7 @@ object TorProcessManager {
                 runningFlag.set(true)
 
                 Thread({
+                    val recentWarnings = ArrayDeque<String>()
                     try {
                         BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                             var line = reader.readLine()
@@ -232,9 +244,20 @@ object TorProcessManager {
                                     }
                                 }
                                 if (line.contains("Bootstrapped ") || line.contains("[err]") || line.contains("[warn]")) {
-                                    lastBootstrapLine = line.take(220)
-                                    if (line.contains("[err]")) {
-                                        lastError = line.take(220)
+                                    val trimmed = line.take(240)
+                                    lastBootstrapLine = trimmed
+                                    if (line.contains("[warn]")) {
+                                        if (recentWarnings.size >= 3) {
+                                            recentWarnings.removeFirst()
+                                        }
+                                        recentWarnings.addLast(trimmed)
+                                    } else if (line.contains("[err]")) {
+                                        val isGenericCfgErr = line.contains("Reading config failed", ignoreCase = true)
+                                        lastError = if (isGenericCfgErr && recentWarnings.isNotEmpty()) {
+                                            (recentWarnings.joinToString(" | ") + " | " + trimmed).take(420)
+                                        } else {
+                                            trimmed
+                                        }
                                     }
                                     onLog?.invoke(line)
                                 }
@@ -246,7 +269,11 @@ object TorProcessManager {
                         if (torProcess === proc) {
                             val exitCode = try { proc.exitValue() } catch (_: Throwable) { 0 }
                             if (exitCode != 0 && lastError.isEmpty()) {
-                                lastError = "هسته Tor با کد $exitCode متوقف شد."
+                                lastError = if (recentWarnings.isNotEmpty()) {
+                                    recentWarnings.joinToString(" | ").take(360)
+                                } else {
+                                    "هسته Tor با کد $exitCode متوقف شد."
+                                }
                             }
                             runningFlag.set(false)
                         }

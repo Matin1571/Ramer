@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.2.3';
+  const safeVersion = cfg.version.trim() || '1.2.4';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -407,7 +407,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.2.3}"
+          APP_VERSION="\${APP_VERSION:-1.2.4}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -421,11 +421,8 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION}"
-            echo "- **شبکه جدید «چرخشی ضدتراتل» در IKEv2 (جایگزین ضد افت سرعت):** تازه‌سازی بدون قطعی سشن (پورت مبدأ و کلیدهای جدید هر ۱۲ دقیقه) برای جلوگیری از افت سرعت ۲۰-۳۰ دقیقه‌ای اپراتور + پایش زنده و بازیابی فوری با چرخش \\\`4500↔500\\\` هنگام افت سرعت یا جهش پینگ."
-            echo "- **رفع خطای WireGuard (\\\`amnezia bind closed\\\`):** بازطراحی \\\`amneziaWgBind\\\` مطابق \\\`StdNetBind\\\` برای سازگاری کامل با \\\`wireguard-go IpcSet/BindUpdate\\\`."
-            echo "- **بهبود و تسریع اتصال Tor از طریق Aether:** دسترسی انحصاری \\\`0700\\\` برای \\\`DataDirectory\\\`، فعال‌سازی کش دیسکی کانسنسوس، \\\`ClientUseIPv6 0\\\` روی پروکسی \\\`Socks5Proxy\\\` اِیتر، تنظیم \\\`LD_LIBRARY_PATH\\\` و تشخیص سریع خطا یا درصد بوت‌استرپ زنده."
-            echo "- **زنده شدن Liquid Glass نوار پایین:** اصلاح محاسبه \\\`scrollY\\\` محتوای زیر شیشه با به‌روزرسانی فریم‌به‌فریم ۶۰fps و شفافیت بهینه‌تر در حالت تاریک و روشن."
-            echo "- **حفظ قابلیت‌های نسخه‌های قبل:** Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
+            echo "- **رفع خطای کانفیگ هسته Tor (\\\`Reading config failed\\\`):** اصلاح گزینه نامعتبر \\\`GeoIP6File\\\` به \\\`GeoIPv6File\\\`، حذف گزینه‌های ناسازگار با Tor 0.4.8 (\\\`NumEntryGuards 4\\\`، \\\`FetchDirInfoEarly\\\`، محدودیت زودهنگام تایم‌اوت‌ها)، امن‌سازی مسیرهای \\\`torrc\\\` و نمایش دقیق پیام‌های \\\`[warn]\\\` واقعی در صورت بروز خطا."
+            echo "- **حفظ تغییرات نسخه‌های قبل:** شبکه «چرخشی ضدتراتل» در IKEv2، رفع خطای WireGuard (\\\`amnezia bind closed\\\`)، حرکت زنده Liquid Glass نوار پایین، Tor رایگان کنار V2Ray، Aether v2.5.0، Custom DNS، فعال‌سازی هوش مصنوعی، تنظیمات پروکسی سایفون و تنظیم شخصی Aether همگی فعال باقی مانده‌اند."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -1242,6 +1239,23 @@ object TorProcessManager {
         }
     }
 
+    private fun formatTorPath(path: String): String {
+        val clean = path.trim()
+        return if (clean.any { it.isWhitespace() || it == '"' || it == '\\\\' }) {
+            "\\"" + clean.replace("\\\\", "\\\\\\\\").replace("\\"", "\\\\\\"") + "\\""
+        } else {
+            clean
+        }
+    }
+
+    private fun isValidSocksEndpoint(value: String): Boolean {
+        val idx = value.lastIndexOf(':')
+        if (idx <= 0 || idx >= value.length - 1) return false
+        val host = value.substring(0, idx).trim()
+        val port = value.substring(idx + 1).trim().toIntOrNull() ?: return false
+        return host.isNotEmpty() && port in 1..65535 && !host.any { it.isWhitespace() }
+    }
+
     private fun copyAssetIfNeeded(context: Context, assetPath: String, dest: File) {
         try {
             if (dest.exists() && dest.length() > 10_000L) return
@@ -1304,39 +1318,33 @@ object TorProcessManager {
 
             val geoipV4 = File(baseDir, "geoip")
             val geoipV6 = File(baseDir, "geoip6")
-            val hasGeoV4 = geoipV4.exists() && geoipV4.length() > 10_000L
-            val hasGeoV6 = geoipV6.exists() && geoipV6.length() > 10_000L
+            val hasGeoV4 = geoipV4.exists() && geoipV4.canRead() && geoipV4.length() > 10_000L
+            val hasGeoV6 = geoipV6.exists() && geoipV6.canRead() && geoipV6.length() > 10_000L
 
             val cleanUpstream = upstreamSocksProxy?.trim().orEmpty()
             val viaUpstreamSocks = cleanUpstream.isNotEmpty() &&
                 !cleanUpstream.equals("direct", ignoreCase = true) &&
-                cleanUpstream.contains(":")
+                isValidSocksEndpoint(cleanUpstream)
 
             val sb = StringBuilder()
             sb.appendLine("DisableNetwork 0")
             sb.appendLine("SocksPort 127.0.0.1:$socksPort")
             sb.appendLine("ControlPort 127.0.0.1:$controlPort")
             sb.appendLine("CookieAuthentication 1")
-            sb.appendLine("CookieAuthFile \${cookieFile.absolutePath}")
-            sb.appendLine("DataDirectory \${dataDir.absolutePath}")
+            sb.appendLine("CookieAuthFile \${formatTorPath(cookieFile.absolutePath)}")
+            sb.appendLine("DataDirectory \${formatTorPath(dataDir.absolutePath)}")
             // Persist consensus/microdescs & guards so repeat connections bootstrap in seconds.
             sb.appendLine("AvoidDiskWrites 0")
             sb.appendLine("ClientOnly 1")
             sb.appendLine("SafeLogging 1")
             sb.appendLine("DormantCanceledByStartup 1")
-            sb.appendLine("FetchDirInfoEarly 1")
-            sb.appendLine("FetchUselessDescriptors 0")
             sb.appendLine("ReducedConnectionPadding 1")
-            sb.appendLine("NumEntryGuards 4")
-            sb.appendLine("CircuitBuildTimeout 45")
-            sb.appendLine("LearnCircuitBuildTimeout 1")
-            sb.appendLine("SocksTimeout 60")
             sb.appendLine("KeepalivePeriod 60")
             if (hasGeoV4) {
-                sb.appendLine("GeoIPFile \${geoipV4.absolutePath}")
+                sb.appendLine("GeoIPFile \${formatTorPath(geoipV4.absolutePath)}")
             }
             if (hasGeoV6) {
-                sb.appendLine("GeoIP6File \${geoipV6.absolutePath}")
+                sb.appendLine("GeoIPv6File \${formatTorPath(geoipV6.absolutePath)}")
             }
 
             if (viaUpstreamSocks) {
@@ -1373,7 +1381,7 @@ object TorProcessManager {
             }
 
             val torrc = File(baseDir, "torrc")
-            torrc.writeText(sb.toString())
+            torrc.writeText(sb.toString(), Charsets.UTF_8)
 
             return try {
                 val pb = ProcessBuilder(
@@ -1393,6 +1401,7 @@ object TorProcessManager {
                 runningFlag.set(true)
 
                 Thread({
+                    val recentWarnings = ArrayDeque<String>()
                     try {
                         BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                             var line = reader.readLine()
@@ -1404,9 +1413,20 @@ object TorProcessManager {
                                     }
                                 }
                                 if (line.contains("Bootstrapped ") || line.contains("[err]") || line.contains("[warn]")) {
-                                    lastBootstrapLine = line.take(220)
-                                    if (line.contains("[err]")) {
-                                        lastError = line.take(220)
+                                    val trimmed = line.take(240)
+                                    lastBootstrapLine = trimmed
+                                    if (line.contains("[warn]")) {
+                                        if (recentWarnings.size >= 3) {
+                                            recentWarnings.removeFirst()
+                                        }
+                                        recentWarnings.addLast(trimmed)
+                                    } else if (line.contains("[err]")) {
+                                        val isGenericCfgErr = line.contains("Reading config failed", ignoreCase = true)
+                                        lastError = if (isGenericCfgErr && recentWarnings.isNotEmpty()) {
+                                            (recentWarnings.joinToString(" | ") + " | " + trimmed).take(420)
+                                        } else {
+                                            trimmed
+                                        }
                                     }
                                     onLog?.invoke(line)
                                 }
@@ -1418,7 +1438,11 @@ object TorProcessManager {
                         if (torProcess === proc) {
                             val exitCode = try { proc.exitValue() } catch (_: Throwable) { 0 }
                             if (exitCode != 0 && lastError.isEmpty()) {
-                                lastError = "هسته Tor با کد $exitCode متوقف شد."
+                                lastError = if (recentWarnings.isNotEmpty()) {
+                                    recentWarnings.joinToString(" | ").take(360)
+                                } else {
+                                    "هسته Tor با کد $exitCode متوقف شد."
+                                }
                             }
                             runningFlag.set(false)
                         }
