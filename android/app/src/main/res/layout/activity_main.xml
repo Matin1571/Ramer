@@ -4357,7 +4357,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند. برای Snowflake/obfs4/WebTunnel باید افزونه بومی مربوطه در نسخه نصبی قرار داشته باشد."
+                                android:text="پل‌های استاندارد (vanilla)، Snowflake، obfs4 و WebTunnel به‌صورت داخلی در نسخه نصبی پشتیبانی می‌شوند."
                                 android:textColor="#A78BFA"
                                 android:textSize="10.2sp" />
 

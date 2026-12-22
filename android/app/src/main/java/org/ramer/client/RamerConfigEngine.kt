@@ -986,9 +986,9 @@ object RamerConfigEngine {
     val TOR_TUNNEL_TYPES = listOf(
         "auto" to "خودکار (پیش‌فرض هوشمند)",
         "direct" to "مستقیم / پل استاندارد (Vanilla)",
-        "snowflake" to "Snowflake (WebRTC · نیازمند افزونه)",
-        "webtunnel" to "WebTunnel (HTTPS · نیازمند افزونه)",
-        "obfs4" to "obfs4 Bridges (نیازمند افزونه)"
+        "snowflake" to "Snowflake (WebRTC · داخلی)",
+        "webtunnel" to "WebTunnel (HTTPS · داخلی)",
+        "obfs4" to "obfs4 Bridges (داخلی)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(

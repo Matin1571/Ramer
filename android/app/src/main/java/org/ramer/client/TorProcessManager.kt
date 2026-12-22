@@ -145,11 +145,11 @@ object TorProcessManager {
             val hasLyrebird = lyrebirdBin.exists() && lyrebirdBin.length() > 50_000L
 
             if (normTunnel == "snowflake" && !hasSnowflake) {
-                lastError = "افزونه Snowflake (libsnowflake.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
+                lastError = "افزونه Snowflake \u200E(libsnowflake.so)\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
                 return false
             }
             if ((normTunnel == "webtunnel" || normTunnel == "obfs4") && !hasLyrebird) {
-                lastError = "افزونه ${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} (liblyrebird.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
+                lastError = "افزونه ${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} \u200E(liblyrebird.so)\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
                 return false
             }
 
@@ -216,19 +216,29 @@ object TorProcessManager {
                 sb.appendLine("StrictNodes 1")
             }
 
-            val bridgeLines = rawBridges
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .map { line ->
-                    if (line.lowercase(Locale.US).startsWith("bridge ")) {
-                        line.substring(7).trim()
-                    } else {
-                        line
-                    }
+            val bridgeLines = mutableListOf<String>()
+            val bridgeStartPrefixes = listOf("snowflake ", "obfs4 ", "obfs3 ", "obfs2 ", "webtunnel ", "meek_lite ", "scramblesuit ")
+            val ipv4StartRegex = Regex("""^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b""")
+            for (rawLine in rawBridges.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                val clean = if (trimmed.lowercase(Locale.US).startsWith("bridge ")) {
+                    trimmed.substring(7).trim()
+                } else {
+                    trimmed
                 }
-                .filter { it.length >= 6 && !it.contains("\n") && !it.contains("\r") }
-                .toList()
+                if (clean.isEmpty()) continue
+                val low = clean.lowercase(Locale.US)
+                val isNewEntry = bridgeStartPrefixes.any { low.startsWith(it) } ||
+                    ipv4StartRegex.containsMatchIn(clean) ||
+                    clean.startsWith("[")
+                if (!isNewEntry && bridgeLines.isNotEmpty() && clean.contains("=")) {
+                    // Join wrapped key=value parameters back onto the preceding bridge line.
+                    bridgeLines[bridgeLines.lastIndex] = bridgeLines.last() + " " + clean
+                } else if (clean.length >= 6 && !clean.contains("\n") && !clean.contains("\r")) {
+                    bridgeLines.add(clean)
+                }
+            }
 
             val effectiveBridges = mutableListOf<String>()
             when (normTunnel) {

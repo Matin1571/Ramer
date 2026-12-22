@@ -7237,7 +7237,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.6")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.7")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -7356,15 +7356,21 @@ func FetchExitIPInfoJSON() string {
 			if asnObj != nil {
 				mergeIfEmpty(&merged.ASN, asnField(asnObj["asn"]))
 			}
+			compType := strings.ToLower(strField(comp, "type"))
+			asnType := strings.ToLower(strField(asnObj, "type"))
 			switch {
-			case boolField(obj, "is_datacenter"):
-				addUniqueFlag(&flags, "Datacenter")
+			case boolField(obj, "is_datacenter") || compType == "hosting" || asnType == "hosting":
+				addUniqueFlag(&flags, "Data Center / Hosting")
 			case boolField(obj, "is_mobile"):
 				addUniqueFlag(&flags, "Mobile")
-			case strings.EqualFold(strField(comp, "type"), "isp"):
+			case compType == "isp" || asnType == "isp" || boolField(obj, "is_residential"):
 				addUniqueFlag(&flags, "Residential / ISP")
-			case strings.EqualFold(strField(comp, "type"), "hosting"):
-				addUniqueFlag(&flags, "Datacenter")
+			case compType == "business" || asnType == "business":
+				addUniqueFlag(&flags, "Business")
+			case compType == "education" || asnType == "education":
+				addUniqueFlag(&flags, "Business / Education")
+			case compType == "government" || asnType == "government":
+				addUniqueFlag(&flags, "Business / Government")
 			}
 			if boolField(obj, "is_tor") {
 				addUniqueFlag(&flags, "Tor")
@@ -7412,7 +7418,7 @@ func FetchExitIPInfoJSON() string {
 					addUniqueFlag(&flags, "Proxy")
 				}
 				if boolField(secObj, "hosting") {
-					addUniqueFlag(&flags, "Datacenter")
+					addUniqueFlag(&flags, "Data Center / Hosting")
 				}
 			}
 		}
@@ -7493,8 +7499,45 @@ func FetchExitIPInfoJSON() string {
 	if merged.ISP == "" && merged.Org != "" {
 		merged.ISP = merged.Org
 	}
-	if len(flags) == 0 && isTorMode(eng.profile.Mode) {
-		flags = append(flags, "Tor")
+	if len(flags) == 0 {
+		combined := strings.ToLower(merged.Org + " " + merged.ISP)
+		dcHints := []string{
+			"hetzner", "ovh", "digitalocean", "cloudflare", "amazon", "aws", "google cloud",
+			"azure", "linode", "akamai", "vultr", "contabo", "scaleway", "choopa", "m247",
+			"oracle", "hosting", "datacenter", "data center", "cloud", "server", "vps",
+			"dedicated", "colocation", "colo", "leaseweb", "frantech", "buyvm", "kamatera",
+			"ionos", "gcore", "upcloud", "fastly", "packethub", "datacamp", "tzulo", "zenlayer",
+			"datapacket", "melbicom", "aeza", "stark industries", "worldstream", "nforce",
+		}
+		resHints := []string{
+			"telecom", "telekom", "vodafone", "comcast", "verizon", "at&t", "orange",
+			"broadband", "cable", "fiber", "dsl", "residential", "mobile", "cellular",
+			"wireless", "lte", "5g", "t-mobile", "telefonica", "deutsche glasfaser",
+			"british telecom", "bt group", "virgin media", "rogers", "bell canada",
+		}
+		matchedHint := false
+		for _, kw := range dcHints {
+			if strings.Contains(combined, kw) {
+				addUniqueFlag(&flags, "Data Center / Hosting")
+				matchedHint = true
+				break
+			}
+		}
+		if !matchedHint {
+			for _, kw := range resHints {
+				if strings.Contains(combined, kw) {
+					addUniqueFlag(&flags, "Residential / ISP")
+					matchedHint = true
+					break
+				}
+			}
+		}
+		if !matchedHint && combined != " " && strings.TrimSpace(combined) != "" {
+			addUniqueFlag(&flags, "Business")
+		}
+	}
+	if isTorMode(eng.profile.Mode) {
+		addUniqueFlag(&flags, "Tor")
 	}
 	merged.IPTypeLabel = strings.Join(flags, " · ")
 	merged.Source = strings.Join(sources, "+")

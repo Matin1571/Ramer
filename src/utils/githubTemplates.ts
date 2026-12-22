@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.6';
+  const safeVersion = cfg.version.trim() || '1.3.7';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -16,7 +16,7 @@ export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[]
     .map((seg) => seg.replace(/_/g, '_1'))
     .join('_');
 
-  const workflowYaml = `name: Build & Release ${safeName} Android (Multi-ABI)
+  const workflowYaml = `name: Build & Release Ramer Android (Multi-ABI)
 
 on:
   push:
@@ -132,48 +132,83 @@ jobs:
           echo "RAMER_SUPPORTED_ABIS=$SUPPORTED_ABIS" >> "$GITHUB_ENV"
 
       - name: Build Tor Pluggable Transports Multi-ABI (libsnowflake.so & liblyrebird.so)
+        env:
+          GOTOOLCHAIN: auto
+          GOPROXY: https://proxy.golang.org,direct
         run: |
           set -euo pipefail
           NDK_DIR="\${ANDROID_NDK_LATEST_HOME:-\${ANDROID_NDK_HOME:-}}"
           if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
             NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
           fi
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            echo "ERROR: Android NDK directory not found for building Tor pluggable transports."
+            exit 1
+          fi
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
           PT_WORK="$RUNNER_TEMP/tor-pts"
           rm -rf "$PT_WORK"
           mkdir -p "$PT_WORK"
 
-          clone_with_retry() {
-            local URL="$1"
-            local DEST="$2"
-            local ALT_URL="$3"
+          fetch_pt_source() {
+            local LABEL="$1"
+            local GIT_URL="$2"
+            local GO_MOD="$3"
+            local DEST="$4"
+            local ALT_GIT_URL="\${5:-}"
+            # 1) Try official Tor GitLab with retries
             for attempt in 1 2 3; do
-              if git clone --depth 1 "$URL" "$DEST"; then return 0; fi
+              if git clone --depth 1 "$GIT_URL" "$DEST"; then
+                echo "Fetched $LABEL from $GIT_URL"
+                return 0
+              fi
               rm -rf "$DEST"
-              if [ -n "$ALT_URL" ] && git clone --depth 1 "$ALT_URL" "$DEST"; then return 0; fi
-              rm -rf "$DEST"
-              sleep 3
+              sleep 2
             done
+            # 2) Fallback: fetch exact Go module tarball via proxy.golang.org CDN
+            if [ -n "$GO_MOD" ]; then
+              echo "Trying Go module proxy for $LABEL ($GO_MOD)..."
+              local MOD_DIR
+              MOD_DIR=$(go mod download -json "\${GO_MOD}@latest" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin).get('Dir',''))" || true)
+              if [ -n "$MOD_DIR" ] && [ -d "$MOD_DIR" ]; then
+                cp -a "$MOD_DIR" "$DEST"
+                chmod -R u+w "$DEST"
+                echo "Fetched $LABEL from Go module proxy ($MOD_DIR)"
+                return 0
+              fi
+            fi
+            # 3) Final fallback mirror if supplied
+            if [ -n "$ALT_GIT_URL" ]; then
+              for attempt in 1 2; do
+                if git clone --depth 1 "$ALT_GIT_URL" "$DEST"; then
+                  echo "Fetched $LABEL from mirror $ALT_GIT_URL"
+                  return 0
+                fi
+                rm -rf "$DEST"
+                sleep 2
+              done
+            fi
             return 1
           }
 
-          SNOWFLAKE_OK=0
-          LYREBIRD_OK=0
-          if clone_with_retry \\
+          if ! fetch_pt_source \\
+            "snowflake" \\
             "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake.git" \\
+            "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake/v2" \\
             "$PT_WORK/snowflake" \\
             "https://github.com/torproject/snowflake.git"; then
-            SNOWFLAKE_OK=1
-          else
-            echo "WARNING: Could not clone snowflake repo; continuing without libsnowflake.so."
+            echo "ERROR: Could not fetch snowflake source from GitLab, Go proxy, or GitHub mirror."
+            exit 1
           fi
-          if clone_with_retry \\
+
+          if ! fetch_pt_source \\
+            "lyrebird" \\
             "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git" \\
+            "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird" \\
             "$PT_WORK/lyrebird" \\
-            "https://github.com/Yawning/obfs4.git"; then
-            LYREBIRD_OK=1
-          else
-            echo "WARNING: Could not clone lyrebird repo; continuing without liblyrebird.so."
+            ""; then
+            echo "ERROR: Could not fetch lyrebird source (required for obfs4 + WebTunnel + meek_lite)."
+            exit 1
           fi
 
           build_pt_abi() {
@@ -186,27 +221,44 @@ jobs:
             local CC_BIN="$TOOLCHAIN/$7"
             mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/$ABI"
             local OUT_FILE="$GITHUB_WORKSPACE/android/app/src/main/jniLibs/$ABI/$OUT_NAME"
-            echo "=== Building $OUT_NAME for $ABI (GOARCH=$GOARCH) ==="
+            echo "=== Building $OUT_NAME for $ABI (GOARCH=$GOARCH, PKG=$PKG) ==="
             (
               cd "$SRC_DIR"
+              go mod download
               if [ -n "$GOARM_VAL" ]; then
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
-                  go build -trimpath -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                  CGO_CFLAGS="-O2" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
+                  go build -trimpath -buildvcs=false -buildmode=pie \\
+                  -ldflags="-s -w -checklinkname=0" \\
                   -o "$OUT_FILE" "$PKG"
               else
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
-                  go build -trimpath -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                  CGO_CFLAGS="-O2" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
+                  go build -trimpath -buildvcs=false -buildmode=pie \\
+                  -ldflags="-s -w -checklinkname=0" \\
                   -o "$OUT_FILE" "$PKG"
               fi
             )
+            test -s "$OUT_FILE"
+            local FSIZE
+            FSIZE=$(stat -c%s "$OUT_FILE")
+            if [ "$FSIZE" -lt 100000 ]; then
+              echo "ERROR: $OUT_FILE is unexpectedly small ($FSIZE bytes)"
+              return 1
+            fi
             ls -lh "$OUT_FILE"
+            "$TOOLCHAIN/llvm-objdump" -p "$OUT_FILE" | grep -E "LOAD|FLAGS" | head -n 6 || true
           }
 
           IFS=',' read -ra ABI_LIST <<< "\${RAMER_SUPPORTED_ABIS}"
-          SNOWFLAKE_BUILT=0
-          LYREBIRD_BUILT=0
+          SNOWFLAKE_COUNT=0
+          LYREBIRD_COUNT=0
+          LB_PKG="./cmd/lyrebird"
+          if [ ! -d "$PT_WORK/lyrebird/cmd/lyrebird" ] && [ -d "$PT_WORK/lyrebird/obfs4proxy" ]; then
+            LB_PKG="./obfs4proxy"
+          fi
           for ABI in "\${ABI_LIST[@]}"; do
             case "$ABI" in
               arm64-v8a)   GOA="arm64"; GOARM_V=""; CC_N="aarch64-linux-android24-clang" ;;
@@ -215,29 +267,27 @@ jobs:
               x86)         GOA="386";   GOARM_V=""; CC_N="i686-linux-android24-clang" ;;
               *) continue ;;
             esac
-            if [ "$SNOWFLAKE_OK" -eq 1 ]; then
-              if build_pt_abi "$PT_WORK/snowflake" "./client" "libsnowflake.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
-                SNOWFLAKE_BUILT=1
-              else
-                echo "WARNING: libsnowflake.so failed for $ABI"
-                rm -f "android/app/src/main/jniLibs/$ABI/libsnowflake.so"
-              fi
+            if build_pt_abi "$PT_WORK/snowflake" "./client" "libsnowflake.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
+              SNOWFLAKE_COUNT=$((SNOWFLAKE_COUNT + 1))
+            else
+              echo "ERROR: libsnowflake.so failed for $ABI"
+              if [ "$ABI" != "x86" ]; then exit 1; fi
+              rm -f "android/app/src/main/jniLibs/$ABI/libsnowflake.so"
             fi
-            if [ "$LYREBIRD_OK" -eq 1 ]; then
-              LB_PKG="./cmd/lyrebird"
-              if [ ! -d "$PT_WORK/lyrebird/cmd/lyrebird" ] && [ -d "$PT_WORK/lyrebird/obfs4proxy" ]; then
-                LB_PKG="./obfs4proxy"
-              fi
-              if build_pt_abi "$PT_WORK/lyrebird" "$LB_PKG" "liblyrebird.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
-                LYREBIRD_BUILT=1
-              else
-                echo "WARNING: liblyrebird.so failed for $ABI"
-                rm -f "android/app/src/main/jniLibs/$ABI/liblyrebird.so"
-              fi
+            if build_pt_abi "$PT_WORK/lyrebird" "$LB_PKG" "liblyrebird.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
+              LYREBIRD_COUNT=$((LYREBIRD_COUNT + 1))
+            else
+              echo "ERROR: liblyrebird.so failed for $ABI"
+              if [ "$ABI" != "x86" ]; then exit 1; fi
+              rm -f "android/app/src/main/jniLibs/$ABI/liblyrebird.so"
             fi
           done
-          echo "RAMER_HAS_SNOWFLAKE=$SNOWFLAKE_BUILT" >> "$GITHUB_ENV"
-          echo "RAMER_HAS_LYREBIRD=$LYREBIRD_BUILT" >> "$GITHUB_ENV"
+          if [ "$SNOWFLAKE_COUNT" -eq 0 ] || [ "$LYREBIRD_COUNT" -eq 0 ]; then
+            echo "ERROR: Tor pluggable transport plugins were not built (snowflake=$SNOWFLAKE_COUNT, lyrebird=$LYREBIRD_COUNT)."
+            exit 1
+          fi
+          echo "RAMER_HAS_SNOWFLAKE=1" >> "$GITHUB_ENV"
+          echo "RAMER_HAS_LYREBIRD=1" >> "$GITHUB_ENV"
           rm -rf "$PT_WORK"
 
       - name: Prepare Release Keystore from GitHub Secrets
@@ -447,6 +497,10 @@ jobs:
               for abi in expected_abis:
                   so_path = f"lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in {apk_path}"
+                  for pt_name in ("libsnowflake.so", "liblyrebird.so"):
+                      pt_path = f"lib/{abi}/{pt_name}"
+                      if abi != "x86":
+                          assert pt_path in names, f"Missing {pt_path} in {apk_path}"
                   pt_present = [p for p in ("libsnowflake.so", "liblyrebird.so") if f"lib/{abi}/{p}" in names]
                   print(f"ABI {abi} Tor PT plugins bundled: {pt_present}")
               arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
@@ -496,6 +550,10 @@ jobs:
               for abi in expected_abis:
                   so_path = f"base/lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in AAB"
+                  for pt_name in ("libsnowflake.so", "liblyrebird.so"):
+                      pt_path = f"base/lib/{abi}/{pt_name}"
+                      if abi != "x86":
+                          assert pt_path in names, f"Missing {pt_path} in AAB"
               print(f"Verified AAB native libs OK: {expected_abis}")
           PYEOF
 
@@ -520,7 +578,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.3.6}"
+          APP_VERSION="\${APP_VERSION:-${safeVersion}}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -534,11 +592,10 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **رفع کامل باگ Shadowsocks و تکمیل هسته V2Ray / Xray:** رفع باگ حذف شدن \\\`method\\\` و \\\`plugin=\\\` در \\\`buildProxyUriFromParsed\\\`، اصلاح پشتیبانی از کلیدهای **SS-2022** (\\\`2022-blake3-*\\\`)، نرمال‌سازی نام‌های معادل رمزنگاری (\\\`chacha20-poly1305\\\`، \\\`aead_*\\\` و ...)، پشتیبانی از \\\`uot=1\\\` و \\\`v2ray-plugin\\\` (\\\`ws\\\`/\\\`grpc\\\`/\\\`tls\\\`) و اضافه‌شدن فایل‌های \\\`geoip.dat\\\` و \\\`geosite.dat\\\` رسمی برای اجرای کامل قوانین مسیریابی Xray."
-            echo "- **رفع کامل باگ نمایش آی‌پی ورودی (ایران) و تکمیل اطلاعات ISP / دیتاسنتر در پنجره \\\`?\\\`:** انتقال استعلام HTTPS زنده به درون هسته Go روی تونل فعال SOCKS5 با DNS ریموت (\\\`RamerNative.fetchExitIpInfoJson\\\`) تا **هیچ‌گاه** به‌دلیل \\\`addDisallowedApplication\\\` نشت IP واقعی رخ ندهد؛ ادغام خودکار \\\`ipapi.is\\\`، \\\`ipwho.is\\\`، \\\`ipapi.co\\\` و \\\`ipinfo.io\\\` برای نمایش کامل **آی‌پی خروجی**، **دیتاسنتر / سازمان**، **ارائه‌دهنده (ISP)**، **ASN** و **نوع IP** به‌همراه دکمه تازه‌سازی (\\\`↻\\\`) و **بدون** نمایش امتیاز کیفیت IP."
-            echo "- **بازطراحی چشمگیر کره زمین تعاملی (\\\`GlobeRouteView\\\`):** افزودن **مرزهای واقعی ۱۷۷ کشور جهان** (Natural Earth 110m)، هایلایت دقیق ایران و کشور خروجی، سایه‌پردازی اتمسفری سه‌لایه، بازتاب نور و سایه شب، مسیر سه‌بعدی کروی (SLERP) با دنباله نئونی گرادیانت، نمایش فاصله واقعی، پین‌های راداری دوگانه و **چرخش لمسی کره با انگشت**."
-            echo "- **بیلد خودکار افزونه‌های بومی Tor (\\\`libsnowflake.so\\\` و \\\`liblyrebird.so\\\`) درون بسته نصبی:** کامپایل مستقیم **Snowflake** و **Lyrebird** (\\\`obfs4\\\`، \\\`webtunnel\\\`، \\\`meek_lite\\\`) برای تمام معماری‌های اندروید با هم‌ترازی ۱۶KB در CI و رفع باگ \\\`ClientTransportPlugin\\\` در \\\`TorProcessManager\\\` (بدون نیاز به نصب افزونه خارجی)."
-            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.5 و 1.3.0:** جریان **«+ اضافه کردن دستی»** و منوی سه‌نقطه \\\`⋮\\\` در V2Ray، پشتیبانی بومی **AnyTLS** و **Snell v1–v3**، ۵۰ کشور تاییدشده Tor با پرچم‌های **TossFace**، نوار **Liquid Glass** زنده و شبکه \\\`flow-rotate\\\` در IKEv2."
+            echo "- **تضمین قرارگیری واقعی افزونه‌های Tor (\\\`libsnowflake.so\\\` و \\\`liblyrebird.so\\\`) درون بسته نصبی:** به‌روزرسانی بیلد با فلگ‌های استاندارد Android PIE (\\\`-buildmode=pie -checklinkname=0\\\`)، افزودن دریافت جایگزین از پروکسی رسمی Go برای **Snowflake** و **Lyrebird** (\\\`obfs4\\\`، \\\`webtunnel\\\`، \\\`meek_lite\\\`)، اتصال خودکار خطوط پل چندخطی در \\\`TorProcessManager\\\` و **بررسی اجباری وجود هر دو فایل داخل APK/AAB نهایی**."
+            echo "- **بهبود حریم خصوصی و اطلاعات در پنجره کره زمین \\\`?\\\`:** نمایش مخفی‌شده بخش دوم و سوم آی‌پی خروجی (مثل \\\`185.*.*.45\\\`) و **کپی کامل آی‌پی واقعی هنگام لمس**، حذف کامل ردیف «مختصات» و جایگزینی آن با نمایش دقیق **نوع آی‌پی** (**Data Center / Hosting**، **Residential / ISP**، **Business** یا **Mobile**) به‌همراه دکمه تازه‌سازی (\\\`↻\\\`) و بدون نمایش امتیاز کیفیت IP."
+            echo "- **اصلاح اندازه دکمه‌های ردیف کانفیگ‌های تکی V2Ray:** کوچک و هماهنگ کردن دکمه حذف (\\\`✕\\\`) و دکمه تست پینگ در لیست کانفیگ‌های دستی V2Ray."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.6 و 1.3.5:** رفع کامل باگ **Shadowsocks (SS-2022 / plugin / uot)** و فایل‌های \\\`geoip.dat\\\` / \\\`geosite.dat\\\`، استعلام ضدنشت آی‌پی خروجی از درون تونل هسته Go، کره زمین تعاملی با مرزهای واقعی ۱۷۷ کشور، جریان **«+ اضافه کردن دستی»** و منوی \\\`⋮\\\` در V2Ray و پشتیبانی از **AnyTLS** و **Snell v1–v3**."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -3297,11 +3354,11 @@ object TorProcessManager {
             val hasLyrebird = lyrebirdBin.exists() && lyrebirdBin.length() > 50_000L
 
             if (normTunnel == "snowflake" && !hasSnowflake) {
-                lastError = "افزونه Snowflake (libsnowflake.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
+                lastError = "افزونه Snowflake \\u200E(libsnowflake.so)\\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
                 return false
             }
             if ((normTunnel == "webtunnel" || normTunnel == "obfs4") && !hasLyrebird) {
-                lastError = "افزونه \${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} (liblyrebird.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
+                lastError = "افزونه \${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} \\u200E(liblyrebird.so)\\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
                 return false
             }
 
@@ -3368,19 +3425,29 @@ object TorProcessManager {
                 sb.appendLine("StrictNodes 1")
             }
 
-            val bridgeLines = rawBridges
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-                .map { line ->
-                    if (line.lowercase(Locale.US).startsWith("bridge ")) {
-                        line.substring(7).trim()
-                    } else {
-                        line
-                    }
+            val bridgeLines = mutableListOf<String>()
+            val bridgeStartPrefixes = listOf("snowflake ", "obfs4 ", "obfs3 ", "obfs2 ", "webtunnel ", "meek_lite ", "scramblesuit ")
+            val ipv4StartRegex = Regex("""^\\d{1,3}(?:\\.\\d{1,3}){3}:\\d{1,5}\\b""")
+            for (rawLine in rawBridges.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                val clean = if (trimmed.lowercase(Locale.US).startsWith("bridge ")) {
+                    trimmed.substring(7).trim()
+                } else {
+                    trimmed
                 }
-                .filter { it.length >= 6 && !it.contains("\\n") && !it.contains("\\r") }
-                .toList()
+                if (clean.isEmpty()) continue
+                val low = clean.lowercase(Locale.US)
+                val isNewEntry = bridgeStartPrefixes.any { low.startsWith(it) } ||
+                    ipv4StartRegex.containsMatchIn(clean) ||
+                    clean.startsWith("[")
+                if (!isNewEntry && bridgeLines.isNotEmpty() && clean.contains("=")) {
+                    // Join wrapped key=value parameters back onto the preceding bridge line.
+                    bridgeLines[bridgeLines.lastIndex] = bridgeLines.last() + " " + clean
+                } else if (clean.length >= 6 && !clean.contains("\\n") && !clean.contains("\\r")) {
+                    bridgeLines.add(clean)
+                }
+            }
 
             val effectiveBridges = mutableListOf<String>()
             when (normTunnel) {
@@ -19824,7 +19891,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.6")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.7")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -19943,15 +20010,21 @@ func FetchExitIPInfoJSON() string {
 			if asnObj != nil {
 				mergeIfEmpty(&merged.ASN, asnField(asnObj["asn"]))
 			}
+			compType := strings.ToLower(strField(comp, "type"))
+			asnType := strings.ToLower(strField(asnObj, "type"))
 			switch {
-			case boolField(obj, "is_datacenter"):
-				addUniqueFlag(&flags, "Datacenter")
+			case boolField(obj, "is_datacenter") || compType == "hosting" || asnType == "hosting":
+				addUniqueFlag(&flags, "Data Center / Hosting")
 			case boolField(obj, "is_mobile"):
 				addUniqueFlag(&flags, "Mobile")
-			case strings.EqualFold(strField(comp, "type"), "isp"):
+			case compType == "isp" || asnType == "isp" || boolField(obj, "is_residential"):
 				addUniqueFlag(&flags, "Residential / ISP")
-			case strings.EqualFold(strField(comp, "type"), "hosting"):
-				addUniqueFlag(&flags, "Datacenter")
+			case compType == "business" || asnType == "business":
+				addUniqueFlag(&flags, "Business")
+			case compType == "education" || asnType == "education":
+				addUniqueFlag(&flags, "Business / Education")
+			case compType == "government" || asnType == "government":
+				addUniqueFlag(&flags, "Business / Government")
 			}
 			if boolField(obj, "is_tor") {
 				addUniqueFlag(&flags, "Tor")
@@ -19999,7 +20072,7 @@ func FetchExitIPInfoJSON() string {
 					addUniqueFlag(&flags, "Proxy")
 				}
 				if boolField(secObj, "hosting") {
-					addUniqueFlag(&flags, "Datacenter")
+					addUniqueFlag(&flags, "Data Center / Hosting")
 				}
 			}
 		}
@@ -20080,8 +20153,45 @@ func FetchExitIPInfoJSON() string {
 	if merged.ISP == "" && merged.Org != "" {
 		merged.ISP = merged.Org
 	}
-	if len(flags) == 0 && isTorMode(eng.profile.Mode) {
-		flags = append(flags, "Tor")
+	if len(flags) == 0 {
+		combined := strings.ToLower(merged.Org + " " + merged.ISP)
+		dcHints := []string{
+			"hetzner", "ovh", "digitalocean", "cloudflare", "amazon", "aws", "google cloud",
+			"azure", "linode", "akamai", "vultr", "contabo", "scaleway", "choopa", "m247",
+			"oracle", "hosting", "datacenter", "data center", "cloud", "server", "vps",
+			"dedicated", "colocation", "colo", "leaseweb", "frantech", "buyvm", "kamatera",
+			"ionos", "gcore", "upcloud", "fastly", "packethub", "datacamp", "tzulo", "zenlayer",
+			"datapacket", "melbicom", "aeza", "stark industries", "worldstream", "nforce",
+		}
+		resHints := []string{
+			"telecom", "telekom", "vodafone", "comcast", "verizon", "at&t", "orange",
+			"broadband", "cable", "fiber", "dsl", "residential", "mobile", "cellular",
+			"wireless", "lte", "5g", "t-mobile", "telefonica", "deutsche glasfaser",
+			"british telecom", "bt group", "virgin media", "rogers", "bell canada",
+		}
+		matchedHint := false
+		for _, kw := range dcHints {
+			if strings.Contains(combined, kw) {
+				addUniqueFlag(&flags, "Data Center / Hosting")
+				matchedHint = true
+				break
+			}
+		}
+		if !matchedHint {
+			for _, kw := range resHints {
+				if strings.Contains(combined, kw) {
+					addUniqueFlag(&flags, "Residential / ISP")
+					matchedHint = true
+					break
+				}
+			}
+		}
+		if !matchedHint && combined != " " && strings.TrimSpace(combined) != "" {
+			addUniqueFlag(&flags, "Business")
+		}
+	}
+	if isTorMode(eng.profile.Mode) {
+		addUniqueFlag(&flags, "Tor")
 	}
 	merged.IPTypeLabel = strings.Join(flags, " · ")
 	merged.Source = strings.Join(sources, "+")
@@ -43324,7 +43434,7 @@ dependencies {
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند. برای Snowflake/obfs4/WebTunnel باید افزونه بومی مربوطه در نسخه نصبی قرار داشته باشد."
+                                android:text="پل‌های استاندارد (vanilla)، Snowflake، obfs4 و WebTunnel به‌صورت داخلی در نسخه نصبی پشتیبانی می‌شوند."
                                 android:textColor="#A78BFA"
                                 android:textSize="10.2sp" />
 
@@ -48239,9 +48349,9 @@ object RamerConfigEngine {
     val TOR_TUNNEL_TYPES = listOf(
         "auto" to "خودکار (پیش‌فرض هوشمند)",
         "direct" to "مستقیم / پل استاندارد (Vanilla)",
-        "snowflake" to "Snowflake (WebRTC · نیازمند افزونه)",
-        "webtunnel" to "WebTunnel (HTTPS · نیازمند افزونه)",
-        "obfs4" to "obfs4 Bridges (نیازمند افزونه)"
+        "snowflake" to "Snowflake (WebRTC · داخلی)",
+        "webtunnel" to "WebTunnel (HTTPS · داخلی)",
+        "obfs4" to "obfs4 Bridges (داخلی)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -61677,7 +61787,7 @@ class MainActivity : AppCompatActivity() {
             }
             val moreBtn = Button(this).apply {
                 text = "⋮"
-                textSize = 15f
+                textSize = 14f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
@@ -61685,31 +61795,49 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(
-                    (34 * d).toInt(),
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    dp(32),
+                    dp(32)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     showV2rayServerMenuDialog(uriStr, parsed, isManual = true)
                 }
             }
             val pingBtn = Button(this).apply {
-                textSize = 10.5f
+                textSize = 10f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(8), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(32)
+                ).apply { marginEnd = dp(4) }
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             val del = Button(this).apply {
                 text = "✕"
-                textSize = 11f
+                textSize = 11.5f
+                setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor("#EF4444"))
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 setOnClickListener {
                     savedV2rayUris.remove(uriStr)
                     v2rayDelayCache.remove(uriStr)
@@ -64256,9 +64384,32 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(rowsContainer)
 
+        fun maskExitIp(rawIp: String): String {
+            val clean = rawIp.trim()
+            if (clean.contains(".") && !clean.contains(":")) {
+                val parts = clean.split(".")
+                if (parts.size == 4) {
+                    return "\${parts[0]}.*.*.\${parts[3]}"
+                }
+            }
+            if (clean.contains(":")) {
+                val parts = clean.split(":").filter { it.isNotEmpty() }
+                if (parts.size >= 3) {
+                    return "\${parts.first()}:*:*:\${parts.last()}"
+                }
+            }
+            return clean
+        }
+
         fun renderInfo(info: LiveIpInfo?, loading: Boolean) {
             rowsContainer.removeAllViews()
-            fun row(lbl: String, value: String, copyable: Boolean = false) {
+            fun row(
+                lbl: String,
+                value: String,
+                copyValue: String? = null,
+                accentColor: Int? = null
+            ) {
+                val isCopyable = !copyValue.isNullOrEmpty() && !loading
                 val r = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -64267,9 +64418,9 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = dp(5)
                     }
-                    if (copyable && value.isNotEmpty() && !loading) {
+                    if (isCopyable) {
                         isClickable = true
-                        setOnClickListener { copyToClipboard(lbl, value) }
+                        setOnClickListener { copyToClipboard(lbl, copyValue!!) }
                     }
                 }
                 val lTv = TextView(this).apply {
@@ -64279,10 +64430,10 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f)
                 }
                 val vTv = TextView(this).apply {
-                    text = if (copyable && value.isNotEmpty() && !loading) "$value  ⧉" else value
+                    text = if (isCopyable) "$value  ⧉" else value
                     textSize = 11.5f
-                    setTypeface(typeface, if (copyable) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-                    setTextColor(valColor)
+                    setTypeface(typeface, if (isCopyable || accentColor != null) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    setTextColor(accentColor ?: valColor)
                     textDirection = View.TEXT_DIRECTION_LTR
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
@@ -64302,16 +64453,23 @@ class MainActivity : AppCompatActivity() {
                 globe.setRoute(destinationCountryCode = cc, destinationLat = info.lat, destinationLon = info.lon, dayTheme = isLight)
                 bindFlagToViews(cc, destFlag, null)
                 destText.text = RamerConfigEngine.countryPersianName(cc).ifEmpty { info.countryName.ifEmpty { cc } }
-                row("آی‌پی خروجی", info.ip, copyable = true)
+                row("آی‌پی خروجی", maskExitIp(info.ip), copyValue = info.ip)
                 val locParts = listOfNotNull(
                     info.city.takeIf { it.isNotBlank() },
                     info.region.takeIf { it.isNotBlank() },
                     info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
                 ).joinToString("، ")
                 row("موقعیت", locParts)
-                if (info.lat != null && info.lon != null) {
-                    row("مختصات", String.format(Locale.US, "%.2f, %.2f", info.lat, info.lon))
+                val typeDisplay = info.ipTypeLabel.ifEmpty { "Business / Unknown" }
+                val typeColor = when {
+                    typeDisplay.contains("Residential", ignoreCase = true) || typeDisplay.contains("Mobile", ignoreCase = true) ->
+                        Color.parseColor(if (isLight) "#059669" else "#34D399")
+                    typeDisplay.contains("Data Center", ignoreCase = true) || typeDisplay.contains("Hosting", ignoreCase = true) ->
+                        Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+                    else ->
+                        Color.parseColor(if (isLight) "#0284C7" else "#38BDF8")
                 }
+                row("نوع آی‌پی", typeDisplay, accentColor = typeColor)
                 if (info.org.isNotEmpty() && info.isp.isNotEmpty() && !info.org.equals(info.isp, ignoreCase = true)) {
                     row("دیتاسنتر / سازمان", info.org)
                     row("ارائه‌دهنده (ISP)", info.isp)
@@ -64320,7 +64478,6 @@ class MainActivity : AppCompatActivity() {
                     if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
                 }
                 if (info.asn.isNotEmpty()) row("ASN", info.asn)
-                if (info.ipTypeLabel.isNotEmpty()) row("نوع آی‌پی", info.ipTypeLabel)
             } else {
                 row("آی‌پی خروجی", "در دسترس نیست (دکمه ↻ را بزنید)")
                 row("کشور", activeCountryName)
@@ -69670,7 +69827,7 @@ class RamerVpnService : VpnService() {
 }
 `;
 
-  const readme = `# ${safeName} — RAM VPN (v${safeVersion} Pre-release)
+  const readme = `# Ramer — RAM VPN (v${safeVersion} Pre-release)
 
 پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
@@ -69738,6 +69895,11 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.7 (Pre-release)
+- **تضمین باندل شدن واقعی افزونه‌های بومی Tor (\`libsnowflake.so\` و \`liblyrebird.so\`) در بسته نصبی**: به‌روزرسانی بیلد CI با فلگ‌های استاندارد Android PIE (\`-buildmode=pie -checklinkname=0\`)، دریافت جایگزین از پروکسی رسمی Go برای **Snowflake** و **Lyrebird** (\`obfs4\`، \`webtunnel\`، \`meek_lite\`)، اتصال خودکار خطوط پل چندخطی در \`TorProcessManager\` و بررسی اجباری وجود هر دو باینری درون APK و AAB نهایی.
+- **مخفی‌سازی IP و جایگزینی مختصات با نوع IP در پنجره کره زمین \`?\`**: نمایش بخش دوم و سوم آی‌پی خروجی به‌صورت ستاره (مثل \`185.*.*.45\`) با **کپی کامل آی‌پی واقعی هنگام لمس**، حذف کامل ردیف «مختصات» و نمایش رنگی و دقیق **نوع آی‌پی** (\`Data Center / Hosting\`، \`Residential / ISP\`، \`Business\` یا \`Mobile\`) بدون نمایش امتیاز کیفیت IP.
+- **بهبود اندازه دکمه‌های ردیف کانفیگ‌های تکی V2Ray**: کوچک و هماهنگ کردن دکمه حذف (\`✕\`)، منوی \`⋮\` و دکمه تست پینگ در لیست کانفیگ‌های دستی V2Ray.
 
 ## خلاصه تغییرات نسخه 1.3.6 (Pre-release)
 - **رفع کامل باگ Shadowsocks و تکمیل هسته V2Ray / Xray**: اصلاح حفظ \`method\` و \`plugin=\` در \`buildProxyUriFromParsed\`، پشتیبانی دقیق از کلیدهای **SS-2022** (\`2022-blake3-*\`)، نرمال‌سازی نام‌های معادل رمزنگاری (\`chacha20-poly1305\`، \`aead_*\` و ...)، پشتیبانی از \`uot=1\` و \`v2ray-plugin\` (\`ws\` / \`grpc\` / \`tls\`)، و باندل خودکار \`geoip.dat\` و \`geosite.dat\` رسمی در CI برای قوانین مسیریابی Xray.

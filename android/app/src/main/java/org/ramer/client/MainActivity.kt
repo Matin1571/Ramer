@@ -8317,7 +8317,7 @@ class MainActivity : AppCompatActivity() {
             }
             val moreBtn = Button(this).apply {
                 text = "⋮"
-                textSize = 15f
+                textSize = 14f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
@@ -8325,31 +8325,49 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(
-                    (34 * d).toInt(),
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    dp(32),
+                    dp(32)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     showV2rayServerMenuDialog(uriStr, parsed, isManual = true)
                 }
             }
             val pingBtn = Button(this).apply {
-                textSize = 10.5f
+                textSize = 10f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(8), 0, dp(8), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(32)
+                ).apply { marginEnd = dp(4) }
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             val del = Button(this).apply {
                 text = "✕"
-                textSize = 11f
+                textSize = 11.5f
+                setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor("#EF4444"))
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 setOnClickListener {
                     savedV2rayUris.remove(uriStr)
                     v2rayDelayCache.remove(uriStr)
@@ -10896,9 +10914,32 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(rowsContainer)
 
+        fun maskExitIp(rawIp: String): String {
+            val clean = rawIp.trim()
+            if (clean.contains(".") && !clean.contains(":")) {
+                val parts = clean.split(".")
+                if (parts.size == 4) {
+                    return "${parts[0]}.*.*.${parts[3]}"
+                }
+            }
+            if (clean.contains(":")) {
+                val parts = clean.split(":").filter { it.isNotEmpty() }
+                if (parts.size >= 3) {
+                    return "${parts.first()}:*:*:${parts.last()}"
+                }
+            }
+            return clean
+        }
+
         fun renderInfo(info: LiveIpInfo?, loading: Boolean) {
             rowsContainer.removeAllViews()
-            fun row(lbl: String, value: String, copyable: Boolean = false) {
+            fun row(
+                lbl: String,
+                value: String,
+                copyValue: String? = null,
+                accentColor: Int? = null
+            ) {
+                val isCopyable = !copyValue.isNullOrEmpty() && !loading
                 val r = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -10907,9 +10948,9 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = dp(5)
                     }
-                    if (copyable && value.isNotEmpty() && !loading) {
+                    if (isCopyable) {
                         isClickable = true
-                        setOnClickListener { copyToClipboard(lbl, value) }
+                        setOnClickListener { copyToClipboard(lbl, copyValue!!) }
                     }
                 }
                 val lTv = TextView(this).apply {
@@ -10919,10 +10960,10 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f)
                 }
                 val vTv = TextView(this).apply {
-                    text = if (copyable && value.isNotEmpty() && !loading) "$value  ⧉" else value
+                    text = if (isCopyable) "$value  ⧉" else value
                     textSize = 11.5f
-                    setTypeface(typeface, if (copyable) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-                    setTextColor(valColor)
+                    setTypeface(typeface, if (isCopyable || accentColor != null) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    setTextColor(accentColor ?: valColor)
                     textDirection = View.TEXT_DIRECTION_LTR
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
@@ -10942,16 +10983,23 @@ class MainActivity : AppCompatActivity() {
                 globe.setRoute(destinationCountryCode = cc, destinationLat = info.lat, destinationLon = info.lon, dayTheme = isLight)
                 bindFlagToViews(cc, destFlag, null)
                 destText.text = RamerConfigEngine.countryPersianName(cc).ifEmpty { info.countryName.ifEmpty { cc } }
-                row("آی‌پی خروجی", info.ip, copyable = true)
+                row("آی‌پی خروجی", maskExitIp(info.ip), copyValue = info.ip)
                 val locParts = listOfNotNull(
                     info.city.takeIf { it.isNotBlank() },
                     info.region.takeIf { it.isNotBlank() },
                     info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
                 ).joinToString("، ")
                 row("موقعیت", locParts)
-                if (info.lat != null && info.lon != null) {
-                    row("مختصات", String.format(Locale.US, "%.2f, %.2f", info.lat, info.lon))
+                val typeDisplay = info.ipTypeLabel.ifEmpty { "Business / Unknown" }
+                val typeColor = when {
+                    typeDisplay.contains("Residential", ignoreCase = true) || typeDisplay.contains("Mobile", ignoreCase = true) ->
+                        Color.parseColor(if (isLight) "#059669" else "#34D399")
+                    typeDisplay.contains("Data Center", ignoreCase = true) || typeDisplay.contains("Hosting", ignoreCase = true) ->
+                        Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+                    else ->
+                        Color.parseColor(if (isLight) "#0284C7" else "#38BDF8")
                 }
+                row("نوع آی‌پی", typeDisplay, accentColor = typeColor)
                 if (info.org.isNotEmpty() && info.isp.isNotEmpty() && !info.org.equals(info.isp, ignoreCase = true)) {
                     row("دیتاسنتر / سازمان", info.org)
                     row("ارائه‌دهنده (ISP)", info.isp)
@@ -10960,7 +11008,6 @@ class MainActivity : AppCompatActivity() {
                     if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
                 }
                 if (info.asn.isNotEmpty()) row("ASN", info.asn)
-                if (info.ipTypeLabel.isNotEmpty()) row("نوع آی‌پی", info.ipTypeLabel)
             } else {
                 row("آی‌پی خروجی", "در دسترس نیست (دکمه ↻ را بزنید)")
                 row("کشور", activeCountryName)
