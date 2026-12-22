@@ -238,11 +238,13 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_country_badge"
+                        android:clickable="true"
+                        android:focusable="true"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:paddingStart="14dp"
                         android:paddingTop="5dp"
-                        android:paddingEnd="14dp"
+                        android:paddingEnd="10dp"
                         android:paddingBottom="5dp"
                         android:visibility="gone">
 
@@ -271,6 +273,18 @@
                             android:text=""
                             android:textColor="#6EE7B7"
                             android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/connectedCountryInfoBtn"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_pill_badge"
+                            android:gravity="center"
+                            android:text="?"
+                            android:textColor="#6EE7B7"
+                            android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -1414,11 +1428,11 @@
                                 android:layout_width="0dp"
                                 android:layout_height="40dp"
                                 android:layout_marginStart="4dp"
-                                android:layout_weight="0.85"
+                                android:layout_weight="0.95"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="ویرایش دستی ▾"
+                                android:text="+ اضافه کردن دستی"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="11sp"
@@ -1540,7 +1554,7 @@
                                 android:background="@drawable/bg_input"
                                 android:tag="bg_input"
                                 android:gravity="top|start"
-                                android:hint="vless:// · vmess:// · wireguard:// · amneziawg:// · vpn:// · socks5:// یا [Interface] یا JSON (تک یا چندتایی)"
+                                android:hint="vless:// · vmess:// · anytls:// · snell:// · wireguard:// · amneziawg:// · vpn:// · socks5:// یا JSON"
                                 android:inputType="textMultiLine|textNoSuggestions"
                                 android:minLines="4"
                                 android:padding="12dp"
@@ -1557,11 +1571,12 @@
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="تنظیمات کامل V2Ray / Xray ▾"
+                                android:text="+ اضافه کردن دستی"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="11.5sp"
-                                android:textStyle="bold" />
+                                android:textStyle="bold"
+                                android:visibility="gone" />
 
                             <LinearLayout
                                 android:id="@+id/v2rayAdvancedFieldsBox"
@@ -4274,6 +4289,40 @@
                                 android:textSize="14sp" />
                         </LinearLayout>
 
+                        <LinearLayout
+                            android:id="@+id/torTunnelTypePickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp">
+
+                            <TextView
+                                android:id="@+id/torTunnelTypePickerText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="نوع تونل Tor: خودکار (پیش‌فرض هوشمند)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="▾"
+                                android:textColor="#C4B5FD"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
                         <Button
                             android:id="@+id/btnToggleTorAdvanced"
                             android:layout_width="match_parent"
@@ -4308,7 +4357,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند؛ obfs4/webtunnel نیازمند افزونه خارجی است. در حالت Aether ← Tor معمولاً به پل نیاز ندارید."
+                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند. برای Snowflake/obfs4/WebTunnel باید افزونه بومی مربوطه در نسخه نصبی قرار داشته باشد."
                                 android:textColor="#A78BFA"
                                 android:textSize="10.2sp" />
 

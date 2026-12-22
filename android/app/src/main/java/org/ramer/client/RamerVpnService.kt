@@ -352,6 +352,7 @@ class RamerVpnService : VpnService() {
         var localHttpAddr = "127.0.0.1:10809"
         var psiphonViaAether = true
         var torViaAether = true
+        var torTunnelType = "auto"
         var torSocksPort = 19050
         var torControlPort = 19051
         var torExitCountry = ""
@@ -377,6 +378,7 @@ class RamerVpnService : VpnService() {
             localHttpAddr = obj.optString("local_http_addr", "127.0.0.1:10809")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             torViaAether = obj.optBoolean("tor_via_aether", true)
+            torTunnelType = obj.optString("tor_tunnel_type", "auto").trim().lowercase(java.util.Locale.US).ifEmpty { "auto" }
             torSocksPort = obj.optInt("tor_socks_port", 19050).coerceIn(1024, 65535)
             torControlPort = obj.optInt("tor_control_port", 19051).coerceIn(1024, 65535)
             torExitCountry = obj.optString("tor_exit_country", "").trim()
@@ -402,7 +404,7 @@ class RamerVpnService : VpnService() {
                 }
             }
             modeLabel = when (tunnelMode) {
-                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
+                "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
@@ -705,7 +707,8 @@ class RamerVpnService : VpnService() {
                                 controlPort = torControlPort,
                                 upstreamSocksProxy = upstreamArg,
                                 exitCountry = torExitCountry,
-                                rawBridges = torBridges
+                                rawBridges = torBridges,
+                                tunnelType = torTunnelType
                             )
                             if (!ok && sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                                 shutdownTunnelAndService(

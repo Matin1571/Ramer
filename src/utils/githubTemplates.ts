@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.0';
+  const safeVersion = cfg.version.trim() || '1.3.5';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -407,7 +407,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.3.0}"
+          APP_VERSION="\${APP_VERSION:-1.3.5}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -415,22 +415,18 @@ jobs:
           fi
           SHORT_SHA=$(printf "%s" "\${GITHUB_SHA:-unknown}" | cut -c1-7)
           {
-            echo "## انتشار رسمی (Release) Ramer \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
+            echo "## پیش‌انتشار (Pre-release) Ramer \${RELEASE_TAG} — فایل‌های نصبی امضاشده اندروید (APK و AAB)"
             echo ""
             echo "- **شماره بیلد:** #\${GITHUB_RUN_NUMBER} (\\\`\${SHORT_SHA}\\\` در شاخه \\\`\${GITHUB_REF_NAME:-main}\\\`)"
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
-            echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (انتشار رسمی / Release)"
-            echo "- **افزودن پروتکل رایگان Tor (کنار V2Ray در صفحه اصلی):** پشتیبانی از اتصال مستقیم و زنجیره‌ای **Aether ← Tor** (به‌صورت پیش‌فرض روشن و بهینه‌سازی‌شده بر اساس هسته Aether برای اتصال سریع‌تر)، احراز هویت \\\`CookieAuthentication\\\` و دکمه «هویت جدید» (\\\`NEWNYM\\\`)."
-            echo "- **لیست واقعی و تاییدشده کشورهای خروجی Tor:** ثبت دقیق **۵۰ کشور واقعی دارای رله خروجی فعال Tor** (بر اساس داده رسمی Onionoo، از جمله دانمارک \\\`DK\\\`، استرالیا \\\`AU\\\`، بوسنی، شیلی، پرو، کاستاریکا، سیشل، جزایر ویرجین بریتانیا و اسرائیل — بدون ایران و کشورهای فاقد سرور خروجی Tor) با جستجوی سریع فارسی و انگلیسی، نمایش نام فارسی کشور و رفع باگ انتخاب استرالیا (\\\`AU\\\`)."
-            echo "- **پرچم‌های رسمی TossFace در تمام بخش‌های Tor:** افزودن ۷ پرچم رسمی TossFace جامانده (\\\`ba\\\`، \\\`cl\\\`، \\\`pe\\\`، \\\`vg\\\`، \\\`sc\\\`، \\\`cr\\\`، \\\`il\\\`) به مجموعه ۷۴ پرچم برداری اپلیکیشن، افزودن پرچم TossFace به دکمه انتخاب کشور Tor و نمایش پرچم TossFace بدون هیچ ایموجی سیستمی هم در لیست کشورها و هم در صفحه اصلی پس از اتصال."
-            echo "- **رفع مشکل عدم نمایش کشور متصل‌شده Tor در صفحه اصلی:** تشخیص مطمئن و سه‌لایه کشور خروجی (استعلام فوری از \\\`ControlPort\\\` محلی \\\`circuit-status → ns/id → ip-to-country\\\`، سرورهای کمکی سازگار با Tor مانند \\\`ifconfig.co\\\` و \\\`ipinfo.io\\\` با ۶ تلاش مجدد، و به‌روزرسانی خودکار کشور هنگام زدن «هویت جدید»)."
-            echo "- **رفع خطای پیکربندی Tor (\\\`Reading config failed\\\`):** اصلاح گزینه \\\`GeoIPv6File\\\` در \\\`torrc\\\`، حذف گزینه‌های تداخلی، اعتبارسنجی آدرس پروکسی بالادستی و نمایش دقیق هشدارهای \\\`[warn]\\\` برای عیب‌یابی سریع."
-            echo "- **بهبود نوار پایین Liquid Glass زنده:** تبدیل افکت شیشه‌ای دکمه‌های پایین به حالت **زنده و واکنش‌گرا** تا هنگام اسکرول صفحه، رنگ و بلور زیر نوار به‌صورت لحظه‌ای با محتوای زیرین تغییر کند."
-            echo "- **بازطراحی و خلوت‌سازی بخش کانفیگ‌ها:** افزودن دکمه کشویی و انیمیشنی «تنظیمات پیشرفته» در بخش Aether و دکمه کشویی «اضافه کردن کانفیگ» در بخش IKEv2 برای تجربه کاربری مرتب‌تر و تمیزتر."
-            echo "- **شبکه جدید «چرخشی ضدتراتل» (\\\`flow-rotate\\\`) در IKEv2:** حذف شبکه قبلی ضد افت سرعت و جایگزینی با \\\`flow-rotate\\\` برای جلوگیری از افت سرعت آپلود و دانلود در اتصال‌های طولانی‌مدت و دور زدن هوشمند محدودیت."
-            echo "- **رفع مشکلات WireGuard و تکمیل سازگاری با V2Ray/v2rayNG:** پشتیبانی از لینک‌های خاص WireGuard (از جمله ساختارهای دارای براکت \\\`[host:port/]:port\\\`)، رفع خطای \\\`amnezia bind closed\\\`، بهبود Shadowsocks، افزودن انتخابگرهای کامل ویرایشگر دستی به سبک v2rayNG و پشتیبانی از NAT64 IPv6 Outer TUN."
-            echo "- **قابلیت‌های جدید نسخه 1.2.x و زیرساخت:** افزودن **Custom DNS**، تنظیمات **فعال‌سازی هوش مصنوعی (AI Unlock)**، ارتقای موتور **Aether v2.5.0**، **تنظیمات پروکسی** سایفون (سیستم و دستی با احراز هویت) و **تنظیم شخصی** سخت‌گیرانه Aether."
+            echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
+            echo "- **افزودن انتخابگر «نوع تونل» در تنظیمات Tor:** با حفظ پیش‌فرض روشن «اتصال از طریق Aether»، امکان انتخاب حالت‌های **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **Snowflake**، **WebTunnel** و **obfs4** اضافه شد (با بررسی امن وجود باینری افزونه بومی \\\`libsnowflake.so\\\` / \\\`liblyrebird.so\\\` و نمایش هشدار شفاف فارسی در صورت نبود افزونه)."
+            echo "- **بازطراحی جریان «+ اضافه کردن دستی» در بخش V2Ray:** جایگزینی دکمه‌های قبلی با انتخابگر مرتب نوع پروتکل (\\\`VLESS\\\`، \\\`VMess\\\`، \\\`Trojan\\\`، \\\`Shadowsocks\\\`، \\\`AnyTLS\\\`، \\\`Snell v1–v3\\\`، \\\`WireGuard / AmneziaWG\\\`، \\\`SOCKS5\\\`، \\\`HTTP\\\` و \\\`JSON سفارشی\\\`) و باز شدن فرم اختصاصی و سبک فقط با فیلدهای مربوط به همان پروتکل."
+            echo "- **افزودن منوی سه‌نقطه (\\\`⋮\\\`) روی تمام سرورهای V2Ray:** نمایش مرتب مشخصات فنی هر سرور (دستی و اشتراک)، نمایش زیبای کد قالب‌بندی‌شده JSON با دکمه کپی، QR کد، ویرایش و حذف."
+            echo "- **پشتیبانی بومی و سبک از پروتکل‌های AnyTLS و Snell (نسخه ۱ تا ۳):** پیاده‌سازی مستقیم در هسته Go بدون تداخل یا حجیم‌سازی با sing-box (نسخه‌های ۴ و ۵ Snell اختصاصی Surge هستند و پشتیبانی نمی‌شوند)."
+            echo "- **صفحه انیمیشنی کره زمین و اطلاعات زنده IP:** افزودن دکمه \\\`?\\\` کنار نام کشور متصل‌شده در صفحه اصلی؛ نمایش کره زمین سه‌بعدی با مسیر متحرک از ایران به کشور خروجی، آی‌پی خروجی با قابلیت کپی، موقعیت، مختصات، نام دیتاسنتر / ISP، ASN و نوع آی‌پی (\\\`Datacenter\\\` / \\\`Residential\\\` / \\\`Mobile\\\` / \\\`Tor\\\` / \\\`VPN\\\`) از طریق اتصال امن HTTPS درون تونل (بدون نمایش امتیاز کیفیت آی‌پی)."
+            echo "- **حفظ و ارتقای تمام قابلیت‌های نسخه 1.3.0:** لیست تاییدشده **۵۰ کشور واقعی دارای رله خروجی فعال Tor** با پرچم‌های رسمی **TossFace**، تشخیص سه‌لایه کشور متصل‌شده، نوار پایین زنده **Liquid Glass**، **تنظیمات پروکسی**، **تنظیم شخصی** Aether و شبکه چرخشی ضدتراتل \\\`flow-rotate\\\` در IKEv2."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -441,7 +437,7 @@ jobs:
             git log -n 8 --pretty=format:"- %s (\\\`%h\\\`)" || echo "- Build from commit \${SHORT_SHA}"
           } > RELEASE_NOTES.md
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-          echo "name=Ramer $RELEASE_TAG — انتشار رسمی (Release)" >> "$GITHUB_OUTPUT"
+          echo "name=Ramer $RELEASE_TAG — پیش‌انتشار (Pre-release)" >> "$GITHUB_OUTPUT"
 
       - name: Publish Release to GitHub Releases
         uses: softprops/action-gh-release@v3
@@ -449,8 +445,8 @@ jobs:
           tag_name: \${{ steps.release_meta.outputs.tag }}
           name: \${{ steps.release_meta.outputs.name }}
           body_path: RELEASE_NOTES.md
-          prerelease: false
-          make_latest: true
+          prerelease: true
+          make_latest: false
           files: |
             release-outputs/*.apk
             release-outputs/*.aab
@@ -1345,6 +1341,1438 @@ func (e *Engine) resolveTorTunneledDNS(query []byte) ([]byte, error) {
 }
 `;
 
+  const goAnyTlsSnell = `package transport
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+// AnyTLS framing constants (aligned with anytls-go v0.0.x wire format).
+const (
+	anyTlsCmdWaste               byte = 0
+	anyTlsCmdSYN                 byte = 1
+	anyTlsCmdPSH                 byte = 2
+	anyTlsCmdFIN                 byte = 3
+	anyTlsCmdSettings            byte = 4
+	anyTlsCmdAlert               byte = 5
+	anyTlsCmdUpdatePaddingScheme byte = 6
+	anyTlsCmdSYNACK              byte = 7
+	anyTlsCmdHeartRequest        byte = 8
+	anyTlsCmdHeartResponse       byte = 9
+	anyTlsCmdServerSettings      byte = 10
+)
+
+// AnyTlsSpec holds parsed AnyTLS connection parameters.
+type AnyTlsSpec struct {
+	Host     string
+	Port     int
+	Password string
+	SNI      string
+	ALPN     []string
+	Insecure bool
+	Tag      string
+}
+
+// SnellSpec holds parsed Snell (v1-v3) connection parameters.
+type SnellSpec struct {
+	Host     string
+	Port     int
+	PSK      string
+	Version  int
+	Obfs     string
+	ObfsHost string
+	Tag      string
+}
+
+func isAnyTlsEngineMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "anytls":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSnellEngineMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "snell":
+		return true
+	default:
+		return false
+	}
+}
+
+// ParseAnyTlsURI parses an anytls://password@host:port?sni=...&alpn=...&insecure=1#Name URI.
+func ParseAnyTlsURI(raw string) (*AnyTlsSpec, error) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(s), "anytls://") {
+		return nil, errors.New("not an anytls:// URI")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid anytls URI: %w", err)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	portStr := strings.TrimSpace(u.Port())
+	if host == "" {
+		return nil, errors.New("anytls host is empty")
+	}
+	port := 443
+	if portStr != "" {
+		p, pErr := strconv.Atoi(portStr)
+		if pErr != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("invalid anytls port: %s", portStr)
+		}
+		port = p
+	}
+	password := ""
+	if u.User != nil {
+		password = u.User.Username()
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			password = password + ":" + pw
+		}
+	}
+	if password == "" {
+		return nil, errors.New("anytls password is empty")
+	}
+	q := u.Query()
+	sni := strings.TrimSpace(q.Get("sni"))
+	if sni == "" {
+		sni = strings.TrimSpace(q.Get("peer"))
+	}
+	if sni == "" {
+		sni = host
+	}
+	var alpn []string
+	if rawAlpn := strings.TrimSpace(q.Get("alpn")); rawAlpn != "" {
+		for _, p := range strings.Split(rawAlpn, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				alpn = append(alpn, t)
+			}
+		}
+	}
+	insec := strings.EqualFold(q.Get("insecure"), "1") ||
+		strings.EqualFold(q.Get("insecure"), "true") ||
+		strings.EqualFold(q.Get("allowInsecure"), "1") ||
+		strings.EqualFold(q.Get("allowInsecure"), "true")
+	tag, _ := url.PathUnescape(strings.TrimSpace(u.Fragment))
+	if tag == "" {
+		tag = "AnyTLS " + host
+	}
+	return &AnyTlsSpec{
+		Host:     host,
+		Port:     port,
+		Password: password,
+		SNI:      sni,
+		ALPN:     alpn,
+		Insecure: insec,
+		Tag:      tag,
+	}, nil
+}
+
+// ParseSnellURI parses a snell://psk@host:port?version=3&obfs=http&obfs-host=...#Name URI.
+func ParseSnellURI(raw string) (*SnellSpec, error) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(s), "snell://") {
+		return nil, errors.New("not a snell:// URI")
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid snell URI: %w", err)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	portStr := strings.TrimSpace(u.Port())
+	if host == "" {
+		return nil, errors.New("snell host is empty")
+	}
+	port := 443
+	if portStr != "" {
+		p, pErr := strconv.Atoi(portStr)
+		if pErr != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("invalid snell port: %s", portStr)
+		}
+		port = p
+	}
+	psk := ""
+	if u.User != nil {
+		psk = u.User.Username()
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			psk = psk + ":" + pw
+		}
+	}
+	q := u.Query()
+	if psk == "" {
+		psk = strings.TrimSpace(q.Get("psk"))
+	}
+	if psk == "" {
+		return nil, errors.New("snell PSK is empty")
+	}
+	version := 3
+	if vStr := strings.TrimSpace(q.Get("version")); vStr != "" {
+		if v, vErr := strconv.Atoi(vStr); vErr == nil && v >= 1 && v <= 5 {
+			version = v
+		}
+	}
+	obfs := strings.ToLower(strings.TrimSpace(q.Get("obfs")))
+	if obfs == "" {
+		obfs = strings.ToLower(strings.TrimSpace(q.Get("obfs-mode")))
+	}
+	obfsHost := strings.TrimSpace(q.Get("obfs-host"))
+	tag, _ := url.PathUnescape(strings.TrimSpace(u.Fragment))
+	if tag == "" {
+		tag = "Snell " + host
+	}
+	return &SnellSpec{
+		Host:     host,
+		Port:     port,
+		PSK:      psk,
+		Version:  version,
+		Obfs:     obfs,
+		ObfsHost: obfsHost,
+		Tag:      tag,
+	}, nil
+}
+
+func (e *Engine) resolveAnyTlsSpec() (*AnyTlsSpec, error) {
+	if raw := strings.TrimSpace(e.profile.AnyTlsURI); raw != "" {
+		return ParseAnyTlsURI(raw)
+	}
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(e.profile.Endpoint))
+	if err != nil || host == "" {
+		return nil, errors.New("آدرس سرور AnyTLS نامعتبر است")
+	}
+	port, pErr := strconv.Atoi(portStr)
+	if pErr != nil || port < 1 || port > 65535 {
+		return nil, errors.New("پورت سرور AnyTLS نامعتبر است")
+	}
+	if strings.TrimSpace(e.profile.AnyTlsPassword) == "" {
+		return nil, errors.New("رمز عبور AnyTLS خالی است")
+	}
+	sni := strings.TrimSpace(e.profile.Sni)
+	if sni == "" {
+		sni = host
+	}
+	var alpn []string
+	if rawAlpn := strings.TrimSpace(e.profile.AnyTlsALPN); rawAlpn != "" {
+		for _, p := range strings.Split(rawAlpn, ",") {
+			if t := strings.TrimSpace(p); t != "" {
+				alpn = append(alpn, t)
+			}
+		}
+	}
+	return &AnyTlsSpec{
+		Host:     host,
+		Port:     port,
+		Password: e.profile.AnyTlsPassword,
+		SNI:      sni,
+		ALPN:     alpn,
+		Insecure: e.profile.AnyTlsInsecure,
+		Tag:      "AnyTLS " + host,
+	}, nil
+}
+
+func (e *Engine) resolveSnellSpec() (*SnellSpec, error) {
+	if raw := strings.TrimSpace(e.profile.SnellURI); raw != "" {
+		return ParseSnellURI(raw)
+	}
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(e.profile.Endpoint))
+	if err != nil || host == "" {
+		return nil, errors.New("آدرس سرور Snell نامعتبر است")
+	}
+	port, pErr := strconv.Atoi(portStr)
+	if pErr != nil || port < 1 || port > 65535 {
+		return nil, errors.New("پورت سرور Snell نامعتبر است")
+	}
+	if strings.TrimSpace(e.profile.SnellPSK) == "" {
+		return nil, errors.New("کلید PSK سرور Snell خالی است")
+	}
+	ver := e.profile.SnellVersion
+	if ver < 1 || ver > 5 {
+		ver = 3
+	}
+	return &SnellSpec{
+		Host:     host,
+		Port:     port,
+		PSK:      e.profile.SnellPSK,
+		Version:  ver,
+		Obfs:     strings.ToLower(strings.TrimSpace(e.profile.SnellObfs)),
+		ObfsHost: strings.TrimSpace(e.profile.SnellObfsHost),
+		Tag:      "Snell " + host,
+	}, nil
+}
+
+func writeAnyTlsFrame(w io.Writer, cmd byte, sid uint32, payload []byte) error {
+	hdr := make([]byte, 7)
+	hdr[0] = cmd
+	binary.BigEndian.PutUint32(hdr[1:5], sid)
+	binary.BigEndian.PutUint16(hdr[5:7], uint16(len(payload)))
+	if _, err := w.Write(hdr); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readAnyTlsFrame(r io.Reader) (cmd byte, sid uint32, payload []byte, err error) {
+	hdr := make([]byte, 7)
+	if _, err = io.ReadFull(r, hdr); err != nil {
+		return 0, 0, nil, err
+	}
+	cmd = hdr[0]
+	sid = binary.BigEndian.Uint32(hdr[1:5])
+	ln := int(binary.BigEndian.Uint16(hdr[5:7]))
+	if ln > 0 {
+		payload = make([]byte, ln)
+		if _, err = io.ReadFull(r, payload); err != nil {
+			return 0, 0, nil, err
+		}
+	}
+	return cmd, sid, payload, nil
+}
+
+type anyTlsStreamConn struct {
+	net.Conn
+	sid    uint32
+	wmu    sync.Mutex
+	rbuf   []byte
+	closed atomic.Bool
+}
+
+func (c *anyTlsStreamConn) Read(p []byte) (int, error) {
+	if len(c.rbuf) > 0 {
+		n := copy(p, c.rbuf)
+		c.rbuf = c.rbuf[n:]
+		return n, nil
+	}
+	for {
+		cmd, sid, payload, err := readAnyTlsFrame(c.Conn)
+		if err != nil {
+			return 0, err
+		}
+		if sid != c.sid && cmd != anyTlsCmdHeartRequest && cmd != anyTlsCmdAlert {
+			continue
+		}
+		switch cmd {
+		case anyTlsCmdPSH:
+			if len(payload) == 0 {
+				continue
+			}
+			n := copy(p, payload)
+			if n < len(payload) {
+				c.rbuf = payload[n:]
+			}
+			return n, nil
+		case anyTlsCmdFIN:
+			return 0, io.EOF
+		case anyTlsCmdAlert:
+			return 0, fmt.Errorf("anytls server alert: %s", string(payload))
+		case anyTlsCmdHeartRequest:
+			c.wmu.Lock()
+			_ = writeAnyTlsFrame(c.Conn, anyTlsCmdHeartResponse, sid, nil)
+			c.wmu.Unlock()
+		case anyTlsCmdWaste, anyTlsCmdUpdatePaddingScheme, anyTlsCmdServerSettings, anyTlsCmdSYNACK:
+			continue
+		}
+	}
+}
+
+func (c *anyTlsStreamConn) Write(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	written := 0
+	const maxChunk = 16384
+	for written < len(p) {
+		end := written + maxChunk
+		if end > len(p) {
+			end = len(p)
+		}
+		if err := writeAnyTlsFrame(c.Conn, anyTlsCmdPSH, c.sid, p[written:end]); err != nil {
+			return written, err
+		}
+		written = end
+	}
+	return written, nil
+}
+
+func (c *anyTlsStreamConn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		c.wmu.Lock()
+		_ = writeAnyTlsFrame(c.Conn, anyTlsCmdFIN, c.sid, nil)
+		c.wmu.Unlock()
+		return c.Conn.Close()
+	}
+	return nil
+}
+
+func (c *anyTlsStreamConn) CloseWrite() error {
+	c.wmu.Lock()
+	err := writeAnyTlsFrame(c.Conn, anyTlsCmdFIN, c.sid, nil)
+	c.wmu.Unlock()
+	return err
+}
+
+func dialAnyTLS(spec *AnyTlsSpec, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid target port: %s", portStr)
+	}
+	if timeout <= 0 {
+		timeout = 12 * time.Second
+	}
+	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
+	dialer := &net.Dialer{Timeout: timeout}
+	raw, err := dialer.Dial("tcp", serverAddr)
+	if err != nil {
+		return nil, err
+	}
+	tlsCfg := &tls.Config{
+		ServerName:         spec.SNI,
+		InsecureSkipVerify: spec.Insecure,
+		MinVersion:         tls.VersionTLS12,
+	}
+	if len(spec.ALPN) > 0 {
+		tlsCfg.NextProtos = spec.ALPN
+	}
+	tConn := tls.Client(raw, tlsCfg)
+	_ = tConn.SetDeadline(time.Now().Add(timeout))
+	if err := tConn.Handshake(); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+
+	// AnyTLS auth header: SHA256(password) + padding_len(uint16 BE) + random padding.
+	pwHash := sha256.Sum256([]byte(spec.Password))
+	padLenBuf := make([]byte, 1)
+	_, _ = rand.Read(padLenBuf)
+	padLen := 16 + int(padLenBuf[0]%48)
+	padBytes := make([]byte, padLen)
+	_, _ = rand.Read(padBytes)
+	var auth bytes.Buffer
+	auth.Write(pwHash[:])
+	_ = binary.Write(&auth, binary.BigEndian, uint16(padLen))
+	auth.Write(padBytes)
+	if _, err := tConn.Write(auth.Bytes()); err != nil {
+		_ = tConn.Close()
+		return nil, err
+	}
+
+	const streamID uint32 = 1
+	// Announce client settings frame (v=2, client=ramer).
+	settings := []byte("v=2\\nclient=ramer\\npadding-md5=0")
+	if err := writeAnyTlsFrame(tConn, anyTlsCmdSettings, streamID, settings); err != nil {
+		_ = tConn.Close()
+		return nil, err
+	}
+	if err := writeAnyTlsFrame(tConn, anyTlsCmdSYN, streamID, nil); err != nil {
+		_ = tConn.Close()
+		return nil, err
+	}
+	var addrBuf bytes.Buffer
+	writeSocksAddr(&addrBuf, host, port)
+	if err := writeAnyTlsFrame(tConn, anyTlsCmdPSH, streamID, addrBuf.Bytes()); err != nil {
+		_ = tConn.Close()
+		return nil, err
+	}
+	_ = tConn.SetDeadline(time.Time{})
+	return &anyTlsStreamConn{Conn: tConn, sid: streamID}, nil
+}
+
+func (e *Engine) startAnyTlsSession() {
+	spec, err := e.resolveAnyTlsSpec()
+	if err != nil {
+		e.markFailed("خطای پیکربندی AnyTLS: "+err.Error(), "خطای AnyTLS")
+		return
+	}
+	e.activeTransport.Store("در حال اتصال به سرور AnyTLS...")
+	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
+	probeConn, pErr := dialAnyTLS(spec, "api.country.is:443", 12*time.Second)
+	if pErr != nil {
+		// Fall back to a direct TCP+TLS reachability handshake before failing so transient remote target resets don't hide a live server.
+		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
+			e.markFailed("عدم دسترسی به سرور AnyTLS: "+pErr.Error(), "خطای AnyTLS")
+			return
+		}
+	} else {
+		_ = probeConn.Close()
+	}
+	e.markConnected(fmt.Sprintf("AnyTLS متصل شد (%s:%d)", spec.Host, spec.Port), false)
+	go func() {
+		defer func() { _ = recover() }()
+		if cc := probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+			return dialAnyTLS(spec, addr, 10*time.Second)
+		}); cc != "" {
+			e.activeCountry.Store(cc)
+		}
+	}()
+}
+
+func (e *Engine) handleAnyTlsStream(clientConn net.Conn, targetAddr string) {
+	spec, err := e.resolveAnyTlsSpec()
+	if err != nil {
+		replySocks5Outcome(clientConn, 0x05)
+		return
+	}
+	remote, err := dialAnyTLS(spec, targetAddr, 12*time.Second)
+	if err != nil {
+		replySocks5Outcome(clientConn, 0x04)
+		return
+	}
+	defer remote.Close()
+	replySocks5Outcome(clientConn, 0x00)
+	if err := flushPeekedToRemote(clientConn, remote); err != nil {
+		return
+	}
+	e.pipeBidirectional(clientConn, remote)
+}
+
+// hkdfSHA1 derives key material using RFC 5869 HKDF with HMAC-SHA1 (zero extra deps).
+func hkdfSHA1(secret, salt, info []byte, outLen int) []byte {
+	if len(salt) == 0 {
+		salt = make([]byte, sha1.Size)
+	}
+	prkMac := hmac.New(sha1.New, salt)
+	prkMac.Write(secret)
+	prk := prkMac.Sum(nil)
+
+	var out []byte
+	var prev []byte
+	for counter := byte(1); len(out) < outLen; counter++ {
+		mac := hmac.New(sha1.New, prk)
+		mac.Write(prev)
+		mac.Write(info)
+		mac.Write([]byte{counter})
+		prev = mac.Sum(nil)
+		out = append(out, prev...)
+	}
+	return out[:outLen]
+}
+
+func deriveSnellSubkey(psk string, salt []byte, keyLen int) []byte {
+	masterKey := argon2.IDKey([]byte(psk), salt, 3, 8, 1, uint32(keyLen))
+	return hkdfSHA1(masterKey, salt, []byte("snell"), keyLen)
+}
+
+func newSnellAEAD(key []byte, version int) (cipher.AEAD, error) {
+	if version >= 3 && len(key) >= 16 {
+		block, err := aes.NewCipher(key[:16])
+		if err != nil {
+			return nil, err
+		}
+		return cipher.NewGCM(block)
+	}
+	return chacha20poly1305.New(key)
+}
+
+func incLittleEndianNonce(n []byte) {
+	for i := range n {
+		n[i]++
+		if n[i] != 0 {
+			break
+		}
+	}
+}
+
+type snellAEADConn struct {
+	net.Conn
+	psk      string
+	version  int
+	saltSize int
+	keySize  int
+
+	wmu       sync.Mutex
+	wAEAD     cipher.AEAD
+	wNonce    []byte
+	rmu       sync.Mutex
+	rAEAD     cipher.AEAD
+	rNonce    []byte
+	rBuf      []byte
+	rInitDone bool
+}
+
+func (c *snellAEADConn) ensureWriter() error {
+	if c.wAEAD != nil {
+		return nil
+	}
+	salt := make([]byte, c.saltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	key := deriveSnellSubkey(c.psk, salt, c.keySize)
+	aead, err := newSnellAEAD(key, c.version)
+	if err != nil {
+		return err
+	}
+	if _, err := c.Conn.Write(salt); err != nil {
+		return err
+	}
+	c.wAEAD = aead
+	c.wNonce = make([]byte, aead.NonceSize())
+	return nil
+}
+
+func (c *snellAEADConn) ensureReader() error {
+	if c.rInitDone {
+		return nil
+	}
+	salt := make([]byte, c.saltSize)
+	if _, err := io.ReadFull(c.Conn, salt); err != nil {
+		return err
+	}
+	key := deriveSnellSubkey(c.psk, salt, c.keySize)
+	aead, err := newSnellAEAD(key, c.version)
+	if err != nil {
+		return err
+	}
+	c.rAEAD = aead
+	c.rNonce = make([]byte, aead.NonceSize())
+	c.rInitDone = true
+	return nil
+}
+
+func (c *snellAEADConn) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if err := c.ensureWriter(); err != nil {
+		return 0, err
+	}
+	const maxChunk = 0x3FFF
+	written := 0
+	for written < len(p) {
+		end := written + maxChunk
+		if end > len(p) {
+			end = len(p)
+		}
+		chunk := p[written:end]
+		lenBuf := make([]byte, 2)
+		binary.BigEndian.PutUint16(lenBuf, uint16(len(chunk)))
+		encLen := c.wAEAD.Seal(nil, c.wNonce, lenBuf, nil)
+		incLittleEndianNonce(c.wNonce)
+		encPayload := c.wAEAD.Seal(nil, c.wNonce, chunk, nil)
+		incLittleEndianNonce(c.wNonce)
+		frame := append(encLen, encPayload...)
+		if _, err := c.Conn.Write(frame); err != nil {
+			return written, err
+		}
+		written = end
+	}
+	return written, nil
+}
+
+func (c *snellAEADConn) Read(p []byte) (int, error) {
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	if len(c.rBuf) > 0 {
+		n := copy(p, c.rBuf)
+		c.rBuf = c.rBuf[n:]
+		return n, nil
+	}
+	if err := c.ensureReader(); err != nil {
+		return 0, err
+	}
+	ov := c.rAEAD.Overhead()
+	encLen := make([]byte, 2+ov)
+	if _, err := io.ReadFull(c.Conn, encLen); err != nil {
+		return 0, err
+	}
+	decLen, err := c.rAEAD.Open(nil, c.rNonce, encLen, nil)
+	if err != nil {
+		return 0, err
+	}
+	incLittleEndianNonce(c.rNonce)
+	payloadLen := int(binary.BigEndian.Uint16(decLen)) & 0x3FFF
+	encPayload := make([]byte, payloadLen+ov)
+	if _, err := io.ReadFull(c.Conn, encPayload); err != nil {
+		return 0, err
+	}
+	decPayload, err := c.rAEAD.Open(nil, c.rNonce, encPayload, nil)
+	if err != nil {
+		return 0, err
+	}
+	incLittleEndianNonce(c.rNonce)
+	n := copy(p, decPayload)
+	if n < len(decPayload) {
+		c.rBuf = decPayload[n:]
+	}
+	return n, nil
+}
+
+func dialSnell(spec *SnellSpec, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid target port: %s", portStr)
+	}
+	if spec.Version > 3 {
+		return nil, fmt.Errorf("Snell v%d بسته‌منبع Surge است؛ فعلاً Snell v1 تا v3 پشتیبانی می‌شود", spec.Version)
+	}
+	if timeout <= 0 {
+		timeout = 12 * time.Second
+	}
+	serverAddr := net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))
+	dialer := &net.Dialer{Timeout: timeout}
+	var base net.Conn
+	if spec.Obfs == "tls" {
+		sni := spec.ObfsHost
+		if sni == "" {
+			sni = spec.Host
+		}
+		raw, err := dialer.Dial("tcp", serverAddr)
+		if err != nil {
+			return nil, err
+		}
+		tConn := tls.Client(raw, &tls.Config{ServerName: sni, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		_ = tConn.SetDeadline(time.Now().Add(timeout))
+		if err := tConn.Handshake(); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		base = tConn
+	} else {
+		raw, err := dialer.Dial("tcp", serverAddr)
+		if err != nil {
+			return nil, err
+		}
+		base = raw
+		if spec.Obfs == "http" {
+			oHost := spec.ObfsHost
+			if oHost == "" {
+				oHost = spec.Host
+			}
+			req := fmt.Sprintf("GET / HTTP/1.1\\r\\nHost: %s\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n", oHost)
+			if _, err := base.Write([]byte(req)); err != nil {
+				_ = base.Close()
+				return nil, err
+			}
+		}
+	}
+
+	keySize := 32
+	if spec.Version >= 3 {
+		keySize = 16
+	}
+	sc := &snellAEADConn{
+		Conn:     base,
+		psk:      spec.PSK,
+		version:  spec.Version,
+		saltSize: 16,
+		keySize:  keySize,
+	}
+	// Snell connect command: [version=1][cmd=1 Connect][clientIDLen=0][hostLen][host][port BE].
+	var req bytes.Buffer
+	req.WriteByte(0x01)
+	req.WriteByte(0x01)
+	req.WriteByte(0x00)
+	req.WriteByte(byte(len(host)))
+	req.WriteString(host)
+	_ = binary.Write(&req, binary.BigEndian, uint16(port))
+	_ = base.SetDeadline(time.Now().Add(timeout))
+	if _, err := sc.Write(req.Bytes()); err != nil {
+		_ = base.Close()
+		return nil, err
+	}
+	resp := make([]byte, 1)
+	if _, err := io.ReadFull(sc, resp); err != nil {
+		_ = base.Close()
+		return nil, err
+	}
+	if resp[0] != 0x00 {
+		_ = base.Close()
+		return nil, fmt.Errorf("snell server rejected target (code=%d)", resp[0])
+	}
+	_ = base.SetDeadline(time.Time{})
+	return sc, nil
+}
+
+func (e *Engine) startSnellSession() {
+	spec, err := e.resolveSnellSpec()
+	if err != nil {
+		e.markFailed("خطای پیکربندی Snell: "+err.Error(), "خطای Snell")
+		return
+	}
+	if spec.Version > 3 {
+		e.markFailed(fmt.Sprintf("Snell v%d بسته‌منبع است؛ فعلاً Snell v1 تا v3 پشتیبانی می‌شود.", spec.Version), "نسخه Snell پشتیبانی نمی‌شود")
+		return
+	}
+	e.activeTransport.Store(fmt.Sprintf("در حال اتصال به سرور Snell v%d...", spec.Version))
+	e.activeWarpEP.Store(net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)))
+	probeConn, pErr := dialSnell(spec, "api.country.is:443", 12*time.Second)
+	if pErr != nil {
+		if _, dErr := net.DialTimeout("tcp", net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port)), 8*time.Second); dErr != nil {
+			e.markFailed("عدم دسترسی به سرور Snell: "+pErr.Error(), "خطای Snell")
+			return
+		}
+	} else {
+		_ = probeConn.Close()
+	}
+	e.markConnected(fmt.Sprintf("Snell v%d متصل شد (%s:%d)", spec.Version, spec.Host, spec.Port), false)
+	go func() {
+		defer func() { _ = recover() }()
+		if cc := probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+			return dialSnell(spec, addr, 10*time.Second)
+		}); cc != "" {
+			e.activeCountry.Store(cc)
+		}
+	}()
+}
+
+func (e *Engine) handleSnellStream(clientConn net.Conn, targetAddr string) {
+	spec, err := e.resolveSnellSpec()
+	if err != nil {
+		replySocks5Outcome(clientConn, 0x05)
+		return
+	}
+	remote, err := dialSnell(spec, targetAddr, 12*time.Second)
+	if err != nil {
+		replySocks5Outcome(clientConn, 0x04)
+		return
+	}
+	defer remote.Close()
+	replySocks5Outcome(clientConn, 0x00)
+	if err := flushPeekedToRemote(clientConn, remote); err != nil {
+		return
+	}
+	e.pipeBidirectional(clientConn, remote)
+}
+`;
+
+  const goAnyTlsSnellTest = `package transport
+
+import "testing"
+
+func TestParseAnyTlsAndSnellURIs(t *testing.T) {
+	anySpec, err := ParseAnyTlsURI("anytls://s3cr3tPass@de.example.com:8443?sni=cdn.example.com&alpn=h2,http/1.1&insecure=1#DE%20AnyTLS")
+	if err != nil {
+		t.Fatalf("ParseAnyTlsURI failed: %v", err)
+	}
+	if anySpec.Host != "de.example.com" || anySpec.Port != 8443 || anySpec.Password != "s3cr3tPass" {
+		t.Fatalf("unexpected anytls spec: %+v", anySpec)
+	}
+	if anySpec.SNI != "cdn.example.com" || !anySpec.Insecure || len(anySpec.ALPN) != 2 || anySpec.Tag != "DE AnyTLS" {
+		t.Fatalf("unexpected anytls tls fields: %+v", anySpec)
+	}
+
+	snellSpec, err := ParseSnellURI("snell://my-psk-key@nl.example.com:6160?version=3&obfs=http&obfs-host=www.bing.com#NL%20Snell")
+	if err != nil {
+		t.Fatalf("ParseSnellURI failed: %v", err)
+	}
+	if snellSpec.Host != "nl.example.com" || snellSpec.Port != 6160 || snellSpec.PSK != "my-psk-key" || snellSpec.Version != 3 {
+		t.Fatalf("unexpected snell spec: %+v", snellSpec)
+	}
+	if snellSpec.Obfs != "http" || snellSpec.ObfsHost != "www.bing.com" || snellSpec.Tag != "NL Snell" {
+		t.Fatalf("unexpected snell obfs fields: %+v", snellSpec)
+	}
+
+	if !isAnyTlsEngineMode("anytls") || !isSnellEngineMode("snell") {
+		t.Fatal("mode matchers failed")
+	}
+
+	// Verify HKDF-SHA1 deterministic output length
+	k := hkdfSHA1([]byte("secret"), []byte("salt"), []byte("snell"), 32)
+	if len(k) != 32 {
+		t.Fatalf("expected 32-byte HKDF key, got %d", len(k))
+	}
+}
+`;
+
+  const globeRouteViewKt = `package ${safePkg}
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PathMeasure
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.util.AttributeSet
+import android.view.View
+import android.view.animation.LinearInterpolator
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Lightweight 60fps Canvas globe visualizing the encrypted route
+ * from Iran (origin visual anchor) to the active exit country.
+ * Zero external dependencies and works fully offline.
+ */
+class GlobeRouteView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
+
+    private var originLat = 32.4279
+    private var originLon = 53.6880
+    private var destLat = 51.1657
+    private var destLon = 10.4515
+    private var destCode = "DE"
+    private var isDay = false
+
+    private var animPhase = 0f
+    private var animator: ValueAnimator? = null
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val landStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val arcTrailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val arcGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+    private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    private val reusablePath = Path()
+    private val clipPath = Path()
+    private val pathMeasure = PathMeasure()
+    private val posBuf = FloatArray(2)
+
+    private val stars = listOf(
+        Triple(0.08f, 0.14f, 1.4f),
+        Triple(0.18f, 0.28f, 1.1f),
+        Triple(0.12f, 0.62f, 1.5f),
+        Triple(0.24f, 0.80f, 1.0f),
+        Triple(0.86f, 0.16f, 1.6f),
+        Triple(0.92f, 0.34f, 1.1f),
+        Triple(0.80f, 0.22f, 0.9f),
+        Triple(0.88f, 0.72f, 1.4f),
+        Triple(0.76f, 0.84f, 1.1f),
+        Triple(0.06f, 0.42f, 1.0f),
+        Triple(0.94f, 0.54f, 1.2f),
+        Triple(0.32f, 0.10f, 1.0f),
+        Triple(0.68f, 0.12f, 1.2f)
+    )
+
+    // Simplified continent polygons (lat, lon) for fast stylized rendering
+    private val continents: List<FloatArray> = listOf(
+        // Europe
+        floatArrayOf(
+            36f, -9f, 43f, -9f, 48f, -4f, 51f, 2f, 54f, 8f, 58f, 10f, 64f, 10f,
+            70f, 20f, 70f, 30f, 66f, 40f, 60f, 42f, 52f, 40f, 46f, 38f, 44f, 28f,
+            40f, 26f, 38f, 20f, 42f, 16f, 45f, 13f, 40f, 18f, 38f, 13f, 43f, 6f,
+            39f, 0f, 36f, -5f
+        ),
+        // UK / Ireland
+        floatArrayOf(50f, -5f, 54f, -3f, 58f, -4f, 58f, -1f, 53f, 1f, 51f, 1f),
+        // Asia + Middle East + Iran region
+        floatArrayOf(
+            41f, 27f, 42f, 41f, 47f, 40f, 55f, 40f, 66f, 42f, 72f, 70f, 74f, 105f,
+            70f, 140f, 66f, 170f, 58f, 160f, 50f, 140f, 42f, 132f, 36f, 128f, 32f, 122f,
+            22f, 114f, 18f, 106f, 10f, 105f, 14f, 100f, 2f, 102f, 12f, 96f, 22f, 90f,
+            16f, 80f, 8f, 77f, 22f, 68f, 25f, 60f, 27f, 52f, 25f, 56f, 21f, 59f,
+            13f, 45f, 22f, 39f, 30f, 35f, 36f, 36f, 36f, 27f
+        ),
+        // Japan
+        floatArrayOf(31f, 130f, 35f, 136f, 40f, 141f, 44f, 145f, 42f, 141f, 36f, 139f, 32f, 132f),
+        // Africa
+        floatArrayOf(
+            35f, -6f, 37f, 10f, 32f, 15f, 31f, 32f, 22f, 37f, 12f, 44f, 10f, 51f,
+            2f, 46f, -10f, 40f, -25f, 35f, -34f, 24f, -33f, 18f, -18f, 12f, -4f, 9f,
+            5f, 10f, 5f, -2f, 8f, -13f, 16f, -17f, 26f, -14f
+        ),
+        // North America
+        floatArrayOf(
+            70f, -162f, 70f, -125f, 66f, -95f, 58f, -78f, 52f, -56f, 44f, -66f,
+            35f, -75f, 25f, -80f, 30f, -88f, 26f, -97f, 18f, -95f, 10f, -84f,
+            16f, -94f, 24f, -108f, 32f, -117f, 46f, -124f, 58f, -136f, 60f, -160f
+        ),
+        // Greenland
+        floatArrayOf(60f, -44f, 72f, -56f, 81f, -40f, 76f, -18f, 66f, -32f),
+        // South America
+        floatArrayOf(
+            10f, -76f, 10f, -62f, 2f, -50f, -6f, -35f, -22f, -41f, -36f, -54f,
+            -54f, -68f, -52f, -74f, -30f, -72f, -14f, -76f, -4f, -81f
+        ),
+        // Australia
+        floatArrayOf(
+            -12f, 132f, -14f, 142f, -26f, 153f, -37f, 149f, -34f, 136f, -34f, 115f, -20f, 119f
+        )
+    )
+
+    fun setRoute(
+        destinationCountryCode: String,
+        destinationLat: Double? = null,
+        destinationLon: Double? = null,
+        dayTheme: Boolean = false
+    ) {
+        val code = destinationCountryCode.trim().uppercase(Locale.US)
+        destCode = if (code.length == 2) code else "DE"
+        val fallback = COUNTRY_COORDS[destCode] ?: (51.1657 to 10.4515)
+        destLat = destinationLat ?: fallback.first
+        destLon = destinationLon ?: fallback.second
+        isDay = dayTheme
+        invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startAnim()
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun startAnim() {
+        if (animator != null) return
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 3200L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                animPhase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 10f || h <= 10f) return
+
+        val d = resources.displayMetrics.density
+        val cx = w / 2f
+        val cy = h / 2f + 2f * d
+        val r = min(w, h) * 0.42f
+
+        // Background card wash
+        bgPaint.shader = LinearGradient(
+            0f, 0f, w, h,
+            if (isDay) intArrayOf(Color.parseColor("#E0F2FE"), Color.parseColor("#EEF2FF"))
+            else intArrayOf(Color.parseColor("#040814"), Color.parseColor("#0B162C")),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(0f, 0f, w, h, 18f * d, 18f * d, bgPaint)
+
+        // Subtle ambient stars in dark theme
+        if (!isDay) {
+            for ((sx, sy, sr) in stars) {
+                val twinkle = 0.35f + 0.45f * sin((animPhase * 2f * PI + sx * 13f)).toFloat().let { (it + 1f) * 0.5f }
+                starPaint.color = Color.argb((twinkle * 210).toInt().coerceIn(30, 220), 226, 232, 240)
+                canvas.drawCircle(sx * w, sy * h, sr * d, starPaint)
+            }
+        }
+
+        // Outer atmospheric glow
+        haloPaint.shader = RadialGradient(
+            cx, cy, r * 1.28f,
+            if (isDay) intArrayOf(Color.argb(95, 56, 189, 248), Color.argb(0, 56, 189, 248))
+            else intArrayOf(Color.argb(120, 16, 185, 129), Color.argb(40, 14, 165, 233), Color.argb(0, 14, 165, 233)),
+            if (isDay) floatArrayOf(0.55f, 1f) else floatArrayOf(0.52f, 0.78f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r * 1.28f, haloPaint)
+
+        // Compute globe center view angle halfway between Iran and destination (with slight gentle breathing yaw)
+        val centerLonRad = midpointLonRad(originLon, destLon) + sin(animPhase * 2.0 * PI) * 0.035
+        val centerLatDeg = ((originLat + destLat) * 0.5).coerceIn(-35.0, 52.0)
+        val centerLatRad = centerLatDeg * PI / 180.0
+
+        // Shaded sphere body
+        spherePaint.shader = RadialGradient(
+            cx - r * 0.32f, cy - r * 0.32f, r * 1.32f,
+            if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0C4A6E"))
+            else intArrayOf(Color.parseColor("#1E3A5F"), Color.parseColor("#0B1B34"), Color.parseColor("#030712")),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, spherePaint)
+
+        // Clip inside sphere for graticule & continents
+        canvas.save()
+        clipPath.reset()
+        clipPath.addCircle(cx, cy, r - 0.5f * d, Path.Direction.CW)
+        canvas.clipPath(clipPath)
+
+        // Graticule (parallels & meridians)
+        gridPaint.strokeWidth = 0.8f * d
+        gridPaint.color = if (isDay) Color.argb(46, 255, 255, 255) else Color.argb(36, 148, 163, 184)
+        for (lat in -60..60 step 30) {
+            drawLatLine(canvas, lat.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
+        }
+        for (lon in -180..150 step 30) {
+            drawLonLine(canvas, lon.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
+        }
+
+        // Continents
+        landPaint.color = if (isDay) Color.argb(215, 209, 250, 229) else Color.argb(210, 30, 64, 78)
+        landStrokePaint.strokeWidth = 0.9f * d
+        landStrokePaint.color = if (isDay) Color.argb(200, 16, 185, 129) else Color.argb(140, 52, 211, 153)
+        for (poly in continents) {
+            drawPolygon(canvas, poly, cx, cy, r, centerLatRad, centerLonRad)
+        }
+
+        canvas.restore()
+
+        // Rim highlight
+        rimPaint.strokeWidth = 1.4f * d
+        rimPaint.color = if (isDay) Color.argb(165, 14, 165, 233) else Color.argb(140, 56, 189, 248)
+        canvas.drawCircle(cx, cy, r, rimPaint)
+
+        // Project origin & destination pins (clamped onto visible front edge if near far limb)
+        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
+        val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
+
+        // Curved route arc lifted above the globe surface
+        val dx = pDest.first - pOrig.first
+        val dy = pDest.second - pOrig.second
+        val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(18f * d)
+        val midX = (pOrig.first + pDest.first) * 0.5f
+        val midY = (pOrig.second + pDest.second) * 0.5f
+        val lift = (dist * 0.42f).coerceIn(22f * d, r * 0.72f)
+        val ctrlX = midX
+        val ctrlY = midY - lift
+
+        reusablePath.reset()
+        reusablePath.moveTo(pOrig.first, pOrig.second)
+        reusablePath.quadTo(ctrlX, ctrlY, pDest.first, pDest.second)
+
+        // Faint dashed full route base
+        arcTrailPaint.strokeWidth = 1.8f * d
+        arcTrailPaint.color = if (isDay) Color.argb(110, 15, 118, 110) else Color.argb(95, 110, 231, 183)
+        arcTrailPaint.pathEffect = DashPathEffect(floatArrayOf(5f * d, 4f * d), -animPhase * 36f * d)
+        canvas.drawPath(reusablePath, arcTrailPaint)
+        arcTrailPaint.pathEffect = null
+
+        // Bright glowing active arc segment
+        pathMeasure.setPath(reusablePath, false)
+        val totalLen = pathMeasure.length
+        val headT = (animPhase * 1.15f).coerceIn(0f, 1f)
+        val headLen = headT * totalLen
+        val tailLen = max(0f, headLen - totalLen * 0.48f)
+        val segPath = Path()
+        if (headLen > tailLen) {
+            pathMeasure.getSegment(tailLen, headLen, segPath, true)
+            arcGlowPaint.strokeWidth = 5.5f * d
+            arcGlowPaint.color = Color.argb(72, 52, 211, 153)
+            canvas.drawPath(segPath, arcGlowPaint)
+
+            arcGlowPaint.strokeWidth = 2.6f * d
+            arcGlowPaint.color = Color.parseColor("#34D399")
+            canvas.drawPath(segPath, arcGlowPaint)
+        }
+
+        // Moving packet dot
+        pathMeasure.getPosTan(headLen, posBuf, null)
+        pinPaint.color = Color.argb(90, 56, 189, 248)
+        canvas.drawCircle(posBuf[0], posBuf[1], 7f * d, pinPaint)
+        pinPaint.color = Color.WHITE
+        canvas.drawCircle(posBuf[0], posBuf[1], 3.1f * d, pinPaint)
+
+        // Pulsing origin & destination rings
+        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d)
+        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d)
+    }
+
+    private fun drawPin(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        code: String,
+        color: Int,
+        phase: Float,
+        d: Float
+    ) {
+        val pulseR = (5f + phase * 14f) * d
+        pulsePaint.strokeWidth = 1.6f * d
+        pulsePaint.color = Color.argb(((1f - phase) * 190).toInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawCircle(x, y, pulseR, pulsePaint)
+
+        pinPaint.color = Color.argb(95, Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawCircle(x, y, 7.5f * d, pinPaint)
+        pinPaint.color = color
+        canvas.drawCircle(x, y, 4.4f * d, pinPaint)
+        pinPaint.color = Color.WHITE
+        canvas.drawCircle(x, y, 1.9f * d, pinPaint)
+
+        // Compact badge label above pin
+        labelPaint.textSize = 9.5f * d
+        val tw = labelPaint.measureText(code)
+        val bx = tw * 0.5f + 5f * d
+        val by = y - 10f * d
+        labelBgPaint.color = if (isDay) Color.argb(230, 255, 255, 255) else Color.argb(220, 15, 23, 42)
+        canvas.drawRoundRect(x - bx, by - 12f * d, x + bx, by + 3f * d, 6f * d, 6f * d, labelBgPaint)
+        labelPaint.color = color
+        canvas.drawText(code, x, by - 1.5f * d, labelPaint)
+    }
+
+    private fun drawLatLine(
+        canvas: Canvas,
+        latDeg: Double,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double
+    ) {
+        var started = false
+        reusablePath.reset()
+        for (lon in -180..180 step 8) {
+            val pt = project3d(latDeg, lon.toDouble(), cx, cy, r, cLat, cLon)
+            if (pt.third >= 0.0) {
+                if (!started) {
+                    reusablePath.moveTo(pt.first, pt.second)
+                    started = true
+                } else {
+                    reusablePath.lineTo(pt.first, pt.second)
+                }
+            } else {
+                started = false
+            }
+        }
+        canvas.drawPath(reusablePath, gridPaint)
+    }
+
+    private fun drawLonLine(
+        canvas: Canvas,
+        lonDeg: Double,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double
+    ) {
+        var started = false
+        reusablePath.reset()
+        for (lat in -84..84 step 6) {
+            val pt = project3d(lat.toDouble(), lonDeg, cx, cy, r, cLat, cLon)
+            if (pt.third >= 0.0) {
+                if (!started) {
+                    reusablePath.moveTo(pt.first, pt.second)
+                    started = true
+                } else {
+                    reusablePath.lineTo(pt.first, pt.second)
+                }
+            } else {
+                started = false
+            }
+        }
+        canvas.drawPath(reusablePath, gridPaint)
+    }
+
+    private fun drawPolygon(
+        canvas: Canvas,
+        latLon: FloatArray,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double
+    ) {
+        var visibleCount = 0
+        reusablePath.reset()
+        var i = 0
+        while (i + 1 < latLon.size) {
+            val lat = latLon[i].toDouble()
+            val lon = latLon[i + 1].toDouble()
+            val pt = projectFront(lat, lon, cx, cy, r, cLat, cLon)
+            val raw = project3d(lat, lon, cx, cy, r, cLat, cLon)
+            if (raw.third > -0.15) visibleCount++
+            if (i == 0) reusablePath.moveTo(pt.first, pt.second) else reusablePath.lineTo(pt.first, pt.second)
+            i += 2
+        }
+        reusablePath.close()
+        if (visibleCount >= 2) {
+            canvas.drawPath(reusablePath, landPaint)
+            canvas.drawPath(reusablePath, landStrokePaint)
+        }
+    }
+
+    private fun project3d(
+        latDeg: Double,
+        lonDeg: Double,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double
+    ): Triple<Float, Float, Double> {
+        val lat = latDeg * PI / 180.0
+        val lon = lonDeg * PI / 180.0
+        val dLon = lon - cLon
+        val x = cos(lat) * sin(dLon)
+        val y = cos(cLat) * sin(lat) - sin(cLat) * cos(lat) * cos(dLon)
+        val z = sin(cLat) * sin(lat) + cos(cLat) * cos(lat) * cos(dLon)
+        return Triple(cx + (x * r).toFloat(), cy - (y * r).toFloat(), z)
+    }
+
+    private fun projectFront(
+        latDeg: Double,
+        lonDeg: Double,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double
+    ): Pair<Float, Float> {
+        val p = project3d(latDeg, lonDeg, cx, cy, r, cLat, cLon)
+        if (p.third >= 0.0) return p.first to p.second
+        val vx = p.first - cx
+        val vy = p.second - cy
+        val len = sqrt(vx * vx + vy * vy).coerceAtLeast(0.001f)
+        return (cx + vx / len * r * 0.96f) to (cy + vy / len * r * 0.96f)
+    }
+
+    private fun midpointLonRad(lon1Deg: Double, lon2Deg: Double): Double {
+        val a = lon1Deg * PI / 180.0
+        val b = lon2Deg * PI / 180.0
+        var diff = b - a
+        while (diff > PI) diff -= 2 * PI
+        while (diff < -PI) diff += 2 * PI
+        return a + diff * 0.5
+    }
+
+    companion object {
+        // Approximate geographic centroids for all 50 Tor exit countries + major global destinations.
+        val COUNTRY_COORDS: Map<String, Pair<Double, Double>> = mapOf(
+            "IR" to (32.43 to 53.69),
+            "US" to (39.83 to -98.58),
+            "CA" to (56.13 to -106.35),
+            "MX" to (23.63 to -102.55),
+            "CR" to (9.75 to -83.75),
+            "VG" to (18.42 to -64.64),
+            "BR" to (-14.24 to -51.93),
+            "AR" to (-38.42 to -63.62),
+            "CL" to (-35.68 to -71.54),
+            "PE" to (-9.19 to -75.02),
+            "CO" to (4.57 to -74.30),
+            "GB" to (55.38 to -3.44),
+            "IE" to (53.41 to -8.24),
+            "FR" to (46.23 to 2.21),
+            "DE" to (51.17 to 10.45),
+            "NL" to (52.13 to 5.29),
+            "BE" to (50.50 to 4.47),
+            "LU" to (49.82 to 6.13),
+            "CH" to (46.82 to 8.23),
+            "AT" to (47.52 to 14.55),
+            "ES" to (40.46 to -3.75),
+            "PT" to (39.40 to -8.22),
+            "IT" to (41.87 to 12.57),
+            "DK" to (56.26 to 9.50),
+            "NO" to (60.47 to 8.47),
+            "SE" to (60.13 to 18.64),
+            "FI" to (61.92 to 25.75),
+            "IS" to (64.96 to -19.02),
+            "PL" to (51.92 to 19.15),
+            "CZ" to (49.82 to 15.47),
+            "SK" to (48.67 to 19.70),
+            "HU" to (47.16 to 19.50),
+            "RO" to (45.94 to 24.97),
+            "BG" to (42.73 to 25.49),
+            "HR" to (45.10 to 15.20),
+            "SI" to (46.15 to 14.99),
+            "RS" to (44.02 to 21.01),
+            "BA" to (43.92 to 17.68),
+            "UA" to (48.38 to 31.17),
+            "MD" to (47.41 to 28.37),
+            "LT" to (55.17 to 23.88),
+            "LV" to (56.88 to 24.60),
+            "EE" to (58.60 to 25.01),
+            "GR" to (39.07 to 21.82),
+            "TR" to (38.96 to 35.24),
+            "IL" to (31.05 to 34.85),
+            "AZ" to (40.14 to 47.58),
+            "AE" to (23.42 to 53.85),
+            "SA" to (23.89 to 45.08),
+            "QA" to (25.35 to 51.18),
+            "IN" to (20.59 to 78.96),
+            "PK" to (30.38 to 69.35),
+            "SG" to (1.35 to 103.82),
+            "MY" to (4.21 to 101.98),
+            "ID" to (-0.79 to 113.92),
+            "VN" to (14.06 to 108.28),
+            "TH" to (15.87 to 100.99),
+            "HK" to (22.32 to 114.17),
+            "TW" to (23.70 to 120.96),
+            "JP" to (36.20 to 138.25),
+            "KR" to (35.91 to 127.77),
+            "CN" to (35.86 to 104.20),
+            "RU" to (61.52 to 105.32),
+            "AU" to (-25.27 to 133.78),
+            "NZ" to (-40.90 to 174.89),
+            "ZA" to (-30.56 to 22.94),
+            "EG" to (26.82 to 30.80),
+            "SC" to (-4.68 to 55.49)
+        )
+    }
+}
+`;
+
   const torProcessManagerKt = `package ${safePkg}
 
 import android.content.Context
@@ -1452,6 +2880,16 @@ object TorProcessManager {
         }
     }
 
+    fun hasSnowflakePlugin(context: Context): Boolean {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libsnowflake.so")
+        return bin.exists() && bin.length() > 50_000L
+    }
+
+    fun hasLyrebirdPlugin(context: Context): Boolean {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "liblyrebird.so")
+        return bin.exists() && bin.length() > 50_000L
+    }
+
     fun startTor(
         context: Context,
         socksPort: Int,
@@ -1459,6 +2897,7 @@ object TorProcessManager {
         upstreamSocksProxy: String?,
         exitCountry: String,
         rawBridges: String,
+        tunnelType: String = "auto",
         onLog: ((String) -> Unit)? = null
     ): Boolean {
         synchronized(lock) {
@@ -1471,6 +2910,21 @@ object TorProcessManager {
             val torBin = File(nativeLibDir, "libtor.so")
             if (!torBin.exists()) {
                 lastError = "فایل هسته Tor (libtor.so) در بسته نصبی یافت نشد."
+                return false
+            }
+
+            val normTunnel = tunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" }
+            val snowflakeBin = File(nativeLibDir, "libsnowflake.so")
+            val lyrebirdBin = File(nativeLibDir, "liblyrebird.so")
+            val hasSnowflake = snowflakeBin.exists() && snowflakeBin.length() > 50_000L
+            val hasLyrebird = lyrebirdBin.exists() && lyrebirdBin.length() > 50_000L
+
+            if (normTunnel == "snowflake" && !hasSnowflake) {
+                lastError = "افزونه Snowflake (libsnowflake.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
+                return false
+            }
+            if ((normTunnel == "webtunnel" || normTunnel == "obfs4") && !hasLyrebird) {
+                lastError = "افزونه \${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} (liblyrebird.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
                 return false
             }
 
@@ -1551,9 +3005,75 @@ object TorProcessManager {
                 .filter { it.length >= 6 && !it.contains("\\n") && !it.contains("\\r") }
                 .toList()
 
-            if (bridgeLines.isNotEmpty()) {
+            val effectiveBridges = mutableListOf<String>()
+            val usesSnowflake = normTunnel == "snowflake" ||
+                bridgeLines.any { it.lowercase(Locale.US).startsWith("snowflake ") }
+            val usesLyrebird = normTunnel == "obfs4" || normTunnel == "webtunnel" ||
+                bridgeLines.any {
+                    val low = it.lowercase(Locale.US)
+                    low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ")
+                }
+
+            when (normTunnel) {
+                "snowflake" -> {
+                    val sfBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("snowflake ") }
+                    if (sfBridges.isNotEmpty()) {
+                        effectiveBridges.addAll(sfBridges)
+                    } else {
+                        effectiveBridges.add(
+                            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://snowflake-broker.torproject.net.global.prod.fastly.net/ front=cdn.sstatic.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478 utls-imitate=hellorandomizedalpn"
+                        )
+                    }
+                }
+                "webtunnel" -> {
+                    val wtBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("webtunnel ") }
+                    if (wtBridges.isEmpty()) {
+                        lastError = "برای حالت WebTunnel حداقل یک پل webtunnel وارد کنید."
+                        return false
+                    }
+                    effectiveBridges.addAll(wtBridges)
+                }
+                "obfs4" -> {
+                    val o4Bridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("obfs4 ") }
+                    if (o4Bridges.isEmpty()) {
+                        lastError = "برای حالت obfs4 حداقل یک پل obfs4 وارد کنید."
+                        return false
+                    }
+                    effectiveBridges.addAll(o4Bridges)
+                }
+                "direct" -> {
+                    // Vanilla/direct bridges only (never emit unsupported PT lines)
+                    effectiveBridges.addAll(
+                        bridgeLines.filter {
+                            val low = it.lowercase(Locale.US)
+                            !low.startsWith("snowflake ") && !low.startsWith("obfs4 ") && !low.startsWith("webtunnel ")
+                        }
+                    )
+                }
+                else -> {
+                    // Auto: keep only bridges whose pluggable transport binary is actually present.
+                    for (bl in bridgeLines) {
+                        val low = bl.lowercase(Locale.US)
+                        when {
+                            low.startsWith("snowflake ") -> if (hasSnowflake) effectiveBridges.add(bl)
+                            low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ") -> {
+                                if (hasLyrebird) effectiveBridges.add(bl)
+                            }
+                            else -> effectiveBridges.add(bl)
+                        }
+                    }
+                }
+            }
+
+            if (effectiveBridges.isNotEmpty()) {
+                if (usesSnowflake && hasSnowflake) {
+                    sb.appendLine("ClientTransportPlugin snowflake exec \${formatTorPath(snowflakeBin.absolutePath)}")
+                }
+                if (usesLyrebird && hasLyrebird) {
+                    sb.appendLine("ClientTransportPlugin obfs4,webtunnel,meek_lite exec \${formatTorPath(lyrebirdBin.absolutePath)}")
+                }
                 sb.appendLine("UseBridges 1")
-                for (bl in bridgeLines.take(24)) {
+                for (bl in effectiveBridges.take(24)) {
                     sb.appendLine("Bridge $bl")
                 }
             }
@@ -10788,11 +12308,21 @@ type ClientProfile struct {
 	AetherNat64Country     string   \`json:"aether_nat64_country"\`
 	AetherHandshakeVia     string   \`json:"aether_handshake_via"\`
 	TorViaAether           *bool    \`json:"tor_via_aether"\`
+	TorTunnelType          string   \`json:"tor_tunnel_type"\`
 	TorSocksPort           int      \`json:"tor_socks_port"\`
 	TorControlPort         int      \`json:"tor_control_port"\`
 	TorExitCountry         string   \`json:"tor_exit_country"\`
 	TorBridges             string   \`json:"tor_bridges"\`
 	TorCookiePath          string   \`json:"tor_cookie_path"\`
+	AnyTlsURI              string   \`json:"anytls_uri"\`
+	AnyTlsPassword         string   \`json:"anytls_password"\`
+	AnyTlsALPN             string   \`json:"anytls_alpn"\`
+	AnyTlsInsecure         bool     \`json:"anytls_insecure"\`
+	SnellURI               string   \`json:"snell_uri"\`
+	SnellPSK               string   \`json:"snell_psk"\`
+	SnellVersion           int      \`json:"snell_version"\`
+	SnellObfs              string   \`json:"snell_obfs"\`
+	SnellObfsHost          string   \`json:"snell_obfs_host"\`
 	Ikev2Host           string   \`json:"ikev2_host"\`
 	Ikev2Port           int      \`json:"ikev2_port"\`
 	Ikev2ServerIdentity string   \`json:"ikev2_server_identity"\`
@@ -11602,7 +13132,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
-	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
+	isAnyTlsOrSnell := isAnyTlsEngineMode(prof.Mode) || isSnellEngineMode(prof.Mode)
+	isXrayMode := !isWireguardMode && !isAnyTlsOrSnell && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
 	bindPublicListeners := func() error {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
@@ -11771,6 +13302,10 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWireguardWithWarpInWarpSession()
 		case isWireguardEngineMode(prof.Mode):
 			go eng.startAmneziaWireguardSession()
+		case isAnyTlsEngineMode(prof.Mode):
+			go eng.startAnyTlsSession()
+		case isSnellEngineMode(prof.Mode):
+			go eng.startSnellSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
@@ -18361,6 +19896,14 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 
 	case isDnsTunnelMode(e.profile.Mode):
 		e.handleDnsTunnelStream(clientConn, targetAddr)
+		return
+
+	case isAnyTlsEngineMode(e.profile.Mode):
+		e.handleAnyTlsStream(clientConn, targetAddr)
+		return
+
+	case isSnellEngineMode(e.profile.Mode):
+		e.handleSnellStream(clientConn, targetAddr)
 		return
 
 	default:
@@ -36901,11 +38444,13 @@ dependencies {
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_country_badge"
+                        android:clickable="true"
+                        android:focusable="true"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:paddingStart="14dp"
                         android:paddingTop="5dp"
-                        android:paddingEnd="14dp"
+                        android:paddingEnd="10dp"
                         android:paddingBottom="5dp"
                         android:visibility="gone">
 
@@ -36934,6 +38479,18 @@ dependencies {
                             android:text=""
                             android:textColor="#6EE7B7"
                             android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/connectedCountryInfoBtn"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_pill_badge"
+                            android:gravity="center"
+                            android:text="?"
+                            android:textColor="#6EE7B7"
+                            android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -38077,11 +39634,11 @@ dependencies {
                                 android:layout_width="0dp"
                                 android:layout_height="40dp"
                                 android:layout_marginStart="4dp"
-                                android:layout_weight="0.85"
+                                android:layout_weight="0.95"
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="ویرایش دستی ▾"
+                                android:text="+ اضافه کردن دستی"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="11sp"
@@ -38203,7 +39760,7 @@ dependencies {
                                 android:background="@drawable/bg_input"
                                 android:tag="bg_input"
                                 android:gravity="top|start"
-                                android:hint="vless:// · vmess:// · wireguard:// · amneziawg:// · vpn:// · socks5:// یا [Interface] یا JSON (تک یا چندتایی)"
+                                android:hint="vless:// · vmess:// · anytls:// · snell:// · wireguard:// · amneziawg:// · vpn:// · socks5:// یا JSON"
                                 android:inputType="textMultiLine|textNoSuggestions"
                                 android:minLines="4"
                                 android:padding="12dp"
@@ -38220,11 +39777,12 @@ dependencies {
                                 android:background="@drawable/bg_btn_tile_idle"
                                 android:tag="bg_btn_tile_idle"
                                 android:stateListAnimator="@null"
-                                android:text="تنظیمات کامل V2Ray / Xray ▾"
+                                android:text="+ اضافه کردن دستی"
                                 android:textAllCaps="false"
                                 android:textColor="#CBD5E1"
                                 android:textSize="11.5sp"
-                                android:textStyle="bold" />
+                                android:textStyle="bold"
+                                android:visibility="gone" />
 
                             <LinearLayout
                                 android:id="@+id/v2rayAdvancedFieldsBox"
@@ -40937,6 +42495,40 @@ dependencies {
                                 android:textSize="14sp" />
                         </LinearLayout>
 
+                        <LinearLayout
+                            android:id="@+id/torTunnelTypePickerBtn"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_input"
+                            android:tag="bg_input"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp">
+
+                            <TextView
+                                android:id="@+id/torTunnelTypePickerText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="نوع تونل Tor: خودکار (پیش‌فرض هوشمند)"
+                                android:textColor="#F8FAFC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="▾"
+                                android:textColor="#C4B5FD"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
                         <Button
                             android:id="@+id/btnToggleTorAdvanced"
                             android:layout_width="match_parent"
@@ -40971,7 +42563,7 @@ dependencies {
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند؛ obfs4/webtunnel نیازمند افزونه خارجی است. در حالت Aether ← Tor معمولاً به پل نیاز ندارید."
+                                android:text="پل‌های استاندارد (vanilla) مستقیم پشتیبانی می‌شوند. برای Snowflake/obfs4/WebTunnel باید افزونه بومی مربوطه در نسخه نصبی قرار داشته باشد."
                                 android:textColor="#A78BFA"
                                 android:textSize="10.2sp" />
 
@@ -45021,7 +46613,10 @@ data class ParsedProxy(
     val awgH1Range: String = "",
     val awgH2Range: String = "",
     val awgH3Range: String = "",
-    val awgH4Range: String = ""
+    val awgH4Range: String = "",
+    val snellVersion: Int = 3,
+    val snellObfs: String = "",
+    val snellObfsHost: String = ""
 )
 
 data class SafetyGuardrailsState(
@@ -45873,6 +47468,14 @@ object RamerConfigEngine {
         "jp" to "ژاپن (JP · Japan)",
         "il" to "اسرائیل (IL · Israel)",
         "be" to "بلژیک (BE · Belgium)"
+    )
+
+    val TOR_TUNNEL_TYPES = listOf(
+        "auto" to "خودکار (پیش‌فرض هوشمند)",
+        "direct" to "مستقیم / پل استاندارد (Vanilla)",
+        "snowflake" to "Snowflake (WebRTC · نیازمند افزونه)",
+        "webtunnel" to "WebTunnel (HTTPS · نیازمند افزونه)",
+        "obfs4" to "obfs4 Bridges (نیازمند افزونه)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -47777,7 +49380,7 @@ object RamerConfigEngine {
     fun parseProxyUri(rawUri: String): Pair<ParsedProxy?, String?> {
         val trimmed = rawUri.trim().trimStart('\\uFEFF')
         if (trimmed.isEmpty()) {
-            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، AmneziaVPN، SOCKS/HTTP یا JSON وارد کنید.")
+            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، AnyTLS، Snell، WireGuard، AmneziaVPN، SOCKS/HTTP یا JSON وارد کنید.")
         }
 
         val lowerTrim = trimmed.lowercase(Locale.US)
@@ -47919,12 +49522,14 @@ object RamerConfigEngine {
         val scheme = when {
             lowerTrim.startsWith("vless://") -> "vless"
             lowerTrim.startsWith("trojan://") -> "trojan"
+            lowerTrim.startsWith("anytls://") -> "anytls"
+            lowerTrim.startsWith("snell://") -> "snell"
             lowerTrim.startsWith("amneziawg://") || lowerTrim.startsWith("awg://") -> "amneziawg"
             lowerTrim.startsWith("wireguard://") || lowerTrim.startsWith("wg://") -> "wireguard"
             lowerTrim.startsWith("https://") || lowerTrim.startsWith("http://") -> "http"
             else -> return Pair(
                 null,
-                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود."
+                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،anytls:// ،snell:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود."
             )
         }
 
@@ -48056,6 +49661,64 @@ object RamerConfigEngine {
                         security = if (useTls) "tls" else "none",
                         path = "/",
                         method = userPart.ifEmpty { null }
+                    ),
+                    null
+                )
+            }
+
+            if (scheme == "anytls") {
+                if (rawUserInfo.isEmpty()) {
+                    return Pair(null, "رمز عبور (password) در لینک AnyTLS پیدا نشد.")
+                }
+                val sni = (qp["sni"] ?: qp["peer"] ?: "").trim().ifEmpty { host }
+                val alpn = (qp["alpn"] ?: "").trim()
+                val allowInsecureRaw = (qp["allowInsecure"] ?: qp["insecure"] ?: "0").lowercase(Locale.US)
+                val allowInsecure = allowInsecureRaw in listOf("1", "true", "yes")
+                return Pair(
+                    ParsedProxy(
+                        scheme = "anytls",
+                        tag = tag.ifEmpty { "AnyTLS-$host" },
+                        host = host,
+                        port = port,
+                        idOrPassword = rawUserInfo,
+                        sni = sni,
+                        network = "tcp",
+                        security = "tls",
+                        path = "/",
+                        alpn = alpn,
+                        allowInsecure = allowInsecure,
+                        rawConfigText = trimmed
+                    ),
+                    null
+                )
+            }
+
+            if (scheme == "snell") {
+                if (rawUserInfo.isEmpty()) {
+                    return Pair(null, "کلید PSK در لینک Snell پیدا نشد.")
+                }
+                val ver = (qp["version"] ?: qp["v"] ?: "3").toIntOrNull() ?: 3
+                if (ver !in 1..3) {
+                    return Pair(null, "فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود (نسخه‌های 4 و 5 اختصاصی Surge هستند).")
+                }
+                val obfs = (qp["obfs"] ?: qp["obfs-mode"] ?: "").trim().lowercase(Locale.US)
+                val obfsHost = (qp["obfs-host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
+                return Pair(
+                    ParsedProxy(
+                        scheme = "snell",
+                        tag = tag.ifEmpty { "Snell-v$ver-$host" },
+                        host = host,
+                        port = port,
+                        idOrPassword = rawUserInfo,
+                        sni = obfsHost.ifEmpty { host },
+                        network = "tcp",
+                        security = if (obfs.isNotEmpty() && obfs != "none") obfs else "none",
+                        path = "/",
+                        wsHost = obfsHost,
+                        rawConfigText = trimmed,
+                        snellVersion = ver,
+                        snellObfs = if (obfs == "none") "" else obfs,
+                        snellObfsHost = obfsHost
                     ),
                     null
                 )
@@ -48342,6 +50005,31 @@ object RamerConfigEngine {
             val fragStr = if (p.tag.trim().isNotEmpty()) "#\${urlEncodeComponent(p.tag.trim())}" else ""
             val defPort = if (p.scheme == "socks") 1080 else 8080
             return "$schemeStr://$authPart$formattedHost:\${p.port.takeIf { it in 1..65535 } ?: defPort}$qs$fragStr"
+        }
+
+        if (p.scheme == "anytls") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[\${p.host}]" else p.host
+            val qParts = mutableListOf<String>()
+            if (p.sni.isNotEmpty() && p.sni != p.host) qParts.add("sni=\${urlEncodeComponent(p.sni)}")
+            if (p.alpn.isNotEmpty()) qParts.add("alpn=\${urlEncodeComponent(p.alpn)}")
+            if (p.allowInsecure) qParts.add("insecure=1")
+            val qs = if (qParts.isNotEmpty()) "?\${qParts.joinToString("&")}" else ""
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#\${urlEncodeComponent(p.tag.trim())}" else ""
+            return "anytls://\${urlEncodeComponent(p.idOrPassword)}@$formattedHost:\${p.port.coerceIn(1, 65535)}$qs$fragStr"
+        }
+
+        if (p.scheme == "snell") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[\${p.host}]" else p.host
+            val qParts = mutableListOf<String>()
+            qParts.add("version=\${p.snellVersion.coerceIn(1, 3)}")
+            val obfsClean = p.snellObfs.trim().lowercase(Locale.US)
+            if (obfsClean == "http" || obfsClean == "tls") {
+                qParts.add("obfs=$obfsClean")
+                val oh = p.snellObfsHost.ifEmpty { p.wsHost }.trim()
+                if (oh.isNotEmpty()) qParts.add("obfs-host=\${urlEncodeComponent(oh)}")
+            }
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#\${urlEncodeComponent(p.tag.trim())}" else ""
+            return "snell://\${urlEncodeComponent(p.idOrPassword)}@$formattedHost:\${p.port.coerceIn(1, 65535)}?\${qParts.joinToString("&")}$fragStr"
         }
 
         if (p.scheme == "wireguard" || p.scheme == "amneziawg") {
@@ -49231,6 +50919,7 @@ object RamerConfigEngine {
         aiUnlockEnabled: Boolean = false,
         aiUnlockDns: String = "",
         torViaAether: Boolean = true,
+        torTunnelType: String = "auto",
         torExitCountry: String = "auto",
         torBridges: String = "",
         torSocksPort: Int = 19050,
@@ -49381,6 +51070,7 @@ object RamerConfigEngine {
                 }
                 "tor", "onion", "tor-aether" -> {
                     put("tor_via_aether", torViaAether)
+                    put("tor_tunnel_type", torTunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" })
                     put("tor_exit_country", if (torExitCountry.equals("auto", ignoreCase = true)) "" else torExitCountry.trim().uppercase(Locale.US))
                     put("tor_bridges", torBridges.trim())
                     put("tor_socks_port", torSocksPort.coerceIn(1024, 65535))
@@ -49408,8 +51098,21 @@ object RamerConfigEngine {
                         appendAetherOptions()
                     }
                 }
-                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> {
-                    if (xrayConfigJson.isNotEmpty()) {
+                "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> {
+                    if (mode == "anytls" && parsedWireguard != null) {
+                        put("anytls_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
+                        put("anytls_password", parsedWireguard.idOrPassword)
+                        if (parsedWireguard.alpn.isNotEmpty()) put("anytls_alpn", parsedWireguard.alpn)
+                        put("anytls_insecure", parsedWireguard.allowInsecure)
+                    }
+                    if (mode == "snell" && parsedWireguard != null) {
+                        put("snell_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
+                        put("snell_psk", parsedWireguard.idOrPassword)
+                        put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 3))
+                        if (parsedWireguard.snellObfs.isNotEmpty()) put("snell_obfs", parsedWireguard.snellObfs)
+                        if (parsedWireguard.snellObfsHost.isNotEmpty()) put("snell_obfs_host", parsedWireguard.snellObfsHost)
+                    }
+                    if (xrayConfigJson.isNotEmpty() && mode != "anytls" && mode != "snell") {
                         put("xray_config_json", xrayConfigJson)
                     }
                     if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
@@ -49650,8 +51353,8 @@ object RamerConfigEngine {
         )
     }
 
-    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json)://", RegexOption.IGNORE_CASE)
-    private val inlineProxyUriRegex = Regex("(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https)://[^\\\\s<>\\"'\`]+", RegexOption.IGNORE_CASE)
+    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|anytls|snell|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json)://", RegexOption.IGNORE_CASE)
+    private val inlineProxyUriRegex = Regex("(vless|vmess|trojan|ss|anytls|snell|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https)://[^\\\\s<>\\"'\`]+", RegexOption.IGNORE_CASE)
 
     fun extractMultipleProxyUris(rawText: String): List<String> {
         val raw = rawText.trim().trimStart('\\uFEFF')
@@ -50976,6 +52679,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
         private const val KEY_TOR_VIA_AETHER = "tor_via_aether"
+        private const val KEY_TOR_TUNNEL_TYPE = "tor_tunnel_type"
         private const val KEY_TOR_EXIT_COUNTRY = "tor_exit_country"
         private const val KEY_TOR_BRIDGES = "tor_bridges"
         private const val KEY_DNS_ENGINE = "dns_engine"
@@ -51071,6 +52775,7 @@ class MainActivity : AppCompatActivity() {
     private var aetherAdvancedSectionOpen = false
     private var ikev2AddConfigSectionOpen = false
     private var torAdvancedSectionOpen = false
+    private var torTunnelType = "auto"
     private var torExitCountry = "auto"
     @Volatile
     private var torLiveExitCountry = ""
@@ -51080,6 +52785,28 @@ class MainActivity : AppCompatActivity() {
     private var torCountryProbeInFlight = false
     @Volatile
     private var torPreferLiveCountryAfterNym = false
+    private data class LiveIpInfo(
+        val ip: String = "",
+        val countryCode: String = "",
+        val countryName: String = "",
+        val city: String = "",
+        val region: String = "",
+        val lat: Double? = null,
+        val lon: Double? = null,
+        val org: String = "",
+        val isp: String = "",
+        val asn: String = "",
+        val ipTypeLabel: String = "",
+        val source: String = ""
+    )
+    @Volatile
+    private var cachedLiveIpInfo: LiveIpInfo? = null
+    @Volatile
+    private var cachedLiveIpCountryKey = ""
+    @Volatile
+    private var cachedLiveIpFetchedAtMs = 0L
+    @Volatile
+    private var liveIpFetchInFlight = false
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -51274,6 +53001,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectedFlagImage: ImageView
     private lateinit var connectedFlagText: TextView
     private lateinit var connectedCountryNameText: TextView
+    private lateinit var connectedCountryInfoBtn: TextView
     private lateinit var connectionTimerText: TextView
     private lateinit var homeLivePingBadge: LinearLayout
     private lateinit var homeLivePingText: TextView
@@ -51324,6 +53052,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var torExitCountryPickerBtn: LinearLayout
     private lateinit var torExitCountryFlagImage: ImageView
     private lateinit var torExitCountryPickerText: TextView
+    private lateinit var torTunnelTypePickerBtn: LinearLayout
+    private lateinit var torTunnelTypePickerText: TextView
     private lateinit var btnToggleTorAdvanced: Button
     private lateinit var torAdvancedSection: LinearLayout
     private lateinit var torBridgesInput: EditText
@@ -52467,6 +54197,12 @@ class MainActivity : AppCompatActivity() {
         connectedFlagImage = findViewById(R.id.connectedFlagImage)
         connectedFlagText = findViewById(R.id.connectedFlagText)
         connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
+        connectedCountryInfoBtn = findViewById(R.id.connectedCountryInfoBtn)
+        connectedCountryBadge.setOnClickListener {
+            if (connectionState == "connected") {
+                showGlobeIpInfoDialog()
+            }
+        }
         connectionTimerText = findViewById(R.id.connectionTimerText)
         homeLivePingBadge = findViewById(R.id.homeLivePingBadge)
         homeLivePingText = findViewById(R.id.homeLivePingText)
@@ -52516,6 +54252,8 @@ class MainActivity : AppCompatActivity() {
         torExitCountryPickerBtn = findViewById(R.id.torExitCountryPickerBtn)
         torExitCountryFlagImage = findViewById(R.id.torExitCountryFlagImage)
         torExitCountryPickerText = findViewById(R.id.torExitCountryPickerText)
+        torTunnelTypePickerBtn = findViewById(R.id.torTunnelTypePickerBtn)
+        torTunnelTypePickerText = findViewById(R.id.torTunnelTypePickerText)
         btnToggleTorAdvanced = findViewById(R.id.btnToggleTorAdvanced)
         torAdvancedSection = findViewById(R.id.torAdvancedSection)
         torBridgesInput = findViewById(R.id.torBridgesInput)
@@ -53026,6 +54764,8 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
         switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
+        torTunnelType = prefs.getString(KEY_TOR_TUNNEL_TYPE, "auto") ?: "auto"
+        if (RamerConfigEngine.TOR_TUNNEL_TYPES.none { it.first == torTunnelType }) torTunnelType = "auto"
         torExitCountry = prefs.getString(KEY_TOR_EXIT_COUNTRY, "auto") ?: "auto"
         if (RamerConfigEngine.TOR_EXIT_COUNTRIES.none { it.first == torExitCountry }) torExitCountry = "auto"
         torBridgesInput.setText(prefs.getString(KEY_TOR_BRIDGES, "") ?: "")
@@ -53883,6 +55623,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        torTunnelTypePickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب نوع تونل Tor",
+                options = RamerConfigEngine.TOR_TUNNEL_TYPES,
+                selectedKey = torTunnelType,
+                searchable = false
+            ) { _, key ->
+                if (key == torTunnelType) return@showOptionPickerDialog
+                torTunnelType = key
+                saveTorPrefs()
+                updateTorUI()
+                if (key in listOf("webtunnel", "obfs4", "direct") && !torAdvancedSectionOpen) {
+                    torAdvancedSectionOpen = true
+                    animateCollapsibleSection(torAdvancedSection, true)
+                    btnToggleTorAdvanced.text = "تنظیمات پیشرفته ▴"
+                }
+                if (key == "snowflake" && !TorProcessManager.hasSnowflakePlugin(this)) {
+                    showInAppBanner("توجه: افزونه libsnowflake.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
+                } else if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
+                    showInAppBanner("توجه: افزونه liblyrebird.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
+                }
+            }
+        }
         btnToggleTorAdvanced.setOnClickListener {
             torAdvancedSectionOpen = !torAdvancedSectionOpen
             animateCollapsibleSection(torAdvancedSection, torAdvancedSectionOpen)
@@ -53965,9 +55728,7 @@ class MainActivity : AppCompatActivity() {
         btnImportV2raySubQr.setOnClickListener { launchQrImportOptions("v2ray_sub") }
 
         btnToggleV2rayManualEditor.setOnClickListener {
-            v2rayManualEditorOpen = !v2rayManualEditorOpen
-            v2rayManualEditorBox.visibility = if (v2rayManualEditorOpen) View.VISIBLE else View.GONE
-            btnToggleV2rayManualEditor.text = if (v2rayManualEditorOpen) "بستن ویرایشگر ▴" else "ویرایش دستی ▾"
+            showV2rayProtocolPickerDialog()
         }
 
         btnToggleV2rayAdvancedFields.setOnClickListener {
@@ -54109,7 +55870,7 @@ class MainActivity : AppCompatActivity() {
         btnLoadSampleUri.setOnClickListener {
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
-            btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             isSyncingV2rayFields = true
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
             isSyncingV2rayFields = false
@@ -57652,7 +59413,7 @@ class MainActivity : AppCompatActivity() {
             val (_, err) = RamerConfigEngine.parseProxyUri(clipText)
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
-            btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             saveV2rayUrisToPrefs()
             showInAppBanner(err ?: "ساختار لینک یا JSON معتبر نیست.", isError = true)
             if (autoSelect) {
@@ -57818,7 +59579,7 @@ class MainActivity : AppCompatActivity() {
         adBlocker: Boolean
     ): String {
         val parsed = cachedParseProxyUri(uriStr) ?: return "نامعتبر"
-        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg" || parsed.scheme == "anytls" || parsed.scheme == "snell") {
             RamerConfigEngine.buildNativeTunnelProfile(
                 mode = parsed.scheme,
                 regime = currentRegime,
@@ -58470,7 +60231,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun probeFreeUriMultiPing(uriStr: String, probeTimeoutMs: Long = 2200L): FreeDelayProbe {
         val parsed = cachedParseProxyUri(uriStr) ?: return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
-        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg" || parsed.scheme == "anytls" || parsed.scheme == "snell") {
             val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = parsed.scheme,
                 regime = currentRegime,
@@ -58905,6 +60666,25 @@ class MainActivity : AppCompatActivity() {
                     showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
                 }
             }
+            val moreBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    (34 * d).toInt(),
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showV2rayServerMenuDialog(uriStr, parsed, isManual = false)
+                }
+            }
             val pingBtn = Button(this).apply {
                 textSize = 10.5f
                 setAllCaps(false)
@@ -58915,8 +60695,8 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             row.addView(tv)
-            row.addView(qrBtn)
             row.addView(pingBtn)
+            row.addView(moreBtn)
             v2raySubNodesContainer.addView(row)
             v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
@@ -59039,6 +60819,25 @@ class MainActivity : AppCompatActivity() {
                     showConfigShareDialog(parsed?.tag ?: "کانفیگ دستی", uriStr)
                 }
             }
+            val moreBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    (34 * d).toInt(),
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showV2rayServerMenuDialog(uriStr, parsed, isManual = true)
+                }
+            }
             val pingBtn = Button(this).apply {
                 textSize = 10.5f
                 setAllCaps(false)
@@ -59064,8 +60863,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(tv)
-            row.addView(qrBtn)
             row.addView(pingBtn)
+            row.addView(moreBtn)
             row.addView(del)
             savedConfigsContainer.addView(row)
             v2rayManualNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
@@ -60827,6 +62626,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveTorPrefs() {
         appPrefs().edit()
             .putBoolean(KEY_TOR_VIA_AETHER, switchTorViaAether.isChecked)
+            .putString(KEY_TOR_TUNNEL_TYPE, torTunnelType)
             .putString(KEY_TOR_EXIT_COUNTRY, torExitCountry)
             .putString(KEY_TOR_BRIDGES, torBridgesInput.text.toString().trim())
             .apply()
@@ -60840,8 +62640,20 @@ class MainActivity : AppCompatActivity() {
         if (::torExitCountryFlagImage.isInitialized) {
             bindFlagToViews(torExitCountry, torExitCountryFlagImage, null)
         }
+        if (::torTunnelTypePickerText.isInitialized) {
+            val tunnelLabel = RamerConfigEngine.TOR_TUNNEL_TYPES.firstOrNull { it.first == torTunnelType }?.second
+                ?: "خودکار (پیش‌فرض هوشمند)"
+            torTunnelTypePickerText.text = "نوع تونل Tor: $tunnelLabel"
+        }
         val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
-        torStatusHint.text = "حالت فعلی: $chainText · رایگان و بدون نیاز به کلید"
+        val tunnelShort = when (torTunnelType) {
+            "direct" -> "مستقیم"
+            "snowflake" -> "Snowflake"
+            "webtunnel" -> "WebTunnel"
+            "obfs4" -> "obfs4"
+            else -> "خودکار"
+        }
+        torStatusHint.text = "حالت فعلی: $chainText · تونل: $tunnelShort · رایگان و بدون نیاز به کلید"
     }
 
     private fun startIsolatedTorConnection() {
@@ -60901,6 +62713,7 @@ class MainActivity : AppCompatActivity() {
             aiUnlockEnabled = chkAiUnlock.isChecked,
             aiUnlockDns = aiUnlockDnsInput.text.toString().trim(),
             torViaAether = viaAether,
+            torTunnelType = torTunnelType,
             torExitCountry = torExitCountry,
             torBridges = torBridgesInput.text.toString().trim(),
             torSocksPort = 19050,
@@ -60908,6 +62721,913 @@ class MainActivity : AppCompatActivity() {
             torCookiePath = torCookiePath
         )
         startVpnWithProfile(nativeJson)
+    }
+
+    private fun showV2rayProtocolPickerDialog() {
+        if (isFinishing || isDestroyed) return
+        val protocols = listOf(
+            "vless" to "VLESS (Reality / TLS / WS / gRPC / XHTTP)",
+            "vmess" to "VMess (TLS / WS / TCP)",
+            "trojan" to "Trojan (TLS / Reality / WS / gRPC)",
+            "ss" to "Shadowsocks (SS)",
+            "anytls" to "AnyTLS (پشتیبانی بومی RAM)",
+            "snell" to "Snell v1–v3 (پشتیبانی بومی RAM)",
+            "wireguard" to "WireGuard / AmneziaWG",
+            "socks" to "SOCKS5",
+            "http" to "HTTP / HTTPS Proxy",
+            "json" to "JSON سفارشی (Xray / V2Ray)"
+        )
+        showOptionPickerDialog(
+            title = "اضافه کردن دستی کانفیگ",
+            options = protocols,
+            selectedKey = ""
+        ) { _, key ->
+            showV2rayManualFormDialog(scheme = key, existingUri = null)
+        }
+    }
+
+    private fun showV2rayManualFormDialog(scheme: String, existingUri: String? = null) {
+        if (isFinishing || isDestroyed) return
+        val existing = existingUri?.let { cachedParseProxyUri(it) }
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val inputTextColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val inputBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val header = TextView(this).apply {
+            val act = if (existingUri != null) "ویرایش" else "افزودن"
+            text = "$act کانفیگ \${scheme.uppercase(Locale.US)}"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+        }
+        root.addView(header)
+
+        if (scheme == "snell") {
+            val note = TextView(this).apply {
+                text = "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)."
+                textSize = 11f
+                setTextColor(Color.parseColor(if (isLight) "#B45309" else "#FBBF24"))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(4)
+                }
+            }
+            root.addView(note)
+        }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(form)
+        root.addView(scroll)
+
+        fun addField(label: String, initial: String, hint: String = "", ltr: Boolean = true, numeric: Boolean = false, multiLine: Boolean = false): EditText {
+            val lbl = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(3)
+                }
+            }
+            val et = EditText(this).apply {
+                setText(initial)
+                this.hint = hint
+                setHintTextColor(Color.parseColor("#64748B"))
+                setTextColor(inputTextColor)
+                textSize = 12.5f
+                setBackgroundResource(inputBg)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                textDirection = if (ltr) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_RTL
+                inputType = when {
+                    multiLine -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    numeric -> InputType.TYPE_CLASS_NUMBER
+                    else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                }
+                if (multiLine) {
+                    minLines = 6
+                    maxLines = 12
+                    gravity = Gravity.TOP or Gravity.START
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textSize = 11f
+                } else {
+                    isSingleLine = true
+                }
+            }
+            form.addView(lbl)
+            form.addView(et)
+            return et
+        }
+
+        val jsonInput: EditText?
+        val tagInput: EditText?
+        val hostInput: EditText?
+        val portInput: EditText?
+        val authInput: EditText?
+        val userInput: EditText?
+        val netInput: EditText?
+        val secInput: EditText?
+        val sniInput: EditText?
+        val pathInput: EditText?
+        val hostHdrInput: EditText?
+        val pbkInput: EditText?
+        val sidInput: EditText?
+        val fpInput: EditText?
+        val flowInput: EditText?
+        val methodInput: EditText?
+        val alpnInput: EditText?
+        val snellVerInput: EditText?
+        val snellObfsInput: EditText?
+        val wgPeerPubInput: EditText?
+        val wgAddrInput: EditText?
+        val insecureCheck: CheckBox?
+
+        if (scheme == "json") {
+            val initJson = existingUri?.let {
+                try {
+                    val trimmed = it.trim().removePrefix("json://").trim()
+                    if (trimmed.startsWith("{")) JSONObject(trimmed).toString(2) else it
+                } catch (_: Throwable) { it }
+            } ?: "{\\n  \\"remarks\\": \\"Custom-JSON\\",\\n  \\"outbounds\\": []\\n}"
+            jsonInput = addField("کد JSON کانفیگ Xray / V2Ray", initJson, "{...}", ltr = true, multiLine = true)
+            tagInput = null; hostInput = null; portInput = null; authInput = null; userInput = null
+            netInput = null; secInput = null; sniInput = null; pathInput = null; hostHdrInput = null
+            pbkInput = null; sidInput = null; fpInput = null; flowInput = null; methodInput = null
+            alpnInput = null; snellVerInput = null; snellObfsInput = null; wgPeerPubInput = null
+            wgAddrInput = null; insecureCheck = null
+        } else {
+            jsonInput = null
+            tagInput = addField("نام نمایشی (Remarks)", existing?.tag.orEmpty(), "مثلاً: سرور آلمان", ltr = false)
+            hostInput = addField("آدرس سرور (Address / IP)", existing?.host.orEmpty(), "example.com یا IP")
+            val defaultPort = when (scheme) {
+                "socks" -> 1080
+                "http" -> 8080
+                "wireguard", "amneziawg" -> 51820
+                "ss" -> 8388
+                "snell" -> 6160
+                else -> 443
+            }
+            portInput = addField("پورت (Port)", (existing?.port ?: defaultPort).toString(), defaultPort.toString(), numeric = true)
+
+            authInput = when (scheme) {
+                "vless", "vmess" -> addField("UUID", existing?.idOrPassword.orEmpty(), "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+                "trojan", "anytls", "ss" -> addField("رمز عبور (Password)", existing?.idOrPassword.orEmpty(), "password")
+                "snell" -> addField("کلید PSK", existing?.idOrPassword.orEmpty(), "psk")
+                "wireguard", "amneziawg" -> addField("کلید خصوصی (Private Key)", existing?.idOrPassword.orEmpty(), "base64 private key")
+                else -> addField("رمز عبور (اختیاری)", existing?.idOrPassword.orEmpty(), "اختیاری")
+            }
+
+            userInput = if (scheme == "socks" || scheme == "http") {
+                addField("نام کاربری (اختیاری)", existing?.method.orEmpty(), "اختیاری")
+            } else null
+
+            methodInput = if (scheme == "ss") {
+                addField("روش رمزنگاری (Method)", existing?.method ?: "aes-256-gcm", "chacha20-ietf-poly1305 / aes-256-gcm")
+            } else null
+
+            netInput = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addField("نوع انتقال (tcp / ws / grpc / xhttp)", existing?.network ?: "tcp", "tcp")
+            } else null
+
+            secInput = if (scheme in listOf("vless", "vmess", "trojan", "http", "socks")) {
+                val defSec = if (scheme == "trojan" || scheme == "vless") "tls" else "none"
+                addField("امنیت (none / tls / reality)", existing?.security ?: defSec, defSec)
+            } else null
+
+            sniInput = if (scheme in listOf("vless", "vmess", "trojan", "anytls", "http", "socks")) {
+                addField("SNI (اختیاری)", existing?.sni.orEmpty(), "domain.com")
+            } else null
+
+            pathInput = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addField("Path / ServiceName (اختیاری)", existing?.path ?: "/", "/")
+            } else null
+
+            hostHdrInput = if (scheme in listOf("vless", "vmess", "trojan", "snell")) {
+                addField(if (scheme == "snell") "Obfs Host (اختیاری)" else "Host Header (اختیاری)", existing?.wsHost.orEmpty(), "cdn.example.com")
+            } else null
+
+            pbkInput = if (scheme == "vless" || scheme == "trojan") {
+                addField("Reality PublicKey (pbk - اختیاری)", existing?.pbk.orEmpty(), "اختیاری")
+            } else null
+
+            sidInput = if (scheme == "vless" || scheme == "trojan") {
+                addField("Reality ShortId (sid - اختیاری)", existing?.sid.orEmpty(), "اختیاری")
+            } else null
+
+            fpInput = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addField("Fingerprint (fp - اختیاری)", existing?.fp.orEmpty(), "chrome")
+            } else null
+
+            flowInput = if (scheme == "vless") {
+                addField("Flow (اختیاری)", existing?.flow.orEmpty(), "xtls-rprx-vision")
+            } else null
+
+            alpnInput = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan") {
+                addField("ALPN (اختیاری)", existing?.alpn.orEmpty(), "h2,http/1.1")
+            } else null
+
+            snellVerInput = if (scheme == "snell") {
+                addField("نسخه Snell (1 تا 3)", (existing?.snellVersion ?: 3).toString(), "3", numeric = true)
+            } else null
+
+            snellObfsInput = if (scheme == "snell") {
+                addField("Obfs (خالی / http / tls)", existing?.snellObfs.orEmpty(), "tls")
+            } else null
+
+            wgPeerPubInput = if (scheme == "wireguard" || scheme == "amneziawg") {
+                addField("کلید عمومی سرور (Peer PublicKey)", existing?.peerPublicKey.orEmpty(), "base64 public key")
+            } else null
+
+            wgAddrInput = if (scheme == "wireguard" || scheme == "amneziawg") {
+                addField("آدرس داخلی (Address)", existing?.localIp?.ifEmpty { "172.16.0.2/32" } ?: "172.16.0.2/32", "172.16.0.2/32")
+            } else null
+
+            insecureCheck = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan" || scheme == "vmess") {
+                CheckBox(this).apply {
+                    text = "Allow Insecure (نادیده گرفتن بررسی گواهی TLS)"
+                    isChecked = existing?.allowInsecure ?: false
+                    setTextColor(titleColor)
+                    textSize = 11.5f
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    }
+                    form.addView(this)
+                }
+            } else null
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(14)
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setView(root).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val btnSave = Button(this).apply {
+            text = "ذخیره کانفیگ"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.3f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val builtUri = if (scheme == "json") {
+                    val raw = jsonInput?.text?.toString()?.trim().orEmpty()
+                    val (chk, err) = RamerConfigEngine.parseProxyUri(raw)
+                    if (chk == null) {
+                        showInAppBanner(err ?: "ساختار JSON معتبر نیست.", isError = true)
+                        return@setOnClickListener
+                    }
+                    chk.rawXrayJson ?: raw
+                } else {
+                    val host = hostInput?.text?.toString()?.trim().orEmpty()
+                    val port = portInput?.text?.toString()?.trim()?.toIntOrNull() ?: 0
+                    val auth = authInput?.text?.toString()?.trim().orEmpty()
+                    if (host.isEmpty() || port !in 1..65535) {
+                        showInAppBanner("لطفاً آدرس سرور و پورت معتبر (1 تا 65535) وارد کنید.", isError = true)
+                        return@setOnClickListener
+                    }
+                    if (scheme !in listOf("socks", "http") && auth.isEmpty()) {
+                        showInAppBanner("لطفاً UUID / رمز عبور / کلید را وارد کنید.", isError = true)
+                        return@setOnClickListener
+                    }
+                    val snellVer = snellVerInput?.text?.toString()?.trim()?.toIntOrNull() ?: 3
+                    if (scheme == "snell" && snellVer !in 1..3) {
+                        showInAppBanner("فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود.", isError = true)
+                        return@setOnClickListener
+                    }
+                    val built = ParsedProxy(
+                        scheme = scheme,
+                        tag = tagInput?.text?.toString()?.trim().orEmpty().ifEmpty { "\${scheme.uppercase(Locale.US)}-$host" },
+                        host = host,
+                        port = port,
+                        idOrPassword = auth,
+                        sni = sniInput?.text?.toString()?.trim().orEmpty().ifEmpty { host },
+                        network = netInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { "tcp" } ?: "tcp",
+                        security = secInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { if (scheme == "anytls" || scheme == "trojan") "tls" else "none" } ?: (if (scheme == "anytls") "tls" else "none"),
+                        path = pathInput?.text?.toString()?.trim()?.ifEmpty { "/" } ?: "/",
+                        wsHost = hostHdrInput?.text?.toString()?.trim().orEmpty(),
+                        fp = fpInput?.text?.toString()?.trim().orEmpty(),
+                        alpn = alpnInput?.text?.toString()?.trim().orEmpty(),
+                        flow = flowInput?.text?.toString()?.trim().orEmpty(),
+                        pbk = pbkInput?.text?.toString()?.trim().orEmpty(),
+                        sid = sidInput?.text?.toString()?.trim().orEmpty(),
+                        allowInsecure = insecureCheck?.isChecked ?: false,
+                        method = if (scheme == "ss") methodInput?.text?.toString()?.trim()?.ifEmpty { "aes-256-gcm" } else userInput?.text?.toString()?.trim()?.ifEmpty { null },
+                        peerPublicKey = wgPeerPubInput?.text?.toString()?.trim().orEmpty(),
+                        localIp = wgAddrInput?.text?.toString()?.trim()?.ifEmpty { "172.16.0.2/32" } ?: "172.16.0.2/32",
+                        snellVersion = snellVer,
+                        snellObfs = snellObfsInput?.text?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
+                        snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else ""
+                    )
+                    if (scheme == "ss") {
+                        val enc = android.util.Base64.encodeToString(
+                            "\${built.method ?: "aes-256-gcm"}:\${built.idOrPassword}".toByteArray(Charsets.UTF_8),
+                            android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE
+                        ).trimEnd('=')
+                        "ss://$enc@\${built.host}:\${built.port}#\${URLEncoder.encode(built.tag, "UTF-8")}"
+                    } else {
+                        RamerConfigEngine.buildProxyUriFromParsed(built)
+                    }
+                }
+
+                if (existingUri != null) {
+                    val idx = savedV2rayUris.indexOf(existingUri)
+                    if (idx >= 0) savedV2rayUris[idx] = builtUri else savedV2rayUris.add(0, builtUri)
+                    v2rayDelayCache.remove(existingUri)
+                } else {
+                    if (builtUri !in savedV2rayUris) savedV2rayUris.add(0, builtUri)
+                }
+                isSyncingV2rayFields = true
+                proxyUriInput.setText(builtUri)
+                isSyncingV2rayFields = false
+                updateV2rayParsedBanner(builtUri)
+                saveV2rayUrisToPrefs()
+                renderSavedV2rayList()
+                renderV2raySubscriptionsUI()
+                selectedProtocol = "v2ray"
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                saveSelectionPrefs()
+                updateProtocolUI()
+                updateRegimeUI()
+                dialog.dismiss()
+                showInAppBanner("کانفیگ «\${cachedParseProxyUri(builtUri)?.tag ?: scheme.uppercase(Locale.US)}» ذخیره شد.")
+            }
+        }
+        val btnCancel = Button(this).apply {
+            text = "انصراف"
+            textSize = 12.5f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
+            setOnClickListener { dialog.dismiss() }
+        }
+        btnRow.addView(btnSave)
+        btnRow.addView(btnCancel)
+        root.addView(btnRow)
+        dialog.show()
+    }
+
+    private fun showV2rayServerMenuDialog(uriStr: String, parsed: ParsedProxy?, isManual: Boolean) {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#475569" else "#94A3B8")
+        val valColor = Color.parseColor(if (isLight) "#0F172A" else "#E2E8F0")
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = parsed?.tag ?: "اطلاعات کانفیگ"
+            textSize = 15.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+        }
+        card.addView(titleTv)
+
+        val trimmed = uriStr.trim()
+        val looksJson = trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.lowercase(Locale.US).startsWith("json://")
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(body)
+        card.addView(scroll)
+
+        fun addInfoRow(label: String, value: String) {
+            if (value.isBlank()) return
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(5)
+                }
+            }
+            val lTv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(subColor)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f)
+            }
+            val vTv = TextView(this).apply {
+                text = value
+                textSize = 11.5f
+                setTextColor(valColor)
+                textDirection = View.TEXT_DIRECTION_LTR
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.58f)
+            }
+            row.addView(lTv)
+            row.addView(vTv)
+            body.addView(row)
+        }
+
+        val prettyJsonText = if (looksJson) {
+            val clean = trimmed.removePrefix("json://").removePrefix("JSON://").trim()
+            try {
+                if (clean.startsWith("[")) JSONArray(clean).toString(2) else JSONObject(clean).toString(2)
+            } catch (_: Throwable) {
+                clean
+            }
+        } else null
+
+        if (prettyJsonText != null) {
+            val lbl = TextView(this).apply {
+                text = "کد کامل کانفیگ (JSON):"
+                textSize = 11.5f
+                setTextColor(subColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(4)
+                }
+            }
+            val codeTv = TextView(this).apply {
+                text = prettyJsonText
+                textSize = 10.5f
+                typeface = android.graphics.Typeface.MONOSPACE
+                textDirection = View.TEXT_DIRECTION_LTR
+                setTextIsSelectable(true)
+                setTextColor(valColor)
+                setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }
+            body.addView(lbl)
+            body.addView(codeTv)
+        } else if (parsed != null) {
+            addInfoRow("پروتکل", parsed.scheme.uppercase(Locale.US))
+            addInfoRow("آدرس سرور", parsed.host)
+            addInfoRow("پورت", parsed.port.toString())
+            addInfoRow("انتقال (Network)", parsed.network)
+            addInfoRow("امنیت", parsed.security)
+            addInfoRow("SNI", parsed.sni)
+            addInfoRow("Host", parsed.wsHost)
+            addInfoRow("Path / Service", if (parsed.serviceName.isNotEmpty()) parsed.serviceName else parsed.path)
+            addInfoRow("Flow", parsed.flow)
+            addInfoRow("Fingerprint", parsed.fp)
+            addInfoRow("ALPN", parsed.alpn)
+            addInfoRow("Reality PBK", if (parsed.pbk.length > 14) parsed.pbk.take(12) + "…" else parsed.pbk)
+            if (parsed.scheme == "snell") {
+                addInfoRow("نسخه Snell", "v\${parsed.snellVersion}")
+                addInfoRow("Obfs", parsed.snellObfs)
+            }
+            if (parsed.idOrPassword.isNotEmpty()) {
+                val masked = if (parsed.idOrPassword.length > 10) parsed.idOrPassword.take(8) + "…" + parsed.idOrPassword.takeLast(3) else "••••••"
+                addInfoRow("کلید / UUID", masked)
+            }
+        } else {
+            addInfoRow("لینک خام", uriStr)
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val actions1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        fun actionBtn(text: String, bgRes: Int, txtColor: Int, weight: Float = 1f, marginEndDp: Int = 0, onClick: () -> Unit): Button =
+            Button(this).apply {
+                this.text = text
+                textSize = 11.5f
+                isAllCaps = false
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(bgRes)
+                setTextColor(txtColor)
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), weight).apply {
+                    if (marginEndDp > 0) marginEnd = dp(marginEndDp)
+                }
+                setOnClickListener { onClick() }
+            }
+
+        actions1.addView(
+            actionBtn(
+                if (prettyJsonText != null) "کپی JSON" else "کپی لینک",
+                R.drawable.bg_btn_tile_active_teal,
+                Color.WHITE,
+                1f,
+                6
+            ) {
+                copyToClipboard(parsed?.tag ?: "کانفیگ", prettyJsonText ?: uriStr)
+            }
+        )
+        actions1.addView(
+            actionBtn("QR کد", idleTileBgRes(), Color.parseColor(if (isLight) "#4F46E5" else "#A5B4FC"), 0.85f, 6) {
+                dialog.dismiss()
+                showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
+            }
+        )
+        actions1.addView(
+            actionBtn("ویرایش", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 0.85f, 0) {
+                dialog.dismiss()
+                val editScheme = if (looksJson) "json" else (parsed?.scheme ?: "vless")
+                showV2rayManualFormDialog(scheme = editScheme, existingUri = if (isManual) uriStr else null)
+            }
+        )
+        card.addView(actions1)
+
+        val actions2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        if (isManual) {
+            actions2.addView(
+                actionBtn("حذف کانفیگ", idleTileBgRes(), Color.parseColor("#EF4444"), 1f, 6) {
+                    dialog.dismiss()
+                    savedV2rayUris.remove(uriStr)
+                    v2rayDelayCache.remove(uriStr)
+                    saveV2rayUrisToPrefs()
+                    renderV2raySubscriptionsUI()
+                    renderSavedV2rayList()
+                }
+            )
+        }
+        actions2.addView(
+            actionBtn("بستن", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 1f, 0) {
+                dialog.dismiss()
+            }
+        )
+        card.addView(actions2)
+        dialog.show()
+    }
+
+    private fun showGlobeIpInfoDialog() {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val labelColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val valColor = Color.parseColor(if (isLight) "#0F172A" else "#E2E8F0")
+
+        val activeCc = lastCountryCode.trim().uppercase(Locale.US).ifEmpty { "DE" }
+        val activeCountryName = RamerConfigEngine.countryPersianName(activeCc).ifEmpty { activeCc }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTv = TextView(this).apply {
+            text = "مسیر اتصال و اطلاعات IP"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeTv = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(labelColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(titleTv)
+        header.addView(closeTv)
+        card.addView(header)
+
+        // Animated route globe: Iran -> connected country
+        val globe = GlobeRouteView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(210)
+            ).apply { topMargin = dp(10) }
+            setRoute(destinationCountryCode = activeCc, dayTheme = isLight)
+        }
+        card.addView(globe)
+
+        // Origin -> Destination flag pill strip
+        val routeStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        val irFlag = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val irText = TextView(this).apply {
+            text = "ایران"
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#F59E0B"))
+        }
+        bindFlagToViews("IR", irFlag, null)
+        val arrowTv = TextView(this).apply {
+            text = "  ←  "
+            textSize = 13f
+            setTextColor(labelColor)
+        }
+        val destFlag = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val destText = TextView(this).apply {
+            text = activeCountryName
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#10B981"))
+        }
+        bindFlagToViews(activeCc, destFlag, null)
+        routeStrip.addView(irFlag)
+        routeStrip.addView(irText)
+        routeStrip.addView(arrowTv)
+        routeStrip.addView(destFlag)
+        routeStrip.addView(destText)
+        card.addView(routeStrip)
+
+        val rowsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        card.addView(rowsContainer)
+
+        fun renderInfo(info: LiveIpInfo?, loading: Boolean) {
+            rowsContainer.removeAllViews()
+            fun row(lbl: String, value: String, copyable: Boolean = false) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(5)
+                    }
+                    if (copyable && value.isNotEmpty() && !loading) {
+                        isClickable = true
+                        setOnClickListener { copyToClipboard(lbl, value) }
+                    }
+                }
+                val lTv = TextView(this).apply {
+                    text = lbl
+                    textSize = 11.5f
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f)
+                }
+                val vTv = TextView(this).apply {
+                    text = if (copyable && value.isNotEmpty() && !loading) "$value  ⧉" else value
+                    textSize = 11.5f
+                    setTypeface(typeface, if (copyable) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    setTextColor(valColor)
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.58f)
+                }
+                r.addView(lTv)
+                r.addView(vTv)
+                rowsContainer.addView(r)
+            }
+
+            if (loading && info == null) {
+                row("وضعیت", "در حال دریافت اطلاعات از طریق تونل…")
+                return
+            }
+            if (info != null && info.ip.isNotEmpty()) {
+                val cc = info.countryCode.ifEmpty { activeCc }
+                globe.setRoute(destinationCountryCode = cc, destinationLat = info.lat, destinationLon = info.lon, dayTheme = isLight)
+                bindFlagToViews(cc, destFlag, null)
+                destText.text = RamerConfigEngine.countryPersianName(cc).ifEmpty { info.countryName.ifEmpty { cc } }
+                row("آی‌پی خروجی", info.ip, copyable = true)
+                val locParts = listOfNotNull(
+                    info.city.takeIf { it.isNotBlank() },
+                    info.region.takeIf { it.isNotBlank() },
+                    info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
+                ).joinToString("، ")
+                row("موقعیت", locParts)
+                if (info.lat != null && info.lon != null) {
+                    row("مختصات", String.format(Locale.US, "%.2f, %.2f", info.lat, info.lon))
+                }
+                val dcName = info.org.ifEmpty { info.isp }
+                if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                if (info.asn.isNotEmpty()) row("ASN", info.asn)
+                if (info.ipTypeLabel.isNotEmpty()) row("نوع آی‌پی", info.ipTypeLabel)
+            } else {
+                row("آی‌پی خروجی", "در دسترس نیست (تلاش مجدد)")
+                row("کشور", activeCountryName)
+            }
+            val protoLabel = when (selectedProtocol) {
+                "tor" -> "Tor (\${if (switchTorViaAether.isChecked) "Aether ← Tor" else "مستقیم"})"
+                "psiphon" -> "Psiphon"
+                "v2ray" -> "V2Ray / Xray"
+                "dns" -> "DNS Tunnel"
+                "relay" -> "IKEv2"
+                else -> "Aether"
+            }
+            row("پروتکل فعال", protoLabel)
+            if (connectedSinceMs > 0L) {
+                val sec = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                row("مدت اتصال", String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60))
+            }
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeTv.setOnClickListener { dialog.dismiss() }
+
+        val cacheValid = cachedLiveIpInfo != null &&
+            cachedLiveIpCountryKey == activeCc &&
+            (System.currentTimeMillis() - cachedLiveIpFetchedAtMs) < 90_000L
+
+        if (cacheValid) {
+            renderInfo(cachedLiveIpInfo, loading = false)
+        } else {
+            renderInfo(cachedLiveIpInfo?.takeIf { cachedLiveIpCountryKey == activeCc }, loading = true)
+            fetchLiveIpInfoAsync(activeCc) { info ->
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    renderInfo(info, loading = false)
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun fetchLiveIpInfoAsync(expectedCc: String, onDone: (LiveIpInfo?) -> Unit) {
+        if (liveIpFetchInFlight) return
+        liveIpFetchInFlight = true
+        Thread({
+            var result: LiveIpInfo? = null
+            fun httpGetJson(urlStr: String): JSONObject? {
+                return try {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                        requestMethod = "GET"
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("User-Agent", "RAM-VPN/1.3.5")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            JSONObject(text)
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+            try {
+                // 1) api.ipapi.is (HTTPS only, rich datacenter/ISP/type fields — no fraud/quality score shown)
+                httpGetJson("https://api.ipapi.is/")?.let { obj ->
+                    val ip = obj.optString("ip", "").trim()
+                    if (ip.isNotEmpty()) {
+                        val loc = obj.optJSONObject("location")
+                        val comp = obj.optJSONObject("company")
+                        val asnObj = obj.optJSONObject("asn")
+                        val flags = mutableListOf<String>()
+                        when {
+                            obj.optBoolean("is_datacenter", false) -> flags.add("Datacenter")
+                            obj.optBoolean("is_mobile", false) -> flags.add("Mobile")
+                            comp?.optString("type", "").equals("isp", ignoreCase = true) -> flags.add("Residential / ISP")
+                        }
+                        if (obj.optBoolean("is_tor", false)) flags.add("Tor")
+                        if (obj.optBoolean("is_vpn", false)) flags.add("VPN")
+                        if (obj.optBoolean("is_proxy", false)) flags.add("Proxy")
+                        val latVal = loc?.optDouble("latitude", Double.NaN)?.takeIf { !it.isNaN() }
+                        val lonVal = loc?.optDouble("longitude", Double.NaN)?.takeIf { !it.isNaN() }
+                        val asnNum = asnObj?.optInt("asn", 0) ?: 0
+                        result = LiveIpInfo(
+                            ip = ip,
+                            countryCode = loc?.optString("country_code", "")?.uppercase(Locale.US).orEmpty(),
+                            countryName = loc?.optString("country", "").orEmpty(),
+                            city = loc?.optString("city", "").orEmpty(),
+                            region = loc?.optString("state", "").orEmpty(),
+                            lat = latVal,
+                            lon = lonVal,
+                            org = comp?.optString("name", "").orEmpty().ifEmpty { asnObj?.optString("org", "").orEmpty() },
+                            isp = asnObj?.optString("org", "").orEmpty(),
+                            asn = if (asnNum > 0) "AS$asnNum" else "",
+                            ipTypeLabel = flags.joinToString(" · "),
+                            source = "ipapi.is"
+                        )
+                    }
+                }
+                // 2) Fallback: ipwho.is
+                if (result == null) {
+                    httpGetJson("https://ipwho.is/")?.let { obj ->
+                        if (obj.optBoolean("success", false)) {
+                            val ip = obj.optString("ip", "").trim()
+                            val connObj = obj.optJSONObject("connection")
+                            val secObj = obj.optJSONObject("security")
+                            val flags = mutableListOf<String>()
+                            if (secObj?.optBoolean("tor", false) == true) flags.add("Tor")
+                            if (secObj?.optBoolean("vpn", false) == true) flags.add("VPN")
+                            if (secObj?.optBoolean("proxy", false) == true) flags.add("Proxy")
+                            if (secObj?.optBoolean("hosting", false) == true) flags.add("Datacenter")
+                            val asnNum = connObj?.optInt("asn", 0) ?: 0
+                            result = LiveIpInfo(
+                                ip = ip,
+                                countryCode = obj.optString("country_code", "").uppercase(Locale.US),
+                                countryName = obj.optString("country", ""),
+                                city = obj.optString("city", ""),
+                                region = obj.optString("region", ""),
+                                lat = obj.optDouble("latitude", Double.NaN).takeIf { !it.isNaN() },
+                                lon = obj.optDouble("longitude", Double.NaN).takeIf { !it.isNaN() },
+                                org = connObj?.optString("org", "").orEmpty(),
+                                isp = connObj?.optString("isp", "").orEmpty(),
+                                asn = if (asnNum > 0) "AS$asnNum" else "",
+                                ipTypeLabel = flags.joinToString(" · "),
+                                source = "ipwho.is"
+                            )
+                        }
+                    }
+                }
+                // 3) Fallback: ipinfo.io/json
+                if (result == null) {
+                    httpGetJson("https://ipinfo.io/json")?.let { obj ->
+                        val ip = obj.optString("ip", "").trim()
+                        if (ip.isNotEmpty()) {
+                            val locPair = obj.optString("loc", "").split(",")
+                            val latVal = locPair.getOrNull(0)?.trim()?.toDoubleOrNull()
+                            val lonVal = locPair.getOrNull(1)?.trim()?.toDoubleOrNull()
+                            val orgStr = obj.optString("org", "")
+                            val asnTok = if (orgStr.startsWith("AS")) orgStr.substringBefore(" ") else ""
+                            val orgName = if (orgStr.startsWith("AS")) orgStr.substringAfter(" ", orgStr) else orgStr
+                            result = LiveIpInfo(
+                                ip = ip,
+                                countryCode = obj.optString("country", "").uppercase(Locale.US),
+                                countryName = obj.optString("country", ""),
+                                city = obj.optString("city", ""),
+                                region = obj.optString("region", ""),
+                                lat = latVal,
+                                lon = lonVal,
+                                org = orgName,
+                                isp = orgName,
+                                asn = asnTok,
+                                ipTypeLabel = "",
+                                source = "ipinfo.io"
+                            )
+                        }
+                    }
+                }
+            } finally {
+                liveIpFetchInFlight = false
+            }
+
+            if (result != null) {
+                cachedLiveIpInfo = result
+                cachedLiveIpCountryKey = expectedCc
+                cachedLiveIpFetchedAtMs = System.currentTimeMillis()
+            }
+            runOnUiThread { onDone(result) }
+        }, "ramer-ip-info").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun isWarpPsiphonPrivacyAccepted(): Boolean =
@@ -61443,7 +64163,7 @@ class MainActivity : AppCompatActivity() {
         isFreeRepoConnection: Boolean = false
     ) {
         val effectiveCustomSni = if (applyCustomSni) customSniInput.text.toString() else ""
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+        val xrayJson = if (parsed.scheme == "anytls" || parsed.scheme == "snell") "" else RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
             regime = currentRegime,
             customSni = effectiveCustomSni,
@@ -65184,6 +67904,7 @@ class RamerVpnService : VpnService() {
         var localHttpAddr = "127.0.0.1:10809"
         var psiphonViaAether = true
         var torViaAether = true
+        var torTunnelType = "auto"
         var torSocksPort = 19050
         var torControlPort = 19051
         var torExitCountry = ""
@@ -65209,6 +67930,7 @@ class RamerVpnService : VpnService() {
             localHttpAddr = obj.optString("local_http_addr", "127.0.0.1:10809")
             psiphonViaAether = obj.optBoolean("psiphon_via_aether", true)
             torViaAether = obj.optBoolean("tor_via_aether", true)
+            torTunnelType = obj.optString("tor_tunnel_type", "auto").trim().lowercase(java.util.Locale.US).ifEmpty { "auto" }
             torSocksPort = obj.optInt("tor_socks_port", 19050).coerceIn(1024, 65535)
             torControlPort = obj.optInt("tor_control_port", 19051).coerceIn(1024, 65535)
             torExitCountry = obj.optString("tor_exit_country", "").trim()
@@ -65234,7 +67956,7 @@ class RamerVpnService : VpnService() {
                 }
             }
             modeLabel = when (tunnelMode) {
-                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
+                "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> "V2Ray / Xray"
                 "psiphon" -> if (psiphonViaAether) "Aether ← Psiphon" else "Psiphon رایگان"
                 "tor", "onion", "tor-aether" -> if (torViaAether) "Aether ← Tor" else "Tor رایگان"
                 "ikev2", "relay", "ikev2-eap" -> if (ikev2ViaAether) "Aether ← IKEv2" else "IKEv2 EAP"
@@ -65537,7 +68259,8 @@ class RamerVpnService : VpnService() {
                                 controlPort = torControlPort,
                                 upstreamSocksProxy = upstreamArg,
                                 exitCountry = torExitCountry,
-                                rawBridges = torBridges
+                                rawBridges = torBridges,
+                                tunnelType = torTunnelType
                             )
                             if (!ok && sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
                                 shutdownTunnelAndService(
@@ -66111,7 +68834,7 @@ class RamerVpnService : VpnService() {
 }
 `;
 
-  const readme = `# ${safeName} — RAM VPN (v${safeVersion})
+  const readme = `# ${safeName} — RAM VPN (v${safeVersion} Pre-release)
 
 پروژه **${safeName}** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
@@ -66127,8 +68850,9 @@ class RamerVpnService : VpnService() {
 - **بانک بیش از ۱۰۰۰ SNI لیست سفید MASQUE**: همراه با قابلیت **پینگ و رتبه‌بندی موجی** و گزینه **اسکن عمیق (Deep MASQUE SNI)** برای عبور از فیلترینگ‌های سخت‌گیرانه.
 - **تنظیم شخصی سخت‌گیرانه (IP / پورت / SNI) و بخش کشویی تنظیمات پیشرفته**: در صورت فعال‌سازی کلید «تنظیم شخصی»، اتصال فقط روی آی‌پی و پورت مشخص‌شده بررسی می‌شود و تنظیمات پیشرفته به‌صورت کشویی و انیمیشنی در دسترس هستند.
 
-### ۲. موتور رایگان Tor (جدید در نسخه 1.3.0)
+### ۲. موتور رایگان Tor
 - قرارگیری دکمه **رایگان Tor** در کنار V2Ray در صفحه اصلی با قابلیت اتصال مستقیم یا زنجیره‌ای **Aether ← Tor** (به‌صورت پیش‌فرض روشن و بهینه‌سازی‌شده بر اساس هسته Aether برای اتصال سریع‌تر).
+- **انتخابگر «نوع تونل» (جدید در 1.3.5)**: انتخاب بین **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **Snowflake**، **WebTunnel** و **obfs4** با بررسی امن وجود باینری افزونه بومی (\`libsnowflake.so\` / \`liblyrebird.so\`) و راهنمای شفاف فارسی.
 - **انتخاب ۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، از جمله دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد رله خروجی)، با جستجوی سریع فارسی/انگلیسی و **پرچم‌های رسمی TossFace** هم در دکمه انتخاب، هم در لیست و هم در صفحه اصلی.
 - **تشخیص مطمئن و سه‌لایه کشور متصل‌شده در صفحه اصلی**: استعلام فوری از \`ControlPort\` محلی Tor (\`circuit-status → ns/id → ip-to-country\`)، بررسی جایگزین با سرورهای سازگار با Tor (\`ifconfig.co\` و \`ipinfo.io\`) و به‌روزرسانی خودکار هنگام زدن دکمه **هویت جدید (\`NEWNYM\`)**.
 - پشتیبانی از \`CookieAuthentication\`، پیکربندی استاندارد \`GeoIPv6File\` بدون گزینه‌های تداخلی، اعتبارسنجی پروکسی بالادستی و نمایش دقیق هشدارهای \`[warn]\`.
@@ -66138,10 +68862,12 @@ class RamerVpnService : VpnService() {
 - پشتیبانی از **حالت خودکار Beast Mode (۵۰ ورکر همزمان)** و اسکن عمیق CDN برای یافتن سریع‌ترین مسیرهای \`Fastly\` و \`Akamai\` (شامل \`Fronted-Meek\`، \`OSSH\`، \`QUIC\` و مسیرهای بدون SNI / TLS بهینه‌شده).
 - پشتیبانی از **تنظیمات پروکسی HTTP** (استفاده از تنظیمات شبکه سیستم یا تنظیم دستی آدرس/پورت با احراز هویت کامل شامل نام کاربری، رمز عبور و دامنه) و همچنین اتصال **مستقیم** یا زنجیره‌ای **Aether ← Psiphon**.
 
-### ۴. V2Ray / Xray / WireGuard / AmneziaWG / SOCKS / HTTP
-- پشتیبانی کامل از پروتکل‌های **VLESS** (شامل **Reality**، **XTLS Vision** و **Post-Quantum VLESS Encryption**)، **VMess**، **Trojan**، **Shadowsocks**، **SOCKS5** و **HTTP Proxy**.
+### ۴. V2Ray / Xray / AnyTLS / Snell / WireGuard / AmneziaWG / SOCKS / HTTP
+- پشتیبانی کامل از پروتکل‌های **VLESS** (شامل **Reality**، **XTLS Vision** و **Post-Quantum VLESS Encryption**)، **VMess**، **Trojan**، **Shadowsocks**، **AnyTLS**، **Snell (v1–v3)**، **SOCKS5** و **HTTP Proxy**.
+- **جریان جدید «+ اضافه کردن دستی» (جدید در 1.3.5)**: انتخابگر تمیز نوع پروتکل و باز شدن فرم اختصاصی فقط با فیلدهای مربوط به همان پروتکل (بدون پیچیدگی و شلوغی اضافی).
+- **منوی سه‌نقطه (\`⋮\`) روی تمام سرورها (جدید در 1.3.5)**: نمایش مرتب اطلاعات فنی کانفیگ، نمایش کد قالب‌بندی‌شده JSON با دکمه کپی، QR کد، ویرایش و حذف.
+- **پشتیبانی سبک و بومی از AnyTLS و Snell v1–v3** مستقیم در هسته Go بدون حجیم‌سازی APK با sing-box (نسخه‌های ۴ و ۵ Snell اختصاصی Surge هستند).
 - **پشتیبانی کامل از WireGuard و AmneziaWG** با تمام پارامترهای ضدشناسایی (\`Jc\`، \`Jmin\`، \`Jmax\`، \`S1\`، \`S2\`، \`H1..H4\` و بسته‌های \`CPS I1..I5\`)، رفع خطای \`amnezia bind closed\` و پشتیبانی از لینک‌های خاص دارای براکت (\`[host:port/]:port\`).
-- **ویرایشگر دستی کامل به سبک v2rayNG** با انتخابگرهای کامل برای تنظیمات کانفیگ و پشتیبانی از **کانفیگ‌های سفارشی JSON و JSONC** و لینک‌های \`json://\` (شامل ساختارهای Xray v26) و **NAT64 IPv6 Outer TUN**.
 - مدیریت کامل **سابسکریپشن (Subscription)**: نمایش نام اشتراک، حجم مصرفی/باقی‌مانده، تاریخ انقضا، به‌روزرسانی خودکار ۶۰ دقیقه‌ای و امکان جداسازی تب **دستی (Manual)** و **اشتراک (Sub)**.
 
 ### ۵. موتور اختصاصی IKEv2 (EAP)
@@ -66176,6 +68902,13 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.5 (Pre-release)
+- افزودن انتخابگر **«نوع تونل»** در تنظیمات **Tor** (\`خودکار\`، \`مستقیم / Vanilla\`، \`Snowflake\`، \`WebTunnel\` و \`obfs4\`) با بررسی امن وجود باینری افزونه بومی و حفظ پیش‌فرض روشن **Aether ← Tor**.
+- جایگزینی ویرایشگر قبلی V2Ray با جریان مرتب **«+ اضافه کردن دستی»** (انتخاب نوع پروتکل و باز شدن فرم اختصاصی همان پروتکل).
+- افزودن منوی سه‌نقطه (**\`⋮\`**) روی تمام سرورهای V2Ray (دستی و اشتراک) برای نمایش جزئیات فنی، کد قالب‌بندی‌شده JSON، کپی، QR، ویرایش و حذف.
+- افزودن پشتیبانی سبک و بومی از **AnyTLS** و **Snell (v1–v3)** در هسته Go، اندروید و وب.
+- افزودن صفحه انیمیشنی **کره زمین (\`GlobeRouteView\`)** و اطلاعات زنده **IP** از طریق دکمه \`?\` کنار کشور متصل‌شده (مسیر از ایران تا کشور مقصد، IP خروجی، موقعیت، دیتاسنتر/ISP، ASN و نوع IP از طریق HTTPS درون تونل، بدون نمایش امتیاز کیفیت آی‌پی).
 
 ## خلاصه تغییرات مهم تا نسخه رسمی 1.3.0
 - افزودن پروتکل رایگان **Tor** (کنار V2Ray) همراه با اتصال زنجیره‌ای **Aether ← Tor**، دکمه **هویت جدید (\`NEWNYM\`)**، اصلاح \`GeoIPv6File\` و پیام‌های خطای \`[warn]\`.
@@ -66862,6 +69595,24 @@ class RamerVpnService : VpnService() {
       language: "kotlin",
       description: "مدیریت فرآیند بومی libtor.so (احراز هویت Cookie، کشور خروجی، پل‌های سفارشی و SIGNAL NEWNYM)",
       content: torProcessManagerKt,
+    },
+    {
+      path: "core/transport/anytls_snell.go",
+      language: "go",
+      description: "پشتیبانی سبک و بومی از پروتکل‌های AnyTLS و Snell (v1–v3) در هسته Go بدون نیاز به sing-box",
+      content: goAnyTlsSnell,
+    },
+    {
+      path: "core/transport/anytls_snell_test.go",
+      language: "go",
+      description: "تست واحد پارسرهای AnyTLS و Snell v1–v3",
+      content: goAnyTlsSnellTest,
+    },
+    {
+      path: `android/app/src/main/java/${pkgPath}/GlobeRouteView.kt`,
+      language: "kotlin",
+      description: "نمایش انیمیشنی کره زمین و مسیر اتصال از ایران تا کشور مقصد (Canvas خالص 60fps)",
+      content: globeRouteViewKt,
     },
         ]
       : []),

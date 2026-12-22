@@ -175,6 +175,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_PSIPHON_SSH_USER = "psiphon_ssh_user"
         private const val KEY_PSIPHON_SSH_PASS = "psiphon_ssh_pass"
         private const val KEY_TOR_VIA_AETHER = "tor_via_aether"
+        private const val KEY_TOR_TUNNEL_TYPE = "tor_tunnel_type"
         private const val KEY_TOR_EXIT_COUNTRY = "tor_exit_country"
         private const val KEY_TOR_BRIDGES = "tor_bridges"
         private const val KEY_DNS_ENGINE = "dns_engine"
@@ -270,6 +271,7 @@ class MainActivity : AppCompatActivity() {
     private var aetherAdvancedSectionOpen = false
     private var ikev2AddConfigSectionOpen = false
     private var torAdvancedSectionOpen = false
+    private var torTunnelType = "auto"
     private var torExitCountry = "auto"
     @Volatile
     private var torLiveExitCountry = ""
@@ -279,6 +281,28 @@ class MainActivity : AppCompatActivity() {
     private var torCountryProbeInFlight = false
     @Volatile
     private var torPreferLiveCountryAfterNym = false
+    private data class LiveIpInfo(
+        val ip: String = "",
+        val countryCode: String = "",
+        val countryName: String = "",
+        val city: String = "",
+        val region: String = "",
+        val lat: Double? = null,
+        val lon: Double? = null,
+        val org: String = "",
+        val isp: String = "",
+        val asn: String = "",
+        val ipTypeLabel: String = "",
+        val source: String = ""
+    )
+    @Volatile
+    private var cachedLiveIpInfo: LiveIpInfo? = null
+    @Volatile
+    private var cachedLiveIpCountryKey = ""
+    @Volatile
+    private var cachedLiveIpFetchedAtMs = 0L
+    @Volatile
+    private var liveIpFetchInFlight = false
     private var warpScanIpMode = "all" // "all" | "ipv4" | "ipv6"
     private var connectionMode = "vpn" // "vpn" | "proxy"
     private var isSyncingProxyFields = false
@@ -473,6 +497,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectedFlagImage: ImageView
     private lateinit var connectedFlagText: TextView
     private lateinit var connectedCountryNameText: TextView
+    private lateinit var connectedCountryInfoBtn: TextView
     private lateinit var connectionTimerText: TextView
     private lateinit var homeLivePingBadge: LinearLayout
     private lateinit var homeLivePingText: TextView
@@ -523,6 +548,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var torExitCountryPickerBtn: LinearLayout
     private lateinit var torExitCountryFlagImage: ImageView
     private lateinit var torExitCountryPickerText: TextView
+    private lateinit var torTunnelTypePickerBtn: LinearLayout
+    private lateinit var torTunnelTypePickerText: TextView
     private lateinit var btnToggleTorAdvanced: Button
     private lateinit var torAdvancedSection: LinearLayout
     private lateinit var torBridgesInput: EditText
@@ -1666,6 +1693,12 @@ class MainActivity : AppCompatActivity() {
         connectedFlagImage = findViewById(R.id.connectedFlagImage)
         connectedFlagText = findViewById(R.id.connectedFlagText)
         connectedCountryNameText = findViewById(R.id.connectedCountryNameText)
+        connectedCountryInfoBtn = findViewById(R.id.connectedCountryInfoBtn)
+        connectedCountryBadge.setOnClickListener {
+            if (connectionState == "connected") {
+                showGlobeIpInfoDialog()
+            }
+        }
         connectionTimerText = findViewById(R.id.connectionTimerText)
         homeLivePingBadge = findViewById(R.id.homeLivePingBadge)
         homeLivePingText = findViewById(R.id.homeLivePingText)
@@ -1715,6 +1748,8 @@ class MainActivity : AppCompatActivity() {
         torExitCountryPickerBtn = findViewById(R.id.torExitCountryPickerBtn)
         torExitCountryFlagImage = findViewById(R.id.torExitCountryFlagImage)
         torExitCountryPickerText = findViewById(R.id.torExitCountryPickerText)
+        torTunnelTypePickerBtn = findViewById(R.id.torTunnelTypePickerBtn)
+        torTunnelTypePickerText = findViewById(R.id.torTunnelTypePickerText)
         btnToggleTorAdvanced = findViewById(R.id.btnToggleTorAdvanced)
         torAdvancedSection = findViewById(R.id.torAdvancedSection)
         torBridgesInput = findViewById(R.id.torBridgesInput)
@@ -2225,6 +2260,8 @@ class MainActivity : AppCompatActivity() {
         switchPsiphonBeastMode.isChecked = prefs.getBoolean(KEY_PSIPHON_BEAST_MODE, true)
         switchPsiphonDeepScan.isChecked = prefs.getBoolean(KEY_PSIPHON_DEEP_SCAN, false)
         switchTorViaAether.isChecked = prefs.getBoolean(KEY_TOR_VIA_AETHER, true)
+        torTunnelType = prefs.getString(KEY_TOR_TUNNEL_TYPE, "auto") ?: "auto"
+        if (RamerConfigEngine.TOR_TUNNEL_TYPES.none { it.first == torTunnelType }) torTunnelType = "auto"
         torExitCountry = prefs.getString(KEY_TOR_EXIT_COUNTRY, "auto") ?: "auto"
         if (RamerConfigEngine.TOR_EXIT_COUNTRIES.none { it.first == torExitCountry }) torExitCountry = "auto"
         torBridgesInput.setText(prefs.getString(KEY_TOR_BRIDGES, "") ?: "")
@@ -3082,6 +3119,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        torTunnelTypePickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب نوع تونل Tor",
+                options = RamerConfigEngine.TOR_TUNNEL_TYPES,
+                selectedKey = torTunnelType,
+                searchable = false
+            ) { _, key ->
+                if (key == torTunnelType) return@showOptionPickerDialog
+                torTunnelType = key
+                saveTorPrefs()
+                updateTorUI()
+                if (key in listOf("webtunnel", "obfs4", "direct") && !torAdvancedSectionOpen) {
+                    torAdvancedSectionOpen = true
+                    animateCollapsibleSection(torAdvancedSection, true)
+                    btnToggleTorAdvanced.text = "تنظیمات پیشرفته ▴"
+                }
+                if (key == "snowflake" && !TorProcessManager.hasSnowflakePlugin(this)) {
+                    showInAppBanner("توجه: افزونه libsnowflake.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
+                } else if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
+                    showInAppBanner("توجه: افزونه liblyrebird.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
+                }
+            }
+        }
         btnToggleTorAdvanced.setOnClickListener {
             torAdvancedSectionOpen = !torAdvancedSectionOpen
             animateCollapsibleSection(torAdvancedSection, torAdvancedSectionOpen)
@@ -3164,9 +3224,7 @@ class MainActivity : AppCompatActivity() {
         btnImportV2raySubQr.setOnClickListener { launchQrImportOptions("v2ray_sub") }
 
         btnToggleV2rayManualEditor.setOnClickListener {
-            v2rayManualEditorOpen = !v2rayManualEditorOpen
-            v2rayManualEditorBox.visibility = if (v2rayManualEditorOpen) View.VISIBLE else View.GONE
-            btnToggleV2rayManualEditor.text = if (v2rayManualEditorOpen) "بستن ویرایشگر ▴" else "ویرایش دستی ▾"
+            showV2rayProtocolPickerDialog()
         }
 
         btnToggleV2rayAdvancedFields.setOnClickListener {
@@ -3308,7 +3366,7 @@ class MainActivity : AppCompatActivity() {
         btnLoadSampleUri.setOnClickListener {
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
-            btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             isSyncingV2rayFields = true
             proxyUriInput.setText(RamerConfigEngine.SAMPLE_VLESS_URI)
             isSyncingV2rayFields = false
@@ -6851,7 +6909,7 @@ class MainActivity : AppCompatActivity() {
             val (_, err) = RamerConfigEngine.parseProxyUri(clipText)
             v2rayManualEditorOpen = true
             v2rayManualEditorBox.visibility = View.VISIBLE
-            btnToggleV2rayManualEditor.text = "بستن ویرایشگر ▴"
+            btnToggleV2rayManualEditor.text = "+ اضافه کردن دستی"
             saveV2rayUrisToPrefs()
             showInAppBanner(err ?: "ساختار لینک یا JSON معتبر نیست.", isError = true)
             if (autoSelect) {
@@ -7017,7 +7075,7 @@ class MainActivity : AppCompatActivity() {
         adBlocker: Boolean
     ): String {
         val parsed = cachedParseProxyUri(uriStr) ?: return "نامعتبر"
-        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg" || parsed.scheme == "anytls" || parsed.scheme == "snell") {
             RamerConfigEngine.buildNativeTunnelProfile(
                 mode = parsed.scheme,
                 regime = currentRegime,
@@ -7669,7 +7727,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun probeFreeUriMultiPing(uriStr: String, probeTimeoutMs: Long = 2200L): FreeDelayProbe {
         val parsed = cachedParseProxyUri(uriStr) ?: return FreeDelayProbe(false, -1L, -1L, -1L, 0L, false)
-        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg") {
+        val payload = if (parsed.scheme == "wireguard" || parsed.scheme == "amneziawg" || parsed.scheme == "anytls" || parsed.scheme == "snell") {
             val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
                 mode = parsed.scheme,
                 regime = currentRegime,
@@ -8104,6 +8162,25 @@ class MainActivity : AppCompatActivity() {
                     showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
                 }
             }
+            val moreBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    (34 * d).toInt(),
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showV2rayServerMenuDialog(uriStr, parsed, isManual = false)
+                }
+            }
             val pingBtn = Button(this).apply {
                 textSize = 10.5f
                 setAllCaps(false)
@@ -8114,8 +8191,8 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
             row.addView(tv)
-            row.addView(qrBtn)
             row.addView(pingBtn)
+            row.addView(moreBtn)
             v2raySubNodesContainer.addView(row)
             v2raySubNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
         }
@@ -8238,6 +8315,25 @@ class MainActivity : AppCompatActivity() {
                     showConfigShareDialog(parsed?.tag ?: "کانفیگ دستی", uriStr)
                 }
             }
+            val moreBtn = Button(this).apply {
+                text = "⋮"
+                textSize = 15f
+                setAllCaps(false)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(idleTileBgRes())
+                setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    (34 * d).toInt(),
+                    (32 * d).toInt()
+                ).apply { marginEnd = (4 * d).toInt() }
+                setOnClickListener {
+                    showV2rayServerMenuDialog(uriStr, parsed, isManual = true)
+                }
+            }
             val pingBtn = Button(this).apply {
                 textSize = 10.5f
                 setAllCaps(false)
@@ -8263,8 +8359,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             row.addView(tv)
-            row.addView(qrBtn)
             row.addView(pingBtn)
+            row.addView(moreBtn)
             row.addView(del)
             savedConfigsContainer.addView(row)
             v2rayManualNodeHolders.add(V2rayNodeRowHolder(uriStr, parsed, row, tv, pingBtn))
@@ -10026,6 +10122,7 @@ class MainActivity : AppCompatActivity() {
     private fun saveTorPrefs() {
         appPrefs().edit()
             .putBoolean(KEY_TOR_VIA_AETHER, switchTorViaAether.isChecked)
+            .putString(KEY_TOR_TUNNEL_TYPE, torTunnelType)
             .putString(KEY_TOR_EXIT_COUNTRY, torExitCountry)
             .putString(KEY_TOR_BRIDGES, torBridgesInput.text.toString().trim())
             .apply()
@@ -10039,8 +10136,20 @@ class MainActivity : AppCompatActivity() {
         if (::torExitCountryFlagImage.isInitialized) {
             bindFlagToViews(torExitCountry, torExitCountryFlagImage, null)
         }
+        if (::torTunnelTypePickerText.isInitialized) {
+            val tunnelLabel = RamerConfigEngine.TOR_TUNNEL_TYPES.firstOrNull { it.first == torTunnelType }?.second
+                ?: "خودکار (پیش‌فرض هوشمند)"
+            torTunnelTypePickerText.text = "نوع تونل Tor: $tunnelLabel"
+        }
         val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
-        torStatusHint.text = "حالت فعلی: $chainText · رایگان و بدون نیاز به کلید"
+        val tunnelShort = when (torTunnelType) {
+            "direct" -> "مستقیم"
+            "snowflake" -> "Snowflake"
+            "webtunnel" -> "WebTunnel"
+            "obfs4" -> "obfs4"
+            else -> "خودکار"
+        }
+        torStatusHint.text = "حالت فعلی: $chainText · تونل: $tunnelShort · رایگان و بدون نیاز به کلید"
     }
 
     private fun startIsolatedTorConnection() {
@@ -10100,6 +10209,7 @@ class MainActivity : AppCompatActivity() {
             aiUnlockEnabled = chkAiUnlock.isChecked,
             aiUnlockDns = aiUnlockDnsInput.text.toString().trim(),
             torViaAether = viaAether,
+            torTunnelType = torTunnelType,
             torExitCountry = torExitCountry,
             torBridges = torBridgesInput.text.toString().trim(),
             torSocksPort = 19050,
@@ -10107,6 +10217,913 @@ class MainActivity : AppCompatActivity() {
             torCookiePath = torCookiePath
         )
         startVpnWithProfile(nativeJson)
+    }
+
+    private fun showV2rayProtocolPickerDialog() {
+        if (isFinishing || isDestroyed) return
+        val protocols = listOf(
+            "vless" to "VLESS (Reality / TLS / WS / gRPC / XHTTP)",
+            "vmess" to "VMess (TLS / WS / TCP)",
+            "trojan" to "Trojan (TLS / Reality / WS / gRPC)",
+            "ss" to "Shadowsocks (SS)",
+            "anytls" to "AnyTLS (پشتیبانی بومی RAM)",
+            "snell" to "Snell v1–v3 (پشتیبانی بومی RAM)",
+            "wireguard" to "WireGuard / AmneziaWG",
+            "socks" to "SOCKS5",
+            "http" to "HTTP / HTTPS Proxy",
+            "json" to "JSON سفارشی (Xray / V2Ray)"
+        )
+        showOptionPickerDialog(
+            title = "اضافه کردن دستی کانفیگ",
+            options = protocols,
+            selectedKey = ""
+        ) { _, key ->
+            showV2rayManualFormDialog(scheme = key, existingUri = null)
+        }
+    }
+
+    private fun showV2rayManualFormDialog(scheme: String, existingUri: String? = null) {
+        if (isFinishing || isDestroyed) return
+        val existing = existingUri?.let { cachedParseProxyUri(it) }
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val inputTextColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val inputBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val header = TextView(this).apply {
+            val act = if (existingUri != null) "ویرایش" else "افزودن"
+            text = "$act کانفیگ ${scheme.uppercase(Locale.US)}"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+        }
+        root.addView(header)
+
+        if (scheme == "snell") {
+            val note = TextView(this).apply {
+                text = "نکته: نسخه‌های ۱ تا ۳ پشتیبانی می‌شوند (نسخه‌های ۴ و ۵ اختصاصی Surge هستند)."
+                textSize = 11f
+                setTextColor(Color.parseColor(if (isLight) "#B45309" else "#FBBF24"))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(4)
+                }
+            }
+            root.addView(note)
+        }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(form)
+        root.addView(scroll)
+
+        fun addField(label: String, initial: String, hint: String = "", ltr: Boolean = true, numeric: Boolean = false, multiLine: Boolean = false): EditText {
+            val lbl = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(hintColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8)
+                    bottomMargin = dp(3)
+                }
+            }
+            val et = EditText(this).apply {
+                setText(initial)
+                this.hint = hint
+                setHintTextColor(Color.parseColor("#64748B"))
+                setTextColor(inputTextColor)
+                textSize = 12.5f
+                setBackgroundResource(inputBg)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                textDirection = if (ltr) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_RTL
+                inputType = when {
+                    multiLine -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    numeric -> InputType.TYPE_CLASS_NUMBER
+                    else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                }
+                if (multiLine) {
+                    minLines = 6
+                    maxLines = 12
+                    gravity = Gravity.TOP or Gravity.START
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    textSize = 11f
+                } else {
+                    isSingleLine = true
+                }
+            }
+            form.addView(lbl)
+            form.addView(et)
+            return et
+        }
+
+        val jsonInput: EditText?
+        val tagInput: EditText?
+        val hostInput: EditText?
+        val portInput: EditText?
+        val authInput: EditText?
+        val userInput: EditText?
+        val netInput: EditText?
+        val secInput: EditText?
+        val sniInput: EditText?
+        val pathInput: EditText?
+        val hostHdrInput: EditText?
+        val pbkInput: EditText?
+        val sidInput: EditText?
+        val fpInput: EditText?
+        val flowInput: EditText?
+        val methodInput: EditText?
+        val alpnInput: EditText?
+        val snellVerInput: EditText?
+        val snellObfsInput: EditText?
+        val wgPeerPubInput: EditText?
+        val wgAddrInput: EditText?
+        val insecureCheck: CheckBox?
+
+        if (scheme == "json") {
+            val initJson = existingUri?.let {
+                try {
+                    val trimmed = it.trim().removePrefix("json://").trim()
+                    if (trimmed.startsWith("{")) JSONObject(trimmed).toString(2) else it
+                } catch (_: Throwable) { it }
+            } ?: "{\n  \"remarks\": \"Custom-JSON\",\n  \"outbounds\": []\n}"
+            jsonInput = addField("کد JSON کانفیگ Xray / V2Ray", initJson, "{...}", ltr = true, multiLine = true)
+            tagInput = null; hostInput = null; portInput = null; authInput = null; userInput = null
+            netInput = null; secInput = null; sniInput = null; pathInput = null; hostHdrInput = null
+            pbkInput = null; sidInput = null; fpInput = null; flowInput = null; methodInput = null
+            alpnInput = null; snellVerInput = null; snellObfsInput = null; wgPeerPubInput = null
+            wgAddrInput = null; insecureCheck = null
+        } else {
+            jsonInput = null
+            tagInput = addField("نام نمایشی (Remarks)", existing?.tag.orEmpty(), "مثلاً: سرور آلمان", ltr = false)
+            hostInput = addField("آدرس سرور (Address / IP)", existing?.host.orEmpty(), "example.com یا IP")
+            val defaultPort = when (scheme) {
+                "socks" -> 1080
+                "http" -> 8080
+                "wireguard", "amneziawg" -> 51820
+                "ss" -> 8388
+                "snell" -> 6160
+                else -> 443
+            }
+            portInput = addField("پورت (Port)", (existing?.port ?: defaultPort).toString(), defaultPort.toString(), numeric = true)
+
+            authInput = when (scheme) {
+                "vless", "vmess" -> addField("UUID", existing?.idOrPassword.orEmpty(), "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+                "trojan", "anytls", "ss" -> addField("رمز عبور (Password)", existing?.idOrPassword.orEmpty(), "password")
+                "snell" -> addField("کلید PSK", existing?.idOrPassword.orEmpty(), "psk")
+                "wireguard", "amneziawg" -> addField("کلید خصوصی (Private Key)", existing?.idOrPassword.orEmpty(), "base64 private key")
+                else -> addField("رمز عبور (اختیاری)", existing?.idOrPassword.orEmpty(), "اختیاری")
+            }
+
+            userInput = if (scheme == "socks" || scheme == "http") {
+                addField("نام کاربری (اختیاری)", existing?.method.orEmpty(), "اختیاری")
+            } else null
+
+            methodInput = if (scheme == "ss") {
+                addField("روش رمزنگاری (Method)", existing?.method ?: "aes-256-gcm", "chacha20-ietf-poly1305 / aes-256-gcm")
+            } else null
+
+            netInput = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addField("نوع انتقال (tcp / ws / grpc / xhttp)", existing?.network ?: "tcp", "tcp")
+            } else null
+
+            secInput = if (scheme in listOf("vless", "vmess", "trojan", "http", "socks")) {
+                val defSec = if (scheme == "trojan" || scheme == "vless") "tls" else "none"
+                addField("امنیت (none / tls / reality)", existing?.security ?: defSec, defSec)
+            } else null
+
+            sniInput = if (scheme in listOf("vless", "vmess", "trojan", "anytls", "http", "socks")) {
+                addField("SNI (اختیاری)", existing?.sni.orEmpty(), "domain.com")
+            } else null
+
+            pathInput = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addField("Path / ServiceName (اختیاری)", existing?.path ?: "/", "/")
+            } else null
+
+            hostHdrInput = if (scheme in listOf("vless", "vmess", "trojan", "snell")) {
+                addField(if (scheme == "snell") "Obfs Host (اختیاری)" else "Host Header (اختیاری)", existing?.wsHost.orEmpty(), "cdn.example.com")
+            } else null
+
+            pbkInput = if (scheme == "vless" || scheme == "trojan") {
+                addField("Reality PublicKey (pbk - اختیاری)", existing?.pbk.orEmpty(), "اختیاری")
+            } else null
+
+            sidInput = if (scheme == "vless" || scheme == "trojan") {
+                addField("Reality ShortId (sid - اختیاری)", existing?.sid.orEmpty(), "اختیاری")
+            } else null
+
+            fpInput = if (scheme in listOf("vless", "vmess", "trojan")) {
+                addField("Fingerprint (fp - اختیاری)", existing?.fp.orEmpty(), "chrome")
+            } else null
+
+            flowInput = if (scheme == "vless") {
+                addField("Flow (اختیاری)", existing?.flow.orEmpty(), "xtls-rprx-vision")
+            } else null
+
+            alpnInput = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan") {
+                addField("ALPN (اختیاری)", existing?.alpn.orEmpty(), "h2,http/1.1")
+            } else null
+
+            snellVerInput = if (scheme == "snell") {
+                addField("نسخه Snell (1 تا 3)", (existing?.snellVersion ?: 3).toString(), "3", numeric = true)
+            } else null
+
+            snellObfsInput = if (scheme == "snell") {
+                addField("Obfs (خالی / http / tls)", existing?.snellObfs.orEmpty(), "tls")
+            } else null
+
+            wgPeerPubInput = if (scheme == "wireguard" || scheme == "amneziawg") {
+                addField("کلید عمومی سرور (Peer PublicKey)", existing?.peerPublicKey.orEmpty(), "base64 public key")
+            } else null
+
+            wgAddrInput = if (scheme == "wireguard" || scheme == "amneziawg") {
+                addField("آدرس داخلی (Address)", existing?.localIp?.ifEmpty { "172.16.0.2/32" } ?: "172.16.0.2/32", "172.16.0.2/32")
+            } else null
+
+            insecureCheck = if (scheme == "anytls" || scheme == "vless" || scheme == "trojan" || scheme == "vmess") {
+                CheckBox(this).apply {
+                    text = "Allow Insecure (نادیده گرفتن بررسی گواهی TLS)"
+                    isChecked = existing?.allowInsecure ?: false
+                    setTextColor(titleColor)
+                    textSize = 11.5f
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(8)
+                    }
+                    form.addView(this)
+                }
+            } else null
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(14)
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setView(root).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val btnSave = Button(this).apply {
+            text = "ذخیره کانفیگ"
+            textSize = 12.5f
+            isAllCaps = false
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(R.drawable.bg_btn_tile_active_teal)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.3f).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val builtUri = if (scheme == "json") {
+                    val raw = jsonInput?.text?.toString()?.trim().orEmpty()
+                    val (chk, err) = RamerConfigEngine.parseProxyUri(raw)
+                    if (chk == null) {
+                        showInAppBanner(err ?: "ساختار JSON معتبر نیست.", isError = true)
+                        return@setOnClickListener
+                    }
+                    chk.rawXrayJson ?: raw
+                } else {
+                    val host = hostInput?.text?.toString()?.trim().orEmpty()
+                    val port = portInput?.text?.toString()?.trim()?.toIntOrNull() ?: 0
+                    val auth = authInput?.text?.toString()?.trim().orEmpty()
+                    if (host.isEmpty() || port !in 1..65535) {
+                        showInAppBanner("لطفاً آدرس سرور و پورت معتبر (1 تا 65535) وارد کنید.", isError = true)
+                        return@setOnClickListener
+                    }
+                    if (scheme !in listOf("socks", "http") && auth.isEmpty()) {
+                        showInAppBanner("لطفاً UUID / رمز عبور / کلید را وارد کنید.", isError = true)
+                        return@setOnClickListener
+                    }
+                    val snellVer = snellVerInput?.text?.toString()?.trim()?.toIntOrNull() ?: 3
+                    if (scheme == "snell" && snellVer !in 1..3) {
+                        showInAppBanner("فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود.", isError = true)
+                        return@setOnClickListener
+                    }
+                    val built = ParsedProxy(
+                        scheme = scheme,
+                        tag = tagInput?.text?.toString()?.trim().orEmpty().ifEmpty { "${scheme.uppercase(Locale.US)}-$host" },
+                        host = host,
+                        port = port,
+                        idOrPassword = auth,
+                        sni = sniInput?.text?.toString()?.trim().orEmpty().ifEmpty { host },
+                        network = netInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { "tcp" } ?: "tcp",
+                        security = secInput?.text?.toString()?.trim()?.lowercase(Locale.US)?.ifEmpty { if (scheme == "anytls" || scheme == "trojan") "tls" else "none" } ?: (if (scheme == "anytls") "tls" else "none"),
+                        path = pathInput?.text?.toString()?.trim()?.ifEmpty { "/" } ?: "/",
+                        wsHost = hostHdrInput?.text?.toString()?.trim().orEmpty(),
+                        fp = fpInput?.text?.toString()?.trim().orEmpty(),
+                        alpn = alpnInput?.text?.toString()?.trim().orEmpty(),
+                        flow = flowInput?.text?.toString()?.trim().orEmpty(),
+                        pbk = pbkInput?.text?.toString()?.trim().orEmpty(),
+                        sid = sidInput?.text?.toString()?.trim().orEmpty(),
+                        allowInsecure = insecureCheck?.isChecked ?: false,
+                        method = if (scheme == "ss") methodInput?.text?.toString()?.trim()?.ifEmpty { "aes-256-gcm" } else userInput?.text?.toString()?.trim()?.ifEmpty { null },
+                        peerPublicKey = wgPeerPubInput?.text?.toString()?.trim().orEmpty(),
+                        localIp = wgAddrInput?.text?.toString()?.trim()?.ifEmpty { "172.16.0.2/32" } ?: "172.16.0.2/32",
+                        snellVersion = snellVer,
+                        snellObfs = snellObfsInput?.text?.toString()?.trim()?.lowercase(Locale.US).orEmpty(),
+                        snellObfsHost = if (scheme == "snell") hostHdrInput?.text?.toString()?.trim().orEmpty() else ""
+                    )
+                    if (scheme == "ss") {
+                        val enc = android.util.Base64.encodeToString(
+                            "${built.method ?: "aes-256-gcm"}:${built.idOrPassword}".toByteArray(Charsets.UTF_8),
+                            android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE
+                        ).trimEnd('=')
+                        "ss://$enc@${built.host}:${built.port}#${URLEncoder.encode(built.tag, "UTF-8")}"
+                    } else {
+                        RamerConfigEngine.buildProxyUriFromParsed(built)
+                    }
+                }
+
+                if (existingUri != null) {
+                    val idx = savedV2rayUris.indexOf(existingUri)
+                    if (idx >= 0) savedV2rayUris[idx] = builtUri else savedV2rayUris.add(0, builtUri)
+                    v2rayDelayCache.remove(existingUri)
+                } else {
+                    if (builtUri !in savedV2rayUris) savedV2rayUris.add(0, builtUri)
+                }
+                isSyncingV2rayFields = true
+                proxyUriInput.setText(builtUri)
+                isSyncingV2rayFields = false
+                updateV2rayParsedBanner(builtUri)
+                saveV2rayUrisToPrefs()
+                renderSavedV2rayList()
+                renderV2raySubscriptionsUI()
+                selectedProtocol = "v2ray"
+                currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("v2ray", currentRegime)
+                saveSelectionPrefs()
+                updateProtocolUI()
+                updateRegimeUI()
+                dialog.dismiss()
+                showInAppBanner("کانفیگ «${cachedParseProxyUri(builtUri)?.tag ?: scheme.uppercase(Locale.US)}» ذخیره شد.")
+            }
+        }
+        val btnCancel = Button(this).apply {
+            text = "انصراف"
+            textSize = 12.5f
+            isAllCaps = false
+            stateListAnimator = null
+            backgroundTintList = null
+            setBackgroundResource(idleTileBgRes())
+            setTextColor(Color.parseColor(idleTileTextHex()))
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 0.7f)
+            setOnClickListener { dialog.dismiss() }
+        }
+        btnRow.addView(btnSave)
+        btnRow.addView(btnCancel)
+        root.addView(btnRow)
+        dialog.show()
+    }
+
+    private fun showV2rayServerMenuDialog(uriStr: String, parsed: ParsedProxy?, isManual: Boolean) {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#475569" else "#94A3B8")
+        val valColor = Color.parseColor(if (isLight) "#0F172A" else "#E2E8F0")
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        val titleTv = TextView(this).apply {
+            text = parsed?.tag ?: "اطلاعات کانفیگ"
+            textSize = 15.5f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+        }
+        card.addView(titleTv)
+
+        val trimmed = uriStr.trim()
+        val looksJson = trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.lowercase(Locale.US).startsWith("json://")
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(body)
+        card.addView(scroll)
+
+        fun addInfoRow(label: String, value: String) {
+            if (value.isBlank()) return
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(5)
+                }
+            }
+            val lTv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTextColor(subColor)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f)
+            }
+            val vTv = TextView(this).apply {
+                text = value
+                textSize = 11.5f
+                setTextColor(valColor)
+                textDirection = View.TEXT_DIRECTION_LTR
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.58f)
+            }
+            row.addView(lTv)
+            row.addView(vTv)
+            body.addView(row)
+        }
+
+        val prettyJsonText = if (looksJson) {
+            val clean = trimmed.removePrefix("json://").removePrefix("JSON://").trim()
+            try {
+                if (clean.startsWith("[")) JSONArray(clean).toString(2) else JSONObject(clean).toString(2)
+            } catch (_: Throwable) {
+                clean
+            }
+        } else null
+
+        if (prettyJsonText != null) {
+            val lbl = TextView(this).apply {
+                text = "کد کامل کانفیگ (JSON):"
+                textSize = 11.5f
+                setTextColor(subColor)
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(4)
+                }
+            }
+            val codeTv = TextView(this).apply {
+                text = prettyJsonText
+                textSize = 10.5f
+                typeface = android.graphics.Typeface.MONOSPACE
+                textDirection = View.TEXT_DIRECTION_LTR
+                setTextIsSelectable(true)
+                setTextColor(valColor)
+                setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }
+            body.addView(lbl)
+            body.addView(codeTv)
+        } else if (parsed != null) {
+            addInfoRow("پروتکل", parsed.scheme.uppercase(Locale.US))
+            addInfoRow("آدرس سرور", parsed.host)
+            addInfoRow("پورت", parsed.port.toString())
+            addInfoRow("انتقال (Network)", parsed.network)
+            addInfoRow("امنیت", parsed.security)
+            addInfoRow("SNI", parsed.sni)
+            addInfoRow("Host", parsed.wsHost)
+            addInfoRow("Path / Service", if (parsed.serviceName.isNotEmpty()) parsed.serviceName else parsed.path)
+            addInfoRow("Flow", parsed.flow)
+            addInfoRow("Fingerprint", parsed.fp)
+            addInfoRow("ALPN", parsed.alpn)
+            addInfoRow("Reality PBK", if (parsed.pbk.length > 14) parsed.pbk.take(12) + "…" else parsed.pbk)
+            if (parsed.scheme == "snell") {
+                addInfoRow("نسخه Snell", "v${parsed.snellVersion}")
+                addInfoRow("Obfs", parsed.snellObfs)
+            }
+            if (parsed.idOrPassword.isNotEmpty()) {
+                val masked = if (parsed.idOrPassword.length > 10) parsed.idOrPassword.take(8) + "…" + parsed.idOrPassword.takeLast(3) else "••••••"
+                addInfoRow("کلید / UUID", masked)
+            }
+        } else {
+            addInfoRow("لینک خام", uriStr)
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+
+        val actions1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        }
+        fun actionBtn(text: String, bgRes: Int, txtColor: Int, weight: Float = 1f, marginEndDp: Int = 0, onClick: () -> Unit): Button =
+            Button(this).apply {
+                this.text = text
+                textSize = 11.5f
+                isAllCaps = false
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                stateListAnimator = null
+                backgroundTintList = null
+                setBackgroundResource(bgRes)
+                setTextColor(txtColor)
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), weight).apply {
+                    if (marginEndDp > 0) marginEnd = dp(marginEndDp)
+                }
+                setOnClickListener { onClick() }
+            }
+
+        actions1.addView(
+            actionBtn(
+                if (prettyJsonText != null) "کپی JSON" else "کپی لینک",
+                R.drawable.bg_btn_tile_active_teal,
+                Color.WHITE,
+                1f,
+                6
+            ) {
+                copyToClipboard(parsed?.tag ?: "کانفیگ", prettyJsonText ?: uriStr)
+            }
+        )
+        actions1.addView(
+            actionBtn("QR کد", idleTileBgRes(), Color.parseColor(if (isLight) "#4F46E5" else "#A5B4FC"), 0.85f, 6) {
+                dialog.dismiss()
+                showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
+            }
+        )
+        actions1.addView(
+            actionBtn("ویرایش", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 0.85f, 0) {
+                dialog.dismiss()
+                val editScheme = if (looksJson) "json" else (parsed?.scheme ?: "vless")
+                showV2rayManualFormDialog(scheme = editScheme, existingUri = if (isManual) uriStr else null)
+            }
+        )
+        card.addView(actions1)
+
+        val actions2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        if (isManual) {
+            actions2.addView(
+                actionBtn("حذف کانفیگ", idleTileBgRes(), Color.parseColor("#EF4444"), 1f, 6) {
+                    dialog.dismiss()
+                    savedV2rayUris.remove(uriStr)
+                    v2rayDelayCache.remove(uriStr)
+                    saveV2rayUrisToPrefs()
+                    renderV2raySubscriptionsUI()
+                    renderSavedV2rayList()
+                }
+            )
+        }
+        actions2.addView(
+            actionBtn("بستن", idleTileBgRes(), Color.parseColor(idleTileTextHex()), 1f, 0) {
+                dialog.dismiss()
+            }
+        )
+        card.addView(actions2)
+        dialog.show()
+    }
+
+    private fun showGlobeIpInfoDialog() {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val labelColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val valColor = Color.parseColor(if (isLight) "#0F172A" else "#E2E8F0")
+
+        val activeCc = lastCountryCode.trim().uppercase(Locale.US).ifEmpty { "DE" }
+        val activeCountryName = RamerConfigEngine.countryPersianName(activeCc).ifEmpty { activeCc }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleTv = TextView(this).apply {
+            text = "مسیر اتصال و اطلاعات IP"
+            textSize = 15.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeTv = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(labelColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(titleTv)
+        header.addView(closeTv)
+        card.addView(header)
+
+        // Animated route globe: Iran -> connected country
+        val globe = GlobeRouteView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(210)
+            ).apply { topMargin = dp(10) }
+            setRoute(destinationCountryCode = activeCc, dayTheme = isLight)
+        }
+        card.addView(globe)
+
+        // Origin -> Destination flag pill strip
+        val routeStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        val irFlag = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val irText = TextView(this).apply {
+            text = "ایران"
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#F59E0B"))
+        }
+        bindFlagToViews("IR", irFlag, null)
+        val arrowTv = TextView(this).apply {
+            text = "  ←  "
+            textSize = 13f
+            setTextColor(labelColor)
+        }
+        val destFlag = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val destText = TextView(this).apply {
+            text = activeCountryName
+            textSize = 12f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor("#10B981"))
+        }
+        bindFlagToViews(activeCc, destFlag, null)
+        routeStrip.addView(irFlag)
+        routeStrip.addView(irText)
+        routeStrip.addView(arrowTv)
+        routeStrip.addView(destFlag)
+        routeStrip.addView(destText)
+        card.addView(routeStrip)
+
+        val rowsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        card.addView(rowsContainer)
+
+        fun renderInfo(info: LiveIpInfo?, loading: Boolean) {
+            rowsContainer.removeAllViews()
+            fun row(lbl: String, value: String, copyable: Boolean = false) {
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(if (isLight) R.drawable.bg_input_day else R.drawable.bg_input)
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = dp(5)
+                    }
+                    if (copyable && value.isNotEmpty() && !loading) {
+                        isClickable = true
+                        setOnClickListener { copyToClipboard(lbl, value) }
+                    }
+                }
+                val lTv = TextView(this).apply {
+                    text = lbl
+                    textSize = 11.5f
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.42f)
+                }
+                val vTv = TextView(this).apply {
+                    text = if (copyable && value.isNotEmpty() && !loading) "$value  ⧉" else value
+                    textSize = 11.5f
+                    setTypeface(typeface, if (copyable) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    setTextColor(valColor)
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.58f)
+                }
+                r.addView(lTv)
+                r.addView(vTv)
+                rowsContainer.addView(r)
+            }
+
+            if (loading && info == null) {
+                row("وضعیت", "در حال دریافت اطلاعات از طریق تونل…")
+                return
+            }
+            if (info != null && info.ip.isNotEmpty()) {
+                val cc = info.countryCode.ifEmpty { activeCc }
+                globe.setRoute(destinationCountryCode = cc, destinationLat = info.lat, destinationLon = info.lon, dayTheme = isLight)
+                bindFlagToViews(cc, destFlag, null)
+                destText.text = RamerConfigEngine.countryPersianName(cc).ifEmpty { info.countryName.ifEmpty { cc } }
+                row("آی‌پی خروجی", info.ip, copyable = true)
+                val locParts = listOfNotNull(
+                    info.city.takeIf { it.isNotBlank() },
+                    info.region.takeIf { it.isNotBlank() },
+                    info.countryName.ifEmpty { cc }.takeIf { it.isNotBlank() }
+                ).joinToString("، ")
+                row("موقعیت", locParts)
+                if (info.lat != null && info.lon != null) {
+                    row("مختصات", String.format(Locale.US, "%.2f, %.2f", info.lat, info.lon))
+                }
+                val dcName = info.org.ifEmpty { info.isp }
+                if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                if (info.asn.isNotEmpty()) row("ASN", info.asn)
+                if (info.ipTypeLabel.isNotEmpty()) row("نوع آی‌پی", info.ipTypeLabel)
+            } else {
+                row("آی‌پی خروجی", "در دسترس نیست (تلاش مجدد)")
+                row("کشور", activeCountryName)
+            }
+            val protoLabel = when (selectedProtocol) {
+                "tor" -> "Tor (${if (switchTorViaAether.isChecked) "Aether ← Tor" else "مستقیم"})"
+                "psiphon" -> "Psiphon"
+                "v2ray" -> "V2Ray / Xray"
+                "dns" -> "DNS Tunnel"
+                "relay" -> "IKEv2"
+                else -> "Aether"
+            }
+            row("پروتکل فعال", protoLabel)
+            if (connectedSinceMs > 0L) {
+                val sec = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                row("مدت اتصال", String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60))
+            }
+        }
+
+        val dialog = AlertDialog.Builder(this).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeTv.setOnClickListener { dialog.dismiss() }
+
+        val cacheValid = cachedLiveIpInfo != null &&
+            cachedLiveIpCountryKey == activeCc &&
+            (System.currentTimeMillis() - cachedLiveIpFetchedAtMs) < 90_000L
+
+        if (cacheValid) {
+            renderInfo(cachedLiveIpInfo, loading = false)
+        } else {
+            renderInfo(cachedLiveIpInfo?.takeIf { cachedLiveIpCountryKey == activeCc }, loading = true)
+            fetchLiveIpInfoAsync(activeCc) { info ->
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    renderInfo(info, loading = false)
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun fetchLiveIpInfoAsync(expectedCc: String, onDone: (LiveIpInfo?) -> Unit) {
+        if (liveIpFetchInFlight) return
+        liveIpFetchInFlight = true
+        Thread({
+            var result: LiveIpInfo? = null
+            fun httpGetJson(urlStr: String): JSONObject? {
+                return try {
+                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 6000
+                        readTimeout = 6000
+                        requestMethod = "GET"
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("User-Agent", "RAM-VPN/1.3.5")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            JSONObject(text)
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+            try {
+                // 1) api.ipapi.is (HTTPS only, rich datacenter/ISP/type fields — no fraud/quality score shown)
+                httpGetJson("https://api.ipapi.is/")?.let { obj ->
+                    val ip = obj.optString("ip", "").trim()
+                    if (ip.isNotEmpty()) {
+                        val loc = obj.optJSONObject("location")
+                        val comp = obj.optJSONObject("company")
+                        val asnObj = obj.optJSONObject("asn")
+                        val flags = mutableListOf<String>()
+                        when {
+                            obj.optBoolean("is_datacenter", false) -> flags.add("Datacenter")
+                            obj.optBoolean("is_mobile", false) -> flags.add("Mobile")
+                            comp?.optString("type", "").equals("isp", ignoreCase = true) -> flags.add("Residential / ISP")
+                        }
+                        if (obj.optBoolean("is_tor", false)) flags.add("Tor")
+                        if (obj.optBoolean("is_vpn", false)) flags.add("VPN")
+                        if (obj.optBoolean("is_proxy", false)) flags.add("Proxy")
+                        val latVal = loc?.optDouble("latitude", Double.NaN)?.takeIf { !it.isNaN() }
+                        val lonVal = loc?.optDouble("longitude", Double.NaN)?.takeIf { !it.isNaN() }
+                        val asnNum = asnObj?.optInt("asn", 0) ?: 0
+                        result = LiveIpInfo(
+                            ip = ip,
+                            countryCode = loc?.optString("country_code", "")?.uppercase(Locale.US).orEmpty(),
+                            countryName = loc?.optString("country", "").orEmpty(),
+                            city = loc?.optString("city", "").orEmpty(),
+                            region = loc?.optString("state", "").orEmpty(),
+                            lat = latVal,
+                            lon = lonVal,
+                            org = comp?.optString("name", "").orEmpty().ifEmpty { asnObj?.optString("org", "").orEmpty() },
+                            isp = asnObj?.optString("org", "").orEmpty(),
+                            asn = if (asnNum > 0) "AS$asnNum" else "",
+                            ipTypeLabel = flags.joinToString(" · "),
+                            source = "ipapi.is"
+                        )
+                    }
+                }
+                // 2) Fallback: ipwho.is
+                if (result == null) {
+                    httpGetJson("https://ipwho.is/")?.let { obj ->
+                        if (obj.optBoolean("success", false)) {
+                            val ip = obj.optString("ip", "").trim()
+                            val connObj = obj.optJSONObject("connection")
+                            val secObj = obj.optJSONObject("security")
+                            val flags = mutableListOf<String>()
+                            if (secObj?.optBoolean("tor", false) == true) flags.add("Tor")
+                            if (secObj?.optBoolean("vpn", false) == true) flags.add("VPN")
+                            if (secObj?.optBoolean("proxy", false) == true) flags.add("Proxy")
+                            if (secObj?.optBoolean("hosting", false) == true) flags.add("Datacenter")
+                            val asnNum = connObj?.optInt("asn", 0) ?: 0
+                            result = LiveIpInfo(
+                                ip = ip,
+                                countryCode = obj.optString("country_code", "").uppercase(Locale.US),
+                                countryName = obj.optString("country", ""),
+                                city = obj.optString("city", ""),
+                                region = obj.optString("region", ""),
+                                lat = obj.optDouble("latitude", Double.NaN).takeIf { !it.isNaN() },
+                                lon = obj.optDouble("longitude", Double.NaN).takeIf { !it.isNaN() },
+                                org = connObj?.optString("org", "").orEmpty(),
+                                isp = connObj?.optString("isp", "").orEmpty(),
+                                asn = if (asnNum > 0) "AS$asnNum" else "",
+                                ipTypeLabel = flags.joinToString(" · "),
+                                source = "ipwho.is"
+                            )
+                        }
+                    }
+                }
+                // 3) Fallback: ipinfo.io/json
+                if (result == null) {
+                    httpGetJson("https://ipinfo.io/json")?.let { obj ->
+                        val ip = obj.optString("ip", "").trim()
+                        if (ip.isNotEmpty()) {
+                            val locPair = obj.optString("loc", "").split(",")
+                            val latVal = locPair.getOrNull(0)?.trim()?.toDoubleOrNull()
+                            val lonVal = locPair.getOrNull(1)?.trim()?.toDoubleOrNull()
+                            val orgStr = obj.optString("org", "")
+                            val asnTok = if (orgStr.startsWith("AS")) orgStr.substringBefore(" ") else ""
+                            val orgName = if (orgStr.startsWith("AS")) orgStr.substringAfter(" ", orgStr) else orgStr
+                            result = LiveIpInfo(
+                                ip = ip,
+                                countryCode = obj.optString("country", "").uppercase(Locale.US),
+                                countryName = obj.optString("country", ""),
+                                city = obj.optString("city", ""),
+                                region = obj.optString("region", ""),
+                                lat = latVal,
+                                lon = lonVal,
+                                org = orgName,
+                                isp = orgName,
+                                asn = asnTok,
+                                ipTypeLabel = "",
+                                source = "ipinfo.io"
+                            )
+                        }
+                    }
+                }
+            } finally {
+                liveIpFetchInFlight = false
+            }
+
+            if (result != null) {
+                cachedLiveIpInfo = result
+                cachedLiveIpCountryKey = expectedCc
+                cachedLiveIpFetchedAtMs = System.currentTimeMillis()
+            }
+            runOnUiThread { onDone(result) }
+        }, "ramer-ip-info").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun isWarpPsiphonPrivacyAccepted(): Boolean =
@@ -10642,7 +11659,7 @@ class MainActivity : AppCompatActivity() {
         isFreeRepoConnection: Boolean = false
     ) {
         val effectiveCustomSni = if (applyCustomSni) customSniInput.text.toString() else ""
-        val xrayJson = RamerConfigEngine.buildXrayConfigJson(
+        val xrayJson = if (parsed.scheme == "anytls" || parsed.scheme == "snell") "" else RamerConfigEngine.buildXrayConfigJson(
             parsed = parsed,
             regime = currentRegime,
             customSni = effectiveCustomSni,

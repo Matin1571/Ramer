@@ -105,6 +105,16 @@ object TorProcessManager {
         }
     }
 
+    fun hasSnowflakePlugin(context: Context): Boolean {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libsnowflake.so")
+        return bin.exists() && bin.length() > 50_000L
+    }
+
+    fun hasLyrebirdPlugin(context: Context): Boolean {
+        val bin = File(context.applicationInfo.nativeLibraryDir, "liblyrebird.so")
+        return bin.exists() && bin.length() > 50_000L
+    }
+
     fun startTor(
         context: Context,
         socksPort: Int,
@@ -112,6 +122,7 @@ object TorProcessManager {
         upstreamSocksProxy: String?,
         exitCountry: String,
         rawBridges: String,
+        tunnelType: String = "auto",
         onLog: ((String) -> Unit)? = null
     ): Boolean {
         synchronized(lock) {
@@ -124,6 +135,21 @@ object TorProcessManager {
             val torBin = File(nativeLibDir, "libtor.so")
             if (!torBin.exists()) {
                 lastError = "فایل هسته Tor (libtor.so) در بسته نصبی یافت نشد."
+                return false
+            }
+
+            val normTunnel = tunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" }
+            val snowflakeBin = File(nativeLibDir, "libsnowflake.so")
+            val lyrebirdBin = File(nativeLibDir, "liblyrebird.so")
+            val hasSnowflake = snowflakeBin.exists() && snowflakeBin.length() > 50_000L
+            val hasLyrebird = lyrebirdBin.exists() && lyrebirdBin.length() > 50_000L
+
+            if (normTunnel == "snowflake" && !hasSnowflake) {
+                lastError = "افزونه Snowflake (libsnowflake.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
+                return false
+            }
+            if ((normTunnel == "webtunnel" || normTunnel == "obfs4") && !hasLyrebird) {
+                lastError = "افزونه ${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} (liblyrebird.so) در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
                 return false
             }
 
@@ -204,9 +230,75 @@ object TorProcessManager {
                 .filter { it.length >= 6 && !it.contains("\n") && !it.contains("\r") }
                 .toList()
 
-            if (bridgeLines.isNotEmpty()) {
+            val effectiveBridges = mutableListOf<String>()
+            val usesSnowflake = normTunnel == "snowflake" ||
+                bridgeLines.any { it.lowercase(Locale.US).startsWith("snowflake ") }
+            val usesLyrebird = normTunnel == "obfs4" || normTunnel == "webtunnel" ||
+                bridgeLines.any {
+                    val low = it.lowercase(Locale.US)
+                    low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ")
+                }
+
+            when (normTunnel) {
+                "snowflake" -> {
+                    val sfBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("snowflake ") }
+                    if (sfBridges.isNotEmpty()) {
+                        effectiveBridges.addAll(sfBridges)
+                    } else {
+                        effectiveBridges.add(
+                            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://snowflake-broker.torproject.net.global.prod.fastly.net/ front=cdn.sstatic.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478 utls-imitate=hellorandomizedalpn"
+                        )
+                    }
+                }
+                "webtunnel" -> {
+                    val wtBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("webtunnel ") }
+                    if (wtBridges.isEmpty()) {
+                        lastError = "برای حالت WebTunnel حداقل یک پل webtunnel وارد کنید."
+                        return false
+                    }
+                    effectiveBridges.addAll(wtBridges)
+                }
+                "obfs4" -> {
+                    val o4Bridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("obfs4 ") }
+                    if (o4Bridges.isEmpty()) {
+                        lastError = "برای حالت obfs4 حداقل یک پل obfs4 وارد کنید."
+                        return false
+                    }
+                    effectiveBridges.addAll(o4Bridges)
+                }
+                "direct" -> {
+                    // Vanilla/direct bridges only (never emit unsupported PT lines)
+                    effectiveBridges.addAll(
+                        bridgeLines.filter {
+                            val low = it.lowercase(Locale.US)
+                            !low.startsWith("snowflake ") && !low.startsWith("obfs4 ") && !low.startsWith("webtunnel ")
+                        }
+                    )
+                }
+                else -> {
+                    // Auto: keep only bridges whose pluggable transport binary is actually present.
+                    for (bl in bridgeLines) {
+                        val low = bl.lowercase(Locale.US)
+                        when {
+                            low.startsWith("snowflake ") -> if (hasSnowflake) effectiveBridges.add(bl)
+                            low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ") -> {
+                                if (hasLyrebird) effectiveBridges.add(bl)
+                            }
+                            else -> effectiveBridges.add(bl)
+                        }
+                    }
+                }
+            }
+
+            if (effectiveBridges.isNotEmpty()) {
+                if (usesSnowflake && hasSnowflake) {
+                    sb.appendLine("ClientTransportPlugin snowflake exec ${formatTorPath(snowflakeBin.absolutePath)}")
+                }
+                if (usesLyrebird && hasLyrebird) {
+                    sb.appendLine("ClientTransportPlugin obfs4,webtunnel,meek_lite exec ${formatTorPath(lyrebirdBin.absolutePath)}")
+                }
                 sb.appendLine("UseBridges 1")
-                for (bl in bridgeLines.take(24)) {
+                for (bl in effectiveBridges.take(24)) {
                     sb.appendLine("Bridge $bl")
                 }
             }

@@ -2569,6 +2569,8 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
       'vless://',
       'trojan://',
       'ss://',
+      'anytls://',
+      'snell://',
       'wireguard://',
       'amneziawg://',
       'http://',
@@ -2577,7 +2579,7 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
     if (!matched) {
       return {
         ok: false,
-        error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود.',
+        error: 'فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،anytls:// ،snell:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود.',
       };
     }
     schemePrefix = matched;
@@ -2722,6 +2724,61 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
           network: 'tcp',
           security: schemePrefix === 'https://' || params.security === 'tls' ? 'tls' : 'none',
           path: '/',
+        },
+      };
+    }
+
+    if (scheme === 'anytls') {
+      if (!rawUser) {
+        return { ok: false, error: 'رمز عبور (password) در لینک AnyTLS پیدا نشد.' };
+      }
+      const allowInsec = ['1', 'true', 'yes'].includes(
+        (params.allowInsecure || params.insecure || '0').toLowerCase(),
+      );
+      return {
+        ok: true,
+        parsed: {
+          scheme: 'anytls',
+          tag: tag || `AnyTLS-${host}`,
+          host,
+          port,
+          idOrPassword: rawUser,
+          sni: params.sni || params.peer || host,
+          network: 'tcp',
+          security: 'tls',
+          path: '/',
+          alpn: params.alpn || undefined,
+          allowInsecure: allowInsec,
+        },
+      };
+    }
+
+    if (scheme === 'snell') {
+      if (!rawUser) {
+        return { ok: false, error: 'کلید PSK در لینک Snell پیدا نشد.' };
+      }
+      const ver = Number(params.version || params.v || '3');
+      if (!Number.isFinite(ver) || ver < 1 || ver > 3) {
+        return { ok: false, error: 'فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود (نسخه‌های 4 و 5 اختصاصی Surge هستند).' };
+      }
+      const obfs = (params.obfs || params['obfs-mode'] || '').trim().toLowerCase();
+      const obfsHost = (params['obfs-host'] || params.obfshost || params.host || '').trim();
+      return {
+        ok: true,
+        parsed: {
+          scheme: 'snell',
+          tag: tag || `Snell-v${ver}-${host}`,
+          host,
+          port,
+          idOrPassword: rawUser,
+          sni: obfsHost || host,
+          network: 'tcp',
+          security: obfs && obfs !== 'none' ? obfs : 'none',
+          path: '/',
+          wsHost: obfsHost || undefined,
+          snellVersion: Math.round(ver),
+          snellObfs: obfs === 'none' ? '' : obfs,
+          snellObfsHost: obfsHost || undefined,
         },
       };
     }

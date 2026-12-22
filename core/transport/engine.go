@@ -107,11 +107,21 @@ type ClientProfile struct {
 	AetherNat64Country     string   `json:"aether_nat64_country"`
 	AetherHandshakeVia     string   `json:"aether_handshake_via"`
 	TorViaAether           *bool    `json:"tor_via_aether"`
+	TorTunnelType          string   `json:"tor_tunnel_type"`
 	TorSocksPort           int      `json:"tor_socks_port"`
 	TorControlPort         int      `json:"tor_control_port"`
 	TorExitCountry         string   `json:"tor_exit_country"`
 	TorBridges             string   `json:"tor_bridges"`
 	TorCookiePath          string   `json:"tor_cookie_path"`
+	AnyTlsURI              string   `json:"anytls_uri"`
+	AnyTlsPassword         string   `json:"anytls_password"`
+	AnyTlsALPN             string   `json:"anytls_alpn"`
+	AnyTlsInsecure         bool     `json:"anytls_insecure"`
+	SnellURI               string   `json:"snell_uri"`
+	SnellPSK               string   `json:"snell_psk"`
+	SnellVersion           int      `json:"snell_version"`
+	SnellObfs              string   `json:"snell_obfs"`
+	SnellObfsHost          string   `json:"snell_obfs_host"`
 	Ikev2Host           string   `json:"ikev2_host"`
 	Ikev2Port           int      `json:"ikev2_port"`
 	Ikev2ServerIdentity string   `json:"ikev2_server_identity"`
@@ -921,7 +931,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
-	isXrayMode := !isWireguardMode && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
+	isAnyTlsOrSnell := isAnyTlsEngineMode(prof.Mode) || isSnellEngineMode(prof.Mode)
+	isXrayMode := !isWireguardMode && !isAnyTlsOrSnell && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
 	bindPublicListeners := func() error {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
@@ -1090,6 +1101,10 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startWireguardWithWarpInWarpSession()
 		case isWireguardEngineMode(prof.Mode):
 			go eng.startAmneziaWireguardSession()
+		case isAnyTlsEngineMode(prof.Mode):
+			go eng.startAnyTlsSession()
+		case isSnellEngineMode(prof.Mode):
+			go eng.startSnellSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
@@ -7680,6 +7695,14 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 
 	case isDnsTunnelMode(e.profile.Mode):
 		e.handleDnsTunnelStream(clientConn, targetAddr)
+		return
+
+	case isAnyTlsEngineMode(e.profile.Mode):
+		e.handleAnyTlsStream(clientConn, targetAddr)
+		return
+
+	case isSnellEngineMode(e.profile.Mode):
+		e.handleSnellStream(clientConn, targetAddr)
 		return
 
 	default:

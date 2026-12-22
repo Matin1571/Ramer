@@ -100,7 +100,7 @@ export interface PsiphonConfig {
 }
 
 export interface ParsedProxyUri {
-  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'wireguard' | 'amneziawg' | 'socks' | 'http' | 'xray';
+  scheme: 'vless' | 'vmess' | 'trojan' | 'ss' | 'anytls' | 'snell' | 'wireguard' | 'amneziawg' | 'socks' | 'http' | 'xray';
   tag: string;
   host: string;
   port: number;
@@ -153,6 +153,10 @@ export interface ParsedProxyUri {
   i4?: string;
   i5?: string;
   socksVersion?: string;
+  allowInsecure?: boolean;
+  snellVersion?: number;
+  snellObfs?: string;
+  snellObfsHost?: string;
   rawConfigText?: string;
   rawXrayJson?: string;
 }

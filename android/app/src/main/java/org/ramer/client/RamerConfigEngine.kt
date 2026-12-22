@@ -124,7 +124,10 @@ data class ParsedProxy(
     val awgH1Range: String = "",
     val awgH2Range: String = "",
     val awgH3Range: String = "",
-    val awgH4Range: String = ""
+    val awgH4Range: String = "",
+    val snellVersion: Int = 3,
+    val snellObfs: String = "",
+    val snellObfsHost: String = ""
 )
 
 data class SafetyGuardrailsState(
@@ -976,6 +979,14 @@ object RamerConfigEngine {
         "jp" to "ژاپن (JP · Japan)",
         "il" to "اسرائیل (IL · Israel)",
         "be" to "بلژیک (BE · Belgium)"
+    )
+
+    val TOR_TUNNEL_TYPES = listOf(
+        "auto" to "خودکار (پیش‌فرض هوشمند)",
+        "direct" to "مستقیم / پل استاندارد (Vanilla)",
+        "snowflake" to "Snowflake (WebRTC · نیازمند افزونه)",
+        "webtunnel" to "WebTunnel (HTTPS · نیازمند افزونه)",
+        "obfs4" to "obfs4 Bridges (نیازمند افزونه)"
     )
 
     val PSIPHON_CDN_PROVIDERS = listOf(
@@ -2880,7 +2891,7 @@ object RamerConfigEngine {
     fun parseProxyUri(rawUri: String): Pair<ParsedProxy?, String?> {
         val trimmed = rawUri.trim().trimStart('\uFEFF')
         if (trimmed.isEmpty()) {
-            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، WireGuard، AmneziaVPN، SOCKS/HTTP یا JSON وارد کنید.")
+            return Pair(null, "لطفاً یک لینک VLESS، VMess، Trojan، Shadowsocks، AnyTLS، Snell، WireGuard، AmneziaVPN، SOCKS/HTTP یا JSON وارد کنید.")
         }
 
         val lowerTrim = trimmed.lowercase(Locale.US)
@@ -3022,12 +3033,14 @@ object RamerConfigEngine {
         val scheme = when {
             lowerTrim.startsWith("vless://") -> "vless"
             lowerTrim.startsWith("trojan://") -> "trojan"
+            lowerTrim.startsWith("anytls://") -> "anytls"
+            lowerTrim.startsWith("snell://") -> "snell"
             lowerTrim.startsWith("amneziawg://") || lowerTrim.startsWith("awg://") -> "amneziawg"
             lowerTrim.startsWith("wireguard://") || lowerTrim.startsWith("wg://") -> "wireguard"
             lowerTrim.startsWith("https://") || lowerTrim.startsWith("http://") -> "http"
             else -> return Pair(
                 null,
-                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود."
+                "فرمت لینک باید با vless:// ،vmess:// ،trojan:// ،ss:// ،anytls:// ،snell:// ،wireguard:// ،amneziawg:// ،vpn:// ،socks:// ،http:// یا {JSON} شروع شود."
             )
         }
 
@@ -3159,6 +3172,64 @@ object RamerConfigEngine {
                         security = if (useTls) "tls" else "none",
                         path = "/",
                         method = userPart.ifEmpty { null }
+                    ),
+                    null
+                )
+            }
+
+            if (scheme == "anytls") {
+                if (rawUserInfo.isEmpty()) {
+                    return Pair(null, "رمز عبور (password) در لینک AnyTLS پیدا نشد.")
+                }
+                val sni = (qp["sni"] ?: qp["peer"] ?: "").trim().ifEmpty { host }
+                val alpn = (qp["alpn"] ?: "").trim()
+                val allowInsecureRaw = (qp["allowInsecure"] ?: qp["insecure"] ?: "0").lowercase(Locale.US)
+                val allowInsecure = allowInsecureRaw in listOf("1", "true", "yes")
+                return Pair(
+                    ParsedProxy(
+                        scheme = "anytls",
+                        tag = tag.ifEmpty { "AnyTLS-$host" },
+                        host = host,
+                        port = port,
+                        idOrPassword = rawUserInfo,
+                        sni = sni,
+                        network = "tcp",
+                        security = "tls",
+                        path = "/",
+                        alpn = alpn,
+                        allowInsecure = allowInsecure,
+                        rawConfigText = trimmed
+                    ),
+                    null
+                )
+            }
+
+            if (scheme == "snell") {
+                if (rawUserInfo.isEmpty()) {
+                    return Pair(null, "کلید PSK در لینک Snell پیدا نشد.")
+                }
+                val ver = (qp["version"] ?: qp["v"] ?: "3").toIntOrNull() ?: 3
+                if (ver !in 1..3) {
+                    return Pair(null, "فقط Snell نسخه 1 تا 3 پشتیبانی می‌شود (نسخه‌های 4 و 5 اختصاصی Surge هستند).")
+                }
+                val obfs = (qp["obfs"] ?: qp["obfs-mode"] ?: "").trim().lowercase(Locale.US)
+                val obfsHost = (qp["obfs-host"] ?: qp["obfshost"] ?: qp["host"] ?: "").trim()
+                return Pair(
+                    ParsedProxy(
+                        scheme = "snell",
+                        tag = tag.ifEmpty { "Snell-v$ver-$host" },
+                        host = host,
+                        port = port,
+                        idOrPassword = rawUserInfo,
+                        sni = obfsHost.ifEmpty { host },
+                        network = "tcp",
+                        security = if (obfs.isNotEmpty() && obfs != "none") obfs else "none",
+                        path = "/",
+                        wsHost = obfsHost,
+                        rawConfigText = trimmed,
+                        snellVersion = ver,
+                        snellObfs = if (obfs == "none") "" else obfs,
+                        snellObfsHost = obfsHost
                     ),
                     null
                 )
@@ -3445,6 +3516,31 @@ object RamerConfigEngine {
             val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
             val defPort = if (p.scheme == "socks") 1080 else 8080
             return "$schemeStr://$authPart$formattedHost:${p.port.takeIf { it in 1..65535 } ?: defPort}$qs$fragStr"
+        }
+
+        if (p.scheme == "anytls") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[${p.host}]" else p.host
+            val qParts = mutableListOf<String>()
+            if (p.sni.isNotEmpty() && p.sni != p.host) qParts.add("sni=${urlEncodeComponent(p.sni)}")
+            if (p.alpn.isNotEmpty()) qParts.add("alpn=${urlEncodeComponent(p.alpn)}")
+            if (p.allowInsecure) qParts.add("insecure=1")
+            val qs = if (qParts.isNotEmpty()) "?${qParts.joinToString("&")}" else ""
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
+            return "anytls://${urlEncodeComponent(p.idOrPassword)}@$formattedHost:${p.port.coerceIn(1, 65535)}$qs$fragStr"
+        }
+
+        if (p.scheme == "snell") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[${p.host}]" else p.host
+            val qParts = mutableListOf<String>()
+            qParts.add("version=${p.snellVersion.coerceIn(1, 3)}")
+            val obfsClean = p.snellObfs.trim().lowercase(Locale.US)
+            if (obfsClean == "http" || obfsClean == "tls") {
+                qParts.add("obfs=$obfsClean")
+                val oh = p.snellObfsHost.ifEmpty { p.wsHost }.trim()
+                if (oh.isNotEmpty()) qParts.add("obfs-host=${urlEncodeComponent(oh)}")
+            }
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
+            return "snell://${urlEncodeComponent(p.idOrPassword)}@$formattedHost:${p.port.coerceIn(1, 65535)}?${qParts.joinToString("&")}$fragStr"
         }
 
         if (p.scheme == "wireguard" || p.scheme == "amneziawg") {
@@ -4334,6 +4430,7 @@ object RamerConfigEngine {
         aiUnlockEnabled: Boolean = false,
         aiUnlockDns: String = "",
         torViaAether: Boolean = true,
+        torTunnelType: String = "auto",
         torExitCountry: String = "auto",
         torBridges: String = "",
         torSocksPort: Int = 19050,
@@ -4484,6 +4581,7 @@ object RamerConfigEngine {
                 }
                 "tor", "onion", "tor-aether" -> {
                     put("tor_via_aether", torViaAether)
+                    put("tor_tunnel_type", torTunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" })
                     put("tor_exit_country", if (torExitCountry.equals("auto", ignoreCase = true)) "" else torExitCountry.trim().uppercase(Locale.US))
                     put("tor_bridges", torBridges.trim())
                     put("tor_socks_port", torSocksPort.coerceIn(1024, 65535))
@@ -4511,8 +4609,21 @@ object RamerConfigEngine {
                         appendAetherOptions()
                     }
                 }
-                "xray", "vless", "vmess", "trojan", "ss", "wireguard", "amneziawg", "socks", "http" -> {
-                    if (xrayConfigJson.isNotEmpty()) {
+                "xray", "vless", "vmess", "trojan", "ss", "anytls", "snell", "wireguard", "amneziawg", "socks", "http" -> {
+                    if (mode == "anytls" && parsedWireguard != null) {
+                        put("anytls_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
+                        put("anytls_password", parsedWireguard.idOrPassword)
+                        if (parsedWireguard.alpn.isNotEmpty()) put("anytls_alpn", parsedWireguard.alpn)
+                        put("anytls_insecure", parsedWireguard.allowInsecure)
+                    }
+                    if (mode == "snell" && parsedWireguard != null) {
+                        put("snell_uri", parsedWireguard.rawConfigText.ifEmpty { buildProxyUriFromParsed(parsedWireguard) })
+                        put("snell_psk", parsedWireguard.idOrPassword)
+                        put("snell_version", parsedWireguard.snellVersion.coerceIn(1, 3))
+                        if (parsedWireguard.snellObfs.isNotEmpty()) put("snell_obfs", parsedWireguard.snellObfs)
+                        if (parsedWireguard.snellObfsHost.isNotEmpty()) put("snell_obfs_host", parsedWireguard.snellObfsHost)
+                    }
+                    if (xrayConfigJson.isNotEmpty() && mode != "anytls" && mode != "snell") {
                         put("xray_config_json", xrayConfigJson)
                     }
                     if (proxyUuid.isNotEmpty()) put("proxy_uuid", proxyUuid)
@@ -4753,8 +4864,8 @@ object RamerConfigEngine {
         )
     }
 
-    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json)://", RegexOption.IGNORE_CASE)
-    private val inlineProxyUriRegex = Regex("(vless|vmess|trojan|ss|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https)://[^\\s<>\"'`]+", RegexOption.IGNORE_CASE)
+    private val subSchemeRegex = Regex("^(vless|vmess|trojan|ss|anytls|snell|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https|json)://", RegexOption.IGNORE_CASE)
+    private val inlineProxyUriRegex = Regex("(vless|vmess|trojan|ss|anytls|snell|wireguard|wg|amneziawg|awg|vpn|socks|socks4|socks4a|socks5|socks5h|http|https)://[^\\s<>\"'`]+", RegexOption.IGNORE_CASE)
 
     fun extractMultipleProxyUris(rawText: String): List<String> {
         val raw = rawText.trim().trimStart('\uFEFF')
