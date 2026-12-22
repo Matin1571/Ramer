@@ -2166,16 +2166,22 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 		xrayOut["protocol"] = "shadowsocks"
 		pw, _ := ob["password"].(string)
 		method, _ := ob["method"].(string)
-		if strings.TrimSpace(method) == "" {
-			method = "aes-256-gcm"
+		method = normalizeShadowsocksMethodGo(method)
+		srvMap := map[string]any{
+			"address":  server,
+			"port":     port,
+			"method":   method,
+			"password": pw,
+		}
+		if uotBool, okU := ob["udp_over_tcp"].(bool); okU && uotBool {
+			srvMap["uot"] = true
+		} else if uotMap, okUM := ob["udp_over_tcp"].(map[string]any); okUM {
+			if en, _ := uotMap["enabled"].(bool); en {
+				srvMap["uot"] = true
+			}
 		}
 		xrayOut["settings"] = map[string]any{
-			"servers": []any{map[string]any{
-				"address":  server,
-				"port":     port,
-				"method":   method,
-				"password": pw,
-			}},
+			"servers": []any{srvMap},
 		}
 	case "socks", "http":
 		xrayOut["protocol"] = sbType
@@ -7129,6 +7135,375 @@ func MeasureLivePingJSON() string {
 		errMsg = lastErr.Error()
 	}
 	return encodeResp(false, -1, errMsg)
+}
+
+func normalizeShadowsocksMethodGo(raw string) string {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	if m == "" {
+		return "aes-256-gcm"
+	}
+	switch m {
+	case "plain", "dummy", "none":
+		return "none"
+	case "chacha20-poly1305", "xchacha20-poly1305", "aead_chacha20_poly1305":
+		return "chacha20-ietf-poly1305"
+	case "aead_aes_256_gcm", "aes-256-ietf-gcm":
+		return "aes-256-gcm"
+	case "aead_aes_128_gcm", "aes-128-ietf-gcm":
+		return "aes-128-gcm"
+	case "aead_aes_192_gcm", "aes-192-ietf-gcm":
+		return "aes-192-gcm"
+	case "chacha20":
+		return "chacha20-ietf"
+	case "2022-blake3-chacha20-ietf-poly1305":
+		return "2022-blake3-chacha20-poly1305"
+	default:
+		return m
+	}
+}
+
+// FetchExitIPInfoJSON queries HTTPS IP/ISP metadata endpoints STRICTLY through the active
+// tunnel's local SOCKS5 proxy with remote DNS resolution (no direct fallback, zero real-IP leak).
+// Quality/fraud/risk scores are intentionally never extracted or returned.
+func FetchExitIPInfoJSON() string {
+	type exitIpResp struct {
+		Ok          bool     `json:"ok"`
+		IP          string   `json:"ip"`
+		CountryCode string   `json:"country_code"`
+		CountryName string   `json:"country_name"`
+		City        string   `json:"city"`
+		Region      string   `json:"region"`
+		Lat         *float64 `json:"lat,omitempty"`
+		Lon         *float64 `json:"lon,omitempty"`
+		Org         string   `json:"org"`
+		ISP         string   `json:"isp"`
+		ASN         string   `json:"asn"`
+		IPTypeLabel string   `json:"ip_type_label"`
+		Source      string   `json:"source"`
+		Error       string   `json:"error,omitempty"`
+	}
+	encodeErr := func(msg string) string {
+		b, _ := json.Marshal(exitIpResp{Ok: false, Error: msg})
+		return string(b)
+	}
+	defer func() { _ = recover() }()
+
+	activeMu.Lock()
+	eng := activeEngine
+	activeMu.Unlock()
+	if eng == nil || eng.stopping.Load() || !eng.running.Load() {
+		return encodeErr("tunnel not connected")
+	}
+	cstate, _ := eng.connectState.Load().(string)
+	if cstate != "connected" {
+		return encodeErr("tunnel not ready")
+	}
+
+	socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
+	if strings.TrimSpace(socksAddr) == "" {
+		if activeTarget, ok := activeSocksTarget.Load().(string); ok {
+			socksAddr = strings.TrimSpace(activeTarget)
+			sUser, sPass = "", ""
+		}
+	}
+	if strings.TrimSpace(socksAddr) == "" {
+		return encodeErr("active proxy address unavailable")
+	}
+
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			d := 9 * time.Second
+			if dl, ok := ctx.Deadline(); ok {
+				if rem := time.Until(dl); rem > 0 && rem < d {
+					d = rem
+				}
+			}
+			return dialViaSocks5WithAuth(socksAddr, addr, sUser, sPass, d)
+		},
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
+		},
+		DisableKeepAlives: true,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
+	}
+
+	fetchMap := func(endpoint string) map[string]any {
+		req, err := http.NewRequest("GET", endpoint, nil)
+		if err != nil {
+			return nil
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.6")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		if err != nil || len(body) == 0 {
+			return nil
+		}
+		var out map[string]any
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil
+		}
+		return out
+	}
+
+	strField := func(m map[string]any, key string) string {
+		if m == nil {
+			return ""
+		}
+		if v, ok := m[key].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	}
+	boolField := func(m map[string]any, key string) bool {
+		if m == nil {
+			return false
+		}
+		if v, ok := m[key].(bool); ok {
+			return v
+		}
+		return false
+	}
+	floatField := func(m map[string]any, key string) *float64 {
+		if m == nil {
+			return nil
+		}
+		switch v := m[key].(type) {
+		case float64:
+			if v == 0 {
+				return nil
+			}
+			cp := v
+			return &cp
+		case string:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				return &f
+			}
+		}
+		return nil
+	}
+	asnField := func(v any) string {
+		switch t := v.(type) {
+		case float64:
+			if t > 0 {
+				return fmt.Sprintf("AS%.0f", t)
+			}
+		case string:
+			s := strings.TrimSpace(t)
+			if s == "" {
+				return ""
+			}
+			if strings.HasPrefix(strings.ToUpper(s), "AS") {
+				return strings.Split(s, " ")[0]
+			}
+			if _, err := strconv.Atoi(s); err == nil {
+				return "AS" + s
+			}
+		}
+		return ""
+	}
+
+	merged := exitIpResp{}
+	sources := []string{}
+	addUniqueFlag := func(list *[]string, label string) {
+		for _, existing := range *list {
+			if existing == label {
+				return
+			}
+		}
+		*list = append(*list, label)
+	}
+	flags := []string{}
+
+	mergeIfEmpty := func(dst *string, val string) {
+		if *dst == "" && strings.TrimSpace(val) != "" {
+			*dst = strings.TrimSpace(val)
+		}
+	}
+
+	// 1) api.ipapi.is — rich ISP / Company / Datacenter / Tor / VPN / Proxy flags (never reads fraud/quality score)
+	if obj := fetchMap("https://api.ipapi.is/"); obj != nil {
+		if ip := strField(obj, "ip"); ip != "" {
+			sources = append(sources, "ipapi.is")
+			merged.IP = ip
+			loc, _ := obj["location"].(map[string]any)
+			comp, _ := obj["company"].(map[string]any)
+			asnObj, _ := obj["asn"].(map[string]any)
+			mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(loc, "country_code")))
+			mergeIfEmpty(&merged.CountryName, strField(loc, "country"))
+			mergeIfEmpty(&merged.City, strField(loc, "city"))
+			mergeIfEmpty(&merged.Region, strField(loc, "state"))
+			if merged.Lat == nil {
+				merged.Lat = floatField(loc, "latitude")
+			}
+			if merged.Lon == nil {
+				merged.Lon = floatField(loc, "longitude")
+			}
+			mergeIfEmpty(&merged.Org, strField(comp, "name"))
+			mergeIfEmpty(&merged.ISP, strField(asnObj, "org"))
+			mergeIfEmpty(&merged.Org, strField(asnObj, "org"))
+			if asnObj != nil {
+				mergeIfEmpty(&merged.ASN, asnField(asnObj["asn"]))
+			}
+			switch {
+			case boolField(obj, "is_datacenter"):
+				addUniqueFlag(&flags, "Datacenter")
+			case boolField(obj, "is_mobile"):
+				addUniqueFlag(&flags, "Mobile")
+			case strings.EqualFold(strField(comp, "type"), "isp"):
+				addUniqueFlag(&flags, "Residential / ISP")
+			case strings.EqualFold(strField(comp, "type"), "hosting"):
+				addUniqueFlag(&flags, "Datacenter")
+			}
+			if boolField(obj, "is_tor") {
+				addUniqueFlag(&flags, "Tor")
+			}
+			if boolField(obj, "is_vpn") {
+				addUniqueFlag(&flags, "VPN")
+			}
+			if boolField(obj, "is_proxy") {
+				addUniqueFlag(&flags, "Proxy")
+			}
+		}
+	}
+
+	// 2) ipwho.is — fallback or fill missing ISP/Org/type fields
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || len(flags) == 0 {
+		if obj := fetchMap("https://ipwho.is/"); obj != nil && boolField(obj, "success") {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ipwho.is")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				connObj, _ := obj["connection"].(map[string]any)
+				secObj, _ := obj["security"].(map[string]any)
+				mergeIfEmpty(&merged.ISP, strField(connObj, "isp"))
+				mergeIfEmpty(&merged.Org, strField(connObj, "org"))
+				if connObj != nil {
+					mergeIfEmpty(&merged.ASN, asnField(connObj["asn"]))
+				}
+				if boolField(secObj, "tor") {
+					addUniqueFlag(&flags, "Tor")
+				}
+				if boolField(secObj, "vpn") {
+					addUniqueFlag(&flags, "VPN")
+				}
+				if boolField(secObj, "proxy") {
+					addUniqueFlag(&flags, "Proxy")
+				}
+				if boolField(secObj, "hosting") {
+					addUniqueFlag(&flags, "Datacenter")
+				}
+			}
+		}
+	}
+
+	// 3) ipapi.co/json/ — great fallback for ISP/org/ASN/location
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
+		if obj := fetchMap("https://ipapi.co/json/"); obj != nil && !boolField(obj, "error") {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ipapi.co")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "country_name"))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				orgVal := strField(obj, "org")
+				mergeIfEmpty(&merged.Org, orgVal)
+				mergeIfEmpty(&merged.ISP, orgVal)
+				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
+			}
+		}
+	}
+
+	// 4) ipinfo.io/json — rock-solid final fallback
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
+		if obj := fetchMap("https://ipinfo.io/json"); obj != nil {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ipinfo.io")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country")))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil || merged.Lon == nil {
+					if loc := strField(obj, "loc"); strings.Contains(loc, ",") {
+						parts := strings.SplitN(loc, ",", 2)
+						if merged.Lat == nil {
+							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
+								merged.Lat = &f
+							}
+						}
+						if merged.Lon == nil {
+							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
+								merged.Lon = &f
+							}
+						}
+					}
+				}
+				orgRaw := strField(obj, "org")
+				if strings.HasPrefix(strings.ToUpper(orgRaw), "AS") {
+					tok := strings.SplitN(orgRaw, " ", 2)
+					mergeIfEmpty(&merged.ASN, tok[0])
+					if len(tok) == 2 {
+						mergeIfEmpty(&merged.Org, tok[1])
+						mergeIfEmpty(&merged.ISP, tok[1])
+					}
+				} else if orgRaw != "" {
+					mergeIfEmpty(&merged.Org, orgRaw)
+					mergeIfEmpty(&merged.ISP, orgRaw)
+				}
+			}
+		}
+	}
+
+	if merged.IP == "" {
+		return encodeErr("exit ip lookup failed via active tunnel")
+	}
+	if merged.Org == "" && merged.ISP != "" {
+		merged.Org = merged.ISP
+	}
+	if merged.ISP == "" && merged.Org != "" {
+		merged.ISP = merged.Org
+	}
+	if len(flags) == 0 && isTorMode(eng.profile.Mode) {
+		flags = append(flags, "Tor")
+	}
+	merged.IPTypeLabel = strings.Join(flags, " · ")
+	merged.Source = strings.Join(sources, "+")
+	merged.Ok = true
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return encodeErr("marshal failed")
+	}
+	return string(b)
 }
 
 func (e *Engine) getSshClient() *ssh.Client {

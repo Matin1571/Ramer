@@ -10817,6 +10817,12 @@ class MainActivity : AppCompatActivity() {
             setTextColor(titleColor)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val refreshTv = TextView(this).apply {
+            text = "↻"
+            textSize = 17f
+            setTextColor(Color.parseColor("#10B981"))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
         val closeTv = TextView(this).apply {
             text = "✕"
             textSize = 16f
@@ -10824,14 +10830,15 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
         header.addView(titleTv)
+        header.addView(refreshTv)
         header.addView(closeTv)
         card.addView(header)
 
-        // Animated route globe: Iran -> connected country
+        // Interactive 3D-shaded globe with real country borders: Iran -> connected exit country
         val globe = GlobeRouteView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(210)
+                dp(250)
             ).apply { topMargin = dp(10) }
             setRoute(destinationCountryCode = activeCc, dayTheme = isLight)
         }
@@ -10945,12 +10952,17 @@ class MainActivity : AppCompatActivity() {
                 if (info.lat != null && info.lon != null) {
                     row("مختصات", String.format(Locale.US, "%.2f, %.2f", info.lat, info.lon))
                 }
-                val dcName = info.org.ifEmpty { info.isp }
-                if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                if (info.org.isNotEmpty() && info.isp.isNotEmpty() && !info.org.equals(info.isp, ignoreCase = true)) {
+                    row("دیتاسنتر / سازمان", info.org)
+                    row("ارائه‌دهنده (ISP)", info.isp)
+                } else {
+                    val dcName = info.org.ifEmpty { info.isp }
+                    if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                }
                 if (info.asn.isNotEmpty()) row("ASN", info.asn)
                 if (info.ipTypeLabel.isNotEmpty()) row("نوع آی‌پی", info.ipTypeLabel)
             } else {
-                row("آی‌پی خروجی", "در دسترس نیست (تلاش مجدد)")
+                row("آی‌پی خروجی", "در دسترس نیست (دکمه ↻ را بزنید)")
                 row("کشور", activeCountryName)
             }
             val protoLabel = when (selectedProtocol) {
@@ -10971,6 +10983,16 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         closeTv.setOnClickListener { dialog.dismiss() }
+        refreshTv.setOnClickListener {
+            cachedLiveIpInfo = null
+            cachedLiveIpFetchedAtMs = 0L
+            renderInfo(null, loading = true)
+            fetchLiveIpInfoAsync(activeCc) { info ->
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    renderInfo(info, loading = false)
+                }
+            }
+        }
 
         val cacheValid = cachedLiveIpInfo != null &&
             cachedLiveIpCountryKey == activeCc &&
@@ -10994,129 +11016,44 @@ class MainActivity : AppCompatActivity() {
         liveIpFetchInFlight = true
         Thread({
             var result: LiveIpInfo? = null
-            fun httpGetJson(urlStr: String): JSONObject? {
-                return try {
-                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 6000
-                        readTimeout = 6000
-                        requestMethod = "GET"
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("User-Agent", "RAM-VPN/1.3.5")
-                    }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            JSONObject(text)
-                        } else null
-                    } finally {
-                        conn.disconnect()
-                    }
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-
             try {
-                // 1) api.ipapi.is (HTTPS only, rich datacenter/ISP/type fields — no fraud/quality score shown)
-                httpGetJson("https://api.ipapi.is/")?.let { obj ->
-                    val ip = obj.optString("ip", "").trim()
-                    if (ip.isNotEmpty()) {
-                        val loc = obj.optJSONObject("location")
-                        val comp = obj.optJSONObject("company")
-                        val asnObj = obj.optJSONObject("asn")
-                        val flags = mutableListOf<String>()
-                        when {
-                            obj.optBoolean("is_datacenter", false) -> flags.add("Datacenter")
-                            obj.optBoolean("is_mobile", false) -> flags.add("Mobile")
-                            comp?.optString("type", "").equals("isp", ignoreCase = true) -> flags.add("Residential / ISP")
-                        }
-                        if (obj.optBoolean("is_tor", false)) flags.add("Tor")
-                        if (obj.optBoolean("is_vpn", false)) flags.add("VPN")
-                        if (obj.optBoolean("is_proxy", false)) flags.add("Proxy")
-                        val latVal = loc?.optDouble("latitude", Double.NaN)?.takeIf { !it.isNaN() }
-                        val lonVal = loc?.optDouble("longitude", Double.NaN)?.takeIf { !it.isNaN() }
-                        val asnNum = asnObj?.optInt("asn", 0) ?: 0
-                        result = LiveIpInfo(
-                            ip = ip,
-                            countryCode = loc?.optString("country_code", "")?.uppercase(Locale.US).orEmpty(),
-                            countryName = loc?.optString("country", "").orEmpty(),
-                            city = loc?.optString("city", "").orEmpty(),
-                            region = loc?.optString("state", "").orEmpty(),
-                            lat = latVal,
-                            lon = lonVal,
-                            org = comp?.optString("name", "").orEmpty().ifEmpty { asnObj?.optString("org", "").orEmpty() },
-                            isp = asnObj?.optString("org", "").orEmpty(),
-                            asn = if (asnNum > 0) "AS$asnNum" else "",
-                            ipTypeLabel = flags.joinToString(" · "),
-                            source = "ipapi.is"
-                        )
-                    }
-                }
-                // 2) Fallback: ipwho.is
-                if (result == null) {
-                    httpGetJson("https://ipwho.is/")?.let { obj ->
-                        if (obj.optBoolean("success", false)) {
-                            val ip = obj.optString("ip", "").trim()
-                            val connObj = obj.optJSONObject("connection")
-                            val secObj = obj.optJSONObject("security")
-                            val flags = mutableListOf<String>()
-                            if (secObj?.optBoolean("tor", false) == true) flags.add("Tor")
-                            if (secObj?.optBoolean("vpn", false) == true) flags.add("VPN")
-                            if (secObj?.optBoolean("proxy", false) == true) flags.add("Proxy")
-                            if (secObj?.optBoolean("hosting", false) == true) flags.add("Datacenter")
-                            val asnNum = connObj?.optInt("asn", 0) ?: 0
-                            result = LiveIpInfo(
-                                ip = ip,
-                                countryCode = obj.optString("country_code", "").uppercase(Locale.US),
-                                countryName = obj.optString("country", ""),
-                                city = obj.optString("city", ""),
-                                region = obj.optString("region", ""),
-                                lat = obj.optDouble("latitude", Double.NaN).takeIf { !it.isNaN() },
-                                lon = obj.optDouble("longitude", Double.NaN).takeIf { !it.isNaN() },
-                                org = connObj?.optString("org", "").orEmpty(),
-                                isp = connObj?.optString("isp", "").orEmpty(),
-                                asn = if (asnNum > 0) "AS$asnNum" else "",
-                                ipTypeLabel = flags.joinToString(" · "),
-                                source = "ipwho.is"
-                            )
-                        }
-                    }
-                }
-                // 3) Fallback: ipinfo.io/json
-                if (result == null) {
-                    httpGetJson("https://ipinfo.io/json")?.let { obj ->
+                // Strictly query exit IP/ISP/Datacenter metadata inside Go core over the active
+                // tunnel SOCKS5 proxy with remote DNS (never direct URL.openConnection(), which leaks real IP
+                // because RamerVpnService calls addDisallowedApplication(packageName)).
+                val raw = RamerNative.fetchExitIpInfoJson()
+                if (raw.isNotBlank()) {
+                    val obj = JSONObject(raw)
+                    if (obj.optBoolean("ok", false)) {
                         val ip = obj.optString("ip", "").trim()
                         if (ip.isNotEmpty()) {
-                            val locPair = obj.optString("loc", "").split(",")
-                            val latVal = locPair.getOrNull(0)?.trim()?.toDoubleOrNull()
-                            val lonVal = locPair.getOrNull(1)?.trim()?.toDoubleOrNull()
-                            val orgStr = obj.optString("org", "")
-                            val asnTok = if (orgStr.startsWith("AS")) orgStr.substringBefore(" ") else ""
-                            val orgName = if (orgStr.startsWith("AS")) orgStr.substringAfter(" ", orgStr) else orgStr
+                            val latVal = if (obj.has("lat") && !obj.isNull("lat")) obj.optDouble("lat", Double.NaN).takeIf { !it.isNaN() } else null
+                            val lonVal = if (obj.has("lon") && !obj.isNull("lon")) obj.optDouble("lon", Double.NaN).takeIf { !it.isNaN() } else null
                             result = LiveIpInfo(
                                 ip = ip,
-                                countryCode = obj.optString("country", "").uppercase(Locale.US),
-                                countryName = obj.optString("country", ""),
-                                city = obj.optString("city", ""),
-                                region = obj.optString("region", ""),
+                                countryCode = obj.optString("country_code", "").trim().uppercase(Locale.US),
+                                countryName = obj.optString("country_name", "").trim(),
+                                city = obj.optString("city", "").trim(),
+                                region = obj.optString("region", "").trim(),
                                 lat = latVal,
                                 lon = lonVal,
-                                org = orgName,
-                                isp = orgName,
-                                asn = asnTok,
-                                ipTypeLabel = "",
-                                source = "ipinfo.io"
+                                org = obj.optString("org", "").trim(),
+                                isp = obj.optString("isp", "").trim(),
+                                asn = obj.optString("asn", "").trim(),
+                                ipTypeLabel = obj.optString("ip_type_label", "").trim(),
+                                source = obj.optString("source", "").trim()
                             )
                         }
                     }
                 }
+            } catch (_: Throwable) {
+                result = null
             } finally {
                 liveIpFetchInFlight = false
             }
 
             if (result != null) {
                 cachedLiveIpInfo = result
-                cachedLiveIpCountryKey = expectedCc
+                cachedLiveIpCountryKey = result?.countryCode?.ifEmpty { expectedCc } ?: expectedCc
                 cachedLiveIpFetchedAtMs = System.currentTimeMillis()
             }
             runOnUiThread { onDone(result) }
@@ -12278,6 +12215,9 @@ class MainActivity : AppCompatActivity() {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             lastCountryCode = ""
+            cachedLiveIpInfo = null
+            cachedLiveIpCountryKey = ""
+            cachedLiveIpFetchedAtMs = 0L
             uiHandler.removeCallbacks(statsTicker)
             try {
                 RamerVpnService.requestDisconnectFromUi(this)
@@ -12644,6 +12584,9 @@ class MainActivity : AppCompatActivity() {
         val code = rawCode.trim().uppercase(Locale.US)
         if (connectionState != "connected" || code.length != 2) {
             lastCountryCode = ""
+            cachedLiveIpInfo = null
+            cachedLiveIpCountryKey = ""
+            cachedLiveIpFetchedAtMs = 0L
             if (connectedCountryBadge.visibility != View.GONE) {
                 connectedCountryBadge.animate().cancel()
                 connectedCountryBadge.visibility = View.GONE
@@ -12828,6 +12771,9 @@ class MainActivity : AppCompatActivity() {
         connectAttemptId++
         activeFreeRepoServerUri = targetUri
         lastCountryCode = ""
+        cachedLiveIpInfo = null
+        cachedLiveIpCountryKey = ""
+        cachedLiveIpFetchedAtMs = 0L
         updateHeroCountryBadge("")
         saveFreeRepoLastUri(repo.id, targetUri)
         if (targetUri !in activeFreeRepoServers) {

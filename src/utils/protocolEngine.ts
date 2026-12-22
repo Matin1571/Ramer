@@ -2556,6 +2556,10 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
     };
   }
 
+  if (lowerTrim.startsWith('ss://')) {
+    return parseShadowsocksUriTs(trimmed);
+  }
+
   let schemePrefix = '';
   let normalizedUri = trimmed;
   if (/^wg:\/\//i.test(trimmed)) {
@@ -2836,6 +2840,199 @@ export function parseProxyUri(rawUri: string): { ok: true; parsed: ParsedProxyUr
   }
 }
 
+export function normalizeShadowsocksMethod(raw?: string): string {
+  const m = (raw || '').trim().toLowerCase();
+  if (!m) return 'aes-256-gcm';
+  switch (m) {
+    case 'plain':
+    case 'dummy':
+    case 'none':
+      return 'none';
+    case 'chacha20-poly1305':
+    case 'xchacha20-poly1305':
+    case 'aead_chacha20_poly1305':
+      return 'chacha20-ietf-poly1305';
+    case 'aead_aes_256_gcm':
+    case 'aes-256-ietf-gcm':
+      return 'aes-256-gcm';
+    case 'aead_aes_128_gcm':
+    case 'aes-128-ietf-gcm':
+      return 'aes-128-gcm';
+    case 'aead_aes_192_gcm':
+    case 'aes-192-ietf-gcm':
+      return 'aes-192-gcm';
+    case 'chacha20':
+      return 'chacha20-ietf';
+    case '2022-blake3-chacha20-ietf-poly1305':
+      return '2022-blake3-chacha20-poly1305';
+    default:
+      return m;
+  }
+}
+
+function isKnownShadowsocksMethod(raw: string): boolean {
+  const m = raw.trim().toLowerCase();
+  if (!m) return false;
+  return (
+    m.startsWith('2022-blake3-') ||
+    m.startsWith('aes-') ||
+    m.startsWith('aead_') ||
+    m.startsWith('chacha20') ||
+    m.startsWith('xchacha20') ||
+    m.startsWith('rc4') ||
+    m.startsWith('camellia-') ||
+    m.startsWith('salsa20') ||
+    ['none', 'plain', 'dummy', 'bf-cfb', 'cast5-cfb', 'des-cfb', 'idea-cfb', 'seed-cfb'].includes(m)
+  );
+}
+
+function safeDecodePreservePlusTs(rawPart: string): string {
+  if (!rawPart) return '';
+  try {
+    return decodeURIComponent(rawPart.replace(/\+/g, '%2B'));
+  } catch {
+    return rawPart;
+  }
+}
+
+function encodeBase64UrlNoPad(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function parseShadowsocksUriTs(trimmed: string): { ok: true; parsed: ParsedProxyUri } | { ok: false; error: string } {
+  try {
+    const withoutScheme = trimmed.slice(5);
+    const hashIdx = withoutScheme.indexOf('#');
+    const beforeFrag = hashIdx >= 0 ? withoutScheme.slice(0, hashIdx) : withoutScheme;
+    const fragPart = hashIdx >= 0 ? withoutScheme.slice(hashIdx + 1) : '';
+    const tag = safeDecodePreservePlusTs(fragPart).trim() || 'Shadowsocks';
+    const qIdx = beforeFrag.indexOf('?');
+    const mainPart = (qIdx >= 0 ? beforeFrag.slice(0, qIdx) : beforeFrag).trim().replace(/\/+$/, '');
+    const rawQuery = qIdx >= 0 ? beforeFrag.slice(qIdx + 1) : '';
+
+    let methodPassHostPort = '';
+    if (mainPart.includes('@')) {
+      const atIdx = mainPart.lastIndexOf('@');
+      const rawUserPart = safeDecodePreservePlusTs(mainPart.slice(0, atIdx)).trim();
+      const hostPortPart = mainPart.slice(atIdx + 1).trim().replace(/\/+$/, '');
+      let decodedUser = rawUserPart;
+      if (rawUserPart.includes(':') && isKnownShadowsocksMethod(rawUserPart.split(':')[0])) {
+        decodedUser = rawUserPart;
+      } else {
+        try {
+          const b64Decoded = decodeBase64Utf8(rawUserPart);
+          if (b64Decoded.includes(':') && isKnownShadowsocksMethod(b64Decoded.split(':')[0])) {
+            decodedUser = b64Decoded;
+          } else if (!rawUserPart.includes(':') && b64Decoded.includes(':')) {
+            decodedUser = b64Decoded;
+          }
+        } catch {
+          decodedUser = rawUserPart;
+        }
+      }
+      methodPassHostPort = `${decodedUser}@${hostPortPart}`;
+    } else {
+      methodPassHostPort = decodeBase64Utf8(safeDecodePreservePlusTs(mainPart).trim());
+    }
+
+    const splitAt = methodPassHostPort.lastIndexOf('@');
+    if (splitAt <= 0 || splitAt >= methodPassHostPort.length - 1) {
+      return { ok: false, error: 'ساختار لینک Shadowsocks نامعتبر است.' };
+    }
+    const creds = methodPassHostPort.slice(0, splitAt);
+    if (!creds.includes(':')) {
+      return { ok: false, error: 'متد رمزنگاری یا رمز عبور Shadowsocks یافت نشد.' };
+    }
+    const colonIdx = creds.indexOf(':');
+    const method = normalizeShadowsocksMethod(creds.slice(0, colonIdx));
+    const password = creds.slice(colonIdx + 1);
+    const hostPort = methodPassHostPort.slice(splitAt + 1).trim().replace(/\/+$/, '');
+    const { host, port } = splitEndpointHostPort(hostPort, 8388);
+    if (!host || !Number.isFinite(port) || port < 1 || port > 65535 || !method || (!password && method !== 'none')) {
+      return { ok: false, error: 'پارامترهای لینک Shadowsocks ناقص است.' };
+    }
+
+    const qp = parseRawQueryPreservePlus(rawQuery);
+    const pluginRaw = safeDecodePreservePlusTs((qp.plugin || '').trim());
+    const uotFlag = ['1', 'true', 'yes'].includes((qp.uot || qp['udp-over-tcp'] || '').toLowerCase());
+    let network = 'tcp';
+    let security = 'none';
+    let sni = '';
+    let wsHost = '';
+    let path = '/';
+    let serviceName = '';
+    let alpn = '';
+    let fp = '';
+
+    if (pluginRaw) {
+      const pParts = pluginRaw.split(';');
+      const pName = (pParts[0] || '').trim().toLowerCase();
+      const pOpts: Record<string, string> = {};
+      for (const seg of pParts.slice(1)) {
+        const eq = seg.indexOf('=');
+        if (eq > 0) {
+          pOpts[seg.slice(0, eq).trim().toLowerCase()] = safeDecodePreservePlusTs(seg.slice(eq + 1).trim());
+        } else if (seg.trim()) {
+          pOpts[seg.trim().toLowerCase()] = 'true';
+        }
+      }
+      if (pName.includes('v2ray-plugin')) {
+        const pMode = (pOpts.mode || 'websocket').toLowerCase();
+        if (pMode === 'websocket' || pMode === 'ws') network = 'ws';
+        else if (pMode === 'grpc') {
+          network = 'grpc';
+          serviceName = pOpts.servicename || pOpts['service-name'] || (pOpts.path || '').replace(/^\/+/, '');
+        } else if (pMode === 'quic') {
+          network = 'quic';
+        }
+        if ('tls' in pOpts && !['false', '0', 'no'].includes(pOpts.tls.toLowerCase())) {
+          security = 'tls';
+        }
+        wsHost = pOpts.host || '';
+        sni = pOpts.sni || wsHost;
+        alpn = pOpts.alpn || '';
+        fp = pOpts.fp || '';
+        if (pOpts.path) path = pOpts.path.startsWith('/') ? pOpts.path : `/${pOpts.path}`;
+      } else if (pName.includes('obfs')) {
+        const obfsMode = (pOpts.obfs || '').toLowerCase();
+        if (obfsMode === 'http') {
+          wsHost = pOpts['obfs-host'] || '';
+        } else if (obfsMode === 'tls') {
+          sni = pOpts['obfs-host'] || '';
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      parsed: {
+        scheme: 'ss',
+        tag,
+        host,
+        port,
+        idOrPassword: password,
+        method,
+        sni,
+        network,
+        security,
+        path,
+        wsHost: wsHost || undefined,
+        serviceName: serviceName || undefined,
+        alpn: alpn || undefined,
+        fp: fp || undefined,
+        ssPlugin: pluginRaw || undefined,
+        ssUot: uotFlag || undefined,
+        rawConfigText: trimmed,
+      },
+    };
+  } catch {
+    return { ok: false, error: 'خطا در خواندن لینک Shadowsocks.' };
+  }
+}
+
 export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
   if (p.rawXrayJson) {
     try {
@@ -2854,6 +3051,48 @@ export function buildProxyUriFromParsed(p: ParsedProxyUri): string {
   }
   const hostFmt = p.host.includes(':') && !p.host.startsWith('[') ? `[${p.host}]` : p.host;
   const frag = p.tag ? `#${encodeURIComponent(p.tag)}` : '';
+
+  if (p.scheme === 'ss') {
+    const method = normalizeShadowsocksMethod(p.method);
+    const userInfoB64 = encodeBase64UrlNoPad(`${method}:${p.idOrPassword}`);
+    const q = new URLSearchParams();
+    const effPlugin =
+      (p.ssPlugin || '').trim() ||
+      (p.network === 'ws'
+        ? [
+            'v2ray-plugin',
+            'mode=websocket',
+            ...(p.security === 'tls' ? ['tls'] : []),
+            ...(p.wsHost ? [`host=${p.wsHost}`] : []),
+            ...(p.path && p.path !== '/' ? [`path=${p.path}`] : []),
+          ].join(';')
+        : '');
+    if (effPlugin) q.set('plugin', effPlugin);
+    if (p.ssUot) q.set('uot', '1');
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return `ss://${userInfoB64}@${hostFmt}:${p.port || 8388}${qs}${frag}`;
+  }
+
+  if (p.scheme === 'anytls') {
+    const q = new URLSearchParams();
+    if (p.sni && p.sni !== p.host) q.set('sni', p.sni);
+    if (p.alpn) q.set('alpn', p.alpn);
+    if (p.allowInsecure) q.set('insecure', '1');
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return `anytls://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 443}${qs}${frag}`;
+  }
+
+  if (p.scheme === 'snell') {
+    const q = new URLSearchParams();
+    q.set('version', String(Math.min(3, Math.max(1, p.snellVersion || 3))));
+    const obfs = (p.snellObfs || '').trim().toLowerCase();
+    if (obfs === 'http' || obfs === 'tls') {
+      q.set('obfs', obfs);
+      const oh = (p.snellObfsHost || p.wsHost || '').trim();
+      if (oh) q.set('obfs-host', oh);
+    }
+    return `snell://${encodeURIComponent(p.idOrPassword)}@${hostFmt}:${p.port || 8443}?${q.toString()}${frag}`;
+  }
 
   if (p.scheme === 'socks' || p.scheme === 'http') {
     const schemeStr = p.scheme === 'http' && p.security === 'tls' ? 'https' : p.scheme;
@@ -3128,7 +3367,8 @@ export function buildHardenedProxyConfig(
     baseOutbound.password = parsed.idOrPassword;
   } else {
     baseOutbound.password = parsed.idOrPassword;
-    baseOutbound.method = parsed.method || '2022-blake3-aes-128-gcm';
+    baseOutbound.method = normalizeShadowsocksMethod(parsed.method);
+    if (parsed.ssUot) baseOutbound.udp_over_tcp = true;
   }
 
   baseOutbound.tls = {

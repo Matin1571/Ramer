@@ -18,10 +18,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -324,6 +326,38 @@ class RamerVpnService : VpnService() {
             )
             notifReceiverRegistered = true
         } catch (_: Throwable) {
+        }
+        ensureXrayGeoAssetsAsync()
+    }
+
+    private fun ensureXrayGeoAssetsAsync() {
+        val dir = File(noBackupFilesDir, "xray").apply { mkdirs() }
+        try {
+            Os.setenv("XRAY_LOCATION_ASSET", dir.absolutePath, true)
+        } catch (_: Throwable) {
+        }
+        Thread({
+            for (name in listOf("geoip.dat", "geosite.dat")) {
+                val dest = File(dir, name)
+                if (dest.exists() && dest.length() > 50_000L) continue
+                try {
+                    assets.open("xray/$name").use { inp ->
+                        val tmp = File(dir, "$name.tmp")
+                        tmp.outputStream().use { out -> inp.copyTo(out) }
+                        if (tmp.length() > 50_000L) {
+                            if (dest.exists()) dest.delete()
+                            tmp.renameTo(dest)
+                        } else {
+                            tmp.delete()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Asset may be absent in minimal local builds; Xray still runs without geo files.
+                }
+            }
+        }, "ramer-xray-geo").apply {
+            isDaemon = true
+            start()
         }
     }
 

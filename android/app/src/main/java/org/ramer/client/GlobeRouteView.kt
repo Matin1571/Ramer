@@ -1,6 +1,7 @@
 package org.ramer.client
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,14 +9,18 @@ import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PathMeasure
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
+import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -23,9 +28,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Lightweight 60fps Canvas globe visualizing the encrypted route
- * from Iran (origin visual anchor) to the active exit country.
- * Zero external dependencies and works fully offline.
+ * Interactive 60fps 3D-shaded Canvas globe rendering real Natural Earth 110m country borders
+ * (177 countries loaded from assets/world_borders.json) with a true spherical great-circle
+ * SLERP route arc from Iran to the active exit country, Fresnel atmosphere glow, country
+ * highlighting, twinkling starfield, and touch-drag rotation.
  */
 class GlobeRouteView @JvmOverloads constructor(
     context: Context,
@@ -43,23 +49,39 @@ class GlobeRouteView @JvmOverloads constructor(
     private var animPhase = 0f
     private var animator: ValueAnimator? = null
 
+    // Touch-drag yaw/pitch offsets (radians)
+    private var dragYawOffset = 0.0
+    private var dragPitchOffset = 0.0
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var isDragging = false
+
+    private var countries: List<CountryShape> = emptyList()
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
     }
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val originFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val originBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
     }
-    private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val landStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val destFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val destBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
     }
-    private val arcTrailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val arcBasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -67,86 +89,51 @@ class GlobeRouteView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
+    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
-    private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+    private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val metaTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFakeBoldText = false
     }
 
     private val reusablePath = Path()
+    private val borderPath = Path()
     private val clipPath = Path()
-    private val pathMeasure = PathMeasure()
-    private val posBuf = FloatArray(2)
+    private val arcPath = Path()
+    private val tempRect = RectF()
+    private val slerpPts = FloatArray(ARC_STEPS * 3 + 3) // x, y, frontFlag per step
 
     private val stars = listOf(
-        Triple(0.08f, 0.14f, 1.4f),
-        Triple(0.18f, 0.28f, 1.1f),
-        Triple(0.12f, 0.62f, 1.5f),
-        Triple(0.24f, 0.80f, 1.0f),
-        Triple(0.86f, 0.16f, 1.6f),
-        Triple(0.92f, 0.34f, 1.1f),
-        Triple(0.80f, 0.22f, 0.9f),
-        Triple(0.88f, 0.72f, 1.4f),
-        Triple(0.76f, 0.84f, 1.1f),
-        Triple(0.06f, 0.42f, 1.0f),
-        Triple(0.94f, 0.54f, 1.2f),
-        Triple(0.32f, 0.10f, 1.0f),
-        Triple(0.68f, 0.12f, 1.2f)
+        floatArrayOf(0.06f, 0.12f, 1.3f, 0.0f),
+        floatArrayOf(0.14f, 0.24f, 0.9f, 1.1f),
+        floatArrayOf(0.09f, 0.44f, 1.1f, 2.3f),
+        floatArrayOf(0.16f, 0.68f, 1.4f, 0.7f),
+        floatArrayOf(0.22f, 0.86f, 1.0f, 3.1f),
+        floatArrayOf(0.04f, 0.78f, 0.9f, 4.2f),
+        floatArrayOf(0.28f, 0.09f, 1.1f, 1.9f),
+        floatArrayOf(0.72f, 0.08f, 1.2f, 0.4f),
+        floatArrayOf(0.84f, 0.15f, 1.5f, 2.6f),
+        floatArrayOf(0.92f, 0.26f, 1.0f, 1.3f),
+        floatArrayOf(0.88f, 0.48f, 1.1f, 3.7f),
+        floatArrayOf(0.95f, 0.64f, 1.3f, 0.9f),
+        floatArrayOf(0.85f, 0.78f, 1.4f, 2.0f),
+        floatArrayOf(0.76f, 0.90f, 0.9f, 4.8f),
+        floatArrayOf(0.38f, 0.93f, 0.8f, 1.5f),
+        floatArrayOf(0.60f, 0.92f, 0.9f, 3.2f),
+        floatArrayOf(0.47f, 0.05f, 0.9f, 2.9f),
+        floatArrayOf(0.94f, 0.88f, 1.0f, 0.2f),
+        floatArrayOf(0.19f, 0.50f, 0.7f, 4.0f),
+        floatArrayOf(0.80f, 0.36f, 0.8f, 5.1f)
     )
 
-    // Simplified continent polygons (lat, lon) for fast stylized rendering
-    private val continents: List<FloatArray> = listOf(
-        // Europe
-        floatArrayOf(
-            36f, -9f, 43f, -9f, 48f, -4f, 51f, 2f, 54f, 8f, 58f, 10f, 64f, 10f,
-            70f, 20f, 70f, 30f, 66f, 40f, 60f, 42f, 52f, 40f, 46f, 38f, 44f, 28f,
-            40f, 26f, 38f, 20f, 42f, 16f, 45f, 13f, 40f, 18f, 38f, 13f, 43f, 6f,
-            39f, 0f, 36f, -5f
-        ),
-        // UK / Ireland
-        floatArrayOf(50f, -5f, 54f, -3f, 58f, -4f, 58f, -1f, 53f, 1f, 51f, 1f),
-        // Asia + Middle East + Iran region
-        floatArrayOf(
-            41f, 27f, 42f, 41f, 47f, 40f, 55f, 40f, 66f, 42f, 72f, 70f, 74f, 105f,
-            70f, 140f, 66f, 170f, 58f, 160f, 50f, 140f, 42f, 132f, 36f, 128f, 32f, 122f,
-            22f, 114f, 18f, 106f, 10f, 105f, 14f, 100f, 2f, 102f, 12f, 96f, 22f, 90f,
-            16f, 80f, 8f, 77f, 22f, 68f, 25f, 60f, 27f, 52f, 25f, 56f, 21f, 59f,
-            13f, 45f, 22f, 39f, 30f, 35f, 36f, 36f, 36f, 27f
-        ),
-        // Japan
-        floatArrayOf(31f, 130f, 35f, 136f, 40f, 141f, 44f, 145f, 42f, 141f, 36f, 139f, 32f, 132f),
-        // Africa
-        floatArrayOf(
-            35f, -6f, 37f, 10f, 32f, 15f, 31f, 32f, 22f, 37f, 12f, 44f, 10f, 51f,
-            2f, 46f, -10f, 40f, -25f, 35f, -34f, 24f, -33f, 18f, -18f, 12f, -4f, 9f,
-            5f, 10f, 5f, -2f, 8f, -13f, 16f, -17f, 26f, -14f
-        ),
-        // North America
-        floatArrayOf(
-            70f, -162f, 70f, -125f, 66f, -95f, 58f, -78f, 52f, -56f, 44f, -66f,
-            35f, -75f, 25f, -80f, 30f, -88f, 26f, -97f, 18f, -95f, 10f, -84f,
-            16f, -94f, 24f, -108f, 32f, -117f, 46f, -124f, 58f, -136f, 60f, -160f
-        ),
-        // Greenland
-        floatArrayOf(60f, -44f, 72f, -56f, 81f, -40f, 76f, -18f, 66f, -32f),
-        // South America
-        floatArrayOf(
-            10f, -76f, 10f, -62f, 2f, -50f, -6f, -35f, -22f, -41f, -36f, -54f,
-            -54f, -68f, -52f, -74f, -30f, -72f, -14f, -76f, -4f, -81f
-        ),
-        // Australia
-        floatArrayOf(
-            -12f, 132f, -14f, 142f, -26f, 153f, -37f, 149f, -34f, 136f, -34f, 115f, -20f, 119f
-        )
-    )
+    init {
+        countries = loadWorldBorders(context)
+    }
 
     fun setRoute(
         destinationCountryCode: String,
@@ -177,7 +164,7 @@ class GlobeRouteView @JvmOverloads constructor(
     private fun startAnim() {
         if (animator != null) return
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 3200L
+            duration = 3800L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -188,6 +175,36 @@ class GlobeRouteView @JvmOverloads constructor(
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                isDragging = true
+                lastTouchX = event.x
+                lastTouchY = event.y
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - lastTouchX
+                val dy = event.y - lastTouchY
+                lastTouchX = event.x
+                lastTouchY = event.y
+                val scale = (2.6 / min(width, height).coerceAtLeast(120)).coerceIn(0.003, 0.012)
+                dragYawOffset -= dx * scale
+                dragPitchOffset = (dragPitchOffset + dy * scale).coerceIn(-1.05, 1.05)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isDragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -195,137 +212,346 @@ class GlobeRouteView @JvmOverloads constructor(
         if (w <= 10f || h <= 10f) return
 
         val d = resources.displayMetrics.density
-        val cx = w / 2f
-        val cy = h / 2f + 2f * d
-        val r = min(w, h) * 0.42f
+        val cx = w * 0.5f
+        val cy = h * 0.5f + 2f * d
+        val r = min(w, h) * 0.41f
 
-        // Background card wash
+        // 1) Deep aerospace card backdrop
         bgPaint.shader = LinearGradient(
             0f, 0f, w, h,
-            if (isDay) intArrayOf(Color.parseColor("#E0F2FE"), Color.parseColor("#EEF2FF"))
-            else intArrayOf(Color.parseColor("#040814"), Color.parseColor("#0B162C")),
-            null, Shader.TileMode.CLAMP
+            if (isDay) intArrayOf(Color.parseColor("#DBEAFE"), Color.parseColor("#E0F2FE"), Color.parseColor("#ECFDF5"))
+            else intArrayOf(Color.parseColor("#020612"), Color.parseColor("#071429"), Color.parseColor("#0B1F3A")),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(0f, 0f, w, h, 18f * d, 18f * d, bgPaint)
+        canvas.drawRoundRect(0f, 0f, w, h, 20f * d, 20f * d, bgPaint)
 
-        // Subtle ambient stars in dark theme
+        // Subtle inner corner border on card
+        rimPaint.strokeWidth = 0.9f * d
+        rimPaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(70, 56, 189, 248)
+        canvas.drawRoundRect(0.6f * d, 0.6f * d, w - 0.6f * d, h - 0.6f * d, 20f * d, 20f * d, rimPaint)
+
+        // 2) Twinkling starfield (dark theme)
         if (!isDay) {
-            for ((sx, sy, sr) in stars) {
-                val twinkle = 0.35f + 0.45f * sin((animPhase * 2f * PI + sx * 13f)).toFloat().let { (it + 1f) * 0.5f }
-                starPaint.color = Color.argb((twinkle * 210).toInt().coerceIn(30, 220), 226, 232, 240)
-                canvas.drawCircle(sx * w, sy * h, sr * d, starPaint)
+            for (st in stars) {
+                val tw = 0.30f + 0.70f * ((sin(animPhase * 2.0 * PI + st[3]).toFloat() + 1f) * 0.5f)
+                starPaint.color = Color.argb((tw * 215).toInt().coerceIn(30, 225), 226, 238, 255)
+                canvas.drawCircle(st[0] * w, st[1] * h, st[2] * d, starPaint)
             }
         }
 
-        // Outer atmospheric glow
+        // 3) Outer multi-layer Fresnel atmospheric halo
         haloPaint.shader = RadialGradient(
-            cx, cy, r * 1.28f,
-            if (isDay) intArrayOf(Color.argb(95, 56, 189, 248), Color.argb(0, 56, 189, 248))
-            else intArrayOf(Color.argb(120, 16, 185, 129), Color.argb(40, 14, 165, 233), Color.argb(0, 14, 165, 233)),
-            if (isDay) floatArrayOf(0.55f, 1f) else floatArrayOf(0.52f, 0.78f, 1f),
+            cx, cy, r * 1.38f,
+            if (isDay) intArrayOf(
+                Color.argb(110, 56, 189, 248),
+                Color.argb(42, 16, 185, 129),
+                Color.argb(0, 56, 189, 248)
+            ) else intArrayOf(
+                Color.argb(135, 14, 165, 233),
+                Color.argb(72, 16, 185, 129),
+                Color.argb(24, 56, 189, 248),
+                Color.argb(0, 2, 6, 18)
+            ),
+            if (isDay) floatArrayOf(0.54f, 0.78f, 1f) else floatArrayOf(0.48f, 0.68f, 0.85f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r * 1.28f, haloPaint)
+        canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
 
-        // Compute globe center view angle halfway between Iran and destination (with slight gentle breathing yaw)
-        val centerLonRad = midpointLonRad(originLon, destLon) + sin(animPhase * 2.0 * PI) * 0.035
-        val centerLatDeg = ((originLat + destLat) * 0.5).coerceIn(-35.0, 52.0)
-        val centerLatRad = centerLatDeg * PI / 180.0
+        // Compute view center between Iran and exit country (+ gentle drift + interactive drag)
+        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
+        val centerLonRad = midpointLonRad(originLon, destLon) + idleSway + dragYawOffset
+        val baseLatRad = (((originLat + destLat) * 0.5).coerceIn(-30.0, 50.0)) * PI / 180.0
+        val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
-        // Shaded sphere body
+        // 4) Volumetric ocean sphere
         spherePaint.shader = RadialGradient(
-            cx - r * 0.32f, cy - r * 0.32f, r * 1.32f,
+            cx - r * 0.34f, cy - r * 0.34f, r * 1.38f,
             if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0C4A6E"))
-            else intArrayOf(Color.parseColor("#1E3A5F"), Color.parseColor("#0B1B34"), Color.parseColor("#030712")),
+            else intArrayOf(Color.parseColor("#173B66"), Color.parseColor("#0A1D38"), Color.parseColor("#030916")),
             floatArrayOf(0f, 0.58f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, spherePaint)
 
-        // Clip inside sphere for graticule & continents
+        // Clip inside sphere for graticule, real countries, crisp borders, and terminator shading
         canvas.save()
         clipPath.reset()
-        clipPath.addCircle(cx, cy, r - 0.5f * d, Path.Direction.CW)
+        clipPath.addCircle(cx, cy, r - 0.6f * d, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        // Graticule (parallels & meridians)
-        gridPaint.strokeWidth = 0.8f * d
-        gridPaint.color = if (isDay) Color.argb(46, 255, 255, 255) else Color.argb(36, 148, 163, 184)
+        // 5) Cartographic graticule
+        gridPaint.strokeWidth = 0.65f * d
+        gridPaint.color = if (isDay) Color.argb(48, 255, 255, 255) else Color.argb(34, 125, 211, 252)
         for (lat in -60..60 step 30) {
+            if (lat == 0) {
+                gridPaint.pathEffect = DashPathEffect(floatArrayOf(4f * d, 3f * d), 0f)
+                gridPaint.color = if (isDay) Color.argb(72, 255, 255, 255) else Color.argb(54, 56, 189, 248)
+            } else {
+                gridPaint.pathEffect = null
+                gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
+            }
             drawLatLine(canvas, lat.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
+        gridPaint.pathEffect = null
+        gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
         for (lon in -180..150 step 30) {
             drawLonLine(canvas, lon.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
 
-        // Continents
-        landPaint.color = if (isDay) Color.argb(215, 209, 250, 229) else Color.argb(210, 30, 64, 78)
-        landStrokePaint.strokeWidth = 0.9f * d
-        landStrokePaint.color = if (isDay) Color.argb(200, 16, 185, 129) else Color.argb(140, 52, 211, 153)
-        for (poly in continents) {
-            drawPolygon(canvas, poly, cx, cy, r, centerLatRad, centerLonRad)
+        // 6) Real 177-country polygons + crisp country border lines!
+        landPaint.color = if (isDay) Color.argb(228, 226, 245, 238) else Color.argb(222, 18, 46, 66)
+        borderPaint.strokeWidth = 0.72f * d
+        borderPaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(150, 56, 189, 248)
+
+        originFillPaint.color = if (isDay) Color.argb(235, 253, 224, 71) else Color.argb(200, 245, 158, 11)
+        originBorderPaint.strokeWidth = 1.35f * d
+        originBorderPaint.color = if (isDay) Color.parseColor("#B45309") else Color.parseColor("#FCD34D")
+
+        destFillPaint.color = if (isDay) Color.argb(235, 52, 211, 153) else Color.argb(205, 16, 185, 129)
+        destBorderPaint.strokeWidth = 1.4f * d
+        destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
+
+        val highlightedOrigin = ArrayList<CountryShape>(2)
+        val highlightedDest = ArrayList<CountryShape>(2)
+
+        for (country in countries) {
+            when (country.code) {
+                "IR" -> highlightedOrigin.add(country)
+                destCode -> highlightedDest.add(country)
+                else -> drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
+            }
         }
+        // Draw highlighted Iran & destination country on top so their borders glow cleanly
+        for (c in highlightedOrigin) {
+            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, originFillPaint, originBorderPaint)
+        }
+        for (c in highlightedDest) {
+            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, destFillPaint, destBorderPaint)
+        }
+
+        // 7) Subtle glass specular sunlight sheen + shadow terminator on the far limb
+        specPaint.shader = RadialGradient(
+            cx - r * 0.36f, cy - r * 0.38f, r * 0.92f,
+            if (isDay) intArrayOf(Color.argb(82, 255, 255, 255), Color.argb(0, 255, 255, 255))
+            else intArrayOf(Color.argb(46, 125, 211, 252), Color.argb(0, 125, 211, 252)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, specPaint)
+
+        specPaint.shader = RadialGradient(
+            cx + r * 0.42f, cy + r * 0.44f, r * 1.15f,
+            if (isDay) intArrayOf(Color.argb(0, 12, 74, 110), Color.argb(65, 12, 74, 110))
+            else intArrayOf(Color.argb(0, 2, 6, 18), Color.argb(130, 2, 6, 18)),
+            floatArrayOf(0.38f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, specPaint)
 
         canvas.restore()
 
-        // Rim highlight
-        rimPaint.strokeWidth = 1.4f * d
-        rimPaint.color = if (isDay) Color.argb(165, 14, 165, 233) else Color.argb(140, 56, 189, 248)
+        // 8) Crisp atmospheric limb rim highlight
+        rimPaint.strokeWidth = 1.6f * d
+        rimPaint.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            if (isDay) intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(175, 14, 165, 233), Color.argb(130, 16, 185, 129))
+            else intArrayOf(Color.argb(195, 125, 211, 252), Color.argb(130, 16, 185, 129), Color.argb(75, 14, 116, 144)),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawCircle(cx, cy, r, rimPaint)
+        rimPaint.shader = null
 
-        // Project origin & destination pins (clamped onto visible front edge if near far limb)
-        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
-        val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
+        // 9) True 3D spherical great-circle (SLERP) elevated arc from Iran -> exit country
+        val v1 = latLonToVec(originLat, originLon)
+        val v2 = latLonToVec(destLat, destLon)
+        val dot = (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]).coerceIn(-1.0, 1.0)
+        val omega = acos(dot).coerceAtLeast(0.02)
+        val sinOmega = sin(omega).coerceAtLeast(0.0001)
+        val maxAlt = (omega / PI * 0.62).coerceIn(0.14, 0.42)
 
-        // Curved route arc lifted above the globe surface
-        val dx = pDest.first - pOrig.first
-        val dy = pDest.second - pOrig.second
-        val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(18f * d)
-        val midX = (pOrig.first + pDest.first) * 0.5f
-        val midY = (pOrig.second + pDest.second) * 0.5f
-        val lift = (dist * 0.42f).coerceIn(22f * d, r * 0.72f)
-        val ctrlX = midX
-        val ctrlY = midY - lift
-
-        reusablePath.reset()
-        reusablePath.moveTo(pOrig.first, pOrig.second)
-        reusablePath.quadTo(ctrlX, ctrlY, pDest.first, pDest.second)
-
-        // Faint dashed full route base
-        arcTrailPaint.strokeWidth = 1.8f * d
-        arcTrailPaint.color = if (isDay) Color.argb(110, 15, 118, 110) else Color.argb(95, 110, 231, 183)
-        arcTrailPaint.pathEffect = DashPathEffect(floatArrayOf(5f * d, 4f * d), -animPhase * 36f * d)
-        canvas.drawPath(reusablePath, arcTrailPaint)
-        arcTrailPaint.pathEffect = null
-
-        // Bright glowing active arc segment
-        pathMeasure.setPath(reusablePath, false)
-        val totalLen = pathMeasure.length
-        val headT = (animPhase * 1.15f).coerceIn(0f, 1f)
-        val headLen = headT * totalLen
-        val tailLen = max(0f, headLen - totalLen * 0.48f)
-        val segPath = Path()
-        if (headLen > tailLen) {
-            pathMeasure.getSegment(tailLen, headLen, segPath, true)
-            arcGlowPaint.strokeWidth = 5.5f * d
-            arcGlowPaint.color = Color.argb(72, 52, 211, 153)
-            canvas.drawPath(segPath, arcGlowPaint)
-
-            arcGlowPaint.strokeWidth = 2.6f * d
-            arcGlowPaint.color = Color.parseColor("#34D399")
-            canvas.drawPath(segPath, arcGlowPaint)
+        arcPath.reset()
+        var arcStarted = false
+        for (i in 0..ARC_STEPS) {
+            val t = i.toDouble() / ARC_STEPS
+            val w1 = sin((1.0 - t) * omega) / sinOmega
+            val w2 = sin(t * omega) / sinOmega
+            val vx = v1[0] * w1 + v2[0] * w2
+            val vy = v1[1] * w1 + v2[1] * w2
+            val vz = v1[2] * w1 + v2[2] * w2
+            val norm = sqrt(vx * vx + vy * vy + vz * vz).coerceAtLeast(1e-6)
+            val alt = 1.0 + maxAlt * sin(PI * t)
+            val px3 = (vx / norm) * alt
+            val py3 = (vy / norm) * alt
+            val pz3 = (vz / norm) * alt
+            val proj = projectVec3d(px3, py3, pz3, cx, cy, r, centerLatRad, centerLonRad)
+            slerpPts[i * 3] = proj.first
+            slerpPts[i * 3 + 1] = proj.second
+            slerpPts[i * 3 + 2] = if (proj.third >= -0.05) 1f else 0f
+            if (!arcStarted) {
+                arcPath.moveTo(proj.first, proj.second)
+                arcStarted = true
+            } else {
+                arcPath.lineTo(proj.first, proj.second)
+            }
         }
 
-        // Moving packet dot
-        pathMeasure.getPosTan(headLen, posBuf, null)
-        pinPaint.color = Color.argb(90, 56, 189, 248)
-        canvas.drawCircle(posBuf[0], posBuf[1], 7f * d, pinPaint)
-        pinPaint.color = Color.WHITE
-        canvas.drawCircle(posBuf[0], posBuf[1], 3.1f * d, pinPaint)
+        // Faint dashed full geodesic base
+        arcBasePaint.strokeWidth = 1.6f * d
+        arcBasePaint.color = if (isDay) Color.argb(115, 13, 148, 136) else Color.argb(105, 110, 231, 183)
+        arcBasePaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 4f * d), -animPhase * 34f * d)
+        canvas.drawPath(arcPath, arcBasePaint)
+        arcBasePaint.pathEffect = null
 
-        // Pulsing origin & destination rings
-        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d)
-        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d)
+        // Multi-pass animated neon comet trail
+        val headIdx = ((animPhase * 1.12f).coerceIn(0f, 1f) * ARC_STEPS).toInt().coerceIn(1, ARC_STEPS)
+        val tailLenSteps = (ARC_STEPS * 0.42f).toInt().coerceAtLeast(6)
+        val tailStart = max(0, headIdx - tailLenSteps)
+        val span = (headIdx - tailStart).coerceAtLeast(1)
+
+        // Outer soft bloom path
+        reusablePath.reset()
+        for (i in tailStart..headIdx) {
+            val sx = slerpPts[i * 3]
+            val sy = slerpPts[i * 3 + 1]
+            if (i == tailStart) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
+        }
+        arcGlowPaint.strokeWidth = 6.2f * d
+        arcGlowPaint.color = Color.argb(62, 52, 211, 153)
+        canvas.drawPath(reusablePath, arcGlowPaint)
+
+        // Graded comet segments (amber tail -> emerald mid -> cyan-white head)
+        for (i in tailStart until headIdx) {
+            val frac = (i - tailStart).toFloat() / span.toFloat()
+            val alpha = (40 + frac * 215).toInt().coerceIn(40, 255)
+            val cr = (245 + (56 - 245) * frac).toInt().coerceIn(0, 255)
+            val cg = (158 + (248 - 158) * frac).toInt().coerceIn(0, 255)
+            val cb = (11 + (214 - 11) * frac).toInt().coerceIn(0, 255)
+            arcGlowPaint.strokeWidth = (1.6f + frac * 1.7f) * d
+            arcGlowPaint.color = Color.argb(alpha, cr, cg, cb)
+            canvas.drawLine(
+                slerpPts[i * 3], slerpPts[i * 3 + 1],
+                slerpPts[(i + 1) * 3], slerpPts[(i + 1) * 3 + 1],
+                arcGlowPaint
+            )
+        }
+
+        // Sparkling packet orb
+        val hx = slerpPts[headIdx * 3]
+        val hy = slerpPts[headIdx * 3 + 1]
+        pinPaint.color = Color.argb(95, 56, 189, 248)
+        canvas.drawCircle(hx, hy, 7.2f * d, pinPaint)
+        pinPaint.color = Color.argb(180, 110, 231, 183)
+        canvas.drawCircle(hx, hy, 4.4f * d, pinPaint)
+        pinPaint.color = Color.WHITE
+        canvas.drawCircle(hx, hy, 2.3f * d, pinPaint)
+
+        // 10) Origin (Iran) & Destination pins with double pulsing rings & sleek pill badges
+        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
+        val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
+        val origVisible = project3d(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+        val destVisible = project3d(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+
+        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d, origVisible)
+        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d, destVisible)
+
+        // 11) Subtle great-circle distance badge & drag hint in corners
+        val distKm = haversineKm(originLat, originLon, destLat, destLon).toInt()
+        if (distKm > 10) {
+            val distText = String.format(Locale.US, "%,d km", distKm)
+            metaTextPaint.textSize = 9.5f * d
+            metaTextPaint.textAlign = Paint.Align.LEFT
+            val tw = metaTextPaint.measureText(distText)
+            tempRect.set(10f * d, h - 25f * d, 10f * d + tw + 14f * d, h - 8f * d)
+            badgeBgPaint.color = if (isDay) Color.argb(185, 255, 255, 255) else Color.argb(150, 7, 20, 41)
+            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeBgPaint)
+            badgeStrokePaint.strokeWidth = 0.7f * d
+            badgeStrokePaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(95, 56, 189, 248)
+            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeStrokePaint)
+            metaTextPaint.color = if (isDay) Color.parseColor("#0F172A") else Color.parseColor("#BAE6FD")
+            canvas.drawText(distText, 17f * d, h - 13.5f * d, metaTextPaint)
+        }
+
+        metaTextPaint.textSize = 8.8f * d
+        metaTextPaint.textAlign = Paint.Align.RIGHT
+        metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)
+        canvas.drawText("چرخش لمسی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
+    }
+
+    private fun drawCountryShape(
+        canvas: Canvas,
+        country: CountryShape,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double,
+        fillPaint: Paint,
+        strokePaint: Paint
+    ) {
+        for (ring in country.rings) {
+            val n = ring.size / 2
+            if (n < 3) continue
+            var anyFront = false
+            reusablePath.reset()
+            borderPath.reset()
+            var borderStarted = false
+            var prevFront = false
+            var prevX = 0f
+            var prevY = 0f
+
+            for (i in 0 until n) {
+                val lat = ring[i * 2].toDouble()
+                val lon = ring[i * 2 + 1].toDouble()
+                val p = project3d(lat, lon, cx, cy, r, cLat, cLon)
+                val isFront = p.third >= -0.02
+
+                val fx: Float
+                val fy: Float
+                if (isFront) {
+                    anyFront = true
+                    fx = p.first
+                    fy = p.second
+                } else {
+                    val vx = p.first - cx
+                    val vy = p.second - cy
+                    val len = sqrt(vx * vx + vy * vy).coerceAtLeast(0.001f)
+                    fx = cx + vx / len * r * 1.005f
+                    fy = cy + vy / len * r * 1.005f
+                }
+
+                if (i == 0) {
+                    reusablePath.moveTo(fx, fy)
+                } else {
+                    reusablePath.lineTo(fx, fy)
+                }
+
+                // Crisp border strokes ONLY for visible front-hemisphere edges (no ugly rim smears!)
+                if (isFront) {
+                    if (!borderStarted || !prevFront) {
+                        borderPath.moveTo(fx, fy)
+                        borderStarted = true
+                    } else {
+                        val dx = fx - prevX
+                        val dy = fy - prevY
+                        if (dx * dx + dy * dy < (r * 0.7f) * (r * 0.7f)) {
+                            borderPath.lineTo(fx, fy)
+                        } else {
+                            borderPath.moveTo(fx, fy)
+                        }
+                    }
+                    prevX = fx
+                    prevY = fy
+                }
+                prevFront = isFront
+            }
+            if (anyFront) {
+                reusablePath.close()
+                canvas.drawPath(reusablePath, fillPaint)
+                canvas.drawPath(borderPath, strokePaint)
+            }
+        }
     }
 
     private fun drawPin(
@@ -335,43 +561,52 @@ class GlobeRouteView @JvmOverloads constructor(
         code: String,
         color: Int,
         phase: Float,
-        d: Float
+        d: Float,
+        visibleFront: Boolean
     ) {
-        val pulseR = (5f + phase * 14f) * d
-        pulsePaint.strokeWidth = 1.6f * d
-        pulsePaint.color = Color.argb(((1f - phase) * 190).toInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
-        canvas.drawCircle(x, y, pulseR, pulsePaint)
+        val alphaScale = if (visibleFront) 1f else 0.45f
+        val cr = Color.red(color)
+        val cg = Color.green(color)
+        val cb = Color.blue(color)
 
-        pinPaint.color = Color.argb(95, Color.red(color), Color.green(color), Color.blue(color))
-        canvas.drawCircle(x, y, 7.5f * d, pinPaint)
-        pinPaint.color = color
-        canvas.drawCircle(x, y, 4.4f * d, pinPaint)
-        pinPaint.color = Color.WHITE
+        // Double expanding radar pulse rings
+        pulsePaint.strokeWidth = 1.4f * d
+        val r1 = (5f + phase * 16f) * d
+        pulsePaint.color = Color.argb(((1f - phase) * 185 * alphaScale).toInt().coerceIn(0, 255), cr, cg, cb)
+        canvas.drawCircle(x, y, r1, pulsePaint)
+
+        val p2 = (phase + 0.5f) % 1f
+        val r2 = (5f + p2 * 16f) * d
+        pulsePaint.color = Color.argb(((1f - p2) * 115 * alphaScale).toInt().coerceIn(0, 255), cr, cg, cb)
+        canvas.drawCircle(x, y, r2, pulsePaint)
+
+        // Layered marker dot
+        pinPaint.color = Color.argb((95 * alphaScale).toInt(), cr, cg, cb)
+        canvas.drawCircle(x, y, 7.2f * d, pinPaint)
+        pinPaint.color = Color.argb((255 * alphaScale).toInt(), cr, cg, cb)
+        canvas.drawCircle(x, y, 4.3f * d, pinPaint)
+        pinPaint.color = Color.argb((255 * alphaScale).toInt(), 255, 255, 255)
         canvas.drawCircle(x, y, 1.9f * d, pinPaint)
 
-        // Compact badge label above pin
-        labelPaint.textSize = 9.5f * d
+        // Sleek bordered badge label above pin
+        labelPaint.textSize = 9.2f * d
         val tw = labelPaint.measureText(code)
-        val bx = tw * 0.5f + 5f * d
-        val by = y - 10f * d
-        labelBgPaint.color = if (isDay) Color.argb(230, 255, 255, 255) else Color.argb(220, 15, 23, 42)
-        canvas.drawRoundRect(x - bx, by - 12f * d, x + bx, by + 3f * d, 6f * d, 6f * d, labelBgPaint)
-        labelPaint.color = color
+        val bx = tw * 0.5f + 5.5f * d
+        val by = y - 10.5f * d
+        tempRect.set(x - bx, by - 12f * d, x + bx, by + 3f * d)
+        badgeBgPaint.color = if (isDay) Color.argb((235 * alphaScale).toInt(), 255, 255, 255) else Color.argb((225 * alphaScale).toInt(), 7, 16, 33)
+        canvas.drawRoundRect(tempRect, 6.5f * d, 6.5f * d, badgeBgPaint)
+        badgeStrokePaint.strokeWidth = 0.9f * d
+        badgeStrokePaint.color = Color.argb((190 * alphaScale).toInt(), cr, cg, cb)
+        canvas.drawRoundRect(tempRect, 6.5f * d, 6.5f * d, badgeStrokePaint)
+        labelPaint.color = Color.argb((255 * alphaScale).toInt(), cr, cg, cb)
         canvas.drawText(code, x, by - 1.5f * d, labelPaint)
     }
 
-    private fun drawLatLine(
-        canvas: Canvas,
-        latDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ) {
+    private fun drawLatLine(canvas: Canvas, latDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double) {
         var started = false
         reusablePath.reset()
-        for (lon in -180..180 step 8) {
+        for (lon in -180..180 step 6) {
             val pt = project3d(latDeg, lon.toDouble(), cx, cy, r, cLat, cLon)
             if (pt.third >= 0.0) {
                 if (!started) {
@@ -387,15 +622,7 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawPath(reusablePath, gridPaint)
     }
 
-    private fun drawLonLine(
-        canvas: Canvas,
-        lonDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ) {
+    private fun drawLonLine(canvas: Canvas, lonDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double) {
         var started = false
         reusablePath.reset()
         for (lat in -84..84 step 6) {
@@ -414,43 +641,28 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawPath(reusablePath, gridPaint)
     }
 
-    private fun drawPolygon(
-        canvas: Canvas,
-        latLon: FloatArray,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ) {
-        var visibleCount = 0
-        reusablePath.reset()
-        var i = 0
-        while (i + 1 < latLon.size) {
-            val lat = latLon[i].toDouble()
-            val lon = latLon[i + 1].toDouble()
-            val pt = projectFront(lat, lon, cx, cy, r, cLat, cLon)
-            val raw = project3d(lat, lon, cx, cy, r, cLat, cLon)
-            if (raw.third > -0.15) visibleCount++
-            if (i == 0) reusablePath.moveTo(pt.first, pt.second) else reusablePath.lineTo(pt.first, pt.second)
-            i += 2
-        }
-        reusablePath.close()
-        if (visibleCount >= 2) {
-            canvas.drawPath(reusablePath, landPaint)
-            canvas.drawPath(reusablePath, landStrokePaint)
-        }
+    private fun latLonToVec(latDeg: Double, lonDeg: Double): DoubleArray {
+        val lat = latDeg * PI / 180.0
+        val lon = lonDeg * PI / 180.0
+        return doubleArrayOf(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat))
     }
 
-    private fun project3d(
-        latDeg: Double,
-        lonDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ): Triple<Float, Float, Double> {
+    private fun projectVec3d(vx: Double, vy: Double, vz: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double): Triple<Float, Float, Double> {
+        // Convert ECEF vector back into lat/lon rotated by centerLonRad and centerLatRad
+        val cosLon = cos(cLon)
+        val sinLon = sin(cLon)
+        // Rotate around Z by -cLon
+        val rx = vx * cosLon + vy * sinLon
+        val ry = -vx * sinLon + vy * cosLon
+        val rz = vz
+        // Project onto camera axes (x = right, y = up, z = toward viewer)
+        val x = ry
+        val y = cos(cLat) * rz - sin(cLat) * rx
+        val z = sin(cLat) * rz + cos(cLat) * rx
+        return Triple(cx + (x * r).toFloat(), cy - (y * r).toFloat(), z)
+    }
+
+    private fun project3d(latDeg: Double, lonDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double): Triple<Float, Float, Double> {
         val lat = latDeg * PI / 180.0
         val lon = lonDeg * PI / 180.0
         val dLon = lon - cLon
@@ -460,15 +672,7 @@ class GlobeRouteView @JvmOverloads constructor(
         return Triple(cx + (x * r).toFloat(), cy - (y * r).toFloat(), z)
     }
 
-    private fun projectFront(
-        latDeg: Double,
-        lonDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ): Pair<Float, Float> {
+    private fun projectFront(latDeg: Double, lonDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double): Pair<Float, Float> {
         val p = project3d(latDeg, lonDeg, cx, cy, r, cLat, cLon)
         if (p.third >= 0.0) return p.first to p.second
         val vx = p.first - cx
@@ -486,7 +690,58 @@ class GlobeRouteView @JvmOverloads constructor(
         return a + diff * 0.5
     }
 
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val rEarth = 6371.0
+        val dLat = (lat2 - lat1) * PI / 180.0
+        val dLon = (lon2 - lon1) * PI / 180.0
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(lat1 * PI / 180.0) * cos(lat2 * PI / 180.0) *
+            sin(dLon / 2) * sin(dLon / 2)
+        return rEarth * 2.0 * atan2(sqrt(a), sqrt((1.0 - a).coerceAtLeast(0.0)))
+    }
+
+    private class CountryShape(val code: String, val rings: List<FloatArray>)
+
     companion object {
+        private const val ARC_STEPS = 44
+
+        @Volatile
+        private var cachedCountries: List<CountryShape>? = null
+
+        private fun loadWorldBorders(context: Context): List<CountryShape> {
+            cachedCountries?.let { return it }
+            synchronized(this) {
+                cachedCountries?.let { return it }
+                val parsed = mutableListOf<CountryShape>()
+                try {
+                    val jsonText = context.assets.open("world_borders.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val arr = JSONArray(jsonText)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val code = obj.optString("c", "").trim().uppercase(Locale.US)
+                        val polys = obj.optJSONArray("p") ?: continue
+                        val rings = mutableListOf<FloatArray>()
+                        for (j in 0 until polys.length()) {
+                            val ringArr = polys.optJSONArray(j) ?: continue
+                            if (ringArr.length() < 6) continue
+                            val pts = FloatArray(ringArr.length())
+                            for (k in 0 until ringArr.length()) {
+                                pts[k] = ringArr.optDouble(k, 0.0).toFloat()
+                            }
+                            rings.add(pts)
+                        }
+                        if (rings.isNotEmpty()) {
+                            parsed.add(CountryShape(code, rings))
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Gracefully keep empty list if asset missing in headless preview
+                }
+                cachedCountries = parsed
+                return parsed
+            }
+        }
+
         // Approximate geographic centroids for all 50 Tor exit countries + major global destinations.
         val COUNTRY_COORDS: Map<String, Pair<Double, Double>> = mapOf(
             "IR" to (32.43 to 53.69),

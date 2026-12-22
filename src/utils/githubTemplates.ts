@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.5';
+  const safeVersion = cfg.version.trim() || '1.3.6';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -130,6 +130,115 @@ jobs:
             rm -rf "../android/app/src/main/jniLibs/x86"
           fi
           echo "RAMER_SUPPORTED_ABIS=$SUPPORTED_ABIS" >> "$GITHUB_ENV"
+
+      - name: Build Tor Pluggable Transports Multi-ABI (libsnowflake.so & liblyrebird.so)
+        run: |
+          set -euo pipefail
+          NDK_DIR="\${ANDROID_NDK_LATEST_HOME:-\${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+            NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          PT_WORK="$RUNNER_TEMP/tor-pts"
+          rm -rf "$PT_WORK"
+          mkdir -p "$PT_WORK"
+
+          clone_with_retry() {
+            local URL="$1"
+            local DEST="$2"
+            local ALT_URL="$3"
+            for attempt in 1 2 3; do
+              if git clone --depth 1 "$URL" "$DEST"; then return 0; fi
+              rm -rf "$DEST"
+              if [ -n "$ALT_URL" ] && git clone --depth 1 "$ALT_URL" "$DEST"; then return 0; fi
+              rm -rf "$DEST"
+              sleep 3
+            done
+            return 1
+          }
+
+          SNOWFLAKE_OK=0
+          LYREBIRD_OK=0
+          if clone_with_retry \\
+            "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake.git" \\
+            "$PT_WORK/snowflake" \\
+            "https://github.com/torproject/snowflake.git"; then
+            SNOWFLAKE_OK=1
+          else
+            echo "WARNING: Could not clone snowflake repo; continuing without libsnowflake.so."
+          fi
+          if clone_with_retry \\
+            "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git" \\
+            "$PT_WORK/lyrebird" \\
+            "https://github.com/Yawning/obfs4.git"; then
+            LYREBIRD_OK=1
+          else
+            echo "WARNING: Could not clone lyrebird repo; continuing without liblyrebird.so."
+          fi
+
+          build_pt_abi() {
+            local SRC_DIR="$1"
+            local PKG="$2"
+            local OUT_NAME="$3"
+            local ABI="$4"
+            local GOARCH="$5"
+            local GOARM_VAL="$6"
+            local CC_BIN="$TOOLCHAIN/$7"
+            mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/$ABI"
+            local OUT_FILE="$GITHUB_WORKSPACE/android/app/src/main/jniLibs/$ABI/$OUT_NAME"
+            echo "=== Building $OUT_NAME for $ABI (GOARCH=$GOARCH) ==="
+            (
+              cd "$SRC_DIR"
+              if [ -n "$GOARM_VAL" ]; then
+                CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                  go build -trimpath -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                  -o "$OUT_FILE" "$PKG"
+              else
+                CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                  go build -trimpath -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                  -o "$OUT_FILE" "$PKG"
+              fi
+            )
+            ls -lh "$OUT_FILE"
+          }
+
+          IFS=',' read -ra ABI_LIST <<< "\${RAMER_SUPPORTED_ABIS}"
+          SNOWFLAKE_BUILT=0
+          LYREBIRD_BUILT=0
+          for ABI in "\${ABI_LIST[@]}"; do
+            case "$ABI" in
+              arm64-v8a)   GOA="arm64"; GOARM_V=""; CC_N="aarch64-linux-android24-clang" ;;
+              armeabi-v7a) GOA="arm";   GOARM_V="7"; CC_N="armv7a-linux-androideabi24-clang" ;;
+              x86_64)      GOA="amd64"; GOARM_V=""; CC_N="x86_64-linux-android24-clang" ;;
+              x86)         GOA="386";   GOARM_V=""; CC_N="i686-linux-android24-clang" ;;
+              *) continue ;;
+            esac
+            if [ "$SNOWFLAKE_OK" -eq 1 ]; then
+              if build_pt_abi "$PT_WORK/snowflake" "./client" "libsnowflake.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
+                SNOWFLAKE_BUILT=1
+              else
+                echo "WARNING: libsnowflake.so failed for $ABI"
+                rm -f "android/app/src/main/jniLibs/$ABI/libsnowflake.so"
+              fi
+            fi
+            if [ "$LYREBIRD_OK" -eq 1 ]; then
+              LB_PKG="./cmd/lyrebird"
+              if [ ! -d "$PT_WORK/lyrebird/cmd/lyrebird" ] && [ -d "$PT_WORK/lyrebird/obfs4proxy" ]; then
+                LB_PKG="./obfs4proxy"
+              fi
+              if build_pt_abi "$PT_WORK/lyrebird" "$LB_PKG" "liblyrebird.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
+                LYREBIRD_BUILT=1
+              else
+                echo "WARNING: liblyrebird.so failed for $ABI"
+                rm -f "android/app/src/main/jniLibs/$ABI/liblyrebird.so"
+              fi
+            fi
+          done
+          echo "RAMER_HAS_SNOWFLAKE=$SNOWFLAKE_BUILT" >> "$GITHUB_ENV"
+          echo "RAMER_HAS_LYREBIRD=$LYREBIRD_BUILT" >> "$GITHUB_ENV"
+          rm -rf "$PT_WORK"
 
       - name: Prepare Release Keystore from GitHub Secrets
         env:
@@ -266,12 +375,14 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Fetch Official Tor GeoIP Databases (for Exit Country Selection)
+      - name: Fetch Official Tor GeoIP & Xray Geo Rules Databases
         run: |
-          mkdir -p android/app/src/main/assets/tor
+          mkdir -p android/app/src/main/assets/tor android/app/src/main/assets/xray
           curl -fsSL --retry 2 --max-time 30 "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip" -o android/app/src/main/assets/tor/geoip || rm -f android/app/src/main/assets/tor/geoip
           curl -fsSL --retry 2 --max-time 30 "https://gitlab.torproject.org/tpo/core/tor/-/raw/main/src/config/geoip6" -o android/app/src/main/assets/tor/geoip6 || rm -f android/app/src/main/assets/tor/geoip6
-          ls -lh android/app/src/main/assets/tor/ || true
+          curl -fsSL --retry 2 --max-time 60 "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" -o android/app/src/main/assets/xray/geoip.dat || rm -f android/app/src/main/assets/xray/geoip.dat
+          curl -fsSL --retry 2 --max-time 60 "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat" -o android/app/src/main/assets/xray/geosite.dat || rm -f android/app/src/main/assets/xray/geosite.dat
+          ls -lh android/app/src/main/assets/tor/ android/app/src/main/assets/xray/ || true
 
       - name: Build & R8-Obfuscate Release APKs and AAB
         working-directory: android
@@ -336,6 +447,8 @@ jobs:
               for abi in expected_abis:
                   so_path = f"lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in {apk_path}"
+                  pt_present = [p for p in ("libsnowflake.so", "liblyrebird.so") if f"lib/{abi}/{p}" in names]
+                  print(f"ABI {abi} Tor PT plugins bundled: {pt_present}")
               arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
               assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"
               sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])
@@ -407,7 +520,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\\"]([^'\\"]+)['\\"].*/\\1/" || true)
-          APP_VERSION="\${APP_VERSION:-1.3.5}"
+          APP_VERSION="\${APP_VERSION:-1.3.6}"
           if [ "\${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "\${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -421,12 +534,11 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **افزودن انتخابگر «نوع تونل» در تنظیمات Tor:** با حفظ پیش‌فرض روشن «اتصال از طریق Aether»، امکان انتخاب حالت‌های **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **Snowflake**، **WebTunnel** و **obfs4** اضافه شد (با بررسی امن وجود باینری افزونه بومی \\\`libsnowflake.so\\\` / \\\`liblyrebird.so\\\` و نمایش هشدار شفاف فارسی در صورت نبود افزونه)."
-            echo "- **بازطراحی جریان «+ اضافه کردن دستی» در بخش V2Ray:** جایگزینی دکمه‌های قبلی با انتخابگر مرتب نوع پروتکل (\\\`VLESS\\\`، \\\`VMess\\\`، \\\`Trojan\\\`، \\\`Shadowsocks\\\`، \\\`AnyTLS\\\`، \\\`Snell v1–v3\\\`، \\\`WireGuard / AmneziaWG\\\`، \\\`SOCKS5\\\`، \\\`HTTP\\\` و \\\`JSON سفارشی\\\`) و باز شدن فرم اختصاصی و سبک فقط با فیلدهای مربوط به همان پروتکل."
-            echo "- **افزودن منوی سه‌نقطه (\\\`⋮\\\`) روی تمام سرورهای V2Ray:** نمایش مرتب مشخصات فنی هر سرور (دستی و اشتراک)، نمایش زیبای کد قالب‌بندی‌شده JSON با دکمه کپی، QR کد، ویرایش و حذف."
-            echo "- **پشتیبانی بومی و سبک از پروتکل‌های AnyTLS و Snell (نسخه ۱ تا ۳):** پیاده‌سازی مستقیم در هسته Go بدون تداخل یا حجیم‌سازی با sing-box (نسخه‌های ۴ و ۵ Snell اختصاصی Surge هستند و پشتیبانی نمی‌شوند)."
-            echo "- **صفحه انیمیشنی کره زمین و اطلاعات زنده IP:** افزودن دکمه \\\`?\\\` کنار نام کشور متصل‌شده در صفحه اصلی؛ نمایش کره زمین سه‌بعدی با مسیر متحرک از ایران به کشور خروجی، آی‌پی خروجی با قابلیت کپی، موقعیت، مختصات، نام دیتاسنتر / ISP، ASN و نوع آی‌پی (\\\`Datacenter\\\` / \\\`Residential\\\` / \\\`Mobile\\\` / \\\`Tor\\\` / \\\`VPN\\\`) از طریق اتصال امن HTTPS درون تونل (بدون نمایش امتیاز کیفیت آی‌پی)."
-            echo "- **حفظ و ارتقای تمام قابلیت‌های نسخه 1.3.0:** لیست تاییدشده **۵۰ کشور واقعی دارای رله خروجی فعال Tor** با پرچم‌های رسمی **TossFace**، تشخیص سه‌لایه کشور متصل‌شده، نوار پایین زنده **Liquid Glass**، **تنظیمات پروکسی**، **تنظیم شخصی** Aether و شبکه چرخشی ضدتراتل \\\`flow-rotate\\\` در IKEv2."
+            echo "- **رفع کامل باگ Shadowsocks و تکمیل هسته V2Ray / Xray:** رفع باگ حذف شدن \\\`method\\\` و \\\`plugin=\\\` در \\\`buildProxyUriFromParsed\\\`، اصلاح پشتیبانی از کلیدهای **SS-2022** (\\\`2022-blake3-*\\\`)، نرمال‌سازی نام‌های معادل رمزنگاری (\\\`chacha20-poly1305\\\`، \\\`aead_*\\\` و ...)، پشتیبانی از \\\`uot=1\\\` و \\\`v2ray-plugin\\\` (\\\`ws\\\`/\\\`grpc\\\`/\\\`tls\\\`) و اضافه‌شدن فایل‌های \\\`geoip.dat\\\` و \\\`geosite.dat\\\` رسمی برای اجرای کامل قوانین مسیریابی Xray."
+            echo "- **رفع کامل باگ نمایش آی‌پی ورودی (ایران) و تکمیل اطلاعات ISP / دیتاسنتر در پنجره \\\`?\\\`:** انتقال استعلام HTTPS زنده به درون هسته Go روی تونل فعال SOCKS5 با DNS ریموت (\\\`RamerNative.fetchExitIpInfoJson\\\`) تا **هیچ‌گاه** به‌دلیل \\\`addDisallowedApplication\\\` نشت IP واقعی رخ ندهد؛ ادغام خودکار \\\`ipapi.is\\\`، \\\`ipwho.is\\\`، \\\`ipapi.co\\\` و \\\`ipinfo.io\\\` برای نمایش کامل **آی‌پی خروجی**، **دیتاسنتر / سازمان**، **ارائه‌دهنده (ISP)**، **ASN** و **نوع IP** به‌همراه دکمه تازه‌سازی (\\\`↻\\\`) و **بدون** نمایش امتیاز کیفیت IP."
+            echo "- **بازطراحی چشمگیر کره زمین تعاملی (\\\`GlobeRouteView\\\`):** افزودن **مرزهای واقعی ۱۷۷ کشور جهان** (Natural Earth 110m)، هایلایت دقیق ایران و کشور خروجی، سایه‌پردازی اتمسفری سه‌لایه، بازتاب نور و سایه شب، مسیر سه‌بعدی کروی (SLERP) با دنباله نئونی گرادیانت، نمایش فاصله واقعی، پین‌های راداری دوگانه و **چرخش لمسی کره با انگشت**."
+            echo "- **بیلد خودکار افزونه‌های بومی Tor (\\\`libsnowflake.so\\\` و \\\`liblyrebird.so\\\`) درون بسته نصبی:** کامپایل مستقیم **Snowflake** و **Lyrebird** (\\\`obfs4\\\`، \\\`webtunnel\\\`، \\\`meek_lite\\\`) برای تمام معماری‌های اندروید با هم‌ترازی ۱۶KB در CI و رفع باگ \\\`ClientTransportPlugin\\\` در \\\`TorProcessManager\\\` (بدون نیاز به نصب افزونه خارجی)."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.5 و 1.3.0:** جریان **«+ اضافه کردن دستی»** و منوی سه‌نقطه \\\`⋮\\\` در V2Ray، پشتیبانی بومی **AnyTLS** و **Snell v1–v3**، ۵۰ کشور تاییدشده Tor با پرچم‌های **TossFace**، نوار **Liquid Glass** زنده و شبکه \\\`flow-rotate\\\` در IKEv2."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -787,6 +899,16 @@ func Java_${jniPkg}_RamerNative_measureLivePing(env *C.JNIEnv, cls C.jclass) (ou
 		}
 	}()
 	return returnCStringToJava(env, transport.MeasureLivePingJSON())
+}
+
+//export Java_${jniPkg}_RamerNative_fetchExitIpInfoJson
+func Java_${jniPkg}_RamerNative_fetchExitIpInfoJson(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, \`{"ok":false,"error":"panic recovered"}\`)
+		}
+	}()
+	return returnCStringToJava(env, transport.FetchExitIPInfoJSON())
 }
 
 //export Java_${jniPkg}_RamerNative_version
@@ -2212,6 +2334,7 @@ func TestParseAnyTlsAndSnellURIs(t *testing.T) {
   const globeRouteViewKt = `package ${safePkg}
 
 import android.animation.ValueAnimator
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -2219,14 +2342,18 @@ import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PathMeasure
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.LinearInterpolator
+import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -2234,9 +2361,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Lightweight 60fps Canvas globe visualizing the encrypted route
- * from Iran (origin visual anchor) to the active exit country.
- * Zero external dependencies and works fully offline.
+ * Interactive 60fps 3D-shaded Canvas globe rendering real Natural Earth 110m country borders
+ * (177 countries loaded from assets/world_borders.json) with a true spherical great-circle
+ * SLERP route arc from Iran to the active exit country, Fresnel atmosphere glow, country
+ * highlighting, twinkling starfield, and touch-drag rotation.
  */
 class GlobeRouteView @JvmOverloads constructor(
     context: Context,
@@ -2254,23 +2382,39 @@ class GlobeRouteView @JvmOverloads constructor(
     private var animPhase = 0f
     private var animator: ValueAnimator? = null
 
+    // Touch-drag yaw/pitch offsets (radians)
+    private var dragYawOffset = 0.0
+    private var dragPitchOffset = 0.0
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var isDragging = false
+
+    private var countries: List<CountryShape> = emptyList()
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
     }
-    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val originFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val originBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
     }
-    private val landPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val landStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val destFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val destBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
     }
-    private val arcTrailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val arcBasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -2278,86 +2422,51 @@ class GlobeRouteView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
+    private val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
-    private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
+    private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val metaTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFakeBoldText = false
     }
 
     private val reusablePath = Path()
+    private val borderPath = Path()
     private val clipPath = Path()
-    private val pathMeasure = PathMeasure()
-    private val posBuf = FloatArray(2)
+    private val arcPath = Path()
+    private val tempRect = RectF()
+    private val slerpPts = FloatArray(ARC_STEPS * 3 + 3) // x, y, frontFlag per step
 
     private val stars = listOf(
-        Triple(0.08f, 0.14f, 1.4f),
-        Triple(0.18f, 0.28f, 1.1f),
-        Triple(0.12f, 0.62f, 1.5f),
-        Triple(0.24f, 0.80f, 1.0f),
-        Triple(0.86f, 0.16f, 1.6f),
-        Triple(0.92f, 0.34f, 1.1f),
-        Triple(0.80f, 0.22f, 0.9f),
-        Triple(0.88f, 0.72f, 1.4f),
-        Triple(0.76f, 0.84f, 1.1f),
-        Triple(0.06f, 0.42f, 1.0f),
-        Triple(0.94f, 0.54f, 1.2f),
-        Triple(0.32f, 0.10f, 1.0f),
-        Triple(0.68f, 0.12f, 1.2f)
+        floatArrayOf(0.06f, 0.12f, 1.3f, 0.0f),
+        floatArrayOf(0.14f, 0.24f, 0.9f, 1.1f),
+        floatArrayOf(0.09f, 0.44f, 1.1f, 2.3f),
+        floatArrayOf(0.16f, 0.68f, 1.4f, 0.7f),
+        floatArrayOf(0.22f, 0.86f, 1.0f, 3.1f),
+        floatArrayOf(0.04f, 0.78f, 0.9f, 4.2f),
+        floatArrayOf(0.28f, 0.09f, 1.1f, 1.9f),
+        floatArrayOf(0.72f, 0.08f, 1.2f, 0.4f),
+        floatArrayOf(0.84f, 0.15f, 1.5f, 2.6f),
+        floatArrayOf(0.92f, 0.26f, 1.0f, 1.3f),
+        floatArrayOf(0.88f, 0.48f, 1.1f, 3.7f),
+        floatArrayOf(0.95f, 0.64f, 1.3f, 0.9f),
+        floatArrayOf(0.85f, 0.78f, 1.4f, 2.0f),
+        floatArrayOf(0.76f, 0.90f, 0.9f, 4.8f),
+        floatArrayOf(0.38f, 0.93f, 0.8f, 1.5f),
+        floatArrayOf(0.60f, 0.92f, 0.9f, 3.2f),
+        floatArrayOf(0.47f, 0.05f, 0.9f, 2.9f),
+        floatArrayOf(0.94f, 0.88f, 1.0f, 0.2f),
+        floatArrayOf(0.19f, 0.50f, 0.7f, 4.0f),
+        floatArrayOf(0.80f, 0.36f, 0.8f, 5.1f)
     )
 
-    // Simplified continent polygons (lat, lon) for fast stylized rendering
-    private val continents: List<FloatArray> = listOf(
-        // Europe
-        floatArrayOf(
-            36f, -9f, 43f, -9f, 48f, -4f, 51f, 2f, 54f, 8f, 58f, 10f, 64f, 10f,
-            70f, 20f, 70f, 30f, 66f, 40f, 60f, 42f, 52f, 40f, 46f, 38f, 44f, 28f,
-            40f, 26f, 38f, 20f, 42f, 16f, 45f, 13f, 40f, 18f, 38f, 13f, 43f, 6f,
-            39f, 0f, 36f, -5f
-        ),
-        // UK / Ireland
-        floatArrayOf(50f, -5f, 54f, -3f, 58f, -4f, 58f, -1f, 53f, 1f, 51f, 1f),
-        // Asia + Middle East + Iran region
-        floatArrayOf(
-            41f, 27f, 42f, 41f, 47f, 40f, 55f, 40f, 66f, 42f, 72f, 70f, 74f, 105f,
-            70f, 140f, 66f, 170f, 58f, 160f, 50f, 140f, 42f, 132f, 36f, 128f, 32f, 122f,
-            22f, 114f, 18f, 106f, 10f, 105f, 14f, 100f, 2f, 102f, 12f, 96f, 22f, 90f,
-            16f, 80f, 8f, 77f, 22f, 68f, 25f, 60f, 27f, 52f, 25f, 56f, 21f, 59f,
-            13f, 45f, 22f, 39f, 30f, 35f, 36f, 36f, 36f, 27f
-        ),
-        // Japan
-        floatArrayOf(31f, 130f, 35f, 136f, 40f, 141f, 44f, 145f, 42f, 141f, 36f, 139f, 32f, 132f),
-        // Africa
-        floatArrayOf(
-            35f, -6f, 37f, 10f, 32f, 15f, 31f, 32f, 22f, 37f, 12f, 44f, 10f, 51f,
-            2f, 46f, -10f, 40f, -25f, 35f, -34f, 24f, -33f, 18f, -18f, 12f, -4f, 9f,
-            5f, 10f, 5f, -2f, 8f, -13f, 16f, -17f, 26f, -14f
-        ),
-        // North America
-        floatArrayOf(
-            70f, -162f, 70f, -125f, 66f, -95f, 58f, -78f, 52f, -56f, 44f, -66f,
-            35f, -75f, 25f, -80f, 30f, -88f, 26f, -97f, 18f, -95f, 10f, -84f,
-            16f, -94f, 24f, -108f, 32f, -117f, 46f, -124f, 58f, -136f, 60f, -160f
-        ),
-        // Greenland
-        floatArrayOf(60f, -44f, 72f, -56f, 81f, -40f, 76f, -18f, 66f, -32f),
-        // South America
-        floatArrayOf(
-            10f, -76f, 10f, -62f, 2f, -50f, -6f, -35f, -22f, -41f, -36f, -54f,
-            -54f, -68f, -52f, -74f, -30f, -72f, -14f, -76f, -4f, -81f
-        ),
-        // Australia
-        floatArrayOf(
-            -12f, 132f, -14f, 142f, -26f, 153f, -37f, 149f, -34f, 136f, -34f, 115f, -20f, 119f
-        )
-    )
+    init {
+        countries = loadWorldBorders(context)
+    }
 
     fun setRoute(
         destinationCountryCode: String,
@@ -2388,7 +2497,7 @@ class GlobeRouteView @JvmOverloads constructor(
     private fun startAnim() {
         if (animator != null) return
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 3200L
+            duration = 3800L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -2399,6 +2508,36 @@ class GlobeRouteView @JvmOverloads constructor(
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                isDragging = true
+                lastTouchX = event.x
+                lastTouchY = event.y
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - lastTouchX
+                val dy = event.y - lastTouchY
+                lastTouchX = event.x
+                lastTouchY = event.y
+                val scale = (2.6 / min(width, height).coerceAtLeast(120)).coerceIn(0.003, 0.012)
+                dragYawOffset -= dx * scale
+                dragPitchOffset = (dragPitchOffset + dy * scale).coerceIn(-1.05, 1.05)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isDragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
@@ -2406,137 +2545,346 @@ class GlobeRouteView @JvmOverloads constructor(
         if (w <= 10f || h <= 10f) return
 
         val d = resources.displayMetrics.density
-        val cx = w / 2f
-        val cy = h / 2f + 2f * d
-        val r = min(w, h) * 0.42f
+        val cx = w * 0.5f
+        val cy = h * 0.5f + 2f * d
+        val r = min(w, h) * 0.41f
 
-        // Background card wash
+        // 1) Deep aerospace card backdrop
         bgPaint.shader = LinearGradient(
             0f, 0f, w, h,
-            if (isDay) intArrayOf(Color.parseColor("#E0F2FE"), Color.parseColor("#EEF2FF"))
-            else intArrayOf(Color.parseColor("#040814"), Color.parseColor("#0B162C")),
-            null, Shader.TileMode.CLAMP
+            if (isDay) intArrayOf(Color.parseColor("#DBEAFE"), Color.parseColor("#E0F2FE"), Color.parseColor("#ECFDF5"))
+            else intArrayOf(Color.parseColor("#020612"), Color.parseColor("#071429"), Color.parseColor("#0B1F3A")),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
         )
-        canvas.drawRoundRect(0f, 0f, w, h, 18f * d, 18f * d, bgPaint)
+        canvas.drawRoundRect(0f, 0f, w, h, 20f * d, 20f * d, bgPaint)
 
-        // Subtle ambient stars in dark theme
+        // Subtle inner corner border on card
+        rimPaint.strokeWidth = 0.9f * d
+        rimPaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(70, 56, 189, 248)
+        canvas.drawRoundRect(0.6f * d, 0.6f * d, w - 0.6f * d, h - 0.6f * d, 20f * d, 20f * d, rimPaint)
+
+        // 2) Twinkling starfield (dark theme)
         if (!isDay) {
-            for ((sx, sy, sr) in stars) {
-                val twinkle = 0.35f + 0.45f * sin((animPhase * 2f * PI + sx * 13f)).toFloat().let { (it + 1f) * 0.5f }
-                starPaint.color = Color.argb((twinkle * 210).toInt().coerceIn(30, 220), 226, 232, 240)
-                canvas.drawCircle(sx * w, sy * h, sr * d, starPaint)
+            for (st in stars) {
+                val tw = 0.30f + 0.70f * ((sin(animPhase * 2.0 * PI + st[3]).toFloat() + 1f) * 0.5f)
+                starPaint.color = Color.argb((tw * 215).toInt().coerceIn(30, 225), 226, 238, 255)
+                canvas.drawCircle(st[0] * w, st[1] * h, st[2] * d, starPaint)
             }
         }
 
-        // Outer atmospheric glow
+        // 3) Outer multi-layer Fresnel atmospheric halo
         haloPaint.shader = RadialGradient(
-            cx, cy, r * 1.28f,
-            if (isDay) intArrayOf(Color.argb(95, 56, 189, 248), Color.argb(0, 56, 189, 248))
-            else intArrayOf(Color.argb(120, 16, 185, 129), Color.argb(40, 14, 165, 233), Color.argb(0, 14, 165, 233)),
-            if (isDay) floatArrayOf(0.55f, 1f) else floatArrayOf(0.52f, 0.78f, 1f),
+            cx, cy, r * 1.38f,
+            if (isDay) intArrayOf(
+                Color.argb(110, 56, 189, 248),
+                Color.argb(42, 16, 185, 129),
+                Color.argb(0, 56, 189, 248)
+            ) else intArrayOf(
+                Color.argb(135, 14, 165, 233),
+                Color.argb(72, 16, 185, 129),
+                Color.argb(24, 56, 189, 248),
+                Color.argb(0, 2, 6, 18)
+            ),
+            if (isDay) floatArrayOf(0.54f, 0.78f, 1f) else floatArrayOf(0.48f, 0.68f, 0.85f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r * 1.28f, haloPaint)
+        canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
 
-        // Compute globe center view angle halfway between Iran and destination (with slight gentle breathing yaw)
-        val centerLonRad = midpointLonRad(originLon, destLon) + sin(animPhase * 2.0 * PI) * 0.035
-        val centerLatDeg = ((originLat + destLat) * 0.5).coerceIn(-35.0, 52.0)
-        val centerLatRad = centerLatDeg * PI / 180.0
+        // Compute view center between Iran and exit country (+ gentle drift + interactive drag)
+        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
+        val centerLonRad = midpointLonRad(originLon, destLon) + idleSway + dragYawOffset
+        val baseLatRad = (((originLat + destLat) * 0.5).coerceIn(-30.0, 50.0)) * PI / 180.0
+        val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
-        // Shaded sphere body
+        // 4) Volumetric ocean sphere
         spherePaint.shader = RadialGradient(
-            cx - r * 0.32f, cy - r * 0.32f, r * 1.32f,
+            cx - r * 0.34f, cy - r * 0.34f, r * 1.38f,
             if (isDay) intArrayOf(Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Color.parseColor("#0C4A6E"))
-            else intArrayOf(Color.parseColor("#1E3A5F"), Color.parseColor("#0B1B34"), Color.parseColor("#030712")),
+            else intArrayOf(Color.parseColor("#173B66"), Color.parseColor("#0A1D38"), Color.parseColor("#030916")),
             floatArrayOf(0f, 0.58f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r, spherePaint)
 
-        // Clip inside sphere for graticule & continents
+        // Clip inside sphere for graticule, real countries, crisp borders, and terminator shading
         canvas.save()
         clipPath.reset()
-        clipPath.addCircle(cx, cy, r - 0.5f * d, Path.Direction.CW)
+        clipPath.addCircle(cx, cy, r - 0.6f * d, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        // Graticule (parallels & meridians)
-        gridPaint.strokeWidth = 0.8f * d
-        gridPaint.color = if (isDay) Color.argb(46, 255, 255, 255) else Color.argb(36, 148, 163, 184)
+        // 5) Cartographic graticule
+        gridPaint.strokeWidth = 0.65f * d
+        gridPaint.color = if (isDay) Color.argb(48, 255, 255, 255) else Color.argb(34, 125, 211, 252)
         for (lat in -60..60 step 30) {
+            if (lat == 0) {
+                gridPaint.pathEffect = DashPathEffect(floatArrayOf(4f * d, 3f * d), 0f)
+                gridPaint.color = if (isDay) Color.argb(72, 255, 255, 255) else Color.argb(54, 56, 189, 248)
+            } else {
+                gridPaint.pathEffect = null
+                gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
+            }
             drawLatLine(canvas, lat.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
+        gridPaint.pathEffect = null
+        gridPaint.color = if (isDay) Color.argb(40, 255, 255, 255) else Color.argb(28, 125, 211, 252)
         for (lon in -180..150 step 30) {
             drawLonLine(canvas, lon.toDouble(), cx, cy, r, centerLatRad, centerLonRad)
         }
 
-        // Continents
-        landPaint.color = if (isDay) Color.argb(215, 209, 250, 229) else Color.argb(210, 30, 64, 78)
-        landStrokePaint.strokeWidth = 0.9f * d
-        landStrokePaint.color = if (isDay) Color.argb(200, 16, 185, 129) else Color.argb(140, 52, 211, 153)
-        for (poly in continents) {
-            drawPolygon(canvas, poly, cx, cy, r, centerLatRad, centerLonRad)
+        // 6) Real 177-country polygons + crisp country border lines!
+        landPaint.color = if (isDay) Color.argb(228, 226, 245, 238) else Color.argb(222, 18, 46, 66)
+        borderPaint.strokeWidth = 0.72f * d
+        borderPaint.color = if (isDay) Color.argb(185, 13, 148, 136) else Color.argb(150, 56, 189, 248)
+
+        originFillPaint.color = if (isDay) Color.argb(235, 253, 224, 71) else Color.argb(200, 245, 158, 11)
+        originBorderPaint.strokeWidth = 1.35f * d
+        originBorderPaint.color = if (isDay) Color.parseColor("#B45309") else Color.parseColor("#FCD34D")
+
+        destFillPaint.color = if (isDay) Color.argb(235, 52, 211, 153) else Color.argb(205, 16, 185, 129)
+        destBorderPaint.strokeWidth = 1.4f * d
+        destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
+
+        val highlightedOrigin = ArrayList<CountryShape>(2)
+        val highlightedDest = ArrayList<CountryShape>(2)
+
+        for (country in countries) {
+            when (country.code) {
+                "IR" -> highlightedOrigin.add(country)
+                destCode -> highlightedDest.add(country)
+                else -> drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
+            }
         }
+        // Draw highlighted Iran & destination country on top so their borders glow cleanly
+        for (c in highlightedOrigin) {
+            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, originFillPaint, originBorderPaint)
+        }
+        for (c in highlightedDest) {
+            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, destFillPaint, destBorderPaint)
+        }
+
+        // 7) Subtle glass specular sunlight sheen + shadow terminator on the far limb
+        specPaint.shader = RadialGradient(
+            cx - r * 0.36f, cy - r * 0.38f, r * 0.92f,
+            if (isDay) intArrayOf(Color.argb(82, 255, 255, 255), Color.argb(0, 255, 255, 255))
+            else intArrayOf(Color.argb(46, 125, 211, 252), Color.argb(0, 125, 211, 252)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, specPaint)
+
+        specPaint.shader = RadialGradient(
+            cx + r * 0.42f, cy + r * 0.44f, r * 1.15f,
+            if (isDay) intArrayOf(Color.argb(0, 12, 74, 110), Color.argb(65, 12, 74, 110))
+            else intArrayOf(Color.argb(0, 2, 6, 18), Color.argb(130, 2, 6, 18)),
+            floatArrayOf(0.38f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, specPaint)
 
         canvas.restore()
 
-        // Rim highlight
-        rimPaint.strokeWidth = 1.4f * d
-        rimPaint.color = if (isDay) Color.argb(165, 14, 165, 233) else Color.argb(140, 56, 189, 248)
+        // 8) Crisp atmospheric limb rim highlight
+        rimPaint.strokeWidth = 1.6f * d
+        rimPaint.shader = LinearGradient(
+            cx - r, cy - r, cx + r, cy + r,
+            if (isDay) intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(175, 14, 165, 233), Color.argb(130, 16, 185, 129))
+            else intArrayOf(Color.argb(195, 125, 211, 252), Color.argb(130, 16, 185, 129), Color.argb(75, 14, 116, 144)),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
         canvas.drawCircle(cx, cy, r, rimPaint)
+        rimPaint.shader = null
 
-        // Project origin & destination pins (clamped onto visible front edge if near far limb)
-        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
-        val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
+        // 9) True 3D spherical great-circle (SLERP) elevated arc from Iran -> exit country
+        val v1 = latLonToVec(originLat, originLon)
+        val v2 = latLonToVec(destLat, destLon)
+        val dot = (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]).coerceIn(-1.0, 1.0)
+        val omega = acos(dot).coerceAtLeast(0.02)
+        val sinOmega = sin(omega).coerceAtLeast(0.0001)
+        val maxAlt = (omega / PI * 0.62).coerceIn(0.14, 0.42)
 
-        // Curved route arc lifted above the globe surface
-        val dx = pDest.first - pOrig.first
-        val dy = pDest.second - pOrig.second
-        val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(18f * d)
-        val midX = (pOrig.first + pDest.first) * 0.5f
-        val midY = (pOrig.second + pDest.second) * 0.5f
-        val lift = (dist * 0.42f).coerceIn(22f * d, r * 0.72f)
-        val ctrlX = midX
-        val ctrlY = midY - lift
-
-        reusablePath.reset()
-        reusablePath.moveTo(pOrig.first, pOrig.second)
-        reusablePath.quadTo(ctrlX, ctrlY, pDest.first, pDest.second)
-
-        // Faint dashed full route base
-        arcTrailPaint.strokeWidth = 1.8f * d
-        arcTrailPaint.color = if (isDay) Color.argb(110, 15, 118, 110) else Color.argb(95, 110, 231, 183)
-        arcTrailPaint.pathEffect = DashPathEffect(floatArrayOf(5f * d, 4f * d), -animPhase * 36f * d)
-        canvas.drawPath(reusablePath, arcTrailPaint)
-        arcTrailPaint.pathEffect = null
-
-        // Bright glowing active arc segment
-        pathMeasure.setPath(reusablePath, false)
-        val totalLen = pathMeasure.length
-        val headT = (animPhase * 1.15f).coerceIn(0f, 1f)
-        val headLen = headT * totalLen
-        val tailLen = max(0f, headLen - totalLen * 0.48f)
-        val segPath = Path()
-        if (headLen > tailLen) {
-            pathMeasure.getSegment(tailLen, headLen, segPath, true)
-            arcGlowPaint.strokeWidth = 5.5f * d
-            arcGlowPaint.color = Color.argb(72, 52, 211, 153)
-            canvas.drawPath(segPath, arcGlowPaint)
-
-            arcGlowPaint.strokeWidth = 2.6f * d
-            arcGlowPaint.color = Color.parseColor("#34D399")
-            canvas.drawPath(segPath, arcGlowPaint)
+        arcPath.reset()
+        var arcStarted = false
+        for (i in 0..ARC_STEPS) {
+            val t = i.toDouble() / ARC_STEPS
+            val w1 = sin((1.0 - t) * omega) / sinOmega
+            val w2 = sin(t * omega) / sinOmega
+            val vx = v1[0] * w1 + v2[0] * w2
+            val vy = v1[1] * w1 + v2[1] * w2
+            val vz = v1[2] * w1 + v2[2] * w2
+            val norm = sqrt(vx * vx + vy * vy + vz * vz).coerceAtLeast(1e-6)
+            val alt = 1.0 + maxAlt * sin(PI * t)
+            val px3 = (vx / norm) * alt
+            val py3 = (vy / norm) * alt
+            val pz3 = (vz / norm) * alt
+            val proj = projectVec3d(px3, py3, pz3, cx, cy, r, centerLatRad, centerLonRad)
+            slerpPts[i * 3] = proj.first
+            slerpPts[i * 3 + 1] = proj.second
+            slerpPts[i * 3 + 2] = if (proj.third >= -0.05) 1f else 0f
+            if (!arcStarted) {
+                arcPath.moveTo(proj.first, proj.second)
+                arcStarted = true
+            } else {
+                arcPath.lineTo(proj.first, proj.second)
+            }
         }
 
-        // Moving packet dot
-        pathMeasure.getPosTan(headLen, posBuf, null)
-        pinPaint.color = Color.argb(90, 56, 189, 248)
-        canvas.drawCircle(posBuf[0], posBuf[1], 7f * d, pinPaint)
-        pinPaint.color = Color.WHITE
-        canvas.drawCircle(posBuf[0], posBuf[1], 3.1f * d, pinPaint)
+        // Faint dashed full geodesic base
+        arcBasePaint.strokeWidth = 1.6f * d
+        arcBasePaint.color = if (isDay) Color.argb(115, 13, 148, 136) else Color.argb(105, 110, 231, 183)
+        arcBasePaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 4f * d), -animPhase * 34f * d)
+        canvas.drawPath(arcPath, arcBasePaint)
+        arcBasePaint.pathEffect = null
 
-        // Pulsing origin & destination rings
-        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d)
-        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d)
+        // Multi-pass animated neon comet trail
+        val headIdx = ((animPhase * 1.12f).coerceIn(0f, 1f) * ARC_STEPS).toInt().coerceIn(1, ARC_STEPS)
+        val tailLenSteps = (ARC_STEPS * 0.42f).toInt().coerceAtLeast(6)
+        val tailStart = max(0, headIdx - tailLenSteps)
+        val span = (headIdx - tailStart).coerceAtLeast(1)
+
+        // Outer soft bloom path
+        reusablePath.reset()
+        for (i in tailStart..headIdx) {
+            val sx = slerpPts[i * 3]
+            val sy = slerpPts[i * 3 + 1]
+            if (i == tailStart) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
+        }
+        arcGlowPaint.strokeWidth = 6.2f * d
+        arcGlowPaint.color = Color.argb(62, 52, 211, 153)
+        canvas.drawPath(reusablePath, arcGlowPaint)
+
+        // Graded comet segments (amber tail -> emerald mid -> cyan-white head)
+        for (i in tailStart until headIdx) {
+            val frac = (i - tailStart).toFloat() / span.toFloat()
+            val alpha = (40 + frac * 215).toInt().coerceIn(40, 255)
+            val cr = (245 + (56 - 245) * frac).toInt().coerceIn(0, 255)
+            val cg = (158 + (248 - 158) * frac).toInt().coerceIn(0, 255)
+            val cb = (11 + (214 - 11) * frac).toInt().coerceIn(0, 255)
+            arcGlowPaint.strokeWidth = (1.6f + frac * 1.7f) * d
+            arcGlowPaint.color = Color.argb(alpha, cr, cg, cb)
+            canvas.drawLine(
+                slerpPts[i * 3], slerpPts[i * 3 + 1],
+                slerpPts[(i + 1) * 3], slerpPts[(i + 1) * 3 + 1],
+                arcGlowPaint
+            )
+        }
+
+        // Sparkling packet orb
+        val hx = slerpPts[headIdx * 3]
+        val hy = slerpPts[headIdx * 3 + 1]
+        pinPaint.color = Color.argb(95, 56, 189, 248)
+        canvas.drawCircle(hx, hy, 7.2f * d, pinPaint)
+        pinPaint.color = Color.argb(180, 110, 231, 183)
+        canvas.drawCircle(hx, hy, 4.4f * d, pinPaint)
+        pinPaint.color = Color.WHITE
+        canvas.drawCircle(hx, hy, 2.3f * d, pinPaint)
+
+        // 10) Origin (Iran) & Destination pins with double pulsing rings & sleek pill badges
+        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
+        val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
+        val origVisible = project3d(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+        val destVisible = project3d(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+
+        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d, origVisible)
+        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d, destVisible)
+
+        // 11) Subtle great-circle distance badge & drag hint in corners
+        val distKm = haversineKm(originLat, originLon, destLat, destLon).toInt()
+        if (distKm > 10) {
+            val distText = String.format(Locale.US, "%,d km", distKm)
+            metaTextPaint.textSize = 9.5f * d
+            metaTextPaint.textAlign = Paint.Align.LEFT
+            val tw = metaTextPaint.measureText(distText)
+            tempRect.set(10f * d, h - 25f * d, 10f * d + tw + 14f * d, h - 8f * d)
+            badgeBgPaint.color = if (isDay) Color.argb(185, 255, 255, 255) else Color.argb(150, 7, 20, 41)
+            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeBgPaint)
+            badgeStrokePaint.strokeWidth = 0.7f * d
+            badgeStrokePaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(95, 56, 189, 248)
+            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeStrokePaint)
+            metaTextPaint.color = if (isDay) Color.parseColor("#0F172A") else Color.parseColor("#BAE6FD")
+            canvas.drawText(distText, 17f * d, h - 13.5f * d, metaTextPaint)
+        }
+
+        metaTextPaint.textSize = 8.8f * d
+        metaTextPaint.textAlign = Paint.Align.RIGHT
+        metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)
+        canvas.drawText("چرخش لمسی ⟳", w - 12f * d, h - 13f * d, metaTextPaint)
+    }
+
+    private fun drawCountryShape(
+        canvas: Canvas,
+        country: CountryShape,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        cLat: Double,
+        cLon: Double,
+        fillPaint: Paint,
+        strokePaint: Paint
+    ) {
+        for (ring in country.rings) {
+            val n = ring.size / 2
+            if (n < 3) continue
+            var anyFront = false
+            reusablePath.reset()
+            borderPath.reset()
+            var borderStarted = false
+            var prevFront = false
+            var prevX = 0f
+            var prevY = 0f
+
+            for (i in 0 until n) {
+                val lat = ring[i * 2].toDouble()
+                val lon = ring[i * 2 + 1].toDouble()
+                val p = project3d(lat, lon, cx, cy, r, cLat, cLon)
+                val isFront = p.third >= -0.02
+
+                val fx: Float
+                val fy: Float
+                if (isFront) {
+                    anyFront = true
+                    fx = p.first
+                    fy = p.second
+                } else {
+                    val vx = p.first - cx
+                    val vy = p.second - cy
+                    val len = sqrt(vx * vx + vy * vy).coerceAtLeast(0.001f)
+                    fx = cx + vx / len * r * 1.005f
+                    fy = cy + vy / len * r * 1.005f
+                }
+
+                if (i == 0) {
+                    reusablePath.moveTo(fx, fy)
+                } else {
+                    reusablePath.lineTo(fx, fy)
+                }
+
+                // Crisp border strokes ONLY for visible front-hemisphere edges (no ugly rim smears!)
+                if (isFront) {
+                    if (!borderStarted || !prevFront) {
+                        borderPath.moveTo(fx, fy)
+                        borderStarted = true
+                    } else {
+                        val dx = fx - prevX
+                        val dy = fy - prevY
+                        if (dx * dx + dy * dy < (r * 0.7f) * (r * 0.7f)) {
+                            borderPath.lineTo(fx, fy)
+                        } else {
+                            borderPath.moveTo(fx, fy)
+                        }
+                    }
+                    prevX = fx
+                    prevY = fy
+                }
+                prevFront = isFront
+            }
+            if (anyFront) {
+                reusablePath.close()
+                canvas.drawPath(reusablePath, fillPaint)
+                canvas.drawPath(borderPath, strokePaint)
+            }
+        }
     }
 
     private fun drawPin(
@@ -2546,43 +2894,52 @@ class GlobeRouteView @JvmOverloads constructor(
         code: String,
         color: Int,
         phase: Float,
-        d: Float
+        d: Float,
+        visibleFront: Boolean
     ) {
-        val pulseR = (5f + phase * 14f) * d
-        pulsePaint.strokeWidth = 1.6f * d
-        pulsePaint.color = Color.argb(((1f - phase) * 190).toInt().coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
-        canvas.drawCircle(x, y, pulseR, pulsePaint)
+        val alphaScale = if (visibleFront) 1f else 0.45f
+        val cr = Color.red(color)
+        val cg = Color.green(color)
+        val cb = Color.blue(color)
 
-        pinPaint.color = Color.argb(95, Color.red(color), Color.green(color), Color.blue(color))
-        canvas.drawCircle(x, y, 7.5f * d, pinPaint)
-        pinPaint.color = color
-        canvas.drawCircle(x, y, 4.4f * d, pinPaint)
-        pinPaint.color = Color.WHITE
+        // Double expanding radar pulse rings
+        pulsePaint.strokeWidth = 1.4f * d
+        val r1 = (5f + phase * 16f) * d
+        pulsePaint.color = Color.argb(((1f - phase) * 185 * alphaScale).toInt().coerceIn(0, 255), cr, cg, cb)
+        canvas.drawCircle(x, y, r1, pulsePaint)
+
+        val p2 = (phase + 0.5f) % 1f
+        val r2 = (5f + p2 * 16f) * d
+        pulsePaint.color = Color.argb(((1f - p2) * 115 * alphaScale).toInt().coerceIn(0, 255), cr, cg, cb)
+        canvas.drawCircle(x, y, r2, pulsePaint)
+
+        // Layered marker dot
+        pinPaint.color = Color.argb((95 * alphaScale).toInt(), cr, cg, cb)
+        canvas.drawCircle(x, y, 7.2f * d, pinPaint)
+        pinPaint.color = Color.argb((255 * alphaScale).toInt(), cr, cg, cb)
+        canvas.drawCircle(x, y, 4.3f * d, pinPaint)
+        pinPaint.color = Color.argb((255 * alphaScale).toInt(), 255, 255, 255)
         canvas.drawCircle(x, y, 1.9f * d, pinPaint)
 
-        // Compact badge label above pin
-        labelPaint.textSize = 9.5f * d
+        // Sleek bordered badge label above pin
+        labelPaint.textSize = 9.2f * d
         val tw = labelPaint.measureText(code)
-        val bx = tw * 0.5f + 5f * d
-        val by = y - 10f * d
-        labelBgPaint.color = if (isDay) Color.argb(230, 255, 255, 255) else Color.argb(220, 15, 23, 42)
-        canvas.drawRoundRect(x - bx, by - 12f * d, x + bx, by + 3f * d, 6f * d, 6f * d, labelBgPaint)
-        labelPaint.color = color
+        val bx = tw * 0.5f + 5.5f * d
+        val by = y - 10.5f * d
+        tempRect.set(x - bx, by - 12f * d, x + bx, by + 3f * d)
+        badgeBgPaint.color = if (isDay) Color.argb((235 * alphaScale).toInt(), 255, 255, 255) else Color.argb((225 * alphaScale).toInt(), 7, 16, 33)
+        canvas.drawRoundRect(tempRect, 6.5f * d, 6.5f * d, badgeBgPaint)
+        badgeStrokePaint.strokeWidth = 0.9f * d
+        badgeStrokePaint.color = Color.argb((190 * alphaScale).toInt(), cr, cg, cb)
+        canvas.drawRoundRect(tempRect, 6.5f * d, 6.5f * d, badgeStrokePaint)
+        labelPaint.color = Color.argb((255 * alphaScale).toInt(), cr, cg, cb)
         canvas.drawText(code, x, by - 1.5f * d, labelPaint)
     }
 
-    private fun drawLatLine(
-        canvas: Canvas,
-        latDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ) {
+    private fun drawLatLine(canvas: Canvas, latDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double) {
         var started = false
         reusablePath.reset()
-        for (lon in -180..180 step 8) {
+        for (lon in -180..180 step 6) {
             val pt = project3d(latDeg, lon.toDouble(), cx, cy, r, cLat, cLon)
             if (pt.third >= 0.0) {
                 if (!started) {
@@ -2598,15 +2955,7 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawPath(reusablePath, gridPaint)
     }
 
-    private fun drawLonLine(
-        canvas: Canvas,
-        lonDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ) {
+    private fun drawLonLine(canvas: Canvas, lonDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double) {
         var started = false
         reusablePath.reset()
         for (lat in -84..84 step 6) {
@@ -2625,43 +2974,28 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawPath(reusablePath, gridPaint)
     }
 
-    private fun drawPolygon(
-        canvas: Canvas,
-        latLon: FloatArray,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ) {
-        var visibleCount = 0
-        reusablePath.reset()
-        var i = 0
-        while (i + 1 < latLon.size) {
-            val lat = latLon[i].toDouble()
-            val lon = latLon[i + 1].toDouble()
-            val pt = projectFront(lat, lon, cx, cy, r, cLat, cLon)
-            val raw = project3d(lat, lon, cx, cy, r, cLat, cLon)
-            if (raw.third > -0.15) visibleCount++
-            if (i == 0) reusablePath.moveTo(pt.first, pt.second) else reusablePath.lineTo(pt.first, pt.second)
-            i += 2
-        }
-        reusablePath.close()
-        if (visibleCount >= 2) {
-            canvas.drawPath(reusablePath, landPaint)
-            canvas.drawPath(reusablePath, landStrokePaint)
-        }
+    private fun latLonToVec(latDeg: Double, lonDeg: Double): DoubleArray {
+        val lat = latDeg * PI / 180.0
+        val lon = lonDeg * PI / 180.0
+        return doubleArrayOf(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat))
     }
 
-    private fun project3d(
-        latDeg: Double,
-        lonDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ): Triple<Float, Float, Double> {
+    private fun projectVec3d(vx: Double, vy: Double, vz: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double): Triple<Float, Float, Double> {
+        // Convert ECEF vector back into lat/lon rotated by centerLonRad and centerLatRad
+        val cosLon = cos(cLon)
+        val sinLon = sin(cLon)
+        // Rotate around Z by -cLon
+        val rx = vx * cosLon + vy * sinLon
+        val ry = -vx * sinLon + vy * cosLon
+        val rz = vz
+        // Project onto camera axes (x = right, y = up, z = toward viewer)
+        val x = ry
+        val y = cos(cLat) * rz - sin(cLat) * rx
+        val z = sin(cLat) * rz + cos(cLat) * rx
+        return Triple(cx + (x * r).toFloat(), cy - (y * r).toFloat(), z)
+    }
+
+    private fun project3d(latDeg: Double, lonDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double): Triple<Float, Float, Double> {
         val lat = latDeg * PI / 180.0
         val lon = lonDeg * PI / 180.0
         val dLon = lon - cLon
@@ -2671,15 +3005,7 @@ class GlobeRouteView @JvmOverloads constructor(
         return Triple(cx + (x * r).toFloat(), cy - (y * r).toFloat(), z)
     }
 
-    private fun projectFront(
-        latDeg: Double,
-        lonDeg: Double,
-        cx: Float,
-        cy: Float,
-        r: Float,
-        cLat: Double,
-        cLon: Double
-    ): Pair<Float, Float> {
+    private fun projectFront(latDeg: Double, lonDeg: Double, cx: Float, cy: Float, r: Float, cLat: Double, cLon: Double): Pair<Float, Float> {
         val p = project3d(latDeg, lonDeg, cx, cy, r, cLat, cLon)
         if (p.third >= 0.0) return p.first to p.second
         val vx = p.first - cx
@@ -2697,7 +3023,58 @@ class GlobeRouteView @JvmOverloads constructor(
         return a + diff * 0.5
     }
 
+    private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val rEarth = 6371.0
+        val dLat = (lat2 - lat1) * PI / 180.0
+        val dLon = (lon2 - lon1) * PI / 180.0
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(lat1 * PI / 180.0) * cos(lat2 * PI / 180.0) *
+            sin(dLon / 2) * sin(dLon / 2)
+        return rEarth * 2.0 * atan2(sqrt(a), sqrt((1.0 - a).coerceAtLeast(0.0)))
+    }
+
+    private class CountryShape(val code: String, val rings: List<FloatArray>)
+
     companion object {
+        private const val ARC_STEPS = 44
+
+        @Volatile
+        private var cachedCountries: List<CountryShape>? = null
+
+        private fun loadWorldBorders(context: Context): List<CountryShape> {
+            cachedCountries?.let { return it }
+            synchronized(this) {
+                cachedCountries?.let { return it }
+                val parsed = mutableListOf<CountryShape>()
+                try {
+                    val jsonText = context.assets.open("world_borders.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val arr = JSONArray(jsonText)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val code = obj.optString("c", "").trim().uppercase(Locale.US)
+                        val polys = obj.optJSONArray("p") ?: continue
+                        val rings = mutableListOf<FloatArray>()
+                        for (j in 0 until polys.length()) {
+                            val ringArr = polys.optJSONArray(j) ?: continue
+                            if (ringArr.length() < 6) continue
+                            val pts = FloatArray(ringArr.length())
+                            for (k in 0 until ringArr.length()) {
+                                pts[k] = ringArr.optDouble(k, 0.0).toFloat()
+                            }
+                            rings.add(pts)
+                        }
+                        if (rings.isNotEmpty()) {
+                            parsed.add(CountryShape(code, rings))
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Gracefully keep empty list if asset missing in headless preview
+                }
+                cachedCountries = parsed
+                return parsed
+            }
+        }
+
         // Approximate geographic centroids for all 50 Tor exit countries + major global destinations.
         val COUNTRY_COORDS: Map<String, Pair<Double, Double>> = mapOf(
             "IR" to (32.43 to 53.69),
@@ -3006,14 +3383,6 @@ object TorProcessManager {
                 .toList()
 
             val effectiveBridges = mutableListOf<String>()
-            val usesSnowflake = normTunnel == "snowflake" ||
-                bridgeLines.any { it.lowercase(Locale.US).startsWith("snowflake ") }
-            val usesLyrebird = normTunnel == "obfs4" || normTunnel == "webtunnel" ||
-                bridgeLines.any {
-                    val low = it.lowercase(Locale.US)
-                    low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ")
-                }
-
             when (normTunnel) {
                 "snowflake" -> {
                     val sfBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("snowflake ") }
@@ -3021,7 +3390,10 @@ object TorProcessManager {
                         effectiveBridges.addAll(sfBridges)
                     } else {
                         effectiveBridges.add(
-                            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://snowflake-broker.torproject.net.global.prod.fastly.net/ front=cdn.sstatic.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478 utls-imitate=hellorandomizedalpn"
+                            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn.office.net,cdn.sstatic.net,ajax.aspnetcdn.com ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.voip.blackberry.com:3478 utls-imitate=hellorandomizedalpn"
+                        )
+                        effectiveBridges.add(
+                            "snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn.office.net,cdn.sstatic.net,ajax.aspnetcdn.com ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.voip.blackberry.com:3478 utls-imitate=hellorandomizedalpn"
                         )
                     }
                 }
@@ -3046,7 +3418,10 @@ object TorProcessManager {
                     effectiveBridges.addAll(
                         bridgeLines.filter {
                             val low = it.lowercase(Locale.US)
-                            !low.startsWith("snowflake ") && !low.startsWith("obfs4 ") && !low.startsWith("webtunnel ")
+                            !low.startsWith("snowflake ") &&
+                                !low.startsWith("obfs4 ") &&
+                                !low.startsWith("webtunnel ") &&
+                                !low.startsWith("meek_lite ")
                         }
                     )
                 }
@@ -3056,7 +3431,8 @@ object TorProcessManager {
                         val low = bl.lowercase(Locale.US)
                         when {
                             low.startsWith("snowflake ") -> if (hasSnowflake) effectiveBridges.add(bl)
-                            low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ") -> {
+                            low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ") ||
+                                low.startsWith("obfs3 ") || low.startsWith("scramblesuit ") -> {
                                 if (hasLyrebird) effectiveBridges.add(bl)
                             }
                             else -> effectiveBridges.add(bl)
@@ -3066,11 +3442,20 @@ object TorProcessManager {
             }
 
             if (effectiveBridges.isNotEmpty()) {
-                if (usesSnowflake && hasSnowflake) {
+                val activeUsesSnowflake = effectiveBridges.any { it.lowercase(Locale.US).startsWith("snowflake ") }
+                val activeUsesLyrebird = effectiveBridges.any {
+                    val low = it.lowercase(Locale.US)
+                    low.startsWith("obfs4 ") ||
+                        low.startsWith("webtunnel ") ||
+                        low.startsWith("meek_lite ") ||
+                        low.startsWith("obfs3 ") ||
+                        low.startsWith("scramblesuit ")
+                }
+                if (activeUsesSnowflake && hasSnowflake) {
                     sb.appendLine("ClientTransportPlugin snowflake exec \${formatTorPath(snowflakeBin.absolutePath)}")
                 }
-                if (usesLyrebird && hasLyrebird) {
-                    sb.appendLine("ClientTransportPlugin obfs4,webtunnel,meek_lite exec \${formatTorPath(lyrebirdBin.absolutePath)}")
+                if (activeUsesLyrebird && hasLyrebird) {
+                    sb.appendLine("ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec \${formatTorPath(lyrebirdBin.absolutePath)}")
                 }
                 sb.appendLine("UseBridges 1")
                 for (bl in effectiveBridges.take(24)) {
@@ -3090,6 +3475,7 @@ object TorProcessManager {
                 pb.directory(baseDir)
                 val env = pb.environment()
                 env["HOME"] = baseDir.absolutePath
+                env["TMPDIR"] = baseDir.absolutePath
                 env["LD_LIBRARY_PATH"] = nativeLibDir.absolutePath
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
@@ -14367,16 +14753,22 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 		xrayOut["protocol"] = "shadowsocks"
 		pw, _ := ob["password"].(string)
 		method, _ := ob["method"].(string)
-		if strings.TrimSpace(method) == "" {
-			method = "aes-256-gcm"
+		method = normalizeShadowsocksMethodGo(method)
+		srvMap := map[string]any{
+			"address":  server,
+			"port":     port,
+			"method":   method,
+			"password": pw,
+		}
+		if uotBool, okU := ob["udp_over_tcp"].(bool); okU && uotBool {
+			srvMap["uot"] = true
+		} else if uotMap, okUM := ob["udp_over_tcp"].(map[string]any); okUM {
+			if en, _ := uotMap["enabled"].(bool); en {
+				srvMap["uot"] = true
+			}
 		}
 		xrayOut["settings"] = map[string]any{
-			"servers": []any{map[string]any{
-				"address":  server,
-				"port":     port,
-				"method":   method,
-				"password": pw,
-			}},
+			"servers": []any{srvMap},
 		}
 	case "socks", "http":
 		xrayOut["protocol"] = sbType
@@ -19330,6 +19722,375 @@ func MeasureLivePingJSON() string {
 		errMsg = lastErr.Error()
 	}
 	return encodeResp(false, -1, errMsg)
+}
+
+func normalizeShadowsocksMethodGo(raw string) string {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	if m == "" {
+		return "aes-256-gcm"
+	}
+	switch m {
+	case "plain", "dummy", "none":
+		return "none"
+	case "chacha20-poly1305", "xchacha20-poly1305", "aead_chacha20_poly1305":
+		return "chacha20-ietf-poly1305"
+	case "aead_aes_256_gcm", "aes-256-ietf-gcm":
+		return "aes-256-gcm"
+	case "aead_aes_128_gcm", "aes-128-ietf-gcm":
+		return "aes-128-gcm"
+	case "aead_aes_192_gcm", "aes-192-ietf-gcm":
+		return "aes-192-gcm"
+	case "chacha20":
+		return "chacha20-ietf"
+	case "2022-blake3-chacha20-ietf-poly1305":
+		return "2022-blake3-chacha20-poly1305"
+	default:
+		return m
+	}
+}
+
+// FetchExitIPInfoJSON queries HTTPS IP/ISP metadata endpoints STRICTLY through the active
+// tunnel's local SOCKS5 proxy with remote DNS resolution (no direct fallback, zero real-IP leak).
+// Quality/fraud/risk scores are intentionally never extracted or returned.
+func FetchExitIPInfoJSON() string {
+	type exitIpResp struct {
+		Ok          bool     \`json:"ok"\`
+		IP          string   \`json:"ip"\`
+		CountryCode string   \`json:"country_code"\`
+		CountryName string   \`json:"country_name"\`
+		City        string   \`json:"city"\`
+		Region      string   \`json:"region"\`
+		Lat         *float64 \`json:"lat,omitempty"\`
+		Lon         *float64 \`json:"lon,omitempty"\`
+		Org         string   \`json:"org"\`
+		ISP         string   \`json:"isp"\`
+		ASN         string   \`json:"asn"\`
+		IPTypeLabel string   \`json:"ip_type_label"\`
+		Source      string   \`json:"source"\`
+		Error       string   \`json:"error,omitempty"\`
+	}
+	encodeErr := func(msg string) string {
+		b, _ := json.Marshal(exitIpResp{Ok: false, Error: msg})
+		return string(b)
+	}
+	defer func() { _ = recover() }()
+
+	activeMu.Lock()
+	eng := activeEngine
+	activeMu.Unlock()
+	if eng == nil || eng.stopping.Load() || !eng.running.Load() {
+		return encodeErr("tunnel not connected")
+	}
+	cstate, _ := eng.connectState.Load().(string)
+	if cstate != "connected" {
+		return encodeErr("tunnel not ready")
+	}
+
+	socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
+	if strings.TrimSpace(socksAddr) == "" {
+		if activeTarget, ok := activeSocksTarget.Load().(string); ok {
+			socksAddr = strings.TrimSpace(activeTarget)
+			sUser, sPass = "", ""
+		}
+	}
+	if strings.TrimSpace(socksAddr) == "" {
+		return encodeErr("active proxy address unavailable")
+	}
+
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			d := 9 * time.Second
+			if dl, ok := ctx.Deadline(); ok {
+				if rem := time.Until(dl); rem > 0 && rem < d {
+					d = rem
+				}
+			}
+			return dialViaSocks5WithAuth(socksAddr, addr, sUser, sPass, d)
+		},
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    getRamerVerifiedRootCAs(),
+		},
+		DisableKeepAlives: true,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
+	}
+
+	fetchMap := func(endpoint string) map[string]any {
+		req, err := http.NewRequest("GET", endpoint, nil)
+		if err != nil {
+			return nil
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.6")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		if err != nil || len(body) == 0 {
+			return nil
+		}
+		var out map[string]any
+		if err := json.Unmarshal(body, &out); err != nil {
+			return nil
+		}
+		return out
+	}
+
+	strField := func(m map[string]any, key string) string {
+		if m == nil {
+			return ""
+		}
+		if v, ok := m[key].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return ""
+	}
+	boolField := func(m map[string]any, key string) bool {
+		if m == nil {
+			return false
+		}
+		if v, ok := m[key].(bool); ok {
+			return v
+		}
+		return false
+	}
+	floatField := func(m map[string]any, key string) *float64 {
+		if m == nil {
+			return nil
+		}
+		switch v := m[key].(type) {
+		case float64:
+			if v == 0 {
+				return nil
+			}
+			cp := v
+			return &cp
+		case string:
+			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+				return &f
+			}
+		}
+		return nil
+	}
+	asnField := func(v any) string {
+		switch t := v.(type) {
+		case float64:
+			if t > 0 {
+				return fmt.Sprintf("AS%.0f", t)
+			}
+		case string:
+			s := strings.TrimSpace(t)
+			if s == "" {
+				return ""
+			}
+			if strings.HasPrefix(strings.ToUpper(s), "AS") {
+				return strings.Split(s, " ")[0]
+			}
+			if _, err := strconv.Atoi(s); err == nil {
+				return "AS" + s
+			}
+		}
+		return ""
+	}
+
+	merged := exitIpResp{}
+	sources := []string{}
+	addUniqueFlag := func(list *[]string, label string) {
+		for _, existing := range *list {
+			if existing == label {
+				return
+			}
+		}
+		*list = append(*list, label)
+	}
+	flags := []string{}
+
+	mergeIfEmpty := func(dst *string, val string) {
+		if *dst == "" && strings.TrimSpace(val) != "" {
+			*dst = strings.TrimSpace(val)
+		}
+	}
+
+	// 1) api.ipapi.is — rich ISP / Company / Datacenter / Tor / VPN / Proxy flags (never reads fraud/quality score)
+	if obj := fetchMap("https://api.ipapi.is/"); obj != nil {
+		if ip := strField(obj, "ip"); ip != "" {
+			sources = append(sources, "ipapi.is")
+			merged.IP = ip
+			loc, _ := obj["location"].(map[string]any)
+			comp, _ := obj["company"].(map[string]any)
+			asnObj, _ := obj["asn"].(map[string]any)
+			mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(loc, "country_code")))
+			mergeIfEmpty(&merged.CountryName, strField(loc, "country"))
+			mergeIfEmpty(&merged.City, strField(loc, "city"))
+			mergeIfEmpty(&merged.Region, strField(loc, "state"))
+			if merged.Lat == nil {
+				merged.Lat = floatField(loc, "latitude")
+			}
+			if merged.Lon == nil {
+				merged.Lon = floatField(loc, "longitude")
+			}
+			mergeIfEmpty(&merged.Org, strField(comp, "name"))
+			mergeIfEmpty(&merged.ISP, strField(asnObj, "org"))
+			mergeIfEmpty(&merged.Org, strField(asnObj, "org"))
+			if asnObj != nil {
+				mergeIfEmpty(&merged.ASN, asnField(asnObj["asn"]))
+			}
+			switch {
+			case boolField(obj, "is_datacenter"):
+				addUniqueFlag(&flags, "Datacenter")
+			case boolField(obj, "is_mobile"):
+				addUniqueFlag(&flags, "Mobile")
+			case strings.EqualFold(strField(comp, "type"), "isp"):
+				addUniqueFlag(&flags, "Residential / ISP")
+			case strings.EqualFold(strField(comp, "type"), "hosting"):
+				addUniqueFlag(&flags, "Datacenter")
+			}
+			if boolField(obj, "is_tor") {
+				addUniqueFlag(&flags, "Tor")
+			}
+			if boolField(obj, "is_vpn") {
+				addUniqueFlag(&flags, "VPN")
+			}
+			if boolField(obj, "is_proxy") {
+				addUniqueFlag(&flags, "Proxy")
+			}
+		}
+	}
+
+	// 2) ipwho.is — fallback or fill missing ISP/Org/type fields
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || len(flags) == 0 {
+		if obj := fetchMap("https://ipwho.is/"); obj != nil && boolField(obj, "success") {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ipwho.is")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				connObj, _ := obj["connection"].(map[string]any)
+				secObj, _ := obj["security"].(map[string]any)
+				mergeIfEmpty(&merged.ISP, strField(connObj, "isp"))
+				mergeIfEmpty(&merged.Org, strField(connObj, "org"))
+				if connObj != nil {
+					mergeIfEmpty(&merged.ASN, asnField(connObj["asn"]))
+				}
+				if boolField(secObj, "tor") {
+					addUniqueFlag(&flags, "Tor")
+				}
+				if boolField(secObj, "vpn") {
+					addUniqueFlag(&flags, "VPN")
+				}
+				if boolField(secObj, "proxy") {
+					addUniqueFlag(&flags, "Proxy")
+				}
+				if boolField(secObj, "hosting") {
+					addUniqueFlag(&flags, "Datacenter")
+				}
+			}
+		}
+	}
+
+	// 3) ipapi.co/json/ — great fallback for ISP/org/ASN/location
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
+		if obj := fetchMap("https://ipapi.co/json/"); obj != nil && !boolField(obj, "error") {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ipapi.co")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "country_name"))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				orgVal := strField(obj, "org")
+				mergeIfEmpty(&merged.Org, orgVal)
+				mergeIfEmpty(&merged.ISP, orgVal)
+				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
+			}
+		}
+	}
+
+	// 4) ipinfo.io/json — rock-solid final fallback
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" {
+		if obj := fetchMap("https://ipinfo.io/json"); obj != nil {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ipinfo.io")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country")))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil || merged.Lon == nil {
+					if loc := strField(obj, "loc"); strings.Contains(loc, ",") {
+						parts := strings.SplitN(loc, ",", 2)
+						if merged.Lat == nil {
+							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64); err == nil {
+								merged.Lat = &f
+							}
+						}
+						if merged.Lon == nil {
+							if f, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
+								merged.Lon = &f
+							}
+						}
+					}
+				}
+				orgRaw := strField(obj, "org")
+				if strings.HasPrefix(strings.ToUpper(orgRaw), "AS") {
+					tok := strings.SplitN(orgRaw, " ", 2)
+					mergeIfEmpty(&merged.ASN, tok[0])
+					if len(tok) == 2 {
+						mergeIfEmpty(&merged.Org, tok[1])
+						mergeIfEmpty(&merged.ISP, tok[1])
+					}
+				} else if orgRaw != "" {
+					mergeIfEmpty(&merged.Org, orgRaw)
+					mergeIfEmpty(&merged.ISP, orgRaw)
+				}
+			}
+		}
+	}
+
+	if merged.IP == "" {
+		return encodeErr("exit ip lookup failed via active tunnel")
+	}
+	if merged.Org == "" && merged.ISP != "" {
+		merged.Org = merged.ISP
+	}
+	if merged.ISP == "" && merged.Org != "" {
+		merged.ISP = merged.Org
+	}
+	if len(flags) == 0 && isTorMode(eng.profile.Mode) {
+		flags = append(flags, "Tor")
+	}
+	merged.IPTypeLabel = strings.Join(flags, " · ")
+	merged.Source = strings.Join(sources, "+")
+	merged.Ok = true
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return encodeErr("marshal failed")
+	}
+	return string(b)
 }
 
 func (e *Engine) getSshClient() *ssh.Client {
@@ -46472,6 +47233,9 @@ object RamerNative {
     external fun measureLivePing(): String
 
     @JvmStatic
+    external fun fetchExitIpInfoJson(): String
+
+    @JvmStatic
     external fun scanDnsResolvers(profileJson: String): String
 
     @JvmStatic
@@ -46616,7 +47380,9 @@ data class ParsedProxy(
     val awgH4Range: String = "",
     val snellVersion: Int = 3,
     val snellObfs: String = "",
-    val snellObfsHost: String = ""
+    val snellObfsHost: String = "",
+    val ssPlugin: String = "",
+    val ssUot: Boolean = false
 )
 
 data class SafetyGuardrailsState(
@@ -48537,8 +49303,12 @@ object RamerConfigEngine {
                 xrayOut.put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
                     put("address", server)
                     put("port", port)
-                    put("method", ob.optString("method", "aes-256-gcm").trim().ifEmpty { "aes-256-gcm" })
+                    put("method", normalizeShadowsocksMethod(ob.optString("method", "aes-256-gcm")))
                     put("password", ob.optString("password", ""))
+                    val uotObj = ob.opt("udp_over_tcp")
+                    if (uotObj == true || (uotObj is JSONObject && uotObj.optBoolean("enabled", false))) {
+                        put("uot", true)
+                    }
                 })))
             }
             "socks", "http" -> {
@@ -49810,9 +50580,38 @@ object RamerConfigEngine {
         }
     }
 
+    private fun normalizeShadowsocksMethod(raw: String): String {
+        val m = raw.trim().lowercase(Locale.US)
+        if (m.isEmpty()) return "aes-256-gcm"
+        return when (m) {
+            "plain", "dummy", "none" -> "none"
+            "chacha20-poly1305", "xchacha20-poly1305", "aead_chacha20_poly1305" -> "chacha20-ietf-poly1305"
+            "aead_aes_256_gcm", "aes-256-ietf-gcm" -> "aes-256-gcm"
+            "aead_aes_128_gcm", "aes-128-ietf-gcm" -> "aes-128-gcm"
+            "aead_aes_192_gcm", "aes-192-ietf-gcm" -> "aes-192-gcm"
+            "chacha20" -> "chacha20-ietf"
+            "2022-blake3-chacha20-ietf-poly1305" -> "2022-blake3-chacha20-poly1305"
+            else -> m
+        }
+    }
+
+    private fun isKnownShadowsocksMethod(raw: String): Boolean {
+        val m = raw.trim().lowercase(Locale.US)
+        if (m.isEmpty()) return false
+        return m.startsWith("2022-blake3-") ||
+            m.startsWith("aes-") ||
+            m.startsWith("aead_") ||
+            m.startsWith("chacha20") ||
+            m.startsWith("xchacha20") ||
+            m.startsWith("rc4") ||
+            m.startsWith("camellia-") ||
+            m.startsWith("salsa20") ||
+            m in setOf("none", "plain", "dummy", "bf-cfb", "cast5-cfb", "des-cfb", "idea-cfb", "seed-cfb")
+    }
+
     private fun parseShadowsocksUri(trimmed: String): Pair<ParsedProxy?, String?> {
         return try {
-            val withoutScheme = trimmed.removePrefix("ss://")
+            val withoutScheme = trimmed.substring(5) // preserves ss:// or SS://
             val fragPart = withoutScheme.substringAfter("#", "")
             val tag = urlDecodePreservePlus(fragPart).ifEmpty { "Shadowsocks" }
             val beforeFrag = withoutScheme.substringBefore("#")
@@ -49821,26 +50620,31 @@ object RamerConfigEngine {
 
             val methodPassHostPort = if (mainPart.contains("@")) {
                 val atIdx = mainPart.lastIndexOf('@')
-                val rawUserPart = urlDecodePreservePlus(mainPart.substring(0, atIdx))
-                val hostPortPart = mainPart.substring(atIdx + 1).trimEnd('/')
-                val decodedUser = if (rawUserPart.contains(":") && !rawUserPart.startsWith("2022-blake3") && rawUserPart.substringBefore(":").lowercase(Locale.US) in setOf(
-                        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
-                        "aes-128-cfb", "aes-192-cfb", "aes-256-cfb", "aes-128-ctr", "aes-192-ctr", "aes-256-ctr",
-                        "rc4-md5", "chacha20-ietf", "chacha20", "salsa20", "none", "plain"
-                    )
-                ) {
+                val rawUserPart = urlDecodePreservePlus(mainPart.substring(0, atIdx)).trim()
+                val hostPortPart = mainPart.substring(atIdx + 1).trim().trimEnd('/')
+                val decodedUser = if (rawUserPart.contains(":") && isKnownShadowsocksMethod(rawUserPart.substringBefore(":"))) {
+                    // Valid SIP002 plaintext userinfo including SS-2022 (2022-blake3-*:KEY) and multi-user keys
                     rawUserPart
                 } else {
                     try {
                         val b64Decoded = decodeBase64Flexible(rawUserPart)
-                        if (b64Decoded.contains(":")) b64Decoded else rawUserPart
+                        if (b64Decoded.contains(":") && isKnownShadowsocksMethod(b64Decoded.substringBefore(":"))) {
+                            b64Decoded
+                        } else if (rawUserPart.contains(":")) {
+                            rawUserPart
+                        } else if (b64Decoded.contains(":")) {
+                            b64Decoded
+                        } else {
+                            rawUserPart
+                        }
                     } catch (_: Throwable) {
                         rawUserPart
                     }
                 }
                 "$decodedUser@$hostPortPart"
             } else {
-                decodeBase64Flexible(mainPart)
+                // Legacy full-base64 ss://BASE64(method:password@host:port)#tag
+                decodeBase64Flexible(urlDecodePreservePlus(mainPart).trim())
             }
 
             val splitAt = methodPassHostPort.lastIndexOf('@')
@@ -49848,23 +50652,30 @@ object RamerConfigEngine {
                 return Pair(null, "ساختار لینک Shadowsocks نامعتبر است.")
             }
             val creds = methodPassHostPort.substring(0, splitAt)
+            if (!creds.contains(":")) {
+                return Pair(null, "متد رمزنگاری یا رمز عبور Shadowsocks یافت نشد.")
+            }
             val hostPort = methodPassHostPort.substring(splitAt + 1).trim().trimEnd('/')
-            val method = creds.substringBefore(":").trim().lowercase(Locale.US)
+            val method = normalizeShadowsocksMethod(creds.substringBefore(":"))
             val password = creds.substringAfter(":")
             val (host, port) = splitEndpointHostPort(hostPort, 8388)
 
-            if (host.isEmpty() || port !in 1..65535 || method.isEmpty() || password.isEmpty()) {
+            if (host.isEmpty() || port !in 1..65535 || method.isEmpty() || (password.isEmpty() && method != "none")) {
                 return Pair(null, "پارامترهای لینک Shadowsocks ناقص است.")
             }
 
             val qp = parseRawQueryMap(rawQuery)
-            val pluginRaw = (qp["plugin"] ?: "").trim()
+            val pluginRaw = urlDecodePreservePlus((qp["plugin"] ?: "").trim())
+            val uotFlag = (qp["uot"] ?: qp["udp-over-tcp"] ?: "").lowercase(Locale.US) in setOf("1", "true", "yes")
             var network = "tcp"
             var security = "none"
             var sni = ""
             var wsHost = ""
             var path = "/"
             var headerType = ""
+            var serviceName = ""
+            var alpn = ""
+            var fp = ""
             if (pluginRaw.isNotEmpty()) {
                 val pParts = pluginRaw.split(";")
                 val pName = pParts.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
@@ -49872,7 +50683,9 @@ object RamerConfigEngine {
                 pParts.drop(1).forEach { seg ->
                     val eq = seg.indexOf('=')
                     if (eq > 0) {
-                        pOpts[seg.substring(0, eq).trim().lowercase(Locale.US)] = seg.substring(eq + 1).trim()
+                        val k = seg.substring(0, eq).trim().lowercase(Locale.US)
+                        val v = urlDecodePreservePlus(seg.substring(eq + 1).trim())
+                        pOpts[k] = v
                     } else if (seg.trim().isNotEmpty()) {
                         pOpts[seg.trim().lowercase(Locale.US)] = "true"
                     }
@@ -49880,10 +50693,21 @@ object RamerConfigEngine {
                 when {
                     pName.contains("v2ray-plugin") -> {
                         val pMode = pOpts["mode"]?.lowercase(Locale.US) ?: "websocket"
-                        if (pMode == "websocket" || pMode == "ws") network = "ws"
-                        if (pOpts.containsKey("tls")) security = "tls"
+                        when (pMode) {
+                            "websocket", "ws" -> network = "ws"
+                            "grpc" -> {
+                                network = "grpc"
+                                serviceName = pOpts["servicename"] ?: pOpts["service-name"] ?: pOpts["path"].orEmpty().trimStart('/')
+                            }
+                            "quic" -> network = "quic"
+                        }
+                        if (pOpts.containsKey("tls") && pOpts["tls"]?.lowercase(Locale.US) !in setOf("false", "0", "no")) {
+                            security = "tls"
+                        }
                         wsHost = pOpts["host"].orEmpty()
                         sni = pOpts["sni"] ?: wsHost
+                        alpn = pOpts["alpn"].orEmpty()
+                        fp = pOpts["fp"].orEmpty()
                         val pPath = pOpts["path"].orEmpty()
                         if (pPath.isNotEmpty()) path = if (pPath.startsWith("/")) pPath else "/$pPath"
                     }
@@ -49911,8 +50735,14 @@ object RamerConfigEngine {
                     security = security,
                     path = path,
                     wsHost = wsHost,
+                    fp = fp,
+                    alpn = alpn,
+                    serviceName = serviceName,
                     headerType = headerType,
-                    method = method
+                    method = method,
+                    rawConfigText = trimmed,
+                    ssPlugin = pluginRaw,
+                    ssUot = uotFlag
                 ),
                 null
             )
@@ -49986,6 +50816,31 @@ object RamerConfigEngine {
             } catch (_: Throwable) {
                 ""
             }
+        }
+
+        if (p.scheme == "ss") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[\${p.host}]" else p.host
+            val method = normalizeShadowsocksMethod(p.method ?: "aes-256-gcm")
+            val userInfoRaw = "$method:\${p.idOrPassword}"
+            val userInfoB64 = Base64.encodeToString(
+                userInfoRaw.toByteArray(Charsets.UTF_8),
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+            )
+            val qParts = mutableListOf<String>()
+            val effPlugin = p.ssPlugin.trim().ifEmpty {
+                if (p.network == "ws") {
+                    val segs = mutableListOf("v2ray-plugin", "mode=websocket")
+                    if (p.security == "tls") segs.add("tls")
+                    if (p.wsHost.isNotEmpty()) segs.add("host=\${p.wsHost}")
+                    if (p.path.isNotEmpty() && p.path != "/") segs.add("path=\${p.path}")
+                    segs.joinToString(";")
+                } else ""
+            }
+            if (effPlugin.isNotEmpty()) qParts.add("plugin=\${urlEncodeComponent(effPlugin)}")
+            if (p.ssUot) qParts.add("uot=1")
+            val qs = if (qParts.isNotEmpty()) "?\${qParts.joinToString("&")}" else ""
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#\${urlEncodeComponent(p.tag.trim())}" else ""
+            return "ss://$userInfoB64@$formattedHost:\${p.port.coerceIn(1, 65535)}$qs$fragStr"
         }
 
         if (p.scheme == "socks" || p.scheme == "http") {
@@ -50231,8 +51086,9 @@ object RamerConfigEngine {
                     put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
                         put("address", parsed.host)
                         put("port", parsed.port)
-                        put("method", (parsed.method ?: "aes-256-gcm").trim().lowercase(Locale.US))
+                        put("method", normalizeShadowsocksMethod(parsed.method ?: "aes-256-gcm"))
                         put("password", parsed.idOrPassword)
+                        if (parsed.ssUot) put("uot", true)
                     })))
                 }
                 "wireguard", "amneziawg" -> {
@@ -63321,6 +64177,12 @@ class MainActivity : AppCompatActivity() {
             setTextColor(titleColor)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val refreshTv = TextView(this).apply {
+            text = "↻"
+            textSize = 17f
+            setTextColor(Color.parseColor("#10B981"))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
         val closeTv = TextView(this).apply {
             text = "✕"
             textSize = 16f
@@ -63328,14 +64190,15 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
         header.addView(titleTv)
+        header.addView(refreshTv)
         header.addView(closeTv)
         card.addView(header)
 
-        // Animated route globe: Iran -> connected country
+        // Interactive 3D-shaded globe with real country borders: Iran -> connected exit country
         val globe = GlobeRouteView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(210)
+                dp(250)
             ).apply { topMargin = dp(10) }
             setRoute(destinationCountryCode = activeCc, dayTheme = isLight)
         }
@@ -63449,12 +64312,17 @@ class MainActivity : AppCompatActivity() {
                 if (info.lat != null && info.lon != null) {
                     row("مختصات", String.format(Locale.US, "%.2f, %.2f", info.lat, info.lon))
                 }
-                val dcName = info.org.ifEmpty { info.isp }
-                if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                if (info.org.isNotEmpty() && info.isp.isNotEmpty() && !info.org.equals(info.isp, ignoreCase = true)) {
+                    row("دیتاسنتر / سازمان", info.org)
+                    row("ارائه‌دهنده (ISP)", info.isp)
+                } else {
+                    val dcName = info.org.ifEmpty { info.isp }
+                    if (dcName.isNotEmpty()) row("دیتاسنتر / ISP", dcName)
+                }
                 if (info.asn.isNotEmpty()) row("ASN", info.asn)
                 if (info.ipTypeLabel.isNotEmpty()) row("نوع آی‌پی", info.ipTypeLabel)
             } else {
-                row("آی‌پی خروجی", "در دسترس نیست (تلاش مجدد)")
+                row("آی‌پی خروجی", "در دسترس نیست (دکمه ↻ را بزنید)")
                 row("کشور", activeCountryName)
             }
             val protoLabel = when (selectedProtocol) {
@@ -63475,6 +64343,16 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         closeTv.setOnClickListener { dialog.dismiss() }
+        refreshTv.setOnClickListener {
+            cachedLiveIpInfo = null
+            cachedLiveIpFetchedAtMs = 0L
+            renderInfo(null, loading = true)
+            fetchLiveIpInfoAsync(activeCc) { info ->
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    renderInfo(info, loading = false)
+                }
+            }
+        }
 
         val cacheValid = cachedLiveIpInfo != null &&
             cachedLiveIpCountryKey == activeCc &&
@@ -63498,129 +64376,44 @@ class MainActivity : AppCompatActivity() {
         liveIpFetchInFlight = true
         Thread({
             var result: LiveIpInfo? = null
-            fun httpGetJson(urlStr: String): JSONObject? {
-                return try {
-                    val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 6000
-                        readTimeout = 6000
-                        requestMethod = "GET"
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("User-Agent", "RAM-VPN/1.3.5")
-                    }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            JSONObject(text)
-                        } else null
-                    } finally {
-                        conn.disconnect()
-                    }
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-
             try {
-                // 1) api.ipapi.is (HTTPS only, rich datacenter/ISP/type fields — no fraud/quality score shown)
-                httpGetJson("https://api.ipapi.is/")?.let { obj ->
-                    val ip = obj.optString("ip", "").trim()
-                    if (ip.isNotEmpty()) {
-                        val loc = obj.optJSONObject("location")
-                        val comp = obj.optJSONObject("company")
-                        val asnObj = obj.optJSONObject("asn")
-                        val flags = mutableListOf<String>()
-                        when {
-                            obj.optBoolean("is_datacenter", false) -> flags.add("Datacenter")
-                            obj.optBoolean("is_mobile", false) -> flags.add("Mobile")
-                            comp?.optString("type", "").equals("isp", ignoreCase = true) -> flags.add("Residential / ISP")
-                        }
-                        if (obj.optBoolean("is_tor", false)) flags.add("Tor")
-                        if (obj.optBoolean("is_vpn", false)) flags.add("VPN")
-                        if (obj.optBoolean("is_proxy", false)) flags.add("Proxy")
-                        val latVal = loc?.optDouble("latitude", Double.NaN)?.takeIf { !it.isNaN() }
-                        val lonVal = loc?.optDouble("longitude", Double.NaN)?.takeIf { !it.isNaN() }
-                        val asnNum = asnObj?.optInt("asn", 0) ?: 0
-                        result = LiveIpInfo(
-                            ip = ip,
-                            countryCode = loc?.optString("country_code", "")?.uppercase(Locale.US).orEmpty(),
-                            countryName = loc?.optString("country", "").orEmpty(),
-                            city = loc?.optString("city", "").orEmpty(),
-                            region = loc?.optString("state", "").orEmpty(),
-                            lat = latVal,
-                            lon = lonVal,
-                            org = comp?.optString("name", "").orEmpty().ifEmpty { asnObj?.optString("org", "").orEmpty() },
-                            isp = asnObj?.optString("org", "").orEmpty(),
-                            asn = if (asnNum > 0) "AS$asnNum" else "",
-                            ipTypeLabel = flags.joinToString(" · "),
-                            source = "ipapi.is"
-                        )
-                    }
-                }
-                // 2) Fallback: ipwho.is
-                if (result == null) {
-                    httpGetJson("https://ipwho.is/")?.let { obj ->
-                        if (obj.optBoolean("success", false)) {
-                            val ip = obj.optString("ip", "").trim()
-                            val connObj = obj.optJSONObject("connection")
-                            val secObj = obj.optJSONObject("security")
-                            val flags = mutableListOf<String>()
-                            if (secObj?.optBoolean("tor", false) == true) flags.add("Tor")
-                            if (secObj?.optBoolean("vpn", false) == true) flags.add("VPN")
-                            if (secObj?.optBoolean("proxy", false) == true) flags.add("Proxy")
-                            if (secObj?.optBoolean("hosting", false) == true) flags.add("Datacenter")
-                            val asnNum = connObj?.optInt("asn", 0) ?: 0
-                            result = LiveIpInfo(
-                                ip = ip,
-                                countryCode = obj.optString("country_code", "").uppercase(Locale.US),
-                                countryName = obj.optString("country", ""),
-                                city = obj.optString("city", ""),
-                                region = obj.optString("region", ""),
-                                lat = obj.optDouble("latitude", Double.NaN).takeIf { !it.isNaN() },
-                                lon = obj.optDouble("longitude", Double.NaN).takeIf { !it.isNaN() },
-                                org = connObj?.optString("org", "").orEmpty(),
-                                isp = connObj?.optString("isp", "").orEmpty(),
-                                asn = if (asnNum > 0) "AS$asnNum" else "",
-                                ipTypeLabel = flags.joinToString(" · "),
-                                source = "ipwho.is"
-                            )
-                        }
-                    }
-                }
-                // 3) Fallback: ipinfo.io/json
-                if (result == null) {
-                    httpGetJson("https://ipinfo.io/json")?.let { obj ->
+                // Strictly query exit IP/ISP/Datacenter metadata inside Go core over the active
+                // tunnel SOCKS5 proxy with remote DNS (never direct URL.openConnection(), which leaks real IP
+                // because RamerVpnService calls addDisallowedApplication(packageName)).
+                val raw = RamerNative.fetchExitIpInfoJson()
+                if (raw.isNotBlank()) {
+                    val obj = JSONObject(raw)
+                    if (obj.optBoolean("ok", false)) {
                         val ip = obj.optString("ip", "").trim()
                         if (ip.isNotEmpty()) {
-                            val locPair = obj.optString("loc", "").split(",")
-                            val latVal = locPair.getOrNull(0)?.trim()?.toDoubleOrNull()
-                            val lonVal = locPair.getOrNull(1)?.trim()?.toDoubleOrNull()
-                            val orgStr = obj.optString("org", "")
-                            val asnTok = if (orgStr.startsWith("AS")) orgStr.substringBefore(" ") else ""
-                            val orgName = if (orgStr.startsWith("AS")) orgStr.substringAfter(" ", orgStr) else orgStr
+                            val latVal = if (obj.has("lat") && !obj.isNull("lat")) obj.optDouble("lat", Double.NaN).takeIf { !it.isNaN() } else null
+                            val lonVal = if (obj.has("lon") && !obj.isNull("lon")) obj.optDouble("lon", Double.NaN).takeIf { !it.isNaN() } else null
                             result = LiveIpInfo(
                                 ip = ip,
-                                countryCode = obj.optString("country", "").uppercase(Locale.US),
-                                countryName = obj.optString("country", ""),
-                                city = obj.optString("city", ""),
-                                region = obj.optString("region", ""),
+                                countryCode = obj.optString("country_code", "").trim().uppercase(Locale.US),
+                                countryName = obj.optString("country_name", "").trim(),
+                                city = obj.optString("city", "").trim(),
+                                region = obj.optString("region", "").trim(),
                                 lat = latVal,
                                 lon = lonVal,
-                                org = orgName,
-                                isp = orgName,
-                                asn = asnTok,
-                                ipTypeLabel = "",
-                                source = "ipinfo.io"
+                                org = obj.optString("org", "").trim(),
+                                isp = obj.optString("isp", "").trim(),
+                                asn = obj.optString("asn", "").trim(),
+                                ipTypeLabel = obj.optString("ip_type_label", "").trim(),
+                                source = obj.optString("source", "").trim()
                             )
                         }
                     }
                 }
+            } catch (_: Throwable) {
+                result = null
             } finally {
                 liveIpFetchInFlight = false
             }
 
             if (result != null) {
                 cachedLiveIpInfo = result
-                cachedLiveIpCountryKey = expectedCc
+                cachedLiveIpCountryKey = result?.countryCode?.ifEmpty { expectedCc } ?: expectedCc
                 cachedLiveIpFetchedAtMs = System.currentTimeMillis()
             }
             runOnUiThread { onDone(result) }
@@ -64782,6 +65575,9 @@ class MainActivity : AppCompatActivity() {
             connectionState = "disconnected"
             connectedSinceMs = 0L
             lastCountryCode = ""
+            cachedLiveIpInfo = null
+            cachedLiveIpCountryKey = ""
+            cachedLiveIpFetchedAtMs = 0L
             uiHandler.removeCallbacks(statsTicker)
             try {
                 RamerVpnService.requestDisconnectFromUi(this)
@@ -65148,6 +65944,9 @@ class MainActivity : AppCompatActivity() {
         val code = rawCode.trim().uppercase(Locale.US)
         if (connectionState != "connected" || code.length != 2) {
             lastCountryCode = ""
+            cachedLiveIpInfo = null
+            cachedLiveIpCountryKey = ""
+            cachedLiveIpFetchedAtMs = 0L
             if (connectedCountryBadge.visibility != View.GONE) {
                 connectedCountryBadge.animate().cancel()
                 connectedCountryBadge.visibility = View.GONE
@@ -65332,6 +66131,9 @@ class MainActivity : AppCompatActivity() {
         connectAttemptId++
         activeFreeRepoServerUri = targetUri
         lastCountryCode = ""
+        cachedLiveIpInfo = null
+        cachedLiveIpCountryKey = ""
+        cachedLiveIpFetchedAtMs = 0L
         updateHeroCountryBadge("")
         saveFreeRepoLastUri(repo.id, targetUri)
         if (targetUri !in activeFreeRepoServers) {
@@ -67570,10 +68372,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -67876,6 +68680,38 @@ class RamerVpnService : VpnService() {
             )
             notifReceiverRegistered = true
         } catch (_: Throwable) {
+        }
+        ensureXrayGeoAssetsAsync()
+    }
+
+    private fun ensureXrayGeoAssetsAsync() {
+        val dir = File(noBackupFilesDir, "xray").apply { mkdirs() }
+        try {
+            Os.setenv("XRAY_LOCATION_ASSET", dir.absolutePath, true)
+        } catch (_: Throwable) {
+        }
+        Thread({
+            for (name in listOf("geoip.dat", "geosite.dat")) {
+                val dest = File(dir, name)
+                if (dest.exists() && dest.length() > 50_000L) continue
+                try {
+                    assets.open("xray/$name").use { inp ->
+                        val tmp = File(dir, "$name.tmp")
+                        tmp.outputStream().use { out -> inp.copyTo(out) }
+                        if (tmp.length() > 50_000L) {
+                            if (dest.exists()) dest.delete()
+                            tmp.renameTo(dest)
+                        } else {
+                            tmp.delete()
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Asset may be absent in minimal local builds; Xray still runs without geo files.
+                }
+            }
+        }, "ramer-xray-geo").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -68836,7 +69672,7 @@ class RamerVpnService : VpnService() {
 
   const readme = `# ${safeName} — RAM VPN (v${safeVersion} Pre-release)
 
-پروژه **${safeName}** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
+پروژه **Ramer** یک کلاینت VPN متن‌باز، مدرن و قدرتمند برای **اندروید (بدون نیاز به روت)** است که رابط کاربری بومی کاتلین آن مستقیماً به یک هسته شبکه اختصاصی به زبان **Go** (از طریق JNI و \`libramercore.so\`) متصل شده است تا حتی در شدیدترین شرایط فیلترینگ و قطعی اینترنت ارتباطی پایدار، امن و پرسرعت فراهم کند.
 
 ---
 
@@ -68902,6 +69738,12 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.6 (Pre-release)
+- **رفع کامل باگ Shadowsocks و تکمیل هسته V2Ray / Xray**: اصلاح حفظ \`method\` و \`plugin=\` در \`buildProxyUriFromParsed\`، پشتیبانی دقیق از کلیدهای **SS-2022** (\`2022-blake3-*\`)، نرمال‌سازی نام‌های معادل رمزنگاری (\`chacha20-poly1305\`، \`aead_*\` و ...)، پشتیبانی از \`uot=1\` و \`v2ray-plugin\` (\`ws\` / \`grpc\` / \`tls\`)، و باندل خودکار \`geoip.dat\` و \`geosite.dat\` رسمی در CI برای قوانین مسیریابی Xray.
+- **رفع کامل باگ نمایش IP ورودی و تکمیل اطلاعات دیتاسنتر / ISP در پنجره \`?\`**: انتقال درخواست‌های HTTPS زنده به درون هسته Go روی تونل فعال SOCKS5 با DNS ریموت (\`RamerNative.fetchExitIpInfoJson\`) تا هیچ‌گاه IP واقعی نشت نکند؛ ادغام خودکار \`ipapi.is\`، \`ipwho.is\`، \`ipapi.co\` و \`ipinfo.io\` برای نمایش کامل **آی‌پی خروجی**، **دیتاسنتر / سازمان**، **ارائه‌دهنده (ISP)**، **ASN** و **نوع IP** همراه با دکمه تازه‌سازی (\`↻\`) و **بدون** نمایش امتیاز کیفیت IP.
+- **بازطراحی کره زمین تعاملی (\`GlobeRouteView\`)**: افزودن **مرزهای واقعی ۱۷۷ کشور جهان** (Natural Earth 110m)، هایلایت دقیق ایران و کشور خروجی، سایه‌پردازی اتمسفری سه‌لایه، مسیر سه‌بعدی کروی (SLERP) با دنباله نئونی گرادیانت، نمایش فاصله واقعی (\`km\`) و چرخش لمسی با انگشت.
+- **کامپایل و باندل خودکار افزونه‌های Tor (\`libsnowflake.so\` و \`liblyrebird.so\`) در CI**: افزودن مستقیم **Snowflake** و **Lyrebird** (\`obfs4\`، \`webtunnel\`، \`meek_lite\`) به بسته نصبی چندمعماری اندروید و اصلاح \`ClientTransportPlugin\` و پل‌های پیش‌فرض Snowflake در \`TorProcessManager\`.
 
 ## خلاصه تغییرات نسخه 1.3.5 (Pre-release)
 - افزودن انتخابگر **«نوع تونل»** در تنظیمات **Tor** (\`خودکار\`، \`مستقیم / Vanilla\`، \`Snowflake\`، \`WebTunnel\` و \`obfs4\`) با بررسی امن وجود باینری افزونه بومی و حفظ پیش‌فرض روشن **Aether ← Tor**.
@@ -69613,6 +70455,12 @@ class RamerVpnService : VpnService() {
       language: "kotlin",
       description: "نمایش انیمیشنی کره زمین و مسیر اتصال از ایران تا کشور مقصد (Canvas خالص 60fps)",
       content: globeRouteViewKt,
+    },
+    {
+      path: "android/app/src/main/assets/world_borders.json",
+      language: "json",
+      description: "داده آفلاین و فشرده مرزهای واقعی ۱۷۷ کشور جهان (Natural Earth 110m) برای GlobeRouteView",
+      content: "[{\"c\":\"\",\"p\":[[-17.5,178.1,-17.3,178.4,-17.6,178.7,-18.2,178.6],[-16.1,-180.0,-16.0,-179.8,-16.5,-179.9,-16.6,-180.0]]},{\"c\":\"TZ\",\"p\":[[-1.0,33.9,-3.1,37.7,-4.7,39.2,-6.5,38.8,-8.0,39.3,-10.1,40.0,-11.3,38.4,-11.6,36.8,-11.4,35.3,-10.2,34.3,-9.2,32.8,-8.6,31.2,-7.1,30.2,-5.9,29.4,-4.5,29.3,-3.6,30.5,-1.7,30.8,-1.0,33.9]]},{\"c\":\"\",\"p\":[[27.7,-8.7,25.9,-8.7,25.9,-12.0,23.4,-11.9,21.3,-12.9,21.3,-16.8,21.5,-14.8,23.7,-13.9,24.8,-12.5,26.1,-11.7,27.0,-10.5,27.1,-8.8,27.7,-8.7]]},{\"c\":\"CA\",\"p\":[[49.0,-122.8,50.0,-124.9,50.8,-127.4,52.3,-127.8,52.8,-129.1,54.3,-130.5,55.9,-130.0,56.6,-131.7,57.7,-132.7,58.9,-134.3,59.8,-135.5,58.9,-137.5,60.0,-139.0,60.3,-141.0,66.0,-141.0,69.7,-141.0,69.5,-139.1,69.0,-137.5,69.3,-135.6,69.5,-132.9,69.9,-131.4,70.2,-129.8,70.0,-128.4,69.5,-125.8,70.2,-124.4,69.6,-123.1,69.8,-121.5,69.4,-119.9,69.0,-117.6,68.8,-116.2,68.4,-113.9,67.9,-115.3,67.7,-113.5,67.8,-110.8,67.4,-108.9,68.7,-108.2,68.8,-106.1,68.0,-104.3,67.6,-101.5,67.8,-99.9,67.8,-98.4,68.2,-96.1,68.1,-94.7,69.7,-95.3,70.1,-96.5,71.9,-95.2,71.8,-93.9,70.2,-91.5,68.5,-90.5,69.3,-89.2,68.6,-88.0,67.2,-87.3,68.8,-85.6,69.8,-84.1,69.7,-82.6,69.2,-81.3,68.1,-82.0,66.4,-83.3,66.3,-84.7,66.1,-86.1,65.2,-87.0,64.1,-88.5,64.0,-89.9,63.0,-90.8,62.0,-93.2,60.9,-94.2,58.9,-94.7,58.8,-93.2,57.1,-92.3,57.3,-90.9,56.9,-89.0,56.0,-87.3,55.3,-85.0,55.2,-83.4,54.3,-82.4,52.2,-81.4,51.2,-79.9,52.6,-78.6,54.1,-79.1,55.1,-78.2,55.8,-77.1,57.2,-76.6,58.8,-78.5,59.9,-77.3,62.3,-78.1,62.3,-75.7,62.4,-73.8,61.5,-71.7,61.1,-69.6,59.0,-69.3,58.2,-67.7,58.8,-66.2,59.9,-65.2,59.4,-63.8,58.2,-62.5,57.0,-61.4,55.8,-60.5,54.9,-58.0,53.8,-56.9,52.1,-55.7,51.4,-57.1,51.1,-58.8,50.2,-60.0,50.1,-61.7,50.3,-63.9,50.3,-65.4,49.5,-67.2,49.1,-68.5,47.7,-70.0,46.8,-71.1,48.3,-68.7,49.1,-66.6,49.2,-65.1,47.0,-64.8,45.7,-63.2,45.9,-61.5,47.0,-60.5,45.9,-59.8,45.3,-61.0,44.7,-63.3,43.5,-65.4,44.5,-66.2,45.3,-64.4,45.3,-66.0,45.7,-67.8,47.1,-67.8,47.4,-69.2,45.9,-70.3,45.0,-71.5,45.0,-73.3,45.0,-74.9,44.1,-76.4,43.6,-77.7,43.5,-79.2,42.4,-80.2,41.7,-82.4,43.0,-82.4,44.4,-82.3,45.8,-83.6,46.6,-84.8,47.6,-86.5,48.3,-88.4,48.3,-90.8,48.5,-92.6,48.7,-94.3,49.0,-97.2,49.0,-100.7,49.0,-104.1,49.0,-107.0,49.0,-110.1,49.0,-113.0,49.0,-116.0,49.0,-120.0,49.0,-122.8],[62.5,-84.0,62.9,-81.9,62.2,-83.1,62.5,-84.0],[72.8,-79.8,73.7,-80.8,73.7,-78.1,73.1,-76.3,72.9,-78.4,72.8,-79.8],[62.1,-80.3,62.4,-79.9,62.4,-79.5,62.2,-79.3],[75.0,-93.6,74.7,-95.6,75.3,-94.0,75.0,-93.6],[77.5,-93.8,77.6,-96.2,77.8,-94.4,77.5,-93.8],[78.8,-96.8,78.4,-95.6,77.8,-97.3,78.5,-98.6,78.8,-97.3,78.8,-96.8],[74.4,-88.1,74.5,-89.8,74.8,-92.4,76.3,-93.9,76.4,-96.0,77.1,-94.7,76.8,-91.6,75.8,-89.8,75.6,-87.8,75.5,-86.4,75.7,-84.8,75.8,-82.8,75.7,-81.1,74.9,-79.8,74.4,-81.9,74.6,-83.2,74.4,-86.1,74.4,-88.1],[78.2,-111.3,78.0,-109.9,77.4,-112.1,77.7,-113.5,78.2,-111.3],[78.8,-111.0,78.6,-109.7,78.4,-112.5,78.8,-111.0],[51.3,-55.6,49.8,-56.8,49.9,-55.5,49.2,-53.5,47.5,-52.6,46.6,-53.5,47.8,-54.2,46.9,-55.4,47.6,-57.3,47.6,-59.3,49.1,-58.4,50.7,-57.4,51.6,-55.9,51.3,-55.6],[65.1,-83.9,64.5,-81.6,63.7,-80.1,63.7,-82.5,63.6,-84.1,63.1,-85.5,63.5,-87.2,64.8,-86.2,65.7,-85.2,65.1,-83.9],[72.4,-78.8,72.2,-75.6,71.8,-74.2,71.6,-72.2,70.5,-68.8,69.2,-67.0,68.7,-68.8,68.1,-66.5,67.8,-64.9,66.9,-63.4,66.9,-61.9,65.0,-63.9,66.4,-66.7,66.3,-68.0,65.1,-67.1,64.6,-65.7,63.4,-64.7,62.9,-66.3,63.7,-68.8,62.9,-67.4,61.9,-66.2,62.3,-68.9,62.9,-71.0,63.4,-72.2,64.2,-73.4,64.7,-74.8,64.2,-77.7,65.3,-76.0,65.5,-74.0,67.3,-72.7,68.6,-74.8,68.9,-76.9,69.8,-78.2,69.9,-79.5,69.7,-81.3,70.0,-84.9,70.3,-87.1,70.4,-88.7,71.2,-89.9,73.1,-89.4,73.8,-85.8,72.5,-85.8,73.8,-82.3,72.7,-80.6,72.4,-78.8],[74.1,-94.5,74.1,-92.4,73.9,-90.5,73.0,-92.0,72.0,-94.3,72.9,-96.0,74.1,-94.5],[76.1,-122.9,76.9,-121.2,77.5,-119.1,77.5,-117.6,77.6,-116.2,76.5,-117.1,76.1,-119.9,75.9,-121.5,76.1,-122.9],[54.0,-132.7,52.2,-131.2,53.1,-132.6,54.0,-132.7],[79.3,-105.5,79.2,-103.5,78.8,-100.8,77.9,-99.7,78.0,-101.3,78.3,-102.9,78.4,-105.2,79.3,-105.5],[48.5,-123.5,48.8,-125.7,49.5,-126.8,50.0,-128.1,50.4,-126.7,49.9,-125.4,49.1,-123.9,48.5,-123.5],[74.4,-121.5,74.2,-120.1,74.2,-117.6,73.5,-115.5,73.2,-116.8,72.5,-119.2,71.8,-120.5,70.9,-123.1,71.9,-125.9,73.0,-124.8,74.3,-124.9,74.4,-121.5],[75.8,-107.8,76.0,-105.9,74.9,-109.7,74.4,-112.2,74.4,-113.7,75.2,-111.8,75.0,-116.3,75.2,-117.7,76.2,-116.3,76.1,-112.6,75.5,-110.8,75.5,-109.1,76.4,-110.5,76.7,-108.6,75.8,-107.8],[73.1,-106.5,71.7,-104.8,70.5,-102.8,70.0,-101.0,69.5,-102.7,68.9,-104.2,69.2,-106.0,68.8,-109.0,68.6,-111.5,68.5,-113.3,69.3,-115.2,70.0,-117.3,70.2,-115.1,70.2,-113.7,70.4,-112.4,70.6,-114.3,70.5,-116.5,70.5,-117.9,71.3,-116.1,71.3,-117.7,71.6,-119.4,72.7,-117.9,73.3,-115.2,73.0,-112.4,72.5,-111.1,73.0,-109.9,71.7,-108.2,73.1,-108.4,73.1,-106.5],[72.7,-100.4,73.4,-101.5,73.6,-99.2,73.8,-97.4,72.6,-96.5,71.3,-98.4,71.7,-100.0,72.5,-102.5,72.7,-100.4],[73.6,-106.6,73.6,-105.3,73.4,-104.5,72.8,-105.4,73.5,-106.9,73.6,-106.6],[76.7,-98.5,75.7,-97.7,74.9,-99.8,75.6,-100.9,75.6,-102.5,76.6,-100.0,76.6,-98.6,76.7,-98.5],[80.6,-96.0,81.0,-94.3,81.3,-92.4,80.7,-91.1,80.5,-89.4,80.3,-87.8,79.3,-85.8,79.0,-87.2,78.3,-89.0,78.2,-90.8,78.3,-92.9,79.1,-93.9,79.7,-96.1,80.6,-96.0],[81.9,-91.6,82.1,-90.1,82.3,-87.0,82.7,-85.5,82.3,-83.2,83.0,-81.1,83.1,-79.3,83.2,-76.3,83.2,-72.8,83.2,-70.7,83.1,-68.5,83.0,-65.8,82.9,-63.7,82.6,-61.9,81.9,-64.3,81.7,-66.8,81.5,-65.5,80.9,-67.8,80.6,-69.5,79.8,-71.2,79.6,-73.2,79.3,-76.9,79.2,-75.5,78.2,-76.3,77.9,-77.9,77.2,-79.8,77.0,-77.9,76.2,-80.6,76.5,-83.2,76.3,-86.1,76.4,-87.6,76.5,-89.5,77.2,-87.8,77.5,-85.0,78.2,-86.3,78.4,-88.0,79.0,-85.4,79.7,-86.5,80.2,-84.2,80.5,-81.8,80.6,-84.1,80.5,-87.6,80.9,-89.4,81.6,-91.4,81.9,-91.6],[67.4,-75.2,67.1,-77.0,68.3,-75.9,67.4,-75.2],[69.5,-96.3,69.1,-97.6,69.4,-99.8,70.1,-98.2,69.7,-96.6,69.5,-96.3],[49.9,-64.5,50.0,-64.2,49.7,-62.9,49.3,-61.8],[47.0,-64.0,46.4,-62.0,46.4,-64.1,47.0,-64.0]]},{\"c\":\"US\",\"p\":[[49.0,-122.8,49.0,-120.0,49.0,-117.0,49.0,-113.0,49.0,-110.1,49.0,-107.0,49.0,-104.1,49.0,-100.7,49.0,-97.2,49.0,-95.2,48.6,-93.6,48.1,-91.6,48.0,-89.6,47.9,-87.4,47.2,-85.7,46.5,-84.5,45.3,-82.6,43.6,-82.1,42.4,-82.9,42.2,-81.3,42.9,-78.9,43.6,-77.7,44.0,-76.5,44.8,-75.3,45.0,-73.3,45.0,-71.5,45.9,-70.3,47.4,-69.2,47.1,-67.8,45.7,-67.8,44.3,-68.0,43.7,-70.1,42.3,-70.8,41.3,-71.9,40.9,-73.7,41.1,-72.2,40.6,-74.0,38.9,-74.9,37.2,-75.9,39.1,-76.4,37.0,-76.3,35.6,-75.7,34.5,-77.4,33.9,-78.6,32.5,-80.3,31.4,-81.3,30.0,-81.3,28.5,-80.5,26.9,-80.1,25.2,-80.4,25.9,-81.7,27.5,-82.7,29.1,-82.9,30.1,-84.1,29.7,-85.3,30.4,-86.4,30.4,-88.4,29.5,-89.4,29.1,-90.9,29.6,-92.5,29.7,-93.8,28.7,-95.6,27.8,-97.1,26.2,-97.3,26.4,-99.0,28.1,-100.1,29.4,-101.0,29.8,-102.5,29.3,-103.9,30.6,-105.0,31.4,-106.1,31.8,-108.2,31.3,-111.0,32.0,-113.3,32.5,-114.8,32.5,-117.1,33.6,-117.9,34.1,-119.1,34.4,-120.4,36.2,-121.7,37.6,-122.5,39.0,-123.7,40.3,-124.4,42.0,-124.2,43.7,-124.1,45.5,-123.9,46.9,-124.1,48.2,-124.7,48.0,-123.1,49.0,-122.8],[20.1,-155.4,20.0,-155.2,19.9,-155.1,19.5,-154.8],[20.8,-156.0,20.6,-156.1,20.6,-156.4,20.8,-156.6],[21.2,-156.8,21.1,-156.8,21.1,-157.3,21.2,-157.3,21.2,-156.8],[21.7,-158.0,21.7,-157.9,21.3,-157.7,21.3,-157.8],[22.2,-159.4,22.0,-159.3,21.9,-159.5,22.1,-159.8],[60.4,-166.5,60.3,-165.7,59.9,-165.6,59.8,-166.2],[58.0,-153.2,57.9,-152.6,57.6,-152.1,57.1,-153.0],[69.7,-141.0,66.0,-141.0,60.3,-141.0,60.0,-139.0,58.9,-137.5,59.8,-135.5,58.9,-134.3,57.7,-132.7,56.6,-131.7,55.9,-130.0,55.2,-131.1,56.4,-132.2,57.2,-133.5,58.2,-135.0,58.2,-136.6,59.5,-139.9,60.1,-142.6,60.0,-144.0,60.5,-145.9,60.7,-148.2,59.7,-149.7,59.2,-151.7,60.7,-151.4,60.1,-152.6,59.4,-154.0,58.1,-154.2,57.4,-156.3,56.5,-158.1,55.6,-159.6,55.4,-161.2,54.7,-163.1,54.4,-164.8,55.3,-162.9,56.0,-160.6,57.0,-158.7,58.3,-157.6,58.4,-159.1,59.1,-160.4,58.7,-162.0,60.0,-162.5,59.8,-163.8,60.5,-165.3,61.5,-166.1,62.6,-164.9,63.1,-163.1,63.5,-161.5,64.8,-160.8,64.6,-162.5,64.4,-165.0,64.7,-166.4,65.7,-168.1,66.1,-166.7,66.6,-164.5,66.1,-161.7,67.1,-163.7,68.0,-165.4,68.4,-166.8,68.9,-164.4,69.4,-163.2,70.3,-161.9,70.9,-159.0,71.4,-156.6,71.1,-155.1,70.8,-152.2,70.4,-150.7,70.2,-147.6,70.1,-145.7,70.2,-143.6,69.9,-142.1,69.7,-141.0],[63.8,-171.7,63.4,-169.7,63.3,-171.6,63.8,-171.7]]},{\"c\":\"KZ\",\"p\":[[49.2,87.4,48.5,85.8,47.0,85.2,47.3,83.2,45.5,82.5,44.9,80.0,43.2,80.9,42.5,79.6,43.0,77.7,43.0,76.0,43.3,74.2,42.8,71.8,42.1,70.4,41.4,69.1,41.2,66.7,43.0,66.1,43.7,64.9,43.6,63.2,44.4,61.1,45.5,58.7,45.0,55.9,41.3,56.0,42.0,54.8,42.1,52.9,43.1,51.3,44.3,50.3,45.2,51.3,45.3,53.0,46.9,53.0,47.0,51.2,46.4,49.1,47.7,48.1,48.4,46.5,50.5,47.6,51.7,50.8,51.7,52.3,51.0,54.5,51.0,56.8,51.1,58.4,50.5,59.6,50.8,61.3,52.0,60.0,53.0,61.7,54.4,65.2,55.0,68.2,55.2,70.9,54.4,72.2,54.0,73.5,54.5,76.9,53.4,77.8,50.9,80.0,50.8,81.9,51.1,83.4,50.1,85.1,49.8,86.8,49.2,87.4]]},{\"c\":\"UZ\",\"p\":[[41.3,56.0,45.0,55.9,45.6,58.5,44.8,60.2,43.5,62.0,43.7,64.9,43.0,66.1,41.2,66.7,40.7,68.3,42.1,70.4,41.4,71.9,40.2,71.0,40.7,69.3,39.5,68.5,37.1,67.8,38.0,66.5,38.4,65.2,39.4,63.5,41.1,61.9,41.2,60.5,42.8,58.6,41.8,56.9,41.3,56.0]]},{\"c\":\"\",\"p\":[[-2.6,141.0,-3.3,142.7,-3.9,144.6,-4.9,145.8,-6.1,147.6,-8.0,148.1,-9.1,149.3,-10.3,150.8,-10.3,148.9,-9.5,147.1,-8.1,146.0,-7.9,143.9,-9.3,142.6,-9.1,141.0,-5.9,141.0,-2.6,141.0],[-3.7,152.6,-2.7,150.7,-3.2,152.2,-3.7,152.6],[-5.8,151.3,-6.3,149.7,-5.7,148.3,-5.5,149.8,-4.8,151.6,-5.8,151.3],[-5.3,154.8,-6.5,156.0,-5.1,154.5,-5.3,154.8]]},{\"c\":\"ID\",\"p\":[[-2.6,141.0,-5.9,141.0,-9.1,141.0,-8.1,139.1,-8.4,137.6,-7.3,138.7,-5.4,137.9,-4.5,136.0,-3.5,133.7,-2.8,132.0,-2.5,133.8,-2.2,132.2,-1.4,130.9,-0.4,132.4,-0.8,134.0,-2.8,134.4,-2.3,136.3,-1.7,138.3,-2.4,139.9,-2.6,141.0],[-8.9,125.0,-9.1,125.1,-9.4,125.1,-10.1,124.4],[-6.9,134.2,-6.1,134.1,-5.8,134.3,-5.4,134.5],[4.1,117.9,2.3,118.0,0.9,119.0,0.1,117.5,-1.5,116.6,-4.0,116.1,-3.5,114.5,-3.1,113.3,-3.5,112.1,-2.9,110.2,-1.6,110.1,-0.5,109.1,1.3,109.1,0.8,110.5,0.9,111.8,1.2,113.8,2.8,115.1,4.3,115.9,4.1,117.9],[-2.8,129.4,-3.9,130.8,-3.4,129.2,-3.4,127.9,-2.8,129.4],[-3.8,126.9,-3.6,126.2,-3.2,126.0,-3.1,127.0,-3.5,127.2,-3.8,126.9],[2.2,127.9,1.1,128.7,-0.3,128.0,1.0,127.4,2.2,127.9],[0.9,122.9,1.6,125.1,0.4,124.4,0.4,122.7,0.4,121.1,-0.5,120.0,-1.4,120.9,-0.6,123.3,-1.5,122.4,-3.2,122.5,-4.7,123.2,-4.9,121.7,-3.6,120.9,-5.5,120.4,-3.5,119.5,-2.1,119.2,0.2,119.8,1.3,120.9,0.9,122.9],[-10.3,120.3,-9.6,119.0,-9.7,120.4,-10.3,120.3],[-8.5,121.3,-8.1,122.9,-8.9,121.3,-8.8,119.9,-8.5,121.3],[-8.4,118.3,-9.0,116.7,-8.1,117.9,-8.4,118.3],[-6.4,108.5,-6.9,110.5,-6.9,112.6,-7.8,114.5,-8.4,115.7,-8.3,113.5,-8.3,111.5,-7.7,109.4,-7.4,106.5,-5.9,106.1,-6.3,108.1,-6.4,108.5],[-1.1,104.4,-2.3,104.9,-3.1,106.1,-5.9,105.8,-5.0,103.9,-4.2,102.6,-2.8,101.4,-0.7,100.1,1.0,99.0,2.5,97.7,3.9,96.4,5.0,95.4,5.2,97.5,4.3,98.4,3.2,99.7,2.1,100.6,1.4,102.5,0.1,103.8,-1.1,104.4]]},{\"c\":\"AR\",\"p\":[[-52.6,-68.6,-54.5,-66.5,-54.9,-68.6,-52.6,-68.6],[-30.2,-57.6,-32.0,-58.1,-33.9,-58.4,-35.3,-57.2,-36.9,-56.8,-38.2,-57.7,-38.7,-59.2,-38.9,-61.2,-40.2,-62.3,-41.2,-63.8,-42.1,-65.0,-42.6,-63.5,-43.5,-65.2,-45.0,-65.6,-45.6,-67.3,-47.0,-66.6,-48.7,-67.2,-50.3,-68.7,-51.8,-68.8,-52.0,-71.9,-50.7,-73.0,-48.9,-72.6,-46.9,-71.9,-45.0,-71.7,-43.4,-71.9,-40.8,-71.9,-38.9,-71.4,-36.7,-71.1,-35.2,-70.4,-33.3,-69.8,-31.4,-70.5,-29.4,-70.0,-27.5,-69.0,-24.5,-68.4,-23.0,-67.0,-22.1,-65.0,-22.0,-62.8,-23.9,-60.8,-24.8,-58.8,-27.1,-58.6,-27.5,-56.5,-26.6,-54.8,-28.9,-56.3,-30.2,-57.6]]},{\"c\":\"CL\",\"p\":[[-52.6,-68.6,-54.9,-68.6,-54.9,-67.0,-55.6,-68.6,-55.1,-71.0,-54.0,-73.3,-52.8,-74.7,-53.7,-72.4,-53.6,-70.6,-52.5,-69.3,-52.6,-68.6],[-17.6,-69.6,-19.0,-69.0,-21.5,-68.2,-22.7,-67.1,-24.5,-68.4,-26.2,-68.4,-28.5,-69.7,-30.3,-69.9,-33.1,-70.1,-35.2,-70.4,-36.7,-71.1,-38.6,-70.8,-39.8,-71.7,-42.1,-71.7,-43.8,-71.5,-45.6,-71.6,-47.7,-72.4,-49.3,-73.4,-50.7,-72.3,-52.1,-69.5,-52.9,-70.8,-53.5,-72.6,-52.3,-74.9,-50.4,-75.5,-48.7,-75.6,-46.9,-74.1,-46.6,-75.6,-44.1,-74.4,-42.4,-72.7,-43.2,-74.3,-39.9,-73.7,-38.3,-73.5,-35.5,-72.6,-33.9,-71.9,-32.4,-71.4,-30.9,-71.7,-28.9,-71.5,-25.7,-70.7,-23.6,-70.4,-21.4,-70.1,-19.8,-70.2,-18.3,-70.4,-17.6,-69.6]]},{\"c\":\"\",\"p\":[[-4.5,29.3,-5.9,29.4,-7.1,30.2,-8.4,29.0,-10.8,28.5,-12.4,29.3,-12.1,27.4,-11.8,25.8,-11.3,24.3,-11.0,22.8,-9.5,21.9,-7.9,21.7,-6.9,20.6,-7.7,19.2,-8.1,17.5,-6.6,16.6,-5.9,13.4,-4.5,13.6,-4.3,15.2,-2.7,16.0,-1.2,16.9,-0.1,17.7,1.7,17.9,3.5,18.5,5.0,19.5,4.3,20.9,4.0,22.4,5.1,24.4,5.2,26.4,4.4,28.0,4.6,29.7,3.5,30.8,2.2,31.2,1.1,30.1,-0.6,29.6,-2.2,29.3,-4.5,29.3]]},{\"c\":\"\",\"p\":[[-1.7,41.6,2.8,41.0,3.9,41.9,5.0,43.7,8.0,47.8,9.5,48.9,11.0,48.9,11.7,50.3,10.3,50.8,8.1,50.1,6.8,49.5,5.3,48.6,4.2,47.7,2.9,46.6,2.0,45.6,1.1,44.1,-0.9,42.0,-1.7,41.6]]},{\"c\":\"KE\",\"p\":[[-4.7,39.2,-3.7,37.8,-1.1,34.1,0.5,34.2,1.9,35.0,3.6,34.5,5.5,35.3,4.4,36.2,3.6,38.1,3.4,39.6,4.3,40.8,2.8,41.0,-0.9,41.0,-2.5,40.6,-3.7,39.8,-4.7,39.2]]},{\"c\":\"SD\",\"p\":[[8.2,24.6,9.0,23.5,10.7,23.0,12.3,22.5,13.8,22.2,15.7,23.0,19.6,23.8,22.0,25.0,22.0,29.0,22.0,32.9,22.0,36.9,19.8,37.1,18.4,37.9,17.0,36.9,14.8,36.3,12.6,35.9,11.3,34.8,9.6,34.0,10.7,33.2,12.2,33.2,11.1,32.4,9.8,31.4,10.3,30.0,9.4,29.0,9.6,27.1,10.4,25.8,8.9,24.5,8.2,24.6]]},{\"c\":\"\",\"p\":[[19.6,23.8,15.6,23.9,14.9,22.6,13.4,22.3,11.7,22.5,10.6,21.7,9.0,20.1,8.3,18.4,7.5,16.7,7.4,15.3,8.8,15.0,10.0,14.2,11.6,15.0,12.9,14.5,14.4,13.5,15.7,14.0,16.6,15.2,20.0,15.7,21.3,15.1,22.9,14.9,21.5,19.8,19.6,23.8]]},{\"c\":\"\",\"p\":[[19.7,-71.7,18.3,-71.7,18.2,-73.5,19.5,-72.8,19.7,-71.7]]},{\"c\":\"DO\",\"p\":[[18.0,-71.7,19.7,-71.7,19.6,-70.2,19.0,-68.8,18.4,-70.0,17.6,-71.4,18.0,-71.7]]},{\"c\":\"RU\",\"p\":[[81.0,93.8,81.3,95.9,80.7,97.9,79.8,100.2,78.8,97.8,79.0,95.0,79.4,93.3,80.3,91.2,81.0,93.8],[79.3,102.8,78.7,105.4,77.9,99.4,79.2,101.3,79.3,102.8],[76.1,138.8,76.1,141.5,75.6,145.1,74.8,140.6,74.6,139.0,75.3,137.0,76.1,138.8],[75.3,148.2,75.1,150.7,74.8,148.0,75.2,146.1,75.3,148.2],[73.4,139.9,73.9,142.1,73.5,143.5,73.2,142.1,73.3,140.0,73.4,139.9],[80.6,44.8,80.8,46.8,80.8,48.3,80.9,50.0,80.7,51.5,80.4,49.8,80.0,47.6,80.6,44.8],[54.3,22.7,54.3,20.9,55.0,22.3,54.3,22.7],[73.8,53.5,74.6,55.9,75.6,57.9,76.3,61.2,76.4,64.5,76.8,66.2,76.9,68.2,75.7,64.6,75.3,61.6,74.3,58.5,73.3,57.0,72.4,55.4,70.7,57.5,70.8,53.7,71.5,51.6,72.8,52.4,73.6,54.4,73.8,53.5],[53.7,142.9,51.8,143.2,49.0,144.7,49.3,143.2,47.9,142.6,46.8,143.5,46.0,142.1,47.8,142.0,49.6,142.1,51.0,142.2,53.3,141.7,54.4,142.7,53.7,142.9],[42.2,130.8,44.1,131.3,45.3,131.9,46.1,133.8,47.6,134.5,47.8,132.5,47.8,131.0,49.4,129.4,49.8,127.7,51.4,126.9,52.8,125.9,53.5,123.6,53.4,122.2,52.8,120.2,50.6,119.3,49.5,117.9,49.9,116.7,50.1,115.0,49.5,112.9,49.4,111.6,49.3,109.4,49.8,107.9,50.4,105.9,50.3,104.6,50.5,102.3,51.5,100.9,52.0,98.9,51.0,97.8,49.7,97.3,50.0,95.8,50.5,94.1,50.8,92.2,50.3,90.7,49.5,88.8,49.2,87.4,49.7,85.5,50.9,83.9,50.8,81.9,51.4,80.6,53.4,77.8,54.2,76.5,53.5,74.4,54.4,72.2,55.2,70.9,55.4,69.1,54.6,65.7,54.0,61.4,52.7,60.7,51.3,61.6,50.8,59.9,51.1,58.4,51.0,56.8,51.0,54.5,51.7,52.3,51.7,50.8,50.6,48.7,49.4,46.8,47.7,47.3,47.1,48.7,45.8,48.6,44.6,46.7,43.7,47.6,41.8,48.6,41.2,47.4,42.1,45.8,42.7,44.5,43.2,42.4,43.4,40.9,44.3,38.7,44.7,37.5,46.2,38.2,47.3,39.1,48.8,39.7,49.9,38.6,50.4,37.4,50.6,35.4,51.3,34.2,52.2,32.7,52.7,31.5,53.4,32.7,54.2,31.4,55.6,30.9,55.7,29.4,56.2,28.2,57.5,27.3,59.3,28.1,61.8,30.2,62.9,31.5,63.6,30.0,64.9,29.5,66.9,29.1,68.4,28.4,69.2,29.4,69.6,31.1,69.3,33.8,69.1,36.5,67.9,40.3,66.8,41.1,66.0,38.4,66.8,33.9,65.9,34.8,64.4,34.9,64.1,36.2,65.1,37.2,64.5,39.6,66.5,42.1,66.1,44.0,67.4,43.7,68.2,46.3,67.0,45.6,66.9,47.9,68.0,50.2,68.9,53.7,68.1,54.7,68.5,57.3,68.9,58.8,68.9,61.1,69.5,63.5,69.2,64.9,68.1,68.5,69.4,68.1,70.7,66.7,71.9,68.5,73.0,69.9,72.8,72.6,71.4,71.8,70.4,72.8,69.0,72.6,67.7,73.2,66.3,71.3,66.5,72.8,67.3,74.2,69.0,74.9,69.6,73.6,70.6,74.4,71.4,73.1,72.1,74.9,71.2,76.4,72.3,77.6,72.3,79.7,71.7,81.5,72.6,80.6,73.9,82.2,73.8,84.7,73.9,86.8,75.1,88.3,75.6,90.3,75.8,92.9,76.1,95.9,76.4,98.9,76.4,100.8,77.3,102.0,77.7,104.4,77.4,106.1,77.1,104.7,77.0,107.0,76.7,111.1,76.2,113.3,75.0,112.8,74.5,110.2,73.8,112.1,73.3,113.5,73.8,115.6,73.6,118.8,73.0,123.2,73.6,125.4,73.6,127.0,73.0,128.6,71.2,129.7,70.8,131.3,71.8,132.3,71.4,133.9,71.7,135.6,71.3,137.5,71.5,139.9,72.8,140.5,72.2,149.5,70.8,153.0,71.0,157.0,70.9,159.0,69.7,159.7,69.6,162.3,69.7,164.1,69.5,165.9,69.6,167.8,68.7,169.6,70.1,170.5,69.8,173.6,69.9,175.7,69.4,178.6,69.0,-180.0,68.2,-177.5,67.2,-174.9,66.9,-171.9,66.0,-169.9,65.4,-172.5,64.3,-173.9,64.9,-176.0,65.5,-177.2,65.7,-178.9,65.0,-180.0,65.0,180.0,64.5,178.7,64.6,177.4,63.3,178.9,62.5,177.4,61.8,174.6,60.9,172.1,60.3,170.7,60.6,168.9,59.8,166.3,59.7,164.9,59.9,163.5,58.2,162.0,57.6,163.2,56.2,163.1,55.3,161.7,54.3,160.4,53.0,158.5,51.0,156.8,53.2,156.0,55.4,155.4,56.8,155.9,57.8,156.8,58.1,158.4,59.3,160.1,60.3,161.9,61.1,163.7,62.6,164.5,61.6,162.7,60.5,160.1,61.8,159.3,61.4,156.7,59.8,154.2,58.9,152.8,58.8,151.3,59.7,149.8,59.2,148.5,59.3,145.5,59.0,142.2,57.1,139.0,54.7,135.1,54.6,136.7,53.8,138.2,54.2,139.9,53.1,141.3,51.2,140.6,48.4,140.1,47.0,138.6,45.1,136.9,44.0,135.5,42.8,133.5,43.3,132.3,42.6,130.9,42.2,130.8],[71.5,-180.0,71.3,-177.6,70.8,-180.0,70.8,178.9,71.5,-180.0],[46.0,33.4,46.0,34.7,45.5,36.5,44.9,35.2,44.4,33.9,45.3,32.5,46.0,33.4]]},{\"c\":\"\",\"p\":[[26.8,-79.0,26.9,-78.5,26.8,-77.8,26.6,-77.8,26.4,-78.9,26.8,-79.0],[27.0,-77.8,26.6,-77.0,25.9,-77.2,26.0,-77.4],[25.2,-78.2,25.2,-77.9,24.3,-77.5,23.8,-77.5]]},{\"c\":\"\",\"p\":[[-51.8,-61.2,-51.5,-59.2,-51.5,-57.7,-52.2,-59.4,-51.8,-61.2]]},{\"c\":\"NO\",\"p\":[[79.7,15.1,80.1,17.0,79.7,18.3,79.0,21.5,78.6,19.0,77.6,17.6,76.8,15.9,77.4,13.8,78.9,11.2,80.0,13.2,79.7,15.1],[69.6,31.1,69.2,29.4,70.2,27.7,69.8,26.2,68.6,24.7,68.8,22.4,69.4,21.2,68.4,19.9,68.6,18.0,68.0,16.8,66.2,15.1,64.8,13.6,63.1,11.9,61.8,12.0,60.1,12.3,58.9,11.0,58.3,8.4,58.1,7.0,58.6,5.7,62.0,5.0,63.5,8.6,64.5,10.5,65.9,12.4,67.8,14.8,68.6,16.4,69.8,19.2,70.3,21.4,70.2,23.0,71.0,24.5,71.0,26.4,71.2,28.2,70.5,31.3,70.2,30.0,69.6,31.1],[80.1,27.4,79.5,25.9,79.4,23.0,79.6,20.1,79.9,18.5,80.6,20.5,80.4,21.9,80.4,25.4,80.1,27.4],[77.9,24.7,77.4,22.5,77.7,20.7,78.5,22.9,77.9,24.7]]},{\"c\":\"GL\",\"p\":[[82.6,-46.8,83.2,-43.4,83.2,-39.9,83.6,-35.1,83.5,-27.1,82.7,-20.8,82.3,-22.7,82.3,-26.5,82.2,-31.9,82.1,-27.9,81.8,-24.8,82.1,-22.9,81.5,-20.6,81.9,-15.8,81.7,-12.8,80.6,-16.3,80.2,-20.0,80.1,-17.7,79.4,-18.9,77.6,-19.7,76.6,-21.7,76.1,-19.8,74.3,-19.4,74.2,-21.6,73.3,-23.6,72.6,-22.3,72.6,-24.3,71.5,-22.1,70.5,-23.5,71.4,-25.5,70.2,-26.4,70.2,-23.7,70.1,-22.3,69.3,-25.0,68.5,-27.7,68.1,-30.7,67.7,-32.8,66.7,-34.2,66.0,-36.4,65.7,-38.4,65.5,-39.8,64.1,-40.7,62.7,-42.8,61.1,-42.9,60.0,-44.8,60.9,-46.3,60.9,-48.3,62.4,-49.9,63.6,-51.6,65.2,-52.3,66.1,-53.7,68.4,-53.0,68.7,-51.5,69.9,-50.9,69.4,-52.6,69.6,-54.7,70.8,-53.4,70.6,-51.4,71.2,-53.1,71.4,-55.0,73.0,-55.3,74.7,-57.3,75.1,-58.6,76.1,-61.3,76.2,-63.4,76.1,-66.1,76.1,-68.5,77.0,-71.4,77.3,-68.8,77.4,-66.8,77.6,-71.0,78.0,-73.3,78.9,-69.4,79.4,-65.7,80.1,-68.0,81.2,-63.7,81.3,-62.2,82.0,-60.3,82.2,-57.2,82.2,-54.1,82.4,-50.4,82.1,-48.0,82.0,-46.6,81.7,-44.5,82.2,-46.9,82.6,-46.8]]},{\"c\":\"\",\"p\":[[-48.6,68.9,-49.1,70.5,-49.8,68.7,-48.6,68.9]]},{\"c\":\"\",\"p\":[[-8.9,125.0,-8.4,126.6,-9.4,125.1,-8.9,125.0]]},{\"c\":\"ZA\",\"p\":[[-28.6,16.3,-28.9,17.8,-28.5,19.9,-24.8,19.9,-25.9,20.8,-26.3,22.1,-25.3,23.3,-25.7,25.0,-24.7,25.9,-23.6,27.1,-22.1,29.4,-22.3,31.2,-23.7,31.7,-25.5,31.8,-26.4,30.7,-27.2,31.9,-28.8,32.2,-29.9,30.9,-31.1,30.1,-32.2,28.9,-33.2,27.5,-33.7,25.9,-33.8,23.6,-34.3,21.5,-34.8,20.1,-34.0,18.4,-32.6,17.9,-30.7,17.6,-28.6,16.3]]},{\"c\":\"\",\"p\":[[-29.0,29.0,-30.2,28.3,-28.6,28.5,-29.0,29.0]]},{\"c\":\"MX\",\"p\":[[32.5,-117.1,32.7,-114.7,32.0,-113.3,31.3,-111.0,31.3,-109.0,31.8,-106.5,30.6,-105.0,29.3,-103.9,29.8,-102.5,29.4,-101.0,28.1,-100.1,26.8,-99.3,25.8,-97.5,24.3,-97.7,22.9,-97.8,21.4,-97.4,19.9,-96.5,18.6,-94.8,18.5,-92.8,18.9,-91.4,19.9,-90.5,21.3,-89.6,21.5,-87.7,19.6,-87.6,18.5,-88.5,17.8,-90.1,17.3,-91.5,16.4,-90.4,15.3,-92.2,15.9,-93.9,16.1,-95.3,15.7,-96.6,16.1,-98.0,16.7,-99.7,17.6,-101.7,18.3,-103.5,19.3,-105.0,20.8,-105.5,22.3,-105.7,23.8,-106.9,25.2,-108.4,26.4,-109.3,27.2,-110.4,28.5,-111.8,30.0,-112.8,31.6,-113.9,30.2,-114.7,29.1,-113.6,27.8,-112.8,26.7,-111.6,25.3,-111.0,23.8,-109.8,24.5,-111.7,26.0,-112.3,26.8,-113.5,27.7,-115.1,29.3,-114.9,30.2,-115.9,31.6,-116.7,32.5,-117.1]]},{\"c\":\"UY\",\"p\":[[-30.2,-57.6,-30.9,-56.0,-31.5,-54.6,-32.7,-53.2,-34.4,-53.8,-34.8,-55.7,-34.4,-57.1,-33.9,-58.4,-32.0,-58.1,-30.2,-57.6]]},{\"c\":\"BR\",\"p\":[[-33.8,-53.4,-32.0,-53.8,-30.9,-55.6,-30.1,-57.0,-28.9,-56.3,-27.9,-55.2,-26.9,-53.6,-25.5,-54.1,-24.0,-54.3,-22.7,-55.6,-22.3,-56.9,-20.7,-57.9,-19.0,-57.7,-17.6,-57.7,-16.3,-58.2,-16.3,-60.2,-14.6,-60.3,-13.5,-61.1,-13.0,-62.8,-12.5,-64.3,-11.6,-65.4,-9.8,-65.3,-10.3,-67.2,-11.0,-68.8,-11.0,-70.5,-9.5,-70.5,-10.1,-72.2,-9.0,-73.0,-7.5,-74.0,-6.1,-73.2,-4.6,-71.7,-4.3,-69.9,-1.6,-69.4,-0.2,-70.0,1.0,-69.2,1.7,-67.9,0.7,-66.3,1.3,-64.6,2.2,-63.4,3.1,-64.4,3.8,-63.1,4.5,-61.0,4.0,-59.5,2.2,-59.7,1.3,-58.5,1.9,-57.3,2.0,-55.9,2.3,-54.5,2.1,-52.9,4.2,-51.7,1.9,-50.5,0.2,-50.7,-0.2,-48.6,-0.9,-46.6,-1.6,-44.9,-2.4,-43.4,-2.9,-41.5,-2.9,-40.0,-3.7,-38.5,-4.8,-37.2,-5.1,-35.6,-6.7,-34.9,-9.0,-35.1,-11.0,-37.0,-12.2,-37.7,-13.1,-38.7,-15.7,-38.9,-17.2,-39.2,-19.6,-39.8,-20.9,-40.8,-22.4,-41.8,-23.0,-43.1,-23.4,-44.6,-24.1,-46.5,-24.9,-47.6,-25.9,-48.5,-28.2,-48.7,-29.2,-49.6,-31.0,-50.7,-32.2,-52.3,-33.8,-53.4]]},{\"c\":\"BO\",\"p\":[[-11.0,-69.5,-10.7,-68.0,-9.9,-66.6,-10.9,-65.3,-12.5,-64.3,-13.0,-62.8,-13.5,-61.1,-14.6,-60.3,-16.3,-60.2,-16.3,-58.2,-17.6,-57.7,-19.0,-57.7,-19.4,-59.1,-19.6,-61.8,-21.1,-62.3,-22.0,-64.0,-21.8,-66.3,-22.9,-67.8,-21.5,-68.2,-19.4,-68.4,-17.6,-69.6,-15.7,-69.4,-13.6,-68.9,-11.0,-69.5]]},{\"c\":\"PE\",\"p\":[[-4.3,-69.9,-4.6,-71.7,-5.3,-72.9,-6.9,-73.7,-8.4,-73.6,-9.5,-72.6,-10.1,-71.3,-11.1,-70.1,-12.6,-68.7,-14.5,-68.9,-16.5,-69.0,-18.1,-69.9,-17.8,-71.4,-16.4,-73.4,-15.3,-75.2,-13.8,-76.4,-12.2,-77.1,-10.4,-78.1,-8.4,-79.0,-7.2,-79.8,-6.1,-81.3,-4.7,-81.4,-3.4,-80.3,-5.0,-79.2,-3.0,-77.8,-1.6,-75.5,-0.2,-75.4,-1.0,-74.1,-2.3,-73.1,-2.3,-71.4,-2.7,-70.0,-4.3,-69.9]]},{\"c\":\"CO\",\"p\":[[1.3,-66.9,1.7,-69.8,-0.2,-70.0,-1.6,-69.4,-4.3,-69.9,-2.7,-70.0,-2.3,-71.4,-2.3,-73.1,-1.0,-74.1,-0.1,-75.1,0.3,-76.6,0.8,-77.9,1.7,-79.0,2.7,-77.9,3.8,-77.1,5.6,-77.5,7.2,-77.9,8.5,-77.5,9.3,-76.1,10.6,-75.5,11.3,-74.2,11.7,-72.6,12.4,-71.4,11.1,-72.2,9.7,-73.0,8.4,-72.4,7.0,-72.0,7.0,-70.1,6.2,-69.0,6.1,-67.3,4.5,-67.8,2.8,-67.8,1.3,-66.9]]},{\"c\":\"PA\",\"p\":[[8.7,-77.4,7.2,-77.9,8.7,-78.6,8.3,-80.2,7.7,-81.5,8.3,-82.8,8.8,-81.4,9.3,-79.9,9.4,-78.5,8.7,-77.4]]},{\"c\":\"CR\",\"p\":[[9.6,-82.5,8.2,-83.0,9.3,-83.9,10.1,-85.0,10.9,-83.7,9.6,-82.5]]},{\"c\":\"NI\",\"p\":[[10.9,-83.7,11.2,-85.6,12.1,-86.7,13.1,-87.6,13.8,-86.3,14.6,-85.1,14.9,-83.6,13.1,-83.6,11.6,-83.7,10.9,-83.7]]},{\"c\":\"HN\",\"p\":[[15.0,-83.1,14.6,-84.4,14.0,-85.7,13.3,-86.9,14.0,-88.1,14.4,-89.4,15.7,-88.2,15.8,-86.4,16.0,-85.0,15.4,-83.8,15.0,-83.1]]},{\"c\":\"\",\"p\":[[14.4,-89.4,14.0,-88.1,13.5,-89.8,14.4,-89.4]]},{\"c\":\"GT\",\"p\":[[14.5,-92.2,16.1,-91.7,17.3,-91.0,17.8,-89.1,15.9,-89.2,14.4,-89.4,13.9,-91.2,14.5,-92.2]]},{\"c\":\"\",\"p\":[[17.8,-89.1,18.0,-89.1,18.0,-89.0,17.9,-88.8]]},{\"c\":\"VE\",\"p\":[[5.2,-60.7,4.2,-62.1,4.0,-63.9,2.5,-64.3,1.1,-65.4,1.3,-66.9,2.6,-67.4,4.5,-67.8,6.1,-67.3,6.2,-69.0,7.0,-70.1,7.0,-72.0,8.4,-72.4,9.7,-73.0,11.1,-72.2,9.1,-71.7,11.0,-71.4,11.8,-70.3,11.4,-68.9,10.5,-67.3,10.2,-65.7,10.4,-64.3,10.7,-61.9,9.4,-60.8,8.4,-59.8,7.0,-60.3,6.0,-61.4,5.2,-60.7]]},{\"c\":\"\",\"p\":[[1.9,-56.5,1.5,-58.1,1.8,-59.6,3.6,-59.8,5.0,-60.0,6.0,-61.4,7.0,-60.3,8.4,-59.8,7.3,-58.5,6.3,-57.5,4.8,-57.9,3.3,-57.6,1.9,-56.5]]},{\"c\":\"\",\"p\":[[2.3,-54.5,2.5,-56.0,3.3,-57.3,4.6,-57.9,6.0,-57.1,6.0,-55.0,4.2,-54.4,2.7,-54.3,2.3,-54.5]]},{\"c\":\"FR\",\"p\":[[4.2,-51.7,2.5,-52.6,2.1,-54.1,3.6,-54.0,4.9,-54.5,5.4,-52.9,4.6,-51.8,4.2,-51.7],[49.5,6.2,49.0,8.1,47.6,7.5,46.7,6.0,45.7,6.8,44.3,7.0,43.1,6.5,43.4,4.6,43.1,3.1,42.3,1.8,42.6,0.3,43.0,-1.5,46.0,-1.2,47.1,-2.2,48.0,-4.5,48.9,-3.3,48.6,-1.6,50.1,1.3,51.1,2.5,50.4,3.6,49.5,5.7,49.5,6.2],[42.6,8.7,43.0,9.4,42.2,9.6,41.4,9.2]]},{\"c\":\"EC\",\"p\":[[-0.2,-75.4,-1.6,-75.5,-2.6,-76.6,-3.9,-78.5,-4.3,-80.0,-2.7,-79.8,-1.1,-80.9,0.4,-80.0,1.4,-78.9,0.8,-77.7,0.4,-76.3,-0.2,-75.4]]},{\"c\":\"\",\"p\":[[18.5,-66.3,18.4,-65.8,18.2,-65.6,18.0,-65.8]]},{\"c\":\"\",\"p\":[[18.5,-77.6,17.9,-76.2,17.9,-77.8,18.5,-77.6]]},{\"c\":\"CU\",\"p\":[[23.2,-82.3,23.1,-80.6,22.4,-79.3,21.7,-77.1,21.0,-75.6,20.3,-74.2,19.9,-75.6,19.9,-77.8,21.6,-78.7,21.8,-80.2,22.2,-81.8,22.2,-83.5,21.9,-85.0,22.8,-83.8,23.2,-82.3]]},{\"c\":\"\",\"p\":[[-22.3,31.2,-22.1,29.8,-21.5,28.0,-19.3,26.2,-17.7,25.3,-18.0,26.7,-16.5,28.5,-15.6,29.5,-15.9,31.2,-16.7,32.8,-18.7,32.7,-20.3,32.7,-22.3,31.2]]},{\"c\":\"\",\"p\":[[-22.1,29.4,-22.8,28.0,-24.2,26.8,-25.2,25.8,-25.7,24.2,-25.5,22.8,-26.7,21.6,-24.9,20.2,-21.8,19.9,-18.3,20.9,-17.9,23.2,-17.7,25.1,-19.3,26.2,-20.4,27.3,-21.6,28.8,-22.1,29.4]]},{\"c\":\"\",\"p\":[[-24.8,19.9,-28.5,19.9,-29.0,18.5,-28.4,17.2,-27.8,15.6,-26.1,15.0,-23.9,14.4,-22.1,14.3,-20.9,13.4,-19.0,12.6,-17.3,11.7,-17.0,13.5,-17.3,18.3,-17.9,21.4,-17.5,23.2,-17.4,24.7,-18.3,23.6,-18.2,21.7,-21.8,20.9,-24.8,19.9]]},{\"c\":\"\",\"p\":[[13.6,-16.7,14.7,-17.6,16.1,-16.5,16.6,-15.1,16.0,-13.4,14.6,-12.2,13.1,-11.6,12.6,-13.2,12.6,-15.5,13.2,-16.8,13.5,-15.1,13.6,-16.7]]},{\"c\":\"\",\"p\":[[12.4,-11.5,14.0,-12.1,15.4,-11.7,15.3,-10.1,15.5,-5.5,20.6,-6.0,25.0,-6.5,25.0,-4.9,22.8,-1.5,20.6,1.8,19.7,3.1,16.9,4.3,15.6,3.6,15.3,1.4,14.9,-0.3,14.6,-2.0,13.5,-3.1,12.5,-4.4,11.4,-5.2,10.2,-5.8,10.1,-7.6,11.1,-8.6,12.3,-9.3,11.9,-10.6,12.4,-11.5]]},{\"c\":\"\",\"p\":[[21.0,-17.1,21.3,-12.9,22.8,-13.1,25.9,-12.0,25.9,-8.7,27.4,-8.7,25.0,-4.9,25.0,-6.5,20.6,-6.0,16.3,-5.5,15.5,-9.5,15.4,-11.3,15.3,-12.8,16.3,-14.1,16.4,-15.6,18.1,-16.1,19.6,-16.4,21.0,-17.1]]},{\"c\":\"\",\"p\":[[6.3,2.7,9.1,1.7,10.5,0.8,11.6,1.9,11.7,3.6,10.3,3.6,9.1,2.9,6.3,2.7]]},{\"c\":\"\",\"p\":[[22.9,14.9,21.3,15.1,20.0,15.7,17.9,15.3,15.7,14.0,14.4,13.5,13.3,14.6,13.6,13.1,13.3,11.5,13.3,10.1,13.3,7.8,13.5,6.4,13.7,4.4,11.7,3.6,11.9,2.2,12.9,1.0,14.4,0.3,15.3,1.4,15.6,3.6,16.9,4.3,19.2,4.3,19.6,5.7,21.6,8.6,23.5,12.0,23.0,13.6,22.9,14.9]]},{\"c\":\"NG\",\"p\":[[6.3,2.7,7.9,2.7,9.4,3.2,10.7,3.8,12.6,3.7,13.9,5.4,13.1,6.8,12.8,9.0,13.2,10.7,13.0,12.3,12.5,14.0,10.8,13.6,9.4,13.0,8.3,12.2,7.0,11.7,7.0,10.1,5.5,8.8,4.4,7.5,4.3,5.9,5.6,5.0,6.3,3.6,6.3,2.7]]},{\"c\":\"\",\"p\":[[12.9,14.5,11.6,15.0,10.0,15.5,9.5,14.0,8.4,15.1,6.4,14.8,5.0,14.6,3.3,15.4,1.7,15.9,2.2,14.3,2.2,12.4,2.3,9.6,3.7,9.4,4.8,8.5,6.4,9.2,7.1,10.5,7.8,12.1,9.4,13.0,10.8,13.6,11.9,14.5,12.9,14.5]]},{\"c\":\"\",\"p\":[[11.0,0.9,9.3,1.5,6.8,1.6,8.3,0.7,10.2,0.4,11.0,0.9]]},{\"c\":\"\",\"p\":[[11.0,0.0,9.5,0.4,7.4,0.5,5.9,1.1,5.3,-0.5,4.7,-2.0,6.3,-3.2,8.2,-2.6,9.6,-2.8,11.0,-2.9,11.0,-1.2,11.0,0.0]]},{\"c\":\"\",\"p\":[[10.2,-8.0,10.4,-6.5,10.2,-5.0,9.9,-3.5,8.2,-2.6,6.3,-3.2,5.2,-4.0,5.0,-5.8,4.3,-7.5,5.7,-7.6,6.9,-8.4,8.3,-8.3,9.8,-8.3,10.2,-8.0]]},{\"c\":\"\",\"p\":[[12.6,-13.7,12.4,-12.3,12.2,-10.9,12.3,-9.3,11.1,-8.6,9.4,-8.1,7.7,-8.3,8.5,-9.8,9.7,-10.8,9.9,-12.2,8.9,-13.2,9.9,-14.1,11.0,-15.1,11.7,-13.9,12.6,-13.7]]},{\"c\":\"\",\"p\":[[12.4,-16.7,12.6,-13.7,11.5,-14.7,11.5,-16.1,12.4,-16.7]]},{\"c\":\"\",\"p\":[[7.7,-8.4,6.2,-8.3,4.4,-7.7,4.8,-9.0,6.1,-10.8,7.9,-10.7,7.9,-9.3,7.7,-8.4]]},{\"c\":\"\",\"p\":[[8.9,-13.2,9.9,-12.2,9.7,-10.8,8.3,-10.5,7.1,-11.2,7.8,-12.9,8.9,-13.2]]},{\"c\":\"\",\"p\":[[10.4,-5.4,12.5,-4.4,13.5,-3.1,14.6,-2.0,15.1,-0.5,14.0,0.4,12.6,2.2,11.5,1.4,11.0,0.0,11.0,-2.9,9.6,-2.8,9.6,-4.3,10.4,-5.4]]},{\"c\":\"\",\"p\":[[5.2,27.4,5.3,25.7,4.6,23.3,4.2,21.7,4.7,20.3,4.7,18.9,3.6,17.8,3.2,16.5,3.9,15.0,5.5,14.5,7.4,15.3,7.5,16.7,7.9,18.0,9.0,18.8,9.5,21.0,11.0,22.2,10.1,23.6,8.7,23.8,7.8,25.1,6.5,26.2,5.6,27.2,5.2,27.4]]},{\"c\":\"\",\"p\":[[3.5,18.5,1.7,17.9,0.3,17.8,-1.2,16.9,-2.7,16.0,-4.3,15.2,-4.5,13.6,-5.0,11.9,-3.4,11.9,-1.9,12.6,-2.5,14.0,-0.6,14.3,1.2,14.3,1.8,13.0,2.2,14.3,1.7,15.9,3.2,16.5,3.6,17.8,3.5,18.5]]},{\"c\":\"\",\"p\":[[2.3,11.3,2.3,13.0,1.4,14.0,0.0,13.8,-1.3,14.4,-2.4,13.1,-2.8,11.5,-3.0,10.1,-1.1,8.8,0.3,9.3,1.1,11.3,2.3,11.3]]},{\"c\":\"\",\"p\":[[2.3,9.6,2.3,11.3,1.1,9.8,2.3,9.6]]},{\"c\":\"\",\"p\":[[-8.3,30.7,-8.9,32.2,-10.5,33.5,-12.4,33.3,-13.7,32.7,-14.8,30.2,-16.0,28.9,-17.3,27.6,-17.7,25.3,-17.3,24.0,-16.9,22.6,-12.9,21.9,-12.9,24.0,-11.2,24.0,-11.3,25.4,-11.9,26.6,-12.3,28.2,-13.3,29.7,-12.0,28.6,-9.6,28.7,-8.2,30.3,-8.3,30.7]]},{\"c\":\"\",\"p\":[[-9.2,32.8,-10.2,34.3,-12.3,34.3,-13.6,34.9,-15.9,35.8,-16.2,34.4,-14.6,34.5,-14.0,33.2,-12.4,33.3,-10.8,33.3,-9.2,32.8]]},{\"c\":\"\",\"p\":[[-11.5,34.6,-11.7,36.5,-11.3,37.8,-10.9,39.5,-12.6,40.6,-14.2,40.6,-16.1,40.1,-17.1,38.5,-18.7,36.3,-19.6,35.2,-21.3,35.2,-23.1,35.5,-24.5,35.0,-25.4,33.0,-26.7,32.1,-24.4,31.9,-22.3,31.2,-21.1,32.2,-19.7,32.8,-18.0,32.8,-16.4,32.3,-15.9,30.3,-14.0,33.2,-14.6,34.5,-16.2,34.4,-15.9,35.8,-13.9,35.3,-12.3,34.3,-11.5,34.6]]},{\"c\":\"\",\"p\":[[-26.7,32.1,-26.7,30.7,-25.8,31.8,-26.7,32.1]]},{\"c\":\"\",\"p\":[[-4.8,13.0,-5.0,12.6,-5.2,12.5,-5.7,12.4],[-6.1,12.3,-5.9,16.3,-7.5,17.1,-8.0,19.0,-6.9,20.1,-7.3,21.7,-8.9,21.8,-11.1,22.2,-10.9,23.9,-12.6,23.9,-12.9,21.9,-16.1,21.9,-17.5,23.2,-17.9,21.4,-17.8,19.0,-17.4,14.2,-16.9,12.8,-15.8,11.8,-13.5,12.5,-12.0,13.6,-10.4,13.4,-9.0,12.9,-6.9,12.7,-6.1,12.3]]},{\"c\":\"\",\"p\":[[-2.4,30.5,-4.1,30.1,-2.8,29.0,-2.4,30.5]]},{\"c\":\"IL\",\"p\":[[32.7,35.7,31.9,35.0,29.5,34.9,31.2,34.3,32.1,34.8,33.1,35.1,32.7,35.7]]},{\"c\":\"LB\",\"p\":[[33.3,35.8,33.3,35.6,33.1,35.5,33.1,35.1]]},{\"c\":\"\",\"p\":[[-12.5,49.5,-14.8,50.2,-16.5,49.9,-18.0,49.4,-20.5,48.5,-22.4,47.9,-23.8,47.5,-25.2,46.3,-25.3,44.8,-23.6,43.7,-22.1,43.3,-20.8,43.9,-19.4,44.5,-17.4,44.0,-16.2,44.9,-15.8,46.3,-14.6,47.7,-13.1,48.8,-12.5,49.5]]},{\"c\":\"\",\"p\":[[31.5,35.4,31.4,34.9,31.6,35.0,31.8,35.2]]},{\"c\":\"\",\"p\":[[13.6,-16.7,13.9,-15.1,13.5,-13.8,13.3,-15.5,13.6,-16.7]]},{\"c\":\"TN\",\"p\":[[30.3,9.5,32.1,9.1,33.3,7.6,34.7,8.1,36.4,8.2,37.4,9.5,37.1,11.0,35.7,10.9,34.3,10.2,33.3,11.1,31.8,10.6,30.5,10.0,30.3,9.5]]},{\"c\":\"DZ\",\"p\":[[27.4,-8.7,28.8,-8.7,29.6,-7.1,30.0,-5.2,30.9,-3.7,32.1,-2.6,32.7,-1.1,34.5,-1.8,35.7,-1.2,36.3,0.5,36.8,3.2,36.9,4.8,37.1,6.3,36.9,7.7,35.5,8.4,34.1,7.5,32.7,8.4,30.3,9.5,29.0,9.9,27.1,9.6,25.4,9.9,24.1,11.6,21.6,8.6,19.6,5.7,19.2,4.3,19.9,2.7,22.8,-1.5,25.0,-4.9,27.4,-8.7]]},{\"c\":\"JO\",\"p\":[[32.4,35.5,33.4,38.8,32.0,39.0,31.5,37.0,30.5,38.0,29.9,36.7,29.4,35.0,31.1,35.4,32.4,35.5]]},{\"c\":\"AE\",\"p\":[[24.2,51.6,24.2,52.6,24.1,54.0,24.8,54.7,25.4,55.4,26.1,56.1,24.9,56.4,23.9,55.5,22.7,55.2,23.0,52.0,24.0,51.6,24.2,51.6]]},{\"c\":\"QA\",\"p\":[[24.8,50.8,26.1,51.3,24.6,51.4,24.8,50.8]]},{\"c\":\"KW\",\"p\":[[30.0,48.0,28.6,48.4,29.1,46.6,30.0,48.0]]},{\"c\":\"IQ\",\"p\":[[32.2,39.2,34.4,41.0,36.4,41.3,37.4,42.8,37.0,44.3,36.0,45.4,34.0,45.4,32.5,47.3,31.0,47.7,29.9,48.6,29.1,46.6,29.2,44.7,31.2,41.9,31.9,40.4,32.2,39.2]]},{\"c\":\"OM\",\"p\":[[22.7,55.2,24.1,56.0,23.7,58.1,22.7,59.4,21.1,58.9,19.7,57.7,18.6,56.6,17.6,55.3,16.7,53.6,19.0,52.0,20.0,55.0,22.0,55.7,22.7,55.2],[25.7,56.3,26.1,56.1,26.4,56.4,26.3,56.5,25.9,56.4,25.7,56.3]]},{\"c\":\"\",\"p\":[[-15.9,167.2,-16.5,167.8,-16.6,167.5,-16.2,167.2,-15.9,167.2],[-15.7,166.8,-15.4,166.7,-14.6,166.6,-14.9,167.1]]},{\"c\":\"\",\"p\":[[12.2,102.6,14.2,103.0,14.3,105.2,14.2,107.4,12.3,107.5,11.6,105.8,10.5,104.3,11.2,103.1,12.2,102.6]]},{\"c\":\"TH\",\"p\":[[14.3,105.2,14.2,103.0,12.2,102.6,12.6,100.8,10.8,99.5,9.2,99.2,8.3,100.3,6.9,101.0,5.8,101.8,6.6,100.3,7.9,99.0,9.9,98.6,11.9,99.6,13.3,99.2,14.6,98.4,16.2,98.9,17.6,97.9,19.7,98.3,20.4,100.1,19.5,101.3,17.5,101.1,17.9,102.4,18.2,104.0,16.4,104.8,14.7,105.5,14.3,105.2]]},{\"c\":\"\",\"p\":[[14.2,107.4,13.9,106.0,15.6,105.6,17.4,104.7,18.3,103.2,17.5,101.1,19.5,101.3,20.4,100.1,21.4,101.2,22.5,102.2,20.8,103.2,19.9,104.8,17.5,105.9,15.9,107.3,14.2,107.4]]},{\"c\":\"MM\",\"p\":[[20.4,100.1,19.7,98.3,18.4,97.4,16.8,98.5,15.3,98.5,13.8,99.1,11.9,99.6,9.9,98.6,11.4,98.8,13.1,98.5,14.8,97.8,16.9,97.2,15.7,95.4,17.3,94.5,19.4,93.5,20.7,92.4,22.3,93.2,24.1,93.3,24.7,94.6,26.0,95.2,27.3,96.4,28.3,97.3,27.5,98.7,25.9,98.7,23.9,97.6,23.1,98.9,21.7,100.0,20.4,100.1]]},{\"c\":\"VN\",\"p\":[[10.5,104.3,11.0,106.2,12.3,107.5,14.2,107.4,15.9,107.3,17.5,105.9,18.7,105.1,20.8,104.4,21.7,102.8,22.8,104.5,22.8,106.7,21.6,108.0,20.7,106.7,19.1,105.7,16.7,107.4,15.3,108.9,13.4,109.3,11.7,109.2,10.4,107.2,8.6,105.2,10.5,104.3]]},{\"c\":\"\",\"p\":[[42.4,130.6,40.9,129.7,40.0,128.0,38.4,128.2,37.8,126.7,37.9,125.2,39.4,125.4,41.1,126.2,41.5,128.2,42.4,129.6,42.4,130.6]]},{\"c\":\"KR\",\"p\":[[37.7,126.2,38.3,127.8,37.4,129.2,35.6,129.5,34.9,128.2,34.4,126.5,36.7,126.1,37.7,126.2]]},{\"c\":\"MN\",\"p\":[[49.3,87.8,50.3,90.7,50.8,92.2,50.5,94.1,50.0,95.8,49.7,97.3,51.0,97.8,52.0,98.9,51.5,100.9,50.5,102.3,50.1,103.7,50.4,105.9,49.8,107.9,49.3,109.4,49.4,111.6,50.2,114.4,49.9,116.7,48.1,115.5,47.7,117.3,47.7,118.9,46.7,117.4,45.7,116.0,45.3,114.5,45.0,112.4,43.7,111.8,42.9,110.4,42.5,107.7,42.1,106.1,41.9,104.5,42.5,101.8,42.5,99.5,42.7,97.5,43.3,95.8,44.4,94.7,45.0,93.5,45.1,92.1,45.7,90.6,47.7,90.3,48.1,88.9,49.3,87.8]]},{\"c\":\"IN\",\"p\":[[28.3,97.3,27.3,96.4,26.6,95.1,25.2,94.6,23.9,94.1,22.7,93.1,23.6,92.1,25.0,92.4,25.1,90.9,26.0,89.8,25.8,88.2,24.2,88.7,22.1,89.0,21.5,87.0,20.2,86.5,19.5,85.1,18.3,83.9,17.0,82.2,16.0,80.8,13.8,80.2,12.1,79.9,10.4,79.9,9.5,78.9,8.3,77.9,8.9,76.6,10.3,76.1,11.8,75.4,14.0,74.6,16.0,73.5,17.9,73.1,20.4,72.8,20.8,71.2,22.1,69.2,23.7,68.2,24.4,71.0,25.7,70.3,26.9,69.5,28.0,70.6,29.0,72.8,31.0,74.4,32.3,75.3,33.4,74.1,34.5,75.8,35.5,77.8,34.3,78.9,32.5,79.2,30.9,79.7,30.2,81.1,28.8,80.1,27.9,82.0,27.4,83.3,27.2,84.7,26.6,86.0,26.4,88.1,27.9,88.1,26.7,89.7,26.8,91.2,27.9,92.5,29.3,94.6,29.5,96.1,28.3,97.3]]},{\"c\":\"BD\",\"p\":[[22.0,92.7,22.8,91.4,21.8,90.3,22.9,88.9,24.5,88.1,26.4,88.6,25.3,89.9,25.1,91.8,23.5,91.2,22.0,92.7]]},{\"c\":\"\",\"p\":[[27.8,91.7,26.9,90.4,27.1,88.8,28.3,90.0,27.8,91.7]]},{\"c\":\"NP\",\"p\":[[27.9,88.1,26.4,88.1,26.6,86.0,27.2,84.7,27.4,83.3,27.9,82.0,28.8,80.1,30.2,81.1,29.5,83.3,28.6,85.0,28.0,87.0,27.9,88.1]]},{\"c\":\"PK\",\"p\":[[35.5,77.8,34.5,75.8,34.7,74.2,32.8,74.5,31.0,74.4,30.0,73.4,27.9,71.8,26.9,69.5,25.7,70.3,24.4,71.0,24.4,68.8,23.9,67.4,25.4,66.4,25.2,64.5,25.2,62.9,25.1,61.5,26.8,63.3,28.3,62.7,29.3,61.4,29.5,63.5,29.5,65.0,29.9,66.3,31.3,66.9,31.7,68.6,33.1,69.7,34.0,70.9,35.2,71.6,36.7,72.9,37.0,74.6,35.9,76.2,35.5,77.8]]},{\"c\":\"AF\",\"p\":[[37.4,66.5,37.0,68.1,37.6,69.5,38.5,70.8,37.1,71.4,37.5,73.3,37.4,75.0,36.7,72.9,36.1,71.3,34.7,71.1,34.0,69.9,32.5,69.3,31.6,67.8,30.7,66.4,29.5,65.0,29.5,63.5,29.8,60.9,31.4,61.7,33.0,60.5,34.4,60.8,35.3,62.2,36.0,64.0,37.3,65.6,37.4,66.5]]},{\"c\":\"\",\"p\":[[37.1,67.8,38.9,68.2,40.1,69.0,41.0,70.7,40.1,69.6,39.3,71.8,39.4,73.7,38.4,74.9,37.4,74.0,37.0,72.6,37.9,71.5,37.6,70.1,37.0,68.1,37.1,67.8]]},{\"c\":\"\",\"p\":[[42.3,71.0,42.5,73.5,42.9,75.6,43.0,77.7,42.9,79.1,41.6,78.5,41.1,76.9,40.6,75.5,39.9,73.8,39.3,71.8,39.5,69.5,40.2,71.0,40.9,73.1,41.1,71.2,42.3,71.0]]},{\"c\":\"TM\",\"p\":[[41.8,52.5,42.3,54.1,41.3,55.5,41.3,57.1,42.8,58.6,42.2,60.0,41.3,61.5,40.1,62.4,38.9,64.2,38.0,66.5,37.1,64.7,35.9,63.2,35.6,61.2,37.4,59.2,38.0,57.3,38.0,55.5,37.2,53.9,39.0,53.9,40.0,52.7,41.0,54.7,42.1,53.7,41.1,52.8,41.8,52.5]]},{\"c\":\"IR\",\"p\":[[29.9,48.6,31.0,48.0,32.5,47.3,33.0,46.1,34.0,45.4,35.1,46.2,36.0,45.4,37.2,44.8,38.0,44.2,39.4,44.1,39.3,45.0,38.7,46.1,39.5,47.7,38.3,48.6,37.6,49.2,37.4,50.1,36.7,52.3,37.0,53.8,37.4,54.8,38.0,55.5,38.1,56.6,37.5,58.4,36.5,60.4,35.6,61.2,34.4,60.8,33.5,61.0,32.2,60.9,31.4,61.7,29.8,60.9,28.7,61.8,28.3,62.7,27.4,62.8,26.2,61.9,25.1,61.5,25.4,59.6,25.6,58.5,25.7,57.4,27.0,57.0,27.0,55.7,26.5,54.7,26.8,53.5,27.6,52.5,27.9,51.5,28.8,50.9,30.1,50.1,30.3,48.9,29.9,48.6]]},{\"c\":\"SY\",\"p\":[[32.7,35.7,34.2,36.6,35.4,35.9,36.8,36.7,36.9,38.2,37.1,40.7,37.2,42.3,35.6,41.4,33.4,38.8,32.3,36.8,32.7,35.7]]},{\"c\":\"AM\",\"p\":[[38.8,46.5,39.5,45.3,40.3,43.7,41.2,45.0,40.2,45.9,38.8,46.5]]},{\"c\":\"SE\",\"p\":[[58.9,11.0,60.1,12.3,61.8,12.0,64.1,12.6,66.2,15.1,67.3,16.1,68.0,17.7,68.4,19.9,68.6,22.0,67.9,23.5,66.4,23.6,65.7,22.2,64.4,21.4,63.6,19.8,62.7,17.8,61.3,17.1,60.1,18.8,59.0,17.9,57.0,16.4,56.2,14.7,55.4,12.9,57.4,11.8,58.9,11.0]]},{\"c\":\"BY\",\"p\":[[56.2,28.2,55.8,29.9,54.8,30.8,53.8,31.7,52.1,31.8,51.3,30.6,51.6,29.0,51.6,27.5,51.9,25.3,51.6,23.5,53.1,23.8,54.3,25.5,55.2,26.6,56.2,28.2]]},{\"c\":\"UA\",\"p\":[[52.1,31.8,52.3,33.8,51.2,35.0,50.2,36.6,49.9,38.0,49.6,40.1,48.2,39.9,47.5,38.3,46.7,36.8,46.3,35.0,46.0,33.4,46.3,31.7,45.3,29.6,45.5,28.2,46.5,29.1,48.1,28.7,48.4,26.9,47.9,25.2,48.0,23.8,48.4,22.1,50.3,23.4,51.6,24.0,51.8,26.3,51.6,28.2,51.4,30.2,52.1,31.8]]},{\"c\":\"PL\",\"p\":[[53.9,23.5,52.7,23.8,51.6,23.5,50.7,24.0,49.5,22.5,49.5,21.6,49.4,20.4,49.6,19.3,50.0,18.4,50.5,16.9,50.8,15.5,51.7,14.6,52.6,14.4,53.8,14.1,54.5,16.4,54.9,17.6,54.7,18.6,54.4,19.7,54.3,20.9,54.3,22.7,53.9,23.5]]},{\"c\":\"AT\",\"p\":[[48.1,17.0,46.9,16.2,46.7,15.1,46.5,13.8,46.8,12.4,46.9,11.2,46.9,9.9,47.6,10.5,47.5,11.4,47.7,12.6,48.4,13.2,48.6,14.3,49.0,15.3,48.8,16.5,48.1,17.0]]},{\"c\":\"HU\",\"p\":[[48.4,22.1,47.0,21.6,46.1,20.2,45.9,18.8,46.4,16.9,47.7,16.3,47.8,17.9,48.3,19.7,48.3,21.9,48.4,22.1]]},{\"c\":\"MD\",\"p\":[[48.2,26.6,48.2,28.3,47.3,29.4,45.9,28.7,47.4,27.6,48.2,26.6]]},{\"c\":\"RO\",\"p\":[[45.5,28.2,45.3,29.6,43.7,28.6,44.2,27.2,43.7,25.6,43.7,24.1,44.2,22.7,45.2,21.5,46.1,20.2,47.0,21.6,47.9,22.7,48.0,24.4,48.0,25.9,47.4,27.6,45.9,28.1,45.5,28.2]]},{\"c\":\"LT\",\"p\":[[55.6,26.5,54.3,25.5,53.9,23.5,55.0,22.3,56.0,21.1,56.3,23.9,56.1,25.5,55.6,26.5]]},{\"c\":\"LV\",\"p\":[[57.5,27.3,56.2,28.2,55.6,26.5,56.2,25.0,56.3,22.2,57.8,22.5,57.0,24.1,58.0,25.2,57.5,26.5,57.5,27.3]]},{\"c\":\"EE\",\"p\":[[59.5,28.0,57.8,27.7,57.8,25.6,58.4,24.4,59.2,23.3,59.6,25.9,59.5,28.0]]},{\"c\":\"DE\",\"p\":[[53.8,14.1,52.6,14.4,51.7,14.6,50.9,14.1,50.5,13.0,49.5,12.5,48.9,13.6,48.3,12.9,47.7,12.1,47.6,10.5,47.5,9.6,47.8,8.5,47.6,7.5,49.0,8.1,49.2,6.7,50.1,6.0,51.9,6.0,53.1,7.1,53.7,7.9,54.0,8.8,55.0,8.5,55.0,9.9,54.4,10.9,54.2,12.0,54.1,13.6,53.8,14.1]]},{\"c\":\"BG\",\"p\":[[44.2,22.7,43.7,24.1,43.7,25.6,44.2,27.2,43.7,28.6,42.6,27.7,41.8,26.1,41.6,24.5,41.3,23.0,42.6,22.4,44.0,22.4,44.2,22.7]]},{\"c\":\"GR\",\"p\":[[35.3,26.3,34.9,24.7,35.7,23.7,35.4,25.0,35.3,26.3],[41.3,23.0,41.6,24.5,41.3,26.1,40.9,24.9,40.0,23.9,40.3,22.6,39.2,23.4,37.7,24.0,37.3,22.8,37.6,21.3,38.8,20.7,40.1,20.6,40.9,21.7,41.3,23.0]]},{\"c\":\"TR\",\"p\":[[37.2,44.8,37.4,42.8,37.1,41.2,36.7,39.5,36.6,37.1,36.6,35.6,36.2,34.0,36.1,32.5,36.7,30.6,36.7,28.7,37.7,27.0,39.5,26.2,40.5,28.8,41.1,31.1,42.0,33.5,42.0,35.2,41.3,36.9,41.1,39.5,41.5,41.6,41.1,43.6,39.7,44.8,38.0,44.2,37.2,44.8],[41.8,26.1,42.0,28.0,40.7,27.2,41.8,26.1]]},{\"c\":\"AL\",\"p\":[[40.8,21.0,39.6,20.2,40.7,19.3,42.2,19.3,41.5,20.5,40.8,21.0]]},{\"c\":\"HR\",\"p\":[[46.5,16.6,45.8,18.5,45.2,17.0,44.8,15.7,43.7,16.9,42.6,18.6,43.2,16.9,44.2,15.2,45.2,14.3,45.8,15.7,46.5,16.6]]},{\"c\":\"CH\",\"p\":[[47.5,9.6,46.9,10.4,46.4,9.2,46.2,8.3,45.8,7.3,46.4,6.5,47.3,6.8,47.6,8.3,47.5,9.6]]},{\"c\":\"LU\",\"p\":[[50.1,6.0,49.9,6.2,49.5,6.2,49.4,5.9]]},{\"c\":\"BE\",\"p\":[[50.8,6.2,49.5,5.7,50.0,4.8,50.4,3.6,50.8,2.7,51.3,4.0,51.5,5.0,50.8,6.2]]},{\"c\":\"NL\",\"p\":[[53.5,6.9,52.2,6.8,50.8,6.2,51.5,5.0,51.3,4.0,53.1,4.7,53.5,6.1,53.5,6.9]]},{\"c\":\"PT\",\"p\":[[41.9,-9.0,41.8,-7.4,40.3,-6.9,38.4,-7.4,36.8,-7.9,38.3,-8.8,39.8,-9.0,41.2,-8.8,41.9,-9.0]]},{\"c\":\"ES\",\"p\":[[37.1,-7.5,39.0,-7.1,41.1,-6.9,42.3,-8.3,43.7,-8.0,43.6,-5.4,43.5,-3.5,43.4,-1.9,42.6,0.3,42.3,1.8,41.0,0.8,39.3,-0.3,37.6,-0.7,36.7,-2.1,36.7,-4.4,36.0,-5.9,37.1,-7.5]]},{\"c\":\"IE\",\"p\":[[53.9,-6.2,52.3,-6.8,51.7,-8.6,51.8,-10.0,52.9,-9.2,54.7,-8.3,54.1,-7.0,53.9,-6.2]]},{\"c\":\"\",\"p\":[[-21.1,165.8,-22.2,167.1,-21.7,165.5,-20.4,164.2,-20.8,165.5,-21.1,165.8]]},{\"c\":\"\",\"p\":[[-10.5,162.1,-10.8,162.4,-10.8,161.7,-10.2,161.3,-10.4,161.9,-10.5,162.1],[-9.6,161.7,-9.8,161.5,-8.9,160.8,-8.3,160.6],[-9.9,160.9,-9.9,160.5,-9.8,159.9,-9.6,159.6],[-8.0,159.6,-8.3,159.9,-8.5,159.9,-8.1,159.1],[-7.0,157.1,-7.3,157.5,-7.4,157.3,-7.2,156.9]]},{\"c\":\"NZ\",\"p\":[[-40.1,176.9,-41.3,176.0,-41.3,174.7,-39.9,174.9,-39.1,173.9,-38.0,174.7,-36.7,174.3,-35.2,173.1,-36.2,174.6,-36.8,175.8,-37.9,176.8,-37.7,178.5,-39.2,178.0,-40.1,176.9],[-43.6,169.7,-42.5,171.1,-41.5,172.0,-40.5,172.8,-41.3,174.2,-43.0,173.2,-43.9,172.3,-44.9,171.2,-46.4,169.8,-46.6,168.4,-46.2,166.7,-44.1,168.3,-43.6,169.7]]},{\"c\":\"AU\",\"p\":[[-40.8,147.7,-42.1,148.4,-43.6,146.9,-42.7,145.4,-41.2,144.7,-41.1,146.4,-40.8,147.7],[-32.2,126.1,-33.0,124.2,-33.9,122.8,-33.8,121.3,-34.0,119.9,-34.7,118.5,-35.0,116.6,-34.2,115.0,-32.9,115.7,-31.6,115.7,-30.0,115.0,-28.8,114.6,-27.3,114.0,-26.1,113.3,-24.7,113.6,-23.1,113.8,-21.8,114.1,-21.5,115.5,-20.7,116.7,-20.4,118.2,-20.0,119.8,-19.2,121.4,-18.2,122.2,-16.4,123.0,-16.3,124.3,-15.1,124.9,-14.3,126.1,-14.3,127.8,-14.9,129.0,-13.6,129.9,-12.5,130.6,-12.1,132.6,-12.0,134.4,-12.0,135.9,-13.3,136.3,-14.7,135.4,-15.6,136.3,-16.2,137.6,-17.1,139.1,-17.4,140.9,-15.8,141.4,-14.3,141.6,-12.9,141.7,-11.3,142.1,-12.3,143.2,-13.8,143.6,-14.6,144.9,-16.3,145.5,-17.8,146.2,-19.5,147.5,-20.4,148.8,-22.3,149.7,-23.5,150.9,-24.5,152.1,-26.1,153.1,-28.1,153.6,-29.5,153.3,-30.9,153.1,-32.6,152.4,-33.8,151.3,-35.2,150.7,-36.4,150.1,-37.8,149.4,-38.2,147.4,-39.0,146.3,-38.4,144.9,-38.8,143.6,-38.4,142.2,-38.0,140.6,-36.6,139.8,-35.6,138.1,-35.3,136.8,-34.1,137.5,-34.9,136.0,-33.9,135.2,-32.8,134.1,-32.0,133.0,-31.5,131.3,-31.6,129.5,-31.9,128.2,-32.2,126.1]]},{\"c\":\"\",\"p\":[[7.5,81.8,6.2,81.2,6.8,79.9,8.2,79.7,9.8,80.1,8.6,81.3,7.5,81.8]]},{\"c\":\"CN\",\"p\":[[18.2,109.5,19.4,108.6,20.1,110.2,18.2,109.5],[42.4,80.3,44.9,80.0,45.3,81.9,47.3,83.2,47.0,85.2,48.5,85.8,49.2,87.4,48.1,88.9,46.9,91.0,45.3,90.9,45.0,93.5,44.2,95.3,42.7,96.3,42.5,99.5,42.5,101.8,41.9,103.3,41.6,105.0,42.5,107.7,42.5,109.2,43.4,111.1,45.1,111.9,44.8,113.5,45.7,116.0,46.7,117.4,46.8,118.9,48.1,118.1,47.9,116.3,49.9,116.7,50.1,119.3,51.6,120.2,53.3,121.0,53.5,123.6,53.2,125.1,51.8,126.6,49.8,127.7,49.4,129.4,47.8,131.0,47.8,132.5,48.5,135.0,47.2,134.1,45.1,133.1,45.0,131.0,42.9,131.1,42.4,129.6,42.0,128.1,41.1,126.2,39.9,124.3,39.2,122.1,40.9,121.6,39.9,119.6,39.2,118.0,37.9,118.9,37.9,120.8,37.5,122.4,36.7,121.1,35.6,119.7,33.4,120.6,31.7,121.9,30.1,121.5,28.2,121.7,27.1,120.4,25.7,119.6,24.5,118.7,23.6,117.3,22.8,115.9,22.2,114.2,21.6,111.8,20.3,110.4,21.7,108.5,21.8,107.0,23.0,105.8,22.7,103.5,22.3,101.7,21.7,100.0,23.1,98.9,23.9,97.6,25.9,98.7,27.5,98.7,28.3,97.3,29.5,96.1,29.3,94.6,27.9,92.5,28.1,90.7,27.3,88.8,28.0,87.0,28.6,85.0,29.5,83.3,30.4,81.5,30.9,79.7,32.6,78.5,34.3,78.9,35.5,77.8,35.9,76.2,37.1,75.2,38.6,74.3,40.4,74.8,40.4,76.5,41.2,78.2,42.1,80.1,42.4,80.3]]},{\"c\":\"TW\",\"p\":[[24.4,121.8,22.8,121.2,23.6,120.1,25.3,121.5,24.4,121.8]]},{\"c\":\"IT\",\"p\":[[46.9,10.4,47.1,12.2,46.5,13.8,45.4,12.3,44.1,12.6,42.8,14.0,42.0,15.1,41.2,16.8,40.4,18.4,40.4,16.9,38.9,17.1,38.0,16.1,39.5,15.7,40.6,14.7,41.3,12.9,42.4,11.2,43.9,10.2,44.4,8.9,43.7,7.4,45.0,6.7,45.8,7.8,46.4,9.2,46.9,10.4],[38.1,14.8,36.6,15.1,37.1,13.8,37.6,12.4,38.0,13.7,38.1,14.8],[40.9,8.7,39.2,9.7,39.2,8.4,41.0,8.2,40.9,8.7]]},{\"c\":\"DK\",\"p\":[[55.0,9.9,55.5,8.1,57.1,8.5,57.7,10.6,56.1,10.7,55.0,9.9],[56.1,12.4,55.6,12.7,54.8,12.1,55.4,11.0,55.8,10.9,56.1,12.4]]},{\"c\":\"GB\",\"p\":[[53.9,-6.2,54.1,-7.6,55.2,-6.7,53.9,-6.2],[53.4,-3.1,54.6,-3.6,55.1,-5.1,56.3,-5.6,57.8,-5.8,58.6,-4.2,57.7,-3.1,56.0,-3.1,54.6,-1.1,53.3,0.2,52.7,1.7,51.3,1.4,50.8,-0.8,50.5,-2.5,50.3,-4.5,50.2,-5.8,51.2,-4.3,52.0,-5.3,53.5,-4.6,53.4,-3.1]]},{\"c\":\"IS\",\"p\":[[66.5,-14.5,65.1,-13.6,64.4,-14.9,63.7,-17.8,63.6,-20.0,64.0,-22.8,64.9,-24.0,65.1,-22.2,65.6,-24.3,66.4,-22.1,65.7,-20.6,66.3,-19.1,66.5,-16.2,66.5,-14.5]]},{\"c\":\"AZ\",\"p\":[[41.9,46.4,41.2,47.8,40.6,49.6,39.0,49.2,39.5,47.7,39.6,46.0,41.0,45.2,41.9,46.4],[38.7,46.1,38.9,45.5,39.3,45.0,39.7,44.8]]},{\"c\":\"GE\",\"p\":[[43.4,40.0,43.2,42.4,42.7,43.8,42.5,45.5,41.2,46.6,41.4,45.2,41.1,43.6,41.5,41.6,43.0,40.9,43.4,40.0]]},{\"c\":\"PH\",\"p\":[[12.7,120.8,13.5,120.3,13.4,121.2,13.1,121.5,12.2,121.3,12.7,120.8],[10.0,122.6,11.2,124.1,9.3,123.3,10.0,122.6],[8.4,126.4,6.3,126.2,6.2,124.2,7.8,123.6,6.9,122.1,8.3,122.9,8.5,124.6,9.8,125.4,8.4,126.4],[9.3,118.5,8.4,117.2,9.7,118.4,11.4,119.5,10.0,119.0,9.3,118.5],[18.2,122.3,16.3,122.3,14.3,121.7,13.8,124.0,13.8,122.0,14.8,120.7,16.4,119.9,18.5,120.7,18.5,122.2,18.2,122.3],[11.4,122.0,11.9,121.9,11.6,122.5,11.6,123.1],[12.2,125.5,10.4,125.3,11.5,124.3,12.2,125.5]]},{\"c\":\"MY\",\"p\":[[6.5,100.1,5.8,101.8,4.9,103.4,3.4,103.4,1.6,104.2,2.0,102.6,3.3,101.3,4.8,100.6,6.5,100.1],[4.1,117.9,4.3,115.9,2.8,115.1,1.4,114.6,1.5,112.9,1.0,111.2,2.0,109.7,1.9,111.2,3.1,113.0,4.5,114.2,5.4,115.5,6.9,116.7,5.7,118.3,4.1,117.9]]},{\"c\":\"\",\"p\":[[5.4,115.5,5.0,115.4,4.3,115.3,4.3,114.9]]},{\"c\":\"SI\",\"p\":[[46.5,13.8,46.7,16.0,45.5,15.3,45.5,13.7,46.5,13.8]]},{\"c\":\"FI\",\"p\":[[69.1,28.6,67.7,30.0,65.8,30.2,64.2,30.4,62.9,31.5,61.8,30.2,60.5,28.1,60.4,26.3,60.1,24.5,59.8,22.9,60.7,21.3,62.6,21.1,63.8,22.4,64.9,24.7,66.0,23.9,67.9,23.5,68.6,22.0,69.1,20.6,68.8,22.4,68.6,24.7,69.8,26.2,70.2,27.7,69.8,29.0,69.1,28.6]]},{\"c\":\"SK\",\"p\":[[49.1,22.6,48.6,20.8,48.1,19.2,47.9,17.5,49.3,18.2,49.2,19.8,49.5,21.6,49.1,22.6]]},{\"c\":\"CZ\",\"p\":[[51.1,15.0,50.4,16.2,50.4,17.6,49.5,18.9,48.8,17.5,48.7,16.0,48.6,14.3,49.3,13.0,50.7,13.3,51.1,15.0]]},{\"c\":\"\",\"p\":[[14.4,36.4,16.3,36.8,17.4,37.9,15.9,39.3,14.5,41.2,13.3,42.3,14.1,40.9,14.5,39.3,15.0,37.9,14.4,36.4]]},{\"c\":\"JP\",\"p\":[[39.2,141.9,38.2,141.0,36.3,140.6,34.7,139.0,34.6,137.2,33.5,135.8,34.6,135.1,34.4,133.3,33.9,131.0,33.1,132.0,31.5,131.3,32.6,129.8,34.2,130.9,35.4,132.6,35.7,134.6,37.3,136.7,37.8,138.9,39.4,140.1,41.2,140.3,40.0,141.9,39.2,141.9],[44.0,144.6,42.0,143.2,42.7,141.6,41.6,140.0,43.3,140.3,44.8,141.7,44.5,143.1,44.0,144.6],[33.5,132.4,34.4,133.9,32.7,133.0,33.5,132.4]]},{\"c\":\"PY\",\"p\":[[-20.2,-58.2,-22.1,-57.9,-22.1,-56.5,-23.6,-55.5,-24.6,-54.3,-26.6,-54.8,-27.5,-56.5,-27.1,-58.6,-25.6,-57.6,-24.8,-58.8,-24.0,-60.0,-22.2,-62.7,-20.5,-62.3,-19.3,-60.0,-19.9,-58.2,-20.2,-58.2]]},{\"c\":\"YE\",\"p\":[[19.0,52.0,17.3,52.8,15.9,52.2,14.7,49.6,13.9,48.2,13.4,46.7,13.0,45.4,12.6,43.5,14.1,43.1,15.7,42.7,17.1,43.1,17.4,45.2,17.3,46.7,18.2,48.2,19.0,52.0]]},{\"c\":\"SA\",\"p\":[[29.4,35.0,29.5,36.5,30.3,37.7,31.5,37.0,32.0,39.0,31.9,40.4,31.2,41.9,29.2,44.7,29.1,46.6,28.6,48.4,27.5,49.3,26.3,50.2,25.0,50.7,24.0,51.6,22.5,55.0,20.0,55.0,19.0,52.0,18.6,49.1,17.1,47.5,17.3,45.4,17.3,43.8,16.3,42.8,17.8,41.8,19.5,40.9,20.3,39.8,22.0,39.0,23.7,38.5,24.9,37.2,26.6,36.3,28.1,35.1,29.4,35.0]]},{\"c\":\"\",\"p\":[[-78.0,-48.7,-77.8,-46.7,-78.0,-45.2,-79.1,-43.5,-80.3,-44.9,-80.6,-46.5,-80.8,-48.4,-81.0,-50.5,-81.0,-52.9,-79.9,-51.9,-79.2,-50.4,-78.0,-48.7],[-80.3,-66.3,-80.3,-64.0,-80.4,-61.9,-79.6,-60.6,-80.9,-62.3,-80.9,-64.5,-80.3,-66.3],[-71.3,-73.9,-71.2,-72.1,-69.5,-71.7,-68.9,-70.3,-70.1,-69.1,-71.4,-68.3,-72.3,-70.0,-72.5,-72.4,-72.4,-74.2,-71.3,-73.9],[-71.9,-102.3,-71.9,-100.4,-72.1,-97.9,-72.5,-96.2,-72.5,-98.2,-72.5,-100.8,-71.9,-102.3],[-73.7,-122.6,-73.7,-119.9,-74.0,-121.6,-73.7,-122.6],[-73.5,-127.3,-73.5,-125.6,-73.9,-124.0,-73.7,-125.9,-73.5,-127.3],[-78.6,-163.7,-78.4,-161.2,-79.0,-159.5,-79.6,-161.1,-78.9,-163.0,-78.6,-163.7],[-84.7,-180.0,-84.5,-177.3,-84.1,-175.8,-84.1,-173.1,-83.9,-170.0,-84.2,-168.5,-84.6,-167.0,-84.8,-164.2,-85.1,-161.9,-85.4,-158.1,-85.1,-155.2,-85.3,-150.9,-85.6,-148.5,-85.3,-145.9,-85.0,-143.1,-84.5,-146.8,-84.3,-150.1,-83.7,-153.6,-82.5,-152.7,-81.8,-154.5,-81.1,-156.8,-81.2,-154.4,-81.0,-152.1,-81.3,-150.6,-81.0,-148.9,-80.7,-147.2,-79.4,-149.5,-79.3,-151.6,-79.2,-153.4,-79.1,-155.3,-78.4,-157.3,-76.9,-158.4,-77.2,-155.3,-77.1,-153.7,-77.4,-151.3,-76.9,-148.7,-76.5,-146.1,-75.2,-144.9,-75.3,-142.8,-75.1,-140.2,-74.7,-137.5,-74.3,-135.2,-74.4,-133.7,-74.5,-130.9,-74.3,-128.2,-74.5,-125.4,-74.5,-122.6,-74.5,-121.1,-74.2,-118.7,-74.2,-116.2,-73.7,-113.9,-74.7,-112.3,-74.8,-110.1,-75.2,-107.6,-75.1,-106.1,-75.0,-103.4,-75.3,-100.6,-74.1,-102.5,-72.6,-103.7,-72.8,-101.6,-72.9,-99.1,-73.6,-97.7,-73.5,-95.0,-73.2,-92.4,-73.3,-90.1,-73.0,-88.4,-73.1,-86.0,-73.5,-83.9,-73.9,-81.5,-73.5,-79.3,-73.6,-76.9,-73.9,-74.9,-73.4,-72.8,-73.1,-70.2,-72.8,-68.0,-71.2,-67.6,-69.7,-68.5,-68.5,-67.6,-66.9,-67.3,-65.9,-65.4,-64.9,-63.6,-64.6,-62.0,-64.0,-59.9,-63.3,-57.8,-64.4,-59.0,-64.3,-60.6,-64.8,-62.0,-66.4,-62.8,-66.8,-64.3,-68.0,-65.7,-68.9,-64.0,-70.0,-62.6,-71.1,-61.5,-72.8,-61.0,-74.4,-62.0,-74.9,-63.7,-75.6,-65.9,-76.0,-68.4,-76.6,-70.6,-76.7,-72.2,-76.6,-74.0,-76.7,-75.6,-76.7,-77.2,-77.3,-75.4,-77.9,-73.7,-78.1,-76.5,-78.8,-78.0,-79.9,-76.6,-80.4,-73.2,-80.7,-71.4,-81.3,-68.2,-81.5,-65.7,-81.7,-63.3,-82.0,-61.6,-82.4,-59.7,-83.2,-58.2,-82.6,-55.4,-82.3,-53.6,-82.0,-51.5,-81.7,-49.8,-81.7,-47.3,-81.8,-44.8,-82.1,-42.8,-81.4,-40.8,-81.3,-38.2,-81.1,-36.3,-80.9,-34.4,-80.8,-32.3,-80.6,-30.1,-80.3,-28.6,-79.3,-29.7,-79.3,-31.6,-79.5,-33.7,-79.5,-35.6,-77.9,-33.9,-77.7,-32.2,-77.1,-29.8,-76.5,-27.5,-76.3,-25.5,-76.2,-23.9,-75.9,-21.2,-75.4,-18.9,-74.8,-16.6,-73.1,-15.4,-72.7,-13.3,-72.0,-11.5,-71.3,-9.1,-71.7,-7.4,-71.0,-5.8,-71.5,-4.3,-71.2,-1.8,-71.6,-0.2,-71.1,1.9,-70.9,4.1,-70.5,6.3,-69.9,7.7,-70.0,9.5,-70.8,10.8,-70.2,12.4,-70.0,14.7,-69.9,17.0,-69.9,19.3,-70.1,21.5,-70.5,23.7,-70.5,26.0,-70.3,28.1,-69.9,30.0,-69.7,32.0,-68.8,33.3,-68.7,34.9,-69.2,37.2,-69.8,38.6,-69.1,40.0,-68.6,42.0,-68.3,44.1,-67.8,45.7,-67.7,47.4,-67.1,49.0,-66.9,50.8,-66.1,52.6,-65.8,54.5,-66.0,56.4,-67.0,58.1,-67.4,59.9,-68.0,61.4,-67.8,63.2,-67.6,65.0,-67.9,66.9,-67.9,68.9,-69.2,69.7,-70.3,67.8,-71.9,67.9,-72.3,69.9,-71.7,71.6,-70.7,73.1,-69.8,74.5,-69.6,76.6,-69.1,78.1,-68.1,80.1,-67.5,81.5,-67.3,83.8,-67.1,85.7,-66.9,87.5,-67.1,89.7,-67.1,91.6,-67.2,93.5,-67.2,95.0,-67.2,96.7,-67.1,98.7,-66.9,100.4,-65.6,102.8,-66.3,104.9,-67.0,107.2,-66.8,109.2,-66.4,111.1,-66.1,112.9,-66.1,114.4,-66.7,116.7,-67.2,118.6,-67.2,120.9,-66.6,122.3,-66.6,124.1,-66.6,126.1,-66.7,127.9,-66.6,129.7,-66.4,131.8,-66.3,133.9,-65.3,135.1,-66.4,136.2,-66.9,138.6,-66.8,140.8,-66.8,143.1,-66.9,145.5,-67.9,146.6,-68.4,148.8,-68.7,151.5,-68.9,153.6,-68.8,155.2,-69.4,156.8,-69.6,159.2,-70.2,160.8,-70.7,162.7,-70.8,164.9,-70.8,167.3,-71.2,169.5,-71.7,171.2,-72.9,170.1,-73.8,168.0,-74.4,166.1,-75.5,164.2,-77.1,163.5,-78.2,164.7,-78.3,166.6,-78.9,165.2,-79.1,163.7,-79.2,161.8,-80.2,160.7,-81.7,161.6,-82.4,163.7,-83.0,166.6,-83.3,168.9,-84.0,172.3,-84.2,176.0,-84.5,178.3,-84.7,180.0,-84.7,-180.0]]},{\"c\":\"\",\"p\":[[35.1,32.7,35.7,34.6,35.2,33.2,35.1,32.7]]},{\"c\":\"\",\"p\":[[35.1,32.7,35.1,32.9,35.2,33.2,35.2,33.4]]},{\"c\":\"MA\",\"p\":[[35.2,-2.2,33.9,-1.7,32.3,-1.3,31.7,-3.1,30.5,-4.9,29.7,-6.1,28.8,-8.7,27.1,-8.8,26.9,-10.2,26.1,-11.7,24.8,-12.5,23.7,-13.9,22.3,-14.2,21.4,-17.0,22.7,-16.3,24.4,-15.4,25.6,-14.8,26.6,-13.8,28.0,-12.6,28.8,-10.9,29.9,-9.6,32.0,-9.4,33.2,-8.7,34.1,-6.9,35.8,-5.9,35.3,-4.6,35.2,-2.6,35.2,-2.2]]},{\"c\":\"EG\",\"p\":[[22.0,36.9,22.0,32.9,22.0,29.0,22.0,25.0,25.7,25.0,29.2,25.0,30.7,25.0,31.6,26.5,31.0,28.4,31.5,30.1,31.4,31.7,31.0,33.0,29.8,34.8,28.3,34.4,29.9,32.4,27.7,33.3,26.1,34.1,23.9,35.7,22.2,36.7,22.0,36.9]]},{\"c\":\"LY\",\"p\":[[22.0,25.0,20.0,25.0,21.5,19.8,23.4,15.9,22.5,14.1,23.5,12.0,24.6,10.8,26.1,9.3,27.7,9.8,29.4,9.8,31.0,10.1,32.1,10.9,32.8,12.7,32.3,15.2,31.2,16.6,30.8,18.0,30.5,19.6,32.2,20.1,32.8,21.5,32.6,22.9,31.9,24.9,30.0,24.7,25.7,25.0,22.0,25.0]]},{\"c\":\"ET\",\"p\":[[8.0,47.8,5.0,45.0,4.3,42.8,3.9,41.2,3.4,39.6,3.6,38.1,4.4,36.9,5.3,35.8,6.6,34.7,7.7,33.6,9.6,34.0,10.9,34.7,12.6,35.9,14.4,36.4,15.0,37.9,14.5,39.3,14.1,40.9,12.9,42.0,11.4,41.7,10.0,42.9,8.0,46.9,8.0,47.8]]},{\"c\":\"\",\"p\":[[12.5,42.4,10.9,42.8,12.1,42.0,12.5,42.4]]},{\"c\":\"\",\"p\":[[11.4,48.9,10.0,48.9,8.0,47.8,9.2,43.7,10.6,42.6,10.4,44.1,10.7,45.6,11.1,47.5,11.4,48.9]]},{\"c\":\"\",\"p\":[[-1.0,33.9,-1.0,31.9,-1.1,30.4,0.6,29.9,1.8,30.9,3.5,30.8,3.8,32.7,4.3,34.0,3.1,34.6,1.2,34.7,0.1,33.9,-1.0,33.9]]},{\"c\":\"\",\"p\":[[-1.1,30.4,-2.9,29.6,-1.3,29.6,-1.1,30.4]]},{\"c\":\"BA\",\"p\":[[42.6,18.6,43.4,17.3,44.4,16.2,45.1,17.9,44.9,19.4,43.5,19.2,42.6,18.6]]},{\"c\":\"MK\",\"p\":[[42.3,22.4,40.9,21.7,41.5,20.5,42.3,21.9,42.3,22.4]]},{\"c\":\"RS\",\"p\":[[45.9,18.8,46.1,20.2,45.2,21.5,44.6,22.7,43.2,23.0,42.3,21.9,43.3,20.8,43.5,19.2,44.9,19.4,45.9,18.8]]},{\"c\":\"ME\",\"p\":[[42.6,20.1,42.5,18.4,43.4,19.5,42.6,20.1]]},{\"c\":\"XK\",\"p\":[[41.9,20.6,43.3,20.8,42.2,21.6,41.9,20.6]]},{\"c\":\"\",\"p\":[[10.8,-61.7,10.9,-61.1,10.9,-60.9,10.1,-60.9]]},{\"c\":\"\",\"p\":[[3.5,30.8,4.6,29.7,4.4,28.0,5.6,27.2,6.5,26.2,7.5,25.1,8.6,23.9,9.8,24.8,9.6,26.5,9.4,28.0,9.8,29.5,9.8,31.4,11.1,32.4,12.2,33.2,10.7,33.2,9.5,34.0,7.8,33.0,6.8,34.2,5.5,35.3,4.3,34.0,3.8,32.7,3.8,31.2,3.5,30.8]]}]",
     },
         ]
       : []),

@@ -127,7 +127,9 @@ data class ParsedProxy(
     val awgH4Range: String = "",
     val snellVersion: Int = 3,
     val snellObfs: String = "",
-    val snellObfsHost: String = ""
+    val snellObfsHost: String = "",
+    val ssPlugin: String = "",
+    val ssUot: Boolean = false
 )
 
 data class SafetyGuardrailsState(
@@ -2048,8 +2050,12 @@ object RamerConfigEngine {
                 xrayOut.put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
                     put("address", server)
                     put("port", port)
-                    put("method", ob.optString("method", "aes-256-gcm").trim().ifEmpty { "aes-256-gcm" })
+                    put("method", normalizeShadowsocksMethod(ob.optString("method", "aes-256-gcm")))
                     put("password", ob.optString("password", ""))
+                    val uotObj = ob.opt("udp_over_tcp")
+                    if (uotObj == true || (uotObj is JSONObject && uotObj.optBoolean("enabled", false))) {
+                        put("uot", true)
+                    }
                 })))
             }
             "socks", "http" -> {
@@ -3321,9 +3327,38 @@ object RamerConfigEngine {
         }
     }
 
+    private fun normalizeShadowsocksMethod(raw: String): String {
+        val m = raw.trim().lowercase(Locale.US)
+        if (m.isEmpty()) return "aes-256-gcm"
+        return when (m) {
+            "plain", "dummy", "none" -> "none"
+            "chacha20-poly1305", "xchacha20-poly1305", "aead_chacha20_poly1305" -> "chacha20-ietf-poly1305"
+            "aead_aes_256_gcm", "aes-256-ietf-gcm" -> "aes-256-gcm"
+            "aead_aes_128_gcm", "aes-128-ietf-gcm" -> "aes-128-gcm"
+            "aead_aes_192_gcm", "aes-192-ietf-gcm" -> "aes-192-gcm"
+            "chacha20" -> "chacha20-ietf"
+            "2022-blake3-chacha20-ietf-poly1305" -> "2022-blake3-chacha20-poly1305"
+            else -> m
+        }
+    }
+
+    private fun isKnownShadowsocksMethod(raw: String): Boolean {
+        val m = raw.trim().lowercase(Locale.US)
+        if (m.isEmpty()) return false
+        return m.startsWith("2022-blake3-") ||
+            m.startsWith("aes-") ||
+            m.startsWith("aead_") ||
+            m.startsWith("chacha20") ||
+            m.startsWith("xchacha20") ||
+            m.startsWith("rc4") ||
+            m.startsWith("camellia-") ||
+            m.startsWith("salsa20") ||
+            m in setOf("none", "plain", "dummy", "bf-cfb", "cast5-cfb", "des-cfb", "idea-cfb", "seed-cfb")
+    }
+
     private fun parseShadowsocksUri(trimmed: String): Pair<ParsedProxy?, String?> {
         return try {
-            val withoutScheme = trimmed.removePrefix("ss://")
+            val withoutScheme = trimmed.substring(5) // preserves ss:// or SS://
             val fragPart = withoutScheme.substringAfter("#", "")
             val tag = urlDecodePreservePlus(fragPart).ifEmpty { "Shadowsocks" }
             val beforeFrag = withoutScheme.substringBefore("#")
@@ -3332,26 +3367,31 @@ object RamerConfigEngine {
 
             val methodPassHostPort = if (mainPart.contains("@")) {
                 val atIdx = mainPart.lastIndexOf('@')
-                val rawUserPart = urlDecodePreservePlus(mainPart.substring(0, atIdx))
-                val hostPortPart = mainPart.substring(atIdx + 1).trimEnd('/')
-                val decodedUser = if (rawUserPart.contains(":") && !rawUserPart.startsWith("2022-blake3") && rawUserPart.substringBefore(":").lowercase(Locale.US) in setOf(
-                        "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
-                        "aes-128-cfb", "aes-192-cfb", "aes-256-cfb", "aes-128-ctr", "aes-192-ctr", "aes-256-ctr",
-                        "rc4-md5", "chacha20-ietf", "chacha20", "salsa20", "none", "plain"
-                    )
-                ) {
+                val rawUserPart = urlDecodePreservePlus(mainPart.substring(0, atIdx)).trim()
+                val hostPortPart = mainPart.substring(atIdx + 1).trim().trimEnd('/')
+                val decodedUser = if (rawUserPart.contains(":") && isKnownShadowsocksMethod(rawUserPart.substringBefore(":"))) {
+                    // Valid SIP002 plaintext userinfo including SS-2022 (2022-blake3-*:KEY) and multi-user keys
                     rawUserPart
                 } else {
                     try {
                         val b64Decoded = decodeBase64Flexible(rawUserPart)
-                        if (b64Decoded.contains(":")) b64Decoded else rawUserPart
+                        if (b64Decoded.contains(":") && isKnownShadowsocksMethod(b64Decoded.substringBefore(":"))) {
+                            b64Decoded
+                        } else if (rawUserPart.contains(":")) {
+                            rawUserPart
+                        } else if (b64Decoded.contains(":")) {
+                            b64Decoded
+                        } else {
+                            rawUserPart
+                        }
                     } catch (_: Throwable) {
                         rawUserPart
                     }
                 }
                 "$decodedUser@$hostPortPart"
             } else {
-                decodeBase64Flexible(mainPart)
+                // Legacy full-base64 ss://BASE64(method:password@host:port)#tag
+                decodeBase64Flexible(urlDecodePreservePlus(mainPart).trim())
             }
 
             val splitAt = methodPassHostPort.lastIndexOf('@')
@@ -3359,23 +3399,30 @@ object RamerConfigEngine {
                 return Pair(null, "ساختار لینک Shadowsocks نامعتبر است.")
             }
             val creds = methodPassHostPort.substring(0, splitAt)
+            if (!creds.contains(":")) {
+                return Pair(null, "متد رمزنگاری یا رمز عبور Shadowsocks یافت نشد.")
+            }
             val hostPort = methodPassHostPort.substring(splitAt + 1).trim().trimEnd('/')
-            val method = creds.substringBefore(":").trim().lowercase(Locale.US)
+            val method = normalizeShadowsocksMethod(creds.substringBefore(":"))
             val password = creds.substringAfter(":")
             val (host, port) = splitEndpointHostPort(hostPort, 8388)
 
-            if (host.isEmpty() || port !in 1..65535 || method.isEmpty() || password.isEmpty()) {
+            if (host.isEmpty() || port !in 1..65535 || method.isEmpty() || (password.isEmpty() && method != "none")) {
                 return Pair(null, "پارامترهای لینک Shadowsocks ناقص است.")
             }
 
             val qp = parseRawQueryMap(rawQuery)
-            val pluginRaw = (qp["plugin"] ?: "").trim()
+            val pluginRaw = urlDecodePreservePlus((qp["plugin"] ?: "").trim())
+            val uotFlag = (qp["uot"] ?: qp["udp-over-tcp"] ?: "").lowercase(Locale.US) in setOf("1", "true", "yes")
             var network = "tcp"
             var security = "none"
             var sni = ""
             var wsHost = ""
             var path = "/"
             var headerType = ""
+            var serviceName = ""
+            var alpn = ""
+            var fp = ""
             if (pluginRaw.isNotEmpty()) {
                 val pParts = pluginRaw.split(";")
                 val pName = pParts.firstOrNull()?.trim()?.lowercase(Locale.US).orEmpty()
@@ -3383,7 +3430,9 @@ object RamerConfigEngine {
                 pParts.drop(1).forEach { seg ->
                     val eq = seg.indexOf('=')
                     if (eq > 0) {
-                        pOpts[seg.substring(0, eq).trim().lowercase(Locale.US)] = seg.substring(eq + 1).trim()
+                        val k = seg.substring(0, eq).trim().lowercase(Locale.US)
+                        val v = urlDecodePreservePlus(seg.substring(eq + 1).trim())
+                        pOpts[k] = v
                     } else if (seg.trim().isNotEmpty()) {
                         pOpts[seg.trim().lowercase(Locale.US)] = "true"
                     }
@@ -3391,10 +3440,21 @@ object RamerConfigEngine {
                 when {
                     pName.contains("v2ray-plugin") -> {
                         val pMode = pOpts["mode"]?.lowercase(Locale.US) ?: "websocket"
-                        if (pMode == "websocket" || pMode == "ws") network = "ws"
-                        if (pOpts.containsKey("tls")) security = "tls"
+                        when (pMode) {
+                            "websocket", "ws" -> network = "ws"
+                            "grpc" -> {
+                                network = "grpc"
+                                serviceName = pOpts["servicename"] ?: pOpts["service-name"] ?: pOpts["path"].orEmpty().trimStart('/')
+                            }
+                            "quic" -> network = "quic"
+                        }
+                        if (pOpts.containsKey("tls") && pOpts["tls"]?.lowercase(Locale.US) !in setOf("false", "0", "no")) {
+                            security = "tls"
+                        }
                         wsHost = pOpts["host"].orEmpty()
                         sni = pOpts["sni"] ?: wsHost
+                        alpn = pOpts["alpn"].orEmpty()
+                        fp = pOpts["fp"].orEmpty()
                         val pPath = pOpts["path"].orEmpty()
                         if (pPath.isNotEmpty()) path = if (pPath.startsWith("/")) pPath else "/$pPath"
                     }
@@ -3422,8 +3482,14 @@ object RamerConfigEngine {
                     security = security,
                     path = path,
                     wsHost = wsHost,
+                    fp = fp,
+                    alpn = alpn,
+                    serviceName = serviceName,
                     headerType = headerType,
-                    method = method
+                    method = method,
+                    rawConfigText = trimmed,
+                    ssPlugin = pluginRaw,
+                    ssUot = uotFlag
                 ),
                 null
             )
@@ -3497,6 +3563,31 @@ object RamerConfigEngine {
             } catch (_: Throwable) {
                 ""
             }
+        }
+
+        if (p.scheme == "ss") {
+            val formattedHost = if (p.host.contains(":") && !p.host.startsWith("[")) "[${p.host}]" else p.host
+            val method = normalizeShadowsocksMethod(p.method ?: "aes-256-gcm")
+            val userInfoRaw = "$method:${p.idOrPassword}"
+            val userInfoB64 = Base64.encodeToString(
+                userInfoRaw.toByteArray(Charsets.UTF_8),
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+            )
+            val qParts = mutableListOf<String>()
+            val effPlugin = p.ssPlugin.trim().ifEmpty {
+                if (p.network == "ws") {
+                    val segs = mutableListOf("v2ray-plugin", "mode=websocket")
+                    if (p.security == "tls") segs.add("tls")
+                    if (p.wsHost.isNotEmpty()) segs.add("host=${p.wsHost}")
+                    if (p.path.isNotEmpty() && p.path != "/") segs.add("path=${p.path}")
+                    segs.joinToString(";")
+                } else ""
+            }
+            if (effPlugin.isNotEmpty()) qParts.add("plugin=${urlEncodeComponent(effPlugin)}")
+            if (p.ssUot) qParts.add("uot=1")
+            val qs = if (qParts.isNotEmpty()) "?${qParts.joinToString("&")}" else ""
+            val fragStr = if (p.tag.trim().isNotEmpty()) "#${urlEncodeComponent(p.tag.trim())}" else ""
+            return "ss://$userInfoB64@$formattedHost:${p.port.coerceIn(1, 65535)}$qs$fragStr"
         }
 
         if (p.scheme == "socks" || p.scheme == "http") {
@@ -3742,8 +3833,9 @@ object RamerConfigEngine {
                     put("settings", JSONObject().put("servers", JSONArray().put(JSONObject().apply {
                         put("address", parsed.host)
                         put("port", parsed.port)
-                        put("method", (parsed.method ?: "aes-256-gcm").trim().lowercase(Locale.US))
+                        put("method", normalizeShadowsocksMethod(parsed.method ?: "aes-256-gcm"))
                         put("password", parsed.idOrPassword)
+                        if (parsed.ssUot) put("uot", true)
                     })))
                 }
                 "wireguard", "amneziawg" -> {

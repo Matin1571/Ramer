@@ -458,7 +458,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'mci',
   });
@@ -665,7 +665,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(transportTestGo.content, /TestV2rayAndIkev2AutoRegimeSelection/);
   assert.doesNotMatch(transportTestGo.content, /wpPsiphon|mciRescue|psiphonMasqueLeg|ensurePsiphonMasqueLeg|UsedMasque/);
 
-  assert.equal(files.length, 195);
+  assert.equal(files.length, 196);
   const keepXmlEntry = files.find((f) => f.path === 'android/app/src/main/res/raw/keep.xml');
   assert.ok(keepXmlEntry);
   assert.match(keepXmlEntry.content, /tools:keep="@drawable\/ic_flag_\*"/);
@@ -678,7 +678,7 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(appBuildGradle.content, /epochTenSeconds = \(long\) \(System\.currentTimeMillis\(\) \/ 10000L\)/);
   assert.match(appBuildGradle.content, /2050000000L \+ Math\.max\(0L, epochTenSeconds - 179600000L\)/);
   assert.doesNotMatch(appBuildGradle.content, /unsignedBuild/);
-  assert.match(appBuildGradle.content, /versionName '1\.3\.5'/);
+  assert.match(appBuildGradle.content, /versionName '1\.3\.6'/);
   assert.match(appBuildGradle.content, /ramer-debug\.p12/);
   assert.match(appBuildGradle.content, /useLegacyPackaging = true/);
 
@@ -1682,7 +1682,7 @@ test('templates & disk implement IKEv2-only flow-rotate, animated launch splash,
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2422,7 +2422,7 @@ Endpoint = 188.114.98.5:51820 # endpoint`);
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2673,7 +2673,7 @@ test('Encrypted device storage, Free High-Security WARP-in-WARP (DE), thermal gu
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -2788,8 +2788,8 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
   // 1. Version 1.3.0 across Android & Web
-  assert.match(buildGradle, /versionName '1\.3\.5'/);
-  assert.match(appTsx, /version: '1\.3\.5'/);
+  assert.match(buildGradle, /versionName '1\.3\.6'/);
+  assert.match(appTsx, /version: '1\.3\.6'/);
   const generatedDefault = generateGithubRepoFiles({
     githubOwner: 'Matin1571',
     githubRepo: 'Ramer',
@@ -2800,7 +2800,7 @@ test('v1.1.8: WARP/Psiphon clickable privacy gate, Psiphon-via-Aether crash fix,
     defaultRegime: 'auto',
   });
   const defaultGradle = generatedDefault.find((f) => f.path === 'android/app/build.gradle')!;
-  assert.match(defaultGradle.content, /versionName '1\.3\.5'/);
+  assert.match(defaultGradle.content, /versionName '1\.3\.6'/);
 
   // 2. WARP & Psiphon first-run + on-demand clickable privacy consent modal (blocks usage on decline)
   assert.match(mainKt, /fun maybeShowFirstRunWarpPsiphonPrivacyPrompt\(\)/);
@@ -3044,7 +3044,7 @@ test('v1.1.9 Batch B: H2 vs H3 real-data verification, dual-stack IPv4/IPv6 scan
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3336,12 +3336,12 @@ test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, RE
   const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
   const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
 
-  assert.match(readmeDisk, /v1\.3\.5/);
+  assert.match(readmeDisk, /v1\.3\.6/);
   assert.doesNotMatch(readmeDisk, /شیر و خورشید/);
-  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.3\.5\}"/);
+  assert.match(workflowDisk, /APP_VERSION="\$\{APP_VERSION:-1\.3\.6\}"/);
   assert.match(workflowDisk, /تغییرات اپلیکیشن در نسخه/);
-  assert.match(workflowDisk, /تنظیمات پروکسی/);
-  assert.match(workflowDisk, /تنظیم شخصی/);
+  assert.match(workflowDisk, /Shadowsocks/);
+  assert.match(workflowDisk, /libsnowflake\.so/);
   assert.doesNotMatch(workflowDisk, /README/i);
 
   // 5. Go core & Android parity checks for v1.2.0
@@ -3362,7 +3362,7 @@ test('v1.2.0: Psiphon HTTP Proxy Settings, Aether strict تنظیم شخصی, RE
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3380,7 +3380,7 @@ test('Aether v2.5.0, WireGuard/Shadowsocks fixes, and v2rayNG-style manual edito
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3503,7 +3503,7 @@ test('v1.2.1: Custom DNS, AI Unlock settings, and Android/Go/Web parity', () => 
   const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
   const workflowDisk = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
 
-  assert.match(gradle, /versionName '1\.3\.5'/);
+  assert.match(gradle, /versionName '1\.3\.6'/);
   assert.match(workflowDisk, /prerelease:\s*true/);
   assert.match(workflowDisk, /make_latest:\s*false/);
   assert.match(workflowDisk, /Release/);
@@ -3571,11 +3571,11 @@ test('v1.2.2: Free Tor protocol (Aether -> Tor default ON), CookieAuth, Home pla
   const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
   const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
 
-  assert.match(gradle, /versionName '1\.3\.5'/);
+  assert.match(gradle, /versionName '1\.3\.6'/);
   assert.match(gradle, /info\.guardianproject:tor-android:0\.4\.8\.19/);
   assert.match(wf, /prerelease:\s*true/);
   assert.match(wf, /make_latest:\s*false/);
-  assert.match(wf, /Fetch Official Tor GeoIP Databases/);
+  assert.match(wf, /Fetch Official Tor GeoIP & Xray Geo Rules Databases/);
 
   // Tor button sits right next to V2Ray in Home layout & uses valid bg_input drawables
   assert.ok(xml.indexOf('@+id/protoV2rayBtn') < xml.indexOf('@+id/protoTorBtn'));
@@ -3604,7 +3604,7 @@ test('v1.2.2: Free Tor protocol (Aether -> Tor default ON), CookieAuth, Home pla
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3640,8 +3640,8 @@ test('v1.2.3 pre-release: IKEv2 flow-rotate replaces anti-throttle, WireGuard bi
   const hardenerTsx = fs.readFileSync('src/components/ProtocolHardener.tsx', 'utf8');
 
   // 1. Release v1.3.0 metadata
-  assert.match(gradle, /versionName '1\.3\.5'/);
-  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.5\}"/);
+  assert.match(gradle, /versionName '1\.3\.6'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.6\}"/);
   assert.match(wf, /prerelease:\s*true/);
   assert.match(wf, /make_latest:\s*false/);
 
@@ -3682,7 +3682,7 @@ test('v1.2.3 pre-release: IKEv2 flow-rotate replaces anti-throttle, WireGuard bi
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3713,8 +3713,8 @@ test('v1.2.4 Tor torrc uses valid GeoIPv6File, drops conflicting options, preser
   const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
   const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
 
-  assert.match(gradle, /versionName '1\.3\.5'/);
-  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.5\}"/);
+  assert.match(gradle, /versionName '1\.3\.6'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.6\}"/);
   assert.match(wf, /prerelease:\s*true/);
   assert.match(wf, /make_latest:\s*false/);
   assert.match(torMgrKt, /GeoIPv6File/);
@@ -3744,7 +3744,7 @@ test('v1.2.4 Tor torrc uses valid GeoIPv6File, drops conflicting options, preser
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3771,8 +3771,8 @@ test('v1.3.0 release: real active Tor exit countries only (no IR/non-exit), 100%
   const engineTestGo = fs.readFileSync('core/transport/engine_test.go', 'utf8');
 
   // 1. Official full Release v1.3.0 metadata
-  assert.match(gradle, /versionName '1\.3\.5'/);
-  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.5\}"/);
+  assert.match(gradle, /versionName '1\.3\.6'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.6\}"/);
   assert.match(wf, /prerelease:\s*true/);
   assert.match(wf, /make_latest:\s*false/);
   assert.match(wf, /Pre-release/);
@@ -3828,7 +3828,7 @@ test('v1.3.0 release: real active Tor exit countries only (no IR/non-exit), 100%
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3869,14 +3869,14 @@ test('v1.3.5 pre-release: Tor tunnel type, V2Ray + اضافه کردن دستی 
   const layoutXml = fs.readFileSync('android/app/src/main/res/layout/activity_main.xml', 'utf8');
   const anyTlsGo = fs.readFileSync('core/transport/anytls_snell.go', 'utf8');
 
-  // 1. Pre-release v1.3.5 metadata
-  assert.match(gradle, /versionName '1\.3\.5'/);
-  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.5\}"/);
+  // 1. Release metadata progressed to v1.3.6 Pre-release
+  assert.match(gradle, /versionName '1\.3\.6'/);
+  assert.match(wf, /APP_VERSION="\$\{APP_VERSION:-1\.3\.6\}"/);
   assert.match(wf, /prerelease:\s*true/);
   assert.match(wf, /make_latest:\s*false/);
   assert.match(wf, /پیش‌انتشار|Pre-release/);
-  assert.match(appTsx, /version: '1\.3\.5'/);
-  assert.match(readme, /v1\.3\.5/);
+  assert.match(appTsx, /version: '1\.3\.6'/);
+  assert.match(readme, /v1\.3\.6/);
   assert.doesNotMatch(readme, /شیر و خورشید/);
   assert.doesNotMatch(wf, /README/);
 
@@ -3918,14 +3918,18 @@ test('v1.3.5 pre-release: Tor tunnel type, V2Ray + اضافه کردن دستی 
   const snellV4 = parseProxyUri('snell://mypsk123@node.example.com:6160?version=4#Snell4');
   assert.equal(snellV4.ok, false);
 
-  // 5. Animated Globe Route & Live IP Info (NO IP quality/fraud score!)
+  // 5. Animated Globe Route & Live IP Info (tunneled in Go core, NO IP quality/fraud score!)
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
   assert.match(globeKt, /class GlobeRouteView/);
   assert.match(layoutXml, /android:id="@\+id\/connectedCountryInfoBtn"/);
   assert.match(mainKt, /fun showGlobeIpInfoDialog\(/);
-  assert.match(mainKt, /https:\/\/api\.ipapi\.is\//);
-  assert.match(mainKt, /https:\/\/ipwho\.is\//);
-  assert.match(mainKt, /https:\/\/ipinfo\.io\/json/);
+  assert.match(mainKt, /RamerNative\.fetchExitIpInfoJson\(\)/);
+  assert.match(engineGo, /https:\/\/api\.ipapi\.is\//);
+  assert.match(engineGo, /https:\/\/ipwho\.is\//);
+  assert.match(engineGo, /https:\/\/ipapi\.co\/json\//);
+  assert.match(engineGo, /https:\/\/ipinfo\.io\/json/);
   assert.doesNotMatch(mainKt, /کیفیت آی‌پی|fraudScore|abuser_score|ipQuality/i);
+  assert.doesNotMatch(engineGo, /fraudScore|abuser_score|ipQuality/i);
 
   // 6. Byte-for-byte parity with generated GitHub repo templates
   const files = generateGithubRepoFiles({
@@ -3933,7 +3937,7 @@ test('v1.3.5 pre-release: Tor tunnel type, V2Ray + اضافه کردن دستی 
     githubRepo: 'Ramer',
     appName: 'Ramer',
     packageId: 'org.ramer.client',
-    version: '1.3.5',
+    version: '1.3.6',
     includeAndroidApk: true,
     defaultRegime: 'auto',
   });
@@ -3941,7 +3945,10 @@ test('v1.3.5 pre-release: Tor tunnel type, V2Ray + اضافه کردن دستی 
     'core/transport/anytls_snell.go',
     'core/transport/anytls_snell_test.go',
     'core/transport/engine.go',
+    'core/ramer_jni.go',
+    'android/app/src/main/java/org/ramer/client/RamerNative.kt',
     'android/app/src/main/java/org/ramer/client/GlobeRouteView.kt',
+    'android/app/src/main/assets/world_borders.json',
     'android/app/src/main/java/org/ramer/client/TorProcessManager.kt',
     'android/app/src/main/java/org/ramer/client/RamerVpnService.kt',
     'android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt',
@@ -3955,4 +3962,98 @@ test('v1.3.5 pre-release: Tor tunnel type, V2Ray + اضافه کردن دستی 
     assert.ok(f, `Missing template file: ${relPath}`);
     assert.equal(f.content, fs.readFileSync(relPath, 'utf8'), `Mismatch for ${relPath}`);
   }
+});
+
+test('v1.3.6 pre-release: Shadowsocks SS-2022/alias/plugin round-trip, leak-proof tunneled Exit IP, real 177-country Globe borders, CI Tor PT plugins, and full parity', () => {
+  const cfgKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerConfigEngine.kt', 'utf8');
+  const mainKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/MainActivity.kt', 'utf8');
+  const nativeKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerNative.kt', 'utf8');
+  const jniGo = fs.readFileSync('core/ramer_jni.go', 'utf8');
+  const engineGo = fs.readFileSync('core/transport/engine.go', 'utf8');
+  const globeKt = fs.readFileSync('android/app/src/main/java/org/ramer/client/GlobeRouteView.kt', 'utf8');
+  const bordersJson = fs.readFileSync('android/app/src/main/assets/world_borders.json', 'utf8');
+  const torMgr = fs.readFileSync('android/app/src/main/java/org/ramer/client/TorProcessManager.kt', 'utf8');
+  const vpnSvc = fs.readFileSync('android/app/src/main/java/org/ramer/client/RamerVpnService.kt', 'utf8');
+  const wf = fs.readFileSync('.github/workflows/build-ramer.yml', 'utf8');
+
+  // 1. Shadowsocks parser & round-trip URI builder (TS + Kotlin + Go)
+  const ss2022 = parseProxyUri('ss://2022-blake3-aes-128-gcm:c2VydmVyS2V5MTIzNDU2Nzg=:dXNlcktleTEyMzQ1Njc4OTA=@example.com:8388?uot=1#SS2022Test');
+  assert.equal(ss2022.ok, true);
+  if (ss2022.ok) {
+    assert.equal(ss2022.parsed.scheme, 'ss');
+    assert.equal(ss2022.parsed.method, '2022-blake3-aes-128-gcm');
+    assert.equal(ss2022.parsed.idOrPassword, 'c2VydmVyS2V5MTIzNDU2Nzg=:dXNlcktleTEyMzQ1Njc4OTA=');
+    assert.equal(ss2022.parsed.ssUot, true);
+    const rebuilt = buildProxyUriFromParsed(ss2022.parsed);
+    const reparsed = parseProxyUri(rebuilt);
+    assert.equal(reparsed.ok, true);
+    if (reparsed.ok) {
+      assert.equal(reparsed.parsed.method, '2022-blake3-aes-128-gcm');
+      assert.equal(reparsed.parsed.idOrPassword, ss2022.parsed.idOrPassword);
+      assert.equal(reparsed.parsed.ssUot, true);
+    }
+  }
+
+  const ssAliasPlugin = parseProxyUri('ss://Y2hhY2hhMjAtcG9seTEzMDU6c3VwZXJzZWNyZXQ@cdn.example.com:443?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Btls%3Bhost%3Dws.example.com%3Bpath%3D%2Fws#SSPlugin');
+  assert.equal(ssAliasPlugin.ok, true);
+  if (ssAliasPlugin.ok) {
+    assert.equal(ssAliasPlugin.parsed.method, 'chacha20-ietf-poly1305');
+    assert.equal(ssAliasPlugin.parsed.network, 'ws');
+    assert.equal(ssAliasPlugin.parsed.security, 'tls');
+    assert.equal(ssAliasPlugin.parsed.wsHost, 'ws.example.com');
+    assert.equal(ssAliasPlugin.parsed.path, '/ws');
+    const rebuilt = buildProxyUriFromParsed(ssAliasPlugin.parsed);
+    assert.match(rebuilt, /plugin=/);
+    const reparsed = parseProxyUri(rebuilt);
+    assert.equal(reparsed.ok, true);
+    if (reparsed.ok) {
+      assert.equal(reparsed.parsed.method, 'chacha20-ietf-poly1305');
+      assert.equal(reparsed.parsed.network, 'ws');
+      assert.equal(reparsed.parsed.security, 'tls');
+      assert.equal(reparsed.parsed.path, '/ws');
+    }
+  }
+
+  assert.match(cfgKt, /private fun normalizeShadowsocksMethod\(/);
+  assert.match(cfgKt, /private fun isKnownShadowsocksMethod\(/);
+  assert.match(cfgKt, /if \(p\.scheme == "ss"\)/);
+  assert.match(cfgKt, /val ssPlugin: String = ""/);
+  assert.match(cfgKt, /val ssUot: Boolean = false/);
+  assert.match(engineGo, /func normalizeShadowsocksMethodGo\(/);
+
+  // 2. Leak-proof Exit IP & ISP/Datacenter lookup strictly inside Go tunnel
+  assert.match(engineGo, /func FetchExitIPInfoJSON\(\) string/);
+  assert.match(engineGo, /dialViaSocks5WithAuth\(socksAddr, addr, sUser, sPass, d\)/);
+  assert.match(jniGo, /Java_org_ramer_client_RamerNative_fetchExitIpInfoJson/);
+  assert.match(nativeKt, /external fun fetchExitIpInfoJson\(\): String/);
+  const fetchFnStart = mainKt.indexOf('private fun fetchLiveIpInfoAsync(');
+  const fetchFnBody = mainKt.slice(fetchFnStart, fetchFnStart + 2500);
+  assert.match(fetchFnBody, /RamerNative\.fetchExitIpInfoJson\(\)/);
+  const fetchFnCodeOnly = fetchFnBody.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.doesNotMatch(fetchFnCodeOnly, /openConnection\(/);
+  assert.match(mainKt, /دیتاسنتر \/ سازمان/);
+  assert.match(mainKt, /ارائه‌دهنده \(ISP\)/);
+
+  // 3. Real 177-country bordered interactive 3D SLERP GlobeRouteView
+  const countries = JSON.parse(bordersJson) as Array<{ c: string; p: number[][] }>;
+  assert.ok(countries.length >= 170, `Expected >=170 countries, got ${countries.length}`);
+  assert.ok(countries.some((x) => x.c === 'IR'), 'Missing Iran border');
+  assert.ok(countries.some((x) => x.c === 'DE'), 'Missing Germany border');
+  assert.ok(countries.some((x) => x.c === 'US'), 'Missing US border');
+  assert.match(globeKt, /world_borders\.json/);
+  assert.match(globeKt, /onTouchEvent/);
+  assert.match(globeKt, /haversineKm/);
+  assert.match(globeKt, /sinOmega/);
+
+  // 4. CI builds real Tor PT binaries & fetches Xray geoip/geosite + TorProcessManager fixes
+  assert.match(wf, /libsnowflake\.so/);
+  assert.match(wf, /liblyrebird\.so/);
+  assert.match(wf, /Loyalsoldier\/v2ray-rules-dat/);
+  assert.match(wf, /geoip\.dat/);
+  assert.match(wf, /geosite\.dat/);
+  assert.match(vpnSvc, /XRAY_LOCATION_ASSET/);
+  assert.match(torMgr, /activeUsesSnowflake/);
+  assert.match(torMgr, /activeUsesLyrebird/);
+  assert.match(torMgr, /meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel/);
+  assert.match(torMgr, /env\["TMPDIR"\]/);
 });

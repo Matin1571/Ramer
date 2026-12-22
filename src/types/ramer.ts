@@ -157,6 +157,8 @@ export interface ParsedProxyUri {
   snellVersion?: number;
   snellObfs?: string;
   snellObfsHost?: string;
+  ssPlugin?: string;
+  ssUot?: boolean;
   rawConfigText?: string;
   rawXrayJson?: string;
 }

@@ -247,6 +247,16 @@ func Java_org_ramer_client_RamerNative_measureLivePing(env *C.JNIEnv, cls C.jcla
 	return returnCStringToJava(env, transport.MeasureLivePingJSON())
 }
 
+//export Java_org_ramer_client_RamerNative_fetchExitIpInfoJson
+func Java_org_ramer_client_RamerNative_fetchExitIpInfoJson(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, `{"ok":false,"error":"panic recovered"}`)
+		}
+	}()
+	return returnCStringToJava(env, transport.FetchExitIPInfoJSON())
+}
+
 //export Java_org_ramer_client_RamerNative_version
 func Java_org_ramer_client_RamerNative_version(env *C.JNIEnv, cls C.jclass) (out C.jstring) {
 	defer func() {
