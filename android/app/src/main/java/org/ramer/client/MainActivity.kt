@@ -8569,6 +8569,7 @@ class MainActivity : AppCompatActivity() {
         val rowBgSelected = if (isDayTheme) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
         val labelColor = if (isDayTheme) "#1E293B" else "#E2E8F0"
         val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
         savedIkev2Servers.forEach { item ->
             val id = item.optString("id", item.optString("host"))
             val name = item.optString("name", "").ifEmpty { item.optString("host") }

@@ -4287,6 +4287,10 @@ test('v1.3.8 addendum: Sing-Box subscription fallback & node extraction, compact
   assert.match(subPingBody, /minHeight = 0/);
   assert.match(subPingBody, /dp\(30\)/);
   assert.doesNotMatch(xml, /تست پینگ همه \(Real Delay\)/);
+  const ikeListIdx = mainKt.indexOf('private fun renderSavedIkev2List()');
+  assert.ok(ikeListIdx > 0);
+  const ikeListHead = mainKt.slice(ikeListIdx, ikeListIdx + 1500);
+  assert.match(ikeListHead, /fun dp\(v: Int\): Int = \(v \* d\)\.toInt\(\)/);
 
   // 3. Auto-restart watchdog: 30s for DNS tunnel modes, 45s for all other protocols
   assert.match(vpnSvc, /private val DNS_TUNNEL_MODES = setOf/);
