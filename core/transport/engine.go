@@ -1326,13 +1326,15 @@ func fetchPlainCountryOverConn(rawConn net.Conn, host, path string) string {
 }
 
 func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) string {
+	// Always prefer true GeoIP endpoints before Cloudflare anycast trace (1.1.1.1/cdn-cgi/trace),
+	// which can report a neighboring PoP (e.g., SG for an Indian exit IP).
 	if c, err := dialTarget("api.country.is:443"); err == nil {
 		if cc := fetchCountryIsOverConn(c); cc != "" {
 			return cc
 		}
 	}
-	if c, err := dialTarget("1.1.1.1:443"); err == nil {
-		if cc := fetchCloudflareTraceCountry(c); cc != "" {
+	if c, err := dialTarget("ipinfo.io:443"); err == nil {
+		if cc := fetchPlainCountryOverConn(c, "ipinfo.io", "/country"); cc != "" {
 			return cc
 		}
 	}
@@ -1341,8 +1343,8 @@ func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) stri
 			return cc
 		}
 	}
-	if c, err := dialTarget("ipinfo.io:443"); err == nil {
-		if cc := fetchPlainCountryOverConn(c, "ipinfo.io", "/country"); cc != "" {
+	if c, err := dialTarget("1.1.1.1:443"); err == nil {
+		if cc := fetchCloudflareTraceCountry(c); cc != "" {
 			return cc
 		}
 	}
@@ -2084,6 +2086,45 @@ func jsonToInt(v any, fallback int) int {
 	return fallback
 }
 
+func normalizeRealityShortIdGo(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') {
+			b.WriteRune(r)
+			if b.Len() >= 16 {
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
+func extractSingBoxEchConfigGo(tlsMap map[string]any) string {
+	echMap, ok := tlsMap["ech"].(map[string]any)
+	if !ok || echMap == nil {
+		return ""
+	}
+	if en, _ := echMap["enabled"].(bool); !en {
+		return ""
+	}
+	if cfgStr, okS := echMap["config"].(string); okS {
+		return strings.TrimSpace(cfgStr)
+	}
+	if cfgArr, okA := echMap["config"].([]any); okA && len(cfgArr) > 0 {
+		parts := make([]string, 0, len(cfgArr))
+		for _, item := range cfgArr {
+			if s, okS := item.(string); okS {
+				if t := strings.TrimSpace(s); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
 func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	if ob == nil {
 		return nil, false
@@ -2116,13 +2157,19 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	}
 
 	xrayOut := map[string]any{"tag": tag}
+	ssPluginNet, ssPluginSec, ssPluginHost, ssPluginSni, ssPluginPath, ssPluginService, ssPluginAlpn, ssPluginFp := "", "", "", "", "", "", "", ""
 	switch sbType {
 	case "vless":
 		xrayOut["protocol"] = "vless"
 		uuid, _ := ob["uuid"].(string)
+		enc, _ := ob["encryption"].(string)
+		encVal := "none"
+		if isValidVlessEncryption(enc) {
+			encVal = strings.TrimSpace(enc)
+		}
 		user := map[string]any{
 			"id":         strings.TrimSpace(uuid),
-			"encryption": "none",
+			"encryption": encVal,
 		}
 		if flow, _ := ob["flow"].(string); strings.TrimSpace(flow) != "" {
 			user["flow"] = strings.TrimSpace(flow)
@@ -2183,6 +2230,54 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 		xrayOut["settings"] = map[string]any{
 			"servers": []any{srvMap},
 		}
+		pName, _ := ob["plugin"].(string)
+		pOptsRaw, _ := ob["plugin_opts"].(string)
+		pName = strings.ToLower(strings.TrimSpace(pName))
+		pOptsRaw = strings.TrimSpace(pOptsRaw)
+		if pName != "" && pOptsRaw != "" {
+			pOpts := map[string]string{}
+			for _, seg := range strings.Split(pOptsRaw, ";") {
+				if idx := strings.IndexByte(seg, '='); idx > 0 {
+					k := strings.ToLower(strings.TrimSpace(seg[:idx]))
+					v := strings.TrimSpace(seg[idx+1:])
+					pOpts[k] = v
+				} else if t := strings.ToLower(strings.TrimSpace(seg)); t != "" {
+					pOpts[t] = "true"
+				}
+			}
+			if strings.Contains(pName, "v2ray-plugin") {
+				switch strings.ToLower(pOpts["mode"]) {
+				case "grpc":
+					ssPluginNet = "grpc"
+				case "quic":
+					ssPluginNet = "quic"
+				default:
+					ssPluginNet = "ws"
+				}
+				if tv, okT := pOpts["tls"]; okT && tv != "false" && tv != "0" && tv != "no" {
+					ssPluginSec = "tls"
+				}
+				ssPluginHost = pOpts["host"]
+				ssPluginSni = pOpts["sni"]
+				if ssPluginSni == "" {
+					ssPluginSni = ssPluginHost
+				}
+				ssPluginAlpn = pOpts["alpn"]
+				ssPluginFp = pOpts["fp"]
+				ssPluginService = pOpts["servicename"]
+				if ssPluginService == "" {
+					ssPluginService = pOpts["service-name"]
+				}
+				if p := pOpts["path"]; p != "" {
+					if !strings.HasPrefix(p, "/") {
+						p = "/" + p
+					}
+					ssPluginPath = p
+				}
+			} else if strings.Contains(pName, "obfs") && strings.EqualFold(pOpts["obfs"], "tls") {
+				ssPluginSni = pOpts["obfs-host"]
+			}
+		}
 	case "socks", "http":
 		xrayOut["protocol"] = sbType
 		srv := map[string]any{"address": server, "port": port}
@@ -2196,25 +2291,36 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	}
 
 	stream := map[string]any{"network": "tcp", "security": "none"}
-	if tlsMap, ok := ob["tls"].(map[string]any); ok && tlsMap != nil {
+	tlsMap, hasTlsMap := ob["tls"].(map[string]any)
+	if hasTlsMap && tlsMap != nil {
 		enabled, _ := tlsMap["enabled"].(bool)
 		if enabled {
 			sni, _ := tlsMap["server_name"].(string)
+			fp := ""
+			if utls, okU := tlsMap["utls"].(map[string]any); okU {
+				utlsEn := true
+				if b, hasEn := utls["enabled"].(bool); hasEn {
+					utlsEn = b
+				}
+				if utlsEn {
+					if f, _ := utls["fingerprint"].(string); f != "" {
+						fp = f
+					}
+				}
+			}
+			echCfg := extractSingBoxEchConfigGo(tlsMap)
 			if realityMap, okR := tlsMap["reality"].(map[string]any); okR && realityMap != nil && realityMap["enabled"] == true {
 				stream["security"] = "reality"
 				pub, _ := realityMap["public_key"].(string)
 				sid, _ := realityMap["short_id"].(string)
-				fp := "chrome"
-				if utls, okU := tlsMap["utls"].(map[string]any); okU {
-					if f, _ := utls["fingerprint"].(string); f != "" {
-						fp = f
-					}
+				if fp == "" {
+					fp = "chrome"
 				}
 				stream["realitySettings"] = map[string]any{
 					"serverName":  sni,
 					"fingerprint": fp,
 					"publicKey":   pub,
-					"shortId":     sid,
+					"shortId":     normalizeRealityShortIdGo(sid),
 					"spiderX":     "/",
 				}
 			} else {
@@ -2227,15 +2333,42 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 				if alpn, okA := tlsMap["alpn"].([]any); okA && len(alpn) > 0 {
 					tlsSet["alpn"] = alpn
 				}
-				if utls, okU := tlsMap["utls"].(map[string]any); okU {
-					if f, _ := utls["fingerprint"].(string); f != "" {
-						tlsSet["fingerprint"] = f
-					}
+				if fp != "" {
+					tlsSet["fingerprint"] = fp
+				}
+				if echCfg != "" {
+					tlsSet["echConfigList"] = echCfg
 				}
 				stream["tlsSettings"] = tlsSet
 			}
 		}
+	} else if ssPluginSec == "tls" {
+		stream["security"] = "tls"
+		sni := ssPluginSni
+		if sni == "" {
+			sni = server
+		}
+		tlsSet := map[string]any{"serverName": sni}
+		if ssPluginFp != "" {
+			tlsSet["fingerprint"] = ssPluginFp
+		}
+		if ssPluginAlpn != "" {
+			var arr []any
+			for _, part := range strings.Split(ssPluginAlpn, ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					arr = append(arr, t)
+				}
+			}
+			if len(arr) > 0 {
+				tlsSet["alpn"] = arr
+			}
+		}
+		stream["tlsSettings"] = tlsSet
+	} else if sbType == "trojan" {
+		stream["security"] = "tls"
+		stream["tlsSettings"] = map[string]any{"serverName": server}
 	}
+
 	if trMap, ok := ob["transport"].(map[string]any); ok && trMap != nil {
 		trType, _ := trMap["type"].(string)
 		trType = strings.ToLower(strings.TrimSpace(trType))
@@ -2246,24 +2379,52 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 		switch trType {
 		case "ws":
 			stream["network"] = "ws"
+			if maxEd := jsonToInt(trMap["max_early_data"], 0); maxEd > 0 && !strings.Contains(path, "ed=") {
+				sep := "?"
+				if strings.Contains(path, "?") {
+					sep = "&"
+				}
+				path = fmt.Sprintf("%s%sed=%d", path, sep, maxEd)
+			}
 			wsSet := map[string]any{"path": path}
-			if hdrs, okH := trMap["headers"].(map[string]any); okH {
-				wsSet["headers"] = hdrs
+			if hdrs, okH := trMap["headers"].(map[string]any); okH && len(hdrs) > 0 {
+				normHdrs := map[string]any{}
+				for k, v := range hdrs {
+					if strings.EqualFold(k, "host") {
+						if arr, okA := v.([]any); okA && len(arr) > 0 {
+							normHdrs["Host"] = arr[0]
+						} else {
+							normHdrs["Host"] = v
+						}
+					} else {
+						normHdrs[k] = v
+					}
+				}
+				wsSet["headers"] = normHdrs
 			}
 			stream["wsSettings"] = wsSet
 		case "grpc":
 			stream["network"] = "grpc"
 			sn, _ := trMap["service_name"].(string)
-			stream["grpcSettings"] = map[string]any{"serviceName": sn}
-		case "http":
-			stream["network"] = "http"
-			httpSet := map[string]any{"path": path}
-			if h, okH := trMap["host"].([]any); okH {
-				httpSet["host"] = h
-			} else if hs, okS := trMap["host"].(string); okS && hs != "" {
-				httpSet["host"] = []any{hs}
+			grpcSet := map[string]any{"serviceName": sn}
+			if auth, _ := trMap["authority"].(string); strings.TrimSpace(auth) != "" {
+				grpcSet["authority"] = strings.TrimSpace(auth)
 			}
-			stream["httpSettings"] = httpSet
+			if pws, _ := trMap["permit_without_stream"].(bool); pws {
+				grpcSet["multiMode"] = true
+			}
+			stream["grpcSettings"] = grpcSet
+		case "http", "h2":
+			stream["network"] = "xhttp"
+			xhSet := map[string]any{"path": path, "mode": "stream-one"}
+			if h, okH := trMap["host"].([]any); okH && len(h) > 0 {
+				if hs, _ := h[0].(string); hs != "" {
+					xhSet["host"] = hs
+				}
+			} else if hs, okS := trMap["host"].(string); okS && hs != "" {
+				xhSet["host"] = hs
+			}
+			stream["xhttpSettings"] = xhSet
 		case "httpupgrade":
 			stream["network"] = "httpupgrade"
 			huSet := map[string]any{"path": path}
@@ -2271,7 +2432,7 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 				huSet["host"] = hs
 			}
 			stream["httpupgradeSettings"] = huSet
-		case "xhttp":
+		case "xhttp", "splithttp":
 			stream["network"] = "xhttp"
 			xhSet := map[string]any{"path": path}
 			if hs, okS := trMap["host"].(string); okS && hs != "" {
@@ -2282,6 +2443,24 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 			}
 			stream["xhttpSettings"] = xhSet
 		}
+	} else if ssPluginNet == "ws" {
+		stream["network"] = "ws"
+		p := ssPluginPath
+		if p == "" {
+			p = "/"
+		}
+		wsSet := map[string]any{"path": p}
+		if ssPluginHost != "" {
+			wsSet["headers"] = map[string]any{"Host": ssPluginHost}
+		}
+		stream["wsSettings"] = wsSet
+	} else if ssPluginNet == "grpc" {
+		stream["network"] = "grpc"
+		sn := ssPluginService
+		if sn == "" {
+			sn = strings.TrimPrefix(ssPluginPath, "/")
+		}
+		stream["grpcSettings"] = map[string]any{"serviceName": sn}
 	}
 	xrayOut["streamSettings"] = stream
 	return xrayOut, true
@@ -2427,6 +2606,26 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 			}
 		}
 
+		// Normalize Reality shortId and WS Host header capitalization for Xray v26
+		if rSet, okR := stream["realitySettings"].(map[string]any); okR && rSet != nil {
+			if sid, hasSid := rSet["shortId"].(string); hasSid {
+				rSet["shortId"] = normalizeRealityShortIdGo(sid)
+			}
+		}
+		if wsSet, okW := stream["wsSettings"].(map[string]any); okW && wsSet != nil {
+			if hdrs, okH := wsSet["headers"].(map[string]any); okH && hdrs != nil {
+				for k, v := range hdrs {
+					if strings.EqualFold(k, "host") && k != "Host" {
+						delete(hdrs, k)
+						if _, hasCanon := hdrs["Host"]; !hasCanon {
+							hdrs["Host"] = v
+						}
+						break
+					}
+				}
+			}
+		}
+
 		// Xray v26 removed allowInsecure (error after 2026-06-01) and verifyPeerCertInNames
 		if tlsSet, okT := stream["tlsSettings"].(map[string]any); okT && tlsSet != nil {
 			delete(tlsSet, "allowInsecure")
@@ -2538,6 +2737,11 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 		for _, item := range servers {
 			if sMap, okM := item.(map[string]any); okM && sMap != nil {
 				sMap["port"] = jsonToInt(sMap["port"], 443)
+				if normProto == "shadowsocks" {
+					if mRaw, _ := sMap["method"].(string); strings.TrimSpace(mRaw) != "" {
+						sMap["method"] = normalizeShadowsocksMethodGo(mRaw)
+					}
+				}
 				if normProto == "socks" || normProto == "http" {
 					if usersRaw, hasU := sMap["users"].([]any); hasU {
 						filtered := make([]any, 0, len(usersRaw))
@@ -7199,19 +7403,53 @@ func FetchExitIPInfoJSON() string {
 		return encodeErr("tunnel not ready")
 	}
 
-	socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
-	if strings.TrimSpace(socksAddr) == "" {
-		if activeTarget, ok := activeSocksTarget.Load().(string); ok {
-			socksAddr = strings.TrimSpace(activeTarget)
-			sUser, sPass = "", ""
+	var tunnelDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	if eng.profile.ProxyViaWarpInWarp {
+		if wgN := eng.getActiveMciWgNet(); wgN != nil {
+			tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return wgN.DialContext(ctx, network, addr)
+			}
+		}
+	} else {
+		switch eng.profile.Mode {
+		case "aether", "warp":
+			if wgN := eng.getActiveMciWgNet(); wgN != nil {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return wgN.DialContext(ctx, network, addr)
+				}
+			}
+		case "ikev2", "relay", "ikev2-eap":
+			if ikSess := eng.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return ikSess.tnet.DialContext(ctx, network, addr)
+				}
+			}
+		case "wireguard", "wg", "amneziawg", "awg":
+			if awgSess := eng.getAmneziaSess(); awgSess != nil {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return awgSess.Dial(ctx, network, addr)
+				}
+			}
+		default:
+			if isDnsTunnelMode(eng.profile.Mode) {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return eng.dialDnsTunnelTarget(ctx, addr)
+				}
+			}
 		}
 	}
-	if strings.TrimSpace(socksAddr) == "" {
-		return encodeErr("active proxy address unavailable")
-	}
-
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if tunnelDial == nil {
+		socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
+		if strings.TrimSpace(socksAddr) == "" {
+			if activeTarget, ok := activeSocksTarget.Load().(string); ok {
+				socksAddr = strings.TrimSpace(activeTarget)
+				sUser, sPass = "", ""
+			}
+		}
+		if strings.TrimSpace(socksAddr) == "" {
+			return encodeErr("active proxy address unavailable")
+		}
+		tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			d := 9 * time.Second
 			if dl, ok := ctx.Deadline(); ok {
 				if rem := time.Until(dl); rem > 0 && rem < d {
@@ -7219,7 +7457,11 @@ func FetchExitIPInfoJSON() string {
 				}
 			}
 			return dialViaSocks5WithAuth(socksAddr, addr, sUser, sPass, d)
-		},
+		}
+	}
+
+	transport := &http.Transport{
+		DialContext: tunnelDial,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    getRamerVerifiedRootCAs(),
@@ -7237,7 +7479,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.7")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.8")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -7490,6 +7732,54 @@ func FetchExitIPInfoJSON() string {
 		}
 	}
 
+	// 5) freeipapi.com/api/json — reliable HTTPS fallback (also handles WARP/Aether exits well)
+	if merged.IP == "" || merged.CountryCode == "" || merged.ISP == "" || merged.Org == "" {
+		if obj := fetchMap("https://freeipapi.com/api/json"); obj != nil {
+			ip := strField(obj, "ipAddress")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "freeipapi.com")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "countryCode")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "countryName"))
+				mergeIfEmpty(&merged.City, strField(obj, "cityName"))
+				mergeIfEmpty(&merged.Region, strField(obj, "regionName"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				if boolField(obj, "isProxy") {
+					addUniqueFlag(&flags, "Proxy")
+				}
+			}
+		}
+	}
+
+	// 6) api.ip.sb/geoip — strong Cloudflare/WARP-friendly ISP/ASN/country fallback
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || merged.CountryCode == "" {
+		if obj := fetchMap("https://api.ip.sb/geoip"); obj != nil {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ip.sb")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				mergeIfEmpty(&merged.ISP, strField(obj, "isp"))
+				mergeIfEmpty(&merged.Org, strField(obj, "organization"))
+				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
+			}
+		}
+	}
+
 	if merged.IP == "" {
 		return encodeErr("exit ip lookup failed via active tunnel")
 	}
@@ -7499,7 +7789,16 @@ func FetchExitIPInfoJSON() string {
 	if merged.ISP == "" && merged.Org != "" {
 		merged.ISP = merged.Org
 	}
-	if len(flags) == 0 {
+	// Classify IP type accurately across hosting/ISP/residential/mobile/business signals (never any quality score).
+	hasPrimaryType := false
+	for _, f := range flags {
+		if f == "Data Center / Hosting" || f == "Residential / ISP" || f == "Mobile" ||
+			f == "Business" || f == "Business / Education" || f == "Business / Government" {
+			hasPrimaryType = true
+			break
+		}
+	}
+	if !hasPrimaryType {
 		combined := strings.ToLower(merged.Org + " " + merged.ISP)
 		dcHints := []string{
 			"hetzner", "ovh", "digitalocean", "cloudflare", "amazon", "aws", "google cloud",
@@ -7508,12 +7807,23 @@ func FetchExitIPInfoJSON() string {
 			"dedicated", "colocation", "colo", "leaseweb", "frantech", "buyvm", "kamatera",
 			"ionos", "gcore", "upcloud", "fastly", "packethub", "datacamp", "tzulo", "zenlayer",
 			"datapacket", "melbicom", "aeza", "stark industries", "worldstream", "nforce",
+			"hostinger", "namecheap", "godaddy", "softlayer", "ibm cloud", "alibaba", "tencent",
+			"psychz", "quadranet", "colocrossing", "multacom", "cogent", "serverius", "vult",
+			"cdn77", "bunnyway", "cherry servers", "netcup", "timeweb", "pq hosting", "hostkey",
+			"xtom", "misaka", "greencloud", "racknerd", "dedipath", "virtua", "hosthatch",
+		}
+		mobHints := []string{
+			"mobile", "cellular", "wireless", "lte", "5g", "t-mobile", "vodafone", "verizon wireless",
+			"at&t mobility", "sprint", "o2 ", "ee limited", "three ", "docomo", "softbank",
 		}
 		resHints := []string{
-			"telecom", "telekom", "vodafone", "comcast", "verizon", "at&t", "orange",
-			"broadband", "cable", "fiber", "dsl", "residential", "mobile", "cellular",
-			"wireless", "lte", "5g", "t-mobile", "telefonica", "deutsche glasfaser",
-			"british telecom", "bt group", "virgin media", "rogers", "bell canada",
+			"telecom", "telekom", "comcast", "verizon", "at&t", "orange", "broadband", "cable",
+			"fiber", "fibre", "dsl", "residential", "telefonica", "deutsche glasfaser",
+			"british telecom", "bt group", "virgin media", "rogers", "bell canada", "charter",
+			"spectrum", "cox communications", "centurylink", "frontier", "telstra", "optus",
+			"sky broadband", "talktalk", "swisscom", "kpn", "ziggo", "free sas", "bouygues",
+			"sfr", "fastweb", "tim s.p.a", "movistar", "jio", "airtel", "bsnl", "singtel",
+			"starhub", "m1 limited", "turkcell", "turk telekom", "etisalat", "du telecom",
 		}
 		matchedHint := false
 		for _, kw := range dcHints {
@@ -7521,6 +7831,15 @@ func FetchExitIPInfoJSON() string {
 				addUniqueFlag(&flags, "Data Center / Hosting")
 				matchedHint = true
 				break
+			}
+		}
+		if !matchedHint {
+			for _, kw := range mobHints {
+				if strings.Contains(combined, kw) {
+					addUniqueFlag(&flags, "Mobile")
+					matchedHint = true
+					break
+				}
 			}
 		}
 		if !matchedHint {
@@ -7532,12 +7851,15 @@ func FetchExitIPInfoJSON() string {
 				}
 			}
 		}
-		if !matchedHint && combined != " " && strings.TrimSpace(combined) != "" {
+		if !matchedHint && strings.TrimSpace(combined) != "" {
 			addUniqueFlag(&flags, "Business")
 		}
 	}
 	if isTorMode(eng.profile.Mode) {
 		addUniqueFlag(&flags, "Tor")
+	}
+	if isValidIsoCountry(merged.CountryCode) {
+		eng.activeCountry.Store(merged.CountryCode)
 	}
 	merged.IPTypeLabel = strings.Join(flags, " · ")
 	merged.Source = strings.Join(sources, "+")

@@ -4357,7 +4357,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="پل‌های استاندارد (vanilla)، Snowflake، obfs4 و WebTunnel به‌صورت داخلی در نسخه نصبی پشتیبانی می‌شوند."
+                                android:text="پل‌های استاندارد (vanilla)، obfs4 و WebTunnel به‌صورت داخلی در نسخه نصبی پشتیبانی می‌شوند."
                                 android:textColor="#A78BFA"
                                 android:textSize="10.2sp" />
 
@@ -4762,7 +4762,7 @@
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
-                                android:text="تست پینگ همه (Real Delay)"
+                                android:text="تست پینگ"
                                 android:textAllCaps="false"
                                 android:textColor="#38BDF8"
                                 android:textSize="11sp"

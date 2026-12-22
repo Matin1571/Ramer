@@ -258,10 +258,10 @@ class GlobeRouteView @JvmOverloads constructor(
         )
         canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
 
-        // Compute view center between Iran and exit country (+ gentle drift + interactive drag)
-        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
-        val centerLonRad = midpointLonRad(originLon, destLon) + idleSway + dragYawOffset
-        val baseLatRad = (((originLat + destLat) * 0.5).coerceIn(-30.0, 50.0)) * PI / 180.0
+        // Center globe directly on the connected exit country (+ gentle drift + interactive drag)
+        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.028
+        val centerLonRad = (destLon * PI / 180.0) + idleSway + dragYawOffset
+        val baseLatRad = (destLat.coerceIn(-45.0, 58.0)) * PI / 180.0
         val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
         // 4) Volumetric ocean sphere
@@ -312,20 +312,16 @@ class GlobeRouteView @JvmOverloads constructor(
         destBorderPaint.strokeWidth = 1.4f * d
         destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
 
-        val highlightedOrigin = ArrayList<CountryShape>(2)
         val highlightedDest = ArrayList<CountryShape>(2)
 
         for (country in countries) {
-            when (country.code) {
-                "IR" -> highlightedOrigin.add(country)
-                destCode -> highlightedDest.add(country)
-                else -> drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
+            if (country.code == destCode) {
+                highlightedDest.add(country)
+            } else {
+                drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
             }
         }
-        // Draw highlighted Iran & destination country on top so their borders glow cleanly
-        for (c in highlightedOrigin) {
-            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, originFillPaint, originBorderPaint)
-        }
+        // Highlight connected destination country cleanly on top
         for (c in highlightedDest) {
             drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, destFillPaint, destBorderPaint)
         }
@@ -363,116 +359,12 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, rimPaint)
         rimPaint.shader = null
 
-        // 9) True 3D spherical great-circle (SLERP) elevated arc from Iran -> exit country
-        val v1 = latLonToVec(originLat, originLon)
-        val v2 = latLonToVec(destLat, destLon)
-        val dot = (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]).coerceIn(-1.0, 1.0)
-        val omega = acos(dot).coerceAtLeast(0.02)
-        val sinOmega = sin(omega).coerceAtLeast(0.0001)
-        val maxAlt = (omega / PI * 0.62).coerceIn(0.14, 0.42)
-
-        arcPath.reset()
-        var arcStarted = false
-        for (i in 0..ARC_STEPS) {
-            val t = i.toDouble() / ARC_STEPS
-            val w1 = sin((1.0 - t) * omega) / sinOmega
-            val w2 = sin(t * omega) / sinOmega
-            val vx = v1[0] * w1 + v2[0] * w2
-            val vy = v1[1] * w1 + v2[1] * w2
-            val vz = v1[2] * w1 + v2[2] * w2
-            val norm = sqrt(vx * vx + vy * vy + vz * vz).coerceAtLeast(1e-6)
-            val alt = 1.0 + maxAlt * sin(PI * t)
-            val px3 = (vx / norm) * alt
-            val py3 = (vy / norm) * alt
-            val pz3 = (vz / norm) * alt
-            val proj = projectVec3d(px3, py3, pz3, cx, cy, r, centerLatRad, centerLonRad)
-            slerpPts[i * 3] = proj.first
-            slerpPts[i * 3 + 1] = proj.second
-            slerpPts[i * 3 + 2] = if (proj.third >= -0.05) 1f else 0f
-            if (!arcStarted) {
-                arcPath.moveTo(proj.first, proj.second)
-                arcStarted = true
-            } else {
-                arcPath.lineTo(proj.first, proj.second)
-            }
-        }
-
-        // Faint dashed full geodesic base
-        arcBasePaint.strokeWidth = 1.6f * d
-        arcBasePaint.color = if (isDay) Color.argb(115, 13, 148, 136) else Color.argb(105, 110, 231, 183)
-        arcBasePaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 4f * d), -animPhase * 34f * d)
-        canvas.drawPath(arcPath, arcBasePaint)
-        arcBasePaint.pathEffect = null
-
-        // Multi-pass animated neon comet trail
-        val headIdx = ((animPhase * 1.12f).coerceIn(0f, 1f) * ARC_STEPS).toInt().coerceIn(1, ARC_STEPS)
-        val tailLenSteps = (ARC_STEPS * 0.42f).toInt().coerceAtLeast(6)
-        val tailStart = max(0, headIdx - tailLenSteps)
-        val span = (headIdx - tailStart).coerceAtLeast(1)
-
-        // Outer soft bloom path
-        reusablePath.reset()
-        for (i in tailStart..headIdx) {
-            val sx = slerpPts[i * 3]
-            val sy = slerpPts[i * 3 + 1]
-            if (i == tailStart) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
-        }
-        arcGlowPaint.strokeWidth = 6.2f * d
-        arcGlowPaint.color = Color.argb(62, 52, 211, 153)
-        canvas.drawPath(reusablePath, arcGlowPaint)
-
-        // Graded comet segments (amber tail -> emerald mid -> cyan-white head)
-        for (i in tailStart until headIdx) {
-            val frac = (i - tailStart).toFloat() / span.toFloat()
-            val alpha = (40 + frac * 215).toInt().coerceIn(40, 255)
-            val cr = (245 + (56 - 245) * frac).toInt().coerceIn(0, 255)
-            val cg = (158 + (248 - 158) * frac).toInt().coerceIn(0, 255)
-            val cb = (11 + (214 - 11) * frac).toInt().coerceIn(0, 255)
-            arcGlowPaint.strokeWidth = (1.6f + frac * 1.7f) * d
-            arcGlowPaint.color = Color.argb(alpha, cr, cg, cb)
-            canvas.drawLine(
-                slerpPts[i * 3], slerpPts[i * 3 + 1],
-                slerpPts[(i + 1) * 3], slerpPts[(i + 1) * 3 + 1],
-                arcGlowPaint
-            )
-        }
-
-        // Sparkling packet orb
-        val hx = slerpPts[headIdx * 3]
-        val hy = slerpPts[headIdx * 3 + 1]
-        pinPaint.color = Color.argb(95, 56, 189, 248)
-        canvas.drawCircle(hx, hy, 7.2f * d, pinPaint)
-        pinPaint.color = Color.argb(180, 110, 231, 183)
-        canvas.drawCircle(hx, hy, 4.4f * d, pinPaint)
-        pinPaint.color = Color.WHITE
-        canvas.drawCircle(hx, hy, 2.3f * d, pinPaint)
-
-        // 10) Origin (Iran) & Destination pins with double pulsing rings & sleek pill badges
-        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
+        // 9) Connected destination country pulsing radar pin & sleek badge (no origin arc)
         val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
-        val origVisible = project3d(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
         val destVisible = project3d(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), animPhase, d, destVisible)
 
-        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d, origVisible)
-        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d, destVisible)
-
-        // 11) Subtle great-circle distance badge & drag hint in corners
-        val distKm = haversineKm(originLat, originLon, destLat, destLon).toInt()
-        if (distKm > 10) {
-            val distText = String.format(Locale.US, "%,d km", distKm)
-            metaTextPaint.textSize = 9.5f * d
-            metaTextPaint.textAlign = Paint.Align.LEFT
-            val tw = metaTextPaint.measureText(distText)
-            tempRect.set(10f * d, h - 25f * d, 10f * d + tw + 14f * d, h - 8f * d)
-            badgeBgPaint.color = if (isDay) Color.argb(185, 255, 255, 255) else Color.argb(150, 7, 20, 41)
-            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeBgPaint)
-            badgeStrokePaint.strokeWidth = 0.7f * d
-            badgeStrokePaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(95, 56, 189, 248)
-            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeStrokePaint)
-            metaTextPaint.color = if (isDay) Color.parseColor("#0F172A") else Color.parseColor("#BAE6FD")
-            canvas.drawText(distText, 17f * d, h - 13.5f * d, metaTextPaint)
-        }
-
+        // 10) Subtle drag hint in corner
         metaTextPaint.textSize = 8.8f * d
         metaTextPaint.textAlign = Paint.Align.RIGHT
         metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)

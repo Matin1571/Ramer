@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.7';
+  const safeVersion = cfg.version.trim() || '1.3.8';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -131,7 +131,7 @@ jobs:
           fi
           echo "RAMER_SUPPORTED_ABIS=$SUPPORTED_ABIS" >> "$GITHUB_ENV"
 
-      - name: Build Tor Pluggable Transports Multi-ABI (libsnowflake.so & liblyrebird.so)
+      - name: Build Tor Pluggable Transport Multi-ABI (liblyrebird.so)
         env:
           GOTOOLCHAIN: auto
           GOPROXY: https://proxy.golang.org,direct
@@ -142,7 +142,7 @@ jobs:
             NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
           fi
           if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
-            echo "ERROR: Android NDK directory not found for building Tor pluggable transports."
+            echo "ERROR: Android NDK directory not found for building Tor pluggable transport."
             exit 1
           fi
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -155,8 +155,6 @@ jobs:
             local GIT_URL="$2"
             local GO_MOD="$3"
             local DEST="$4"
-            local ALT_GIT_URL="\${5:-}"
-            # 1) Try official Tor GitLab with retries
             for attempt in 1 2 3; do
               if git clone --depth 1 "$GIT_URL" "$DEST"; then
                 echo "Fetched $LABEL from $GIT_URL"
@@ -165,7 +163,6 @@ jobs:
               rm -rf "$DEST"
               sleep 2
             done
-            # 2) Fallback: fetch exact Go module tarball via proxy.golang.org CDN
             if [ -n "$GO_MOD" ]; then
               echo "Trying Go module proxy for $LABEL ($GO_MOD)..."
               local MOD_DIR
@@ -177,36 +174,14 @@ jobs:
                 return 0
               fi
             fi
-            # 3) Final fallback mirror if supplied
-            if [ -n "$ALT_GIT_URL" ]; then
-              for attempt in 1 2; do
-                if git clone --depth 1 "$ALT_GIT_URL" "$DEST"; then
-                  echo "Fetched $LABEL from mirror $ALT_GIT_URL"
-                  return 0
-                fi
-                rm -rf "$DEST"
-                sleep 2
-              done
-            fi
             return 1
           }
-
-          if ! fetch_pt_source \\
-            "snowflake" \\
-            "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake.git" \\
-            "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake/v2" \\
-            "$PT_WORK/snowflake" \\
-            "https://github.com/torproject/snowflake.git"; then
-            echo "ERROR: Could not fetch snowflake source from GitLab, Go proxy, or GitHub mirror."
-            exit 1
-          fi
 
           if ! fetch_pt_source \\
             "lyrebird" \\
             "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git" \\
             "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird" \\
-            "$PT_WORK/lyrebird" \\
-            ""; then
+            "$PT_WORK/lyrebird"; then
             echo "ERROR: Could not fetch lyrebird source (required for obfs4 + WebTunnel + meek_lite)."
             exit 1
           fi
@@ -253,7 +228,6 @@ jobs:
           }
 
           IFS=',' read -ra ABI_LIST <<< "\${RAMER_SUPPORTED_ABIS}"
-          SNOWFLAKE_COUNT=0
           LYREBIRD_COUNT=0
           LB_PKG="./cmd/lyrebird"
           if [ ! -d "$PT_WORK/lyrebird/cmd/lyrebird" ] && [ -d "$PT_WORK/lyrebird/obfs4proxy" ]; then
@@ -267,13 +241,6 @@ jobs:
               x86)         GOA="386";   GOARM_V=""; CC_N="i686-linux-android24-clang" ;;
               *) continue ;;
             esac
-            if build_pt_abi "$PT_WORK/snowflake" "./client" "libsnowflake.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
-              SNOWFLAKE_COUNT=$((SNOWFLAKE_COUNT + 1))
-            else
-              echo "ERROR: libsnowflake.so failed for $ABI"
-              if [ "$ABI" != "x86" ]; then exit 1; fi
-              rm -f "android/app/src/main/jniLibs/$ABI/libsnowflake.so"
-            fi
             if build_pt_abi "$PT_WORK/lyrebird" "$LB_PKG" "liblyrebird.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
               LYREBIRD_COUNT=$((LYREBIRD_COUNT + 1))
             else
@@ -282,11 +249,10 @@ jobs:
               rm -f "android/app/src/main/jniLibs/$ABI/liblyrebird.so"
             fi
           done
-          if [ "$SNOWFLAKE_COUNT" -eq 0 ] || [ "$LYREBIRD_COUNT" -eq 0 ]; then
-            echo "ERROR: Tor pluggable transport plugins were not built (snowflake=$SNOWFLAKE_COUNT, lyrebird=$LYREBIRD_COUNT)."
+          if [ "$LYREBIRD_COUNT" -eq 0 ]; then
+            echo "ERROR: Tor pluggable transport plugin liblyrebird.so was not built."
             exit 1
           fi
-          echo "RAMER_HAS_SNOWFLAKE=1" >> "$GITHUB_ENV"
           echo "RAMER_HAS_LYREBIRD=1" >> "$GITHUB_ENV"
           rm -rf "$PT_WORK"
 
@@ -497,12 +463,10 @@ jobs:
               for abi in expected_abis:
                   so_path = f"lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in {apk_path}"
-                  for pt_name in ("libsnowflake.so", "liblyrebird.so"):
-                      pt_path = f"lib/{abi}/{pt_name}"
-                      if abi != "x86":
-                          assert pt_path in names, f"Missing {pt_path} in {apk_path}"
-                  pt_present = [p for p in ("libsnowflake.so", "liblyrebird.so") if f"lib/{abi}/{p}" in names]
-                  print(f"ABI {abi} Tor PT plugins bundled: {pt_present}")
+                  pt_path = f"lib/{abi}/liblyrebird.so"
+                  if abi != "x86":
+                      assert pt_path in names, f"Missing {pt_path} in {apk_path}"
+                  print(f"ABI {abi} Tor PT plugin liblyrebird.so bundled: {pt_path in names}")
               arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
               assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"
               sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])
@@ -550,10 +514,9 @@ jobs:
               for abi in expected_abis:
                   so_path = f"base/lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in AAB"
-                  for pt_name in ("libsnowflake.so", "liblyrebird.so"):
-                      pt_path = f"base/lib/{abi}/{pt_name}"
-                      if abi != "x86":
-                          assert pt_path in names, f"Missing {pt_path} in AAB"
+                  pt_path = f"base/lib/{abi}/liblyrebird.so"
+                  if abi != "x86":
+                      assert pt_path in names, f"Missing {pt_path} in AAB"
               print(f"Verified AAB native libs OK: {expected_abis}")
           PYEOF
 
@@ -592,10 +555,14 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **تضمین قرارگیری واقعی افزونه‌های Tor (\\\`libsnowflake.so\\\` و \\\`liblyrebird.so\\\`) درون بسته نصبی:** به‌روزرسانی بیلد با فلگ‌های استاندارد Android PIE (\\\`-buildmode=pie -checklinkname=0\\\`)، افزودن دریافت جایگزین از پروکسی رسمی Go برای **Snowflake** و **Lyrebird** (\\\`obfs4\\\`، \\\`webtunnel\\\`، \\\`meek_lite\\\`)، اتصال خودکار خطوط پل چندخطی در \\\`TorProcessManager\\\` و **بررسی اجباری وجود هر دو فایل داخل APK/AAB نهایی**."
-            echo "- **بهبود حریم خصوصی و اطلاعات در پنجره کره زمین \\\`?\\\`:** نمایش مخفی‌شده بخش دوم و سوم آی‌پی خروجی (مثل \\\`185.*.*.45\\\`) و **کپی کامل آی‌پی واقعی هنگام لمس**، حذف کامل ردیف «مختصات» و جایگزینی آن با نمایش دقیق **نوع آی‌پی** (**Data Center / Hosting**، **Residential / ISP**، **Business** یا **Mobile**) به‌همراه دکمه تازه‌سازی (\\\`↻\\\`) و بدون نمایش امتیاز کیفیت IP."
-            echo "- **اصلاح اندازه دکمه‌های ردیف کانفیگ‌های تکی V2Ray:** کوچک و هماهنگ کردن دکمه حذف (\\\`✕\\\`) و دکمه تست پینگ در لیست کانفیگ‌های دستی V2Ray."
-            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.6 و 1.3.5:** رفع کامل باگ **Shadowsocks (SS-2022 / plugin / uot)** و فایل‌های \\\`geoip.dat\\\` / \\\`geosite.dat\\\`، استعلام ضدنشت آی‌پی خروجی از درون تونل هسته Go، کره زمین تعاملی با مرزهای واقعی ۱۷۷ کشور، جریان **«+ اضافه کردن دستی»** و منوی \\\`⋮\\\` در V2Ray و پشتیبانی از **AnyTLS** و **Snell v1–v3**."
+            echo "- **رفع باگ نمایش اشتباه پرچم کشور (مثلاً سنگاپور به‌جای هند):** تغییر اولویت تشخیص کشور در هسته Go تا سرویس‌های واقعی GeoIP (\\\`api.country.is\\\`، \\\`ipinfo.io\\\`، \\\`ifconfig.co\\\`) پیش از \\\`1.1.1.1/cdn-cgi/trace\\\` بررسی شوند و همگام‌سازی فوری پرچم و نام کشور صفحه اصلی با نتیجه واقعی پنجره \\\`?\\\`."
+            echo "- **پشتیبانی کامل اطلاعات IP و کره زمین در Aether + نمایش فقط کشور مقصد:** فعال‌سازی استعلام مستقیم اطلاعات IP از طریق تونل داخلی **Aether/WARP**، **IKEv2** و **WireGuard/AmneziaWG** به‌همراه منابع کمکی (\\\`freeipapi.com\\\` و \\\`api.ip.sb\\\`)؛ حذف نمایش «از ایران به...» و نمایش **فقط کشور متصل‌شده** در پنجره \\\`?\\\` برای تمام پروتکل‌ها."
+            echo "- **بهبود تشخیص نوع آی‌پی:** طبقه‌بندی دقیق‌تر **Data Center / Hosting**، **Residential / ISP**، **Business** و **Mobile** از چندین منبع HTTPS بدون نمایش امتیاز کیفیت IP."
+            echo "- **حذف Snowflake از Tor و سبک‌سازی برنامه:** حذف باینری حجیم \\\`libsnowflake.so\\\` (با حفظ کامل \\\`خودکار\\\`، \\\`مستقیم / Vanilla\\\`، \\\`obfs4\\\` و \\\`WebTunnel\\\` با \\\`liblyrebird.so\\\`) و پاک‌سازی فایل‌های اضافی و بی‌استفاده."
+            echo "- **دریافت هوشمند لینک اشتراک با سازگاری Sing-Box:** افزودن fallback خودکار با User-Agentهای \\\`SFA/1.11.0 (sing-box 1.11.0)\\\` و \\\`sing-box 1.11.0\\\` (هنگام خطا، پاسخ خالی یا پیام‌های «لطفاً در سینگ باکس بزنید») و استخراج تکی تمام نودهای \\\`outbounds\\\` و \\\`endpoints\\\` شامل VLESS/VMess/Trojan/Shadowsocks/AnyTLS/Snell/WireGuard."
+            echo "- **راه‌اندازی مجدد خودکار هنگام توقف ترافیک:** اگر اتصال **DNS** تا **۳۰ ثانیه** یا سایر پروتکل‌ها تا **۴۵ ثانیه** هیچ دیتایی رد و بدل نکنند، سرویس به‌صورت خودکار و بدون قطع نوتیفیکیشن کانفیگ را مجدداً راه‌اندازی می‌کند."
+            echo "- **دکمه‌های کوچک و تمیز پینگ و تکمیل هسته Xray/V2RayNG:** کوچک‌سازی و یکدست‌سازی دکمه «پینگ» در ردیف‌های اشتراک V2Ray، دستی و IKEv2؛ رفع باگ TLS پیش‌فرض در \\\`trojan://\\\`، پشتیبانی از پارامترهای کامل \\\`vmess://\\\` و نام‌های مستعار V2RayNG، نرمال‌سازی \\\`shortId\\\` و \\\`Host\\\`، \\\`max_early_data\\\`، \\\`ECH\\\`، \\\`gRPC authority\\\`، متد Shadowsocks در JSON و پلاگین‌ها در هسته Go و کاتلین."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.7 و 1.3.6:** مخفی‌سازی بخش دوم و سوم IP با کپی کامل آی‌پی واقعی، دکمه‌های کوچک ردیف کانفیگ‌های تکی V2Ray، رفع باگ **Shadowsocks (SS-2022 / plugin / uot)** و فایل‌های \\\`geoip.dat\\\` / \\\`geosite.dat\\\`."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -2648,10 +2615,10 @@ class GlobeRouteView @JvmOverloads constructor(
         )
         canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
 
-        // Compute view center between Iran and exit country (+ gentle drift + interactive drag)
-        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
-        val centerLonRad = midpointLonRad(originLon, destLon) + idleSway + dragYawOffset
-        val baseLatRad = (((originLat + destLat) * 0.5).coerceIn(-30.0, 50.0)) * PI / 180.0
+        // Center globe directly on the connected exit country (+ gentle drift + interactive drag)
+        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.028
+        val centerLonRad = (destLon * PI / 180.0) + idleSway + dragYawOffset
+        val baseLatRad = (destLat.coerceIn(-45.0, 58.0)) * PI / 180.0
         val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
         // 4) Volumetric ocean sphere
@@ -2702,20 +2669,16 @@ class GlobeRouteView @JvmOverloads constructor(
         destBorderPaint.strokeWidth = 1.4f * d
         destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
 
-        val highlightedOrigin = ArrayList<CountryShape>(2)
         val highlightedDest = ArrayList<CountryShape>(2)
 
         for (country in countries) {
-            when (country.code) {
-                "IR" -> highlightedOrigin.add(country)
-                destCode -> highlightedDest.add(country)
-                else -> drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
+            if (country.code == destCode) {
+                highlightedDest.add(country)
+            } else {
+                drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
             }
         }
-        // Draw highlighted Iran & destination country on top so their borders glow cleanly
-        for (c in highlightedOrigin) {
-            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, originFillPaint, originBorderPaint)
-        }
+        // Highlight connected destination country cleanly on top
         for (c in highlightedDest) {
             drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, destFillPaint, destBorderPaint)
         }
@@ -2753,116 +2716,12 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, rimPaint)
         rimPaint.shader = null
 
-        // 9) True 3D spherical great-circle (SLERP) elevated arc from Iran -> exit country
-        val v1 = latLonToVec(originLat, originLon)
-        val v2 = latLonToVec(destLat, destLon)
-        val dot = (v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]).coerceIn(-1.0, 1.0)
-        val omega = acos(dot).coerceAtLeast(0.02)
-        val sinOmega = sin(omega).coerceAtLeast(0.0001)
-        val maxAlt = (omega / PI * 0.62).coerceIn(0.14, 0.42)
-
-        arcPath.reset()
-        var arcStarted = false
-        for (i in 0..ARC_STEPS) {
-            val t = i.toDouble() / ARC_STEPS
-            val w1 = sin((1.0 - t) * omega) / sinOmega
-            val w2 = sin(t * omega) / sinOmega
-            val vx = v1[0] * w1 + v2[0] * w2
-            val vy = v1[1] * w1 + v2[1] * w2
-            val vz = v1[2] * w1 + v2[2] * w2
-            val norm = sqrt(vx * vx + vy * vy + vz * vz).coerceAtLeast(1e-6)
-            val alt = 1.0 + maxAlt * sin(PI * t)
-            val px3 = (vx / norm) * alt
-            val py3 = (vy / norm) * alt
-            val pz3 = (vz / norm) * alt
-            val proj = projectVec3d(px3, py3, pz3, cx, cy, r, centerLatRad, centerLonRad)
-            slerpPts[i * 3] = proj.first
-            slerpPts[i * 3 + 1] = proj.second
-            slerpPts[i * 3 + 2] = if (proj.third >= -0.05) 1f else 0f
-            if (!arcStarted) {
-                arcPath.moveTo(proj.first, proj.second)
-                arcStarted = true
-            } else {
-                arcPath.lineTo(proj.first, proj.second)
-            }
-        }
-
-        // Faint dashed full geodesic base
-        arcBasePaint.strokeWidth = 1.6f * d
-        arcBasePaint.color = if (isDay) Color.argb(115, 13, 148, 136) else Color.argb(105, 110, 231, 183)
-        arcBasePaint.pathEffect = DashPathEffect(floatArrayOf(4.5f * d, 4f * d), -animPhase * 34f * d)
-        canvas.drawPath(arcPath, arcBasePaint)
-        arcBasePaint.pathEffect = null
-
-        // Multi-pass animated neon comet trail
-        val headIdx = ((animPhase * 1.12f).coerceIn(0f, 1f) * ARC_STEPS).toInt().coerceIn(1, ARC_STEPS)
-        val tailLenSteps = (ARC_STEPS * 0.42f).toInt().coerceAtLeast(6)
-        val tailStart = max(0, headIdx - tailLenSteps)
-        val span = (headIdx - tailStart).coerceAtLeast(1)
-
-        // Outer soft bloom path
-        reusablePath.reset()
-        for (i in tailStart..headIdx) {
-            val sx = slerpPts[i * 3]
-            val sy = slerpPts[i * 3 + 1]
-            if (i == tailStart) reusablePath.moveTo(sx, sy) else reusablePath.lineTo(sx, sy)
-        }
-        arcGlowPaint.strokeWidth = 6.2f * d
-        arcGlowPaint.color = Color.argb(62, 52, 211, 153)
-        canvas.drawPath(reusablePath, arcGlowPaint)
-
-        // Graded comet segments (amber tail -> emerald mid -> cyan-white head)
-        for (i in tailStart until headIdx) {
-            val frac = (i - tailStart).toFloat() / span.toFloat()
-            val alpha = (40 + frac * 215).toInt().coerceIn(40, 255)
-            val cr = (245 + (56 - 245) * frac).toInt().coerceIn(0, 255)
-            val cg = (158 + (248 - 158) * frac).toInt().coerceIn(0, 255)
-            val cb = (11 + (214 - 11) * frac).toInt().coerceIn(0, 255)
-            arcGlowPaint.strokeWidth = (1.6f + frac * 1.7f) * d
-            arcGlowPaint.color = Color.argb(alpha, cr, cg, cb)
-            canvas.drawLine(
-                slerpPts[i * 3], slerpPts[i * 3 + 1],
-                slerpPts[(i + 1) * 3], slerpPts[(i + 1) * 3 + 1],
-                arcGlowPaint
-            )
-        }
-
-        // Sparkling packet orb
-        val hx = slerpPts[headIdx * 3]
-        val hy = slerpPts[headIdx * 3 + 1]
-        pinPaint.color = Color.argb(95, 56, 189, 248)
-        canvas.drawCircle(hx, hy, 7.2f * d, pinPaint)
-        pinPaint.color = Color.argb(180, 110, 231, 183)
-        canvas.drawCircle(hx, hy, 4.4f * d, pinPaint)
-        pinPaint.color = Color.WHITE
-        canvas.drawCircle(hx, hy, 2.3f * d, pinPaint)
-
-        // 10) Origin (Iran) & Destination pins with double pulsing rings & sleek pill badges
-        val pOrig = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
+        // 9) Connected destination country pulsing radar pin & sleek badge (no origin arc)
         val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
-        val origVisible = project3d(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
         val destVisible = project3d(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), animPhase, d, destVisible)
 
-        drawPin(canvas, pOrig.first, pOrig.second, "IR", Color.parseColor("#F59E0B"), animPhase, d, origVisible)
-        drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), (animPhase + 0.5f) % 1f, d, destVisible)
-
-        // 11) Subtle great-circle distance badge & drag hint in corners
-        val distKm = haversineKm(originLat, originLon, destLat, destLon).toInt()
-        if (distKm > 10) {
-            val distText = String.format(Locale.US, "%,d km", distKm)
-            metaTextPaint.textSize = 9.5f * d
-            metaTextPaint.textAlign = Paint.Align.LEFT
-            val tw = metaTextPaint.measureText(distText)
-            tempRect.set(10f * d, h - 25f * d, 10f * d + tw + 14f * d, h - 8f * d)
-            badgeBgPaint.color = if (isDay) Color.argb(185, 255, 255, 255) else Color.argb(150, 7, 20, 41)
-            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeBgPaint)
-            badgeStrokePaint.strokeWidth = 0.7f * d
-            badgeStrokePaint.color = if (isDay) Color.argb(120, 14, 165, 233) else Color.argb(95, 56, 189, 248)
-            canvas.drawRoundRect(tempRect, 8f * d, 8f * d, badgeStrokePaint)
-            metaTextPaint.color = if (isDay) Color.parseColor("#0F172A") else Color.parseColor("#BAE6FD")
-            canvas.drawText(distText, 17f * d, h - 13.5f * d, metaTextPaint)
-        }
-
+        // 10) Subtle drag hint in corner
         metaTextPaint.textSize = 8.8f * d
         metaTextPaint.textAlign = Paint.Align.RIGHT
         metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)
@@ -3314,11 +3173,6 @@ object TorProcessManager {
         }
     }
 
-    fun hasSnowflakePlugin(context: Context): Boolean {
-        val bin = File(context.applicationInfo.nativeLibraryDir, "libsnowflake.so")
-        return bin.exists() && bin.length() > 50_000L
-    }
-
     fun hasLyrebirdPlugin(context: Context): Boolean {
         val bin = File(context.applicationInfo.nativeLibraryDir, "liblyrebird.so")
         return bin.exists() && bin.length() > 50_000L
@@ -3347,16 +3201,11 @@ object TorProcessManager {
                 return false
             }
 
-            val normTunnel = tunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" }
-            val snowflakeBin = File(nativeLibDir, "libsnowflake.so")
+            val rawNorm = tunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" }
+            val normTunnel = if (rawNorm == "snowflake") "auto" else rawNorm
             val lyrebirdBin = File(nativeLibDir, "liblyrebird.so")
-            val hasSnowflake = snowflakeBin.exists() && snowflakeBin.length() > 50_000L
             val hasLyrebird = lyrebirdBin.exists() && lyrebirdBin.length() > 50_000L
 
-            if (normTunnel == "snowflake" && !hasSnowflake) {
-                lastError = "افزونه Snowflake \\u200E(libsnowflake.so)\\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
-                return false
-            }
             if ((normTunnel == "webtunnel" || normTunnel == "obfs4") && !hasLyrebird) {
                 lastError = "افزونه \${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} \\u200E(liblyrebird.so)\\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
                 return false
@@ -3426,7 +3275,7 @@ object TorProcessManager {
             }
 
             val bridgeLines = mutableListOf<String>()
-            val bridgeStartPrefixes = listOf("snowflake ", "obfs4 ", "obfs3 ", "obfs2 ", "webtunnel ", "meek_lite ", "scramblesuit ")
+            val bridgeStartPrefixes = listOf("obfs4 ", "obfs3 ", "obfs2 ", "webtunnel ", "meek_lite ", "scramblesuit ")
             val ipv4StartRegex = Regex("""^\\d{1,3}(?:\\.\\d{1,3}){3}:\\d{1,5}\\b""")
             for (rawLine in rawBridges.lineSequence()) {
                 val trimmed = rawLine.trim()
@@ -3451,19 +3300,6 @@ object TorProcessManager {
 
             val effectiveBridges = mutableListOf<String>()
             when (normTunnel) {
-                "snowflake" -> {
-                    val sfBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("snowflake ") }
-                    if (sfBridges.isNotEmpty()) {
-                        effectiveBridges.addAll(sfBridges)
-                    } else {
-                        effectiveBridges.add(
-                            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn.office.net,cdn.sstatic.net,ajax.aspnetcdn.com ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.voip.blackberry.com:3478 utls-imitate=hellorandomizedalpn"
-                        )
-                        effectiveBridges.add(
-                            "snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn.office.net,cdn.sstatic.net,ajax.aspnetcdn.com ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.voip.blackberry.com:3478 utls-imitate=hellorandomizedalpn"
-                        )
-                    }
-                }
                 "webtunnel" -> {
                     val wtBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("webtunnel ") }
                     if (wtBridges.isEmpty()) {
@@ -3497,7 +3333,7 @@ object TorProcessManager {
                     for (bl in bridgeLines) {
                         val low = bl.lowercase(Locale.US)
                         when {
-                            low.startsWith("snowflake ") -> if (hasSnowflake) effectiveBridges.add(bl)
+                            low.startsWith("snowflake ") -> continue
                             low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ") ||
                                 low.startsWith("obfs3 ") || low.startsWith("scramblesuit ") -> {
                                 if (hasLyrebird) effectiveBridges.add(bl)
@@ -3509,7 +3345,6 @@ object TorProcessManager {
             }
 
             if (effectiveBridges.isNotEmpty()) {
-                val activeUsesSnowflake = effectiveBridges.any { it.lowercase(Locale.US).startsWith("snowflake ") }
                 val activeUsesLyrebird = effectiveBridges.any {
                     val low = it.lowercase(Locale.US)
                     low.startsWith("obfs4 ") ||
@@ -3517,9 +3352,6 @@ object TorProcessManager {
                         low.startsWith("meek_lite ") ||
                         low.startsWith("obfs3 ") ||
                         low.startsWith("scramblesuit ")
-                }
-                if (activeUsesSnowflake && hasSnowflake) {
-                    sb.appendLine("ClientTransportPlugin snowflake exec \${formatTorPath(snowflakeBin.absolutePath)}")
                 }
                 if (activeUsesLyrebird && hasLyrebird) {
                     sb.appendLine("ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec \${formatTorPath(lyrebirdBin.absolutePath)}")
@@ -13980,13 +13812,15 @@ func fetchPlainCountryOverConn(rawConn net.Conn, host, path string) string {
 }
 
 func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) string {
+	// Always prefer true GeoIP endpoints before Cloudflare anycast trace (1.1.1.1/cdn-cgi/trace),
+	// which can report a neighboring PoP (e.g., SG for an Indian exit IP).
 	if c, err := dialTarget("api.country.is:443"); err == nil {
 		if cc := fetchCountryIsOverConn(c); cc != "" {
 			return cc
 		}
 	}
-	if c, err := dialTarget("1.1.1.1:443"); err == nil {
-		if cc := fetchCloudflareTraceCountry(c); cc != "" {
+	if c, err := dialTarget("ipinfo.io:443"); err == nil {
+		if cc := fetchPlainCountryOverConn(c, "ipinfo.io", "/country"); cc != "" {
 			return cc
 		}
 	}
@@ -13995,8 +13829,8 @@ func probeTunnelExitCountry(dialTarget func(addr string) (net.Conn, error)) stri
 			return cc
 		}
 	}
-	if c, err := dialTarget("ipinfo.io:443"); err == nil {
-		if cc := fetchPlainCountryOverConn(c, "ipinfo.io", "/country"); cc != "" {
+	if c, err := dialTarget("1.1.1.1:443"); err == nil {
+		if cc := fetchCloudflareTraceCountry(c); cc != "" {
 			return cc
 		}
 	}
@@ -14738,6 +14572,45 @@ func jsonToInt(v any, fallback int) int {
 	return fallback
 }
 
+func normalizeRealityShortIdGo(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') {
+			b.WriteRune(r)
+			if b.Len() >= 16 {
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
+func extractSingBoxEchConfigGo(tlsMap map[string]any) string {
+	echMap, ok := tlsMap["ech"].(map[string]any)
+	if !ok || echMap == nil {
+		return ""
+	}
+	if en, _ := echMap["enabled"].(bool); !en {
+		return ""
+	}
+	if cfgStr, okS := echMap["config"].(string); okS {
+		return strings.TrimSpace(cfgStr)
+	}
+	if cfgArr, okA := echMap["config"].([]any); okA && len(cfgArr) > 0 {
+		parts := make([]string, 0, len(cfgArr))
+		for _, item := range cfgArr {
+			if s, okS := item.(string); okS {
+				if t := strings.TrimSpace(s); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		return strings.Join(parts, "\\n")
+	}
+	return ""
+}
+
 func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	if ob == nil {
 		return nil, false
@@ -14770,13 +14643,19 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	}
 
 	xrayOut := map[string]any{"tag": tag}
+	ssPluginNet, ssPluginSec, ssPluginHost, ssPluginSni, ssPluginPath, ssPluginService, ssPluginAlpn, ssPluginFp := "", "", "", "", "", "", "", ""
 	switch sbType {
 	case "vless":
 		xrayOut["protocol"] = "vless"
 		uuid, _ := ob["uuid"].(string)
+		enc, _ := ob["encryption"].(string)
+		encVal := "none"
+		if isValidVlessEncryption(enc) {
+			encVal = strings.TrimSpace(enc)
+		}
 		user := map[string]any{
 			"id":         strings.TrimSpace(uuid),
-			"encryption": "none",
+			"encryption": encVal,
 		}
 		if flow, _ := ob["flow"].(string); strings.TrimSpace(flow) != "" {
 			user["flow"] = strings.TrimSpace(flow)
@@ -14837,6 +14716,54 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 		xrayOut["settings"] = map[string]any{
 			"servers": []any{srvMap},
 		}
+		pName, _ := ob["plugin"].(string)
+		pOptsRaw, _ := ob["plugin_opts"].(string)
+		pName = strings.ToLower(strings.TrimSpace(pName))
+		pOptsRaw = strings.TrimSpace(pOptsRaw)
+		if pName != "" && pOptsRaw != "" {
+			pOpts := map[string]string{}
+			for _, seg := range strings.Split(pOptsRaw, ";") {
+				if idx := strings.IndexByte(seg, '='); idx > 0 {
+					k := strings.ToLower(strings.TrimSpace(seg[:idx]))
+					v := strings.TrimSpace(seg[idx+1:])
+					pOpts[k] = v
+				} else if t := strings.ToLower(strings.TrimSpace(seg)); t != "" {
+					pOpts[t] = "true"
+				}
+			}
+			if strings.Contains(pName, "v2ray-plugin") {
+				switch strings.ToLower(pOpts["mode"]) {
+				case "grpc":
+					ssPluginNet = "grpc"
+				case "quic":
+					ssPluginNet = "quic"
+				default:
+					ssPluginNet = "ws"
+				}
+				if tv, okT := pOpts["tls"]; okT && tv != "false" && tv != "0" && tv != "no" {
+					ssPluginSec = "tls"
+				}
+				ssPluginHost = pOpts["host"]
+				ssPluginSni = pOpts["sni"]
+				if ssPluginSni == "" {
+					ssPluginSni = ssPluginHost
+				}
+				ssPluginAlpn = pOpts["alpn"]
+				ssPluginFp = pOpts["fp"]
+				ssPluginService = pOpts["servicename"]
+				if ssPluginService == "" {
+					ssPluginService = pOpts["service-name"]
+				}
+				if p := pOpts["path"]; p != "" {
+					if !strings.HasPrefix(p, "/") {
+						p = "/" + p
+					}
+					ssPluginPath = p
+				}
+			} else if strings.Contains(pName, "obfs") && strings.EqualFold(pOpts["obfs"], "tls") {
+				ssPluginSni = pOpts["obfs-host"]
+			}
+		}
 	case "socks", "http":
 		xrayOut["protocol"] = sbType
 		srv := map[string]any{"address": server, "port": port}
@@ -14850,25 +14777,36 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 	}
 
 	stream := map[string]any{"network": "tcp", "security": "none"}
-	if tlsMap, ok := ob["tls"].(map[string]any); ok && tlsMap != nil {
+	tlsMap, hasTlsMap := ob["tls"].(map[string]any)
+	if hasTlsMap && tlsMap != nil {
 		enabled, _ := tlsMap["enabled"].(bool)
 		if enabled {
 			sni, _ := tlsMap["server_name"].(string)
+			fp := ""
+			if utls, okU := tlsMap["utls"].(map[string]any); okU {
+				utlsEn := true
+				if b, hasEn := utls["enabled"].(bool); hasEn {
+					utlsEn = b
+				}
+				if utlsEn {
+					if f, _ := utls["fingerprint"].(string); f != "" {
+						fp = f
+					}
+				}
+			}
+			echCfg := extractSingBoxEchConfigGo(tlsMap)
 			if realityMap, okR := tlsMap["reality"].(map[string]any); okR && realityMap != nil && realityMap["enabled"] == true {
 				stream["security"] = "reality"
 				pub, _ := realityMap["public_key"].(string)
 				sid, _ := realityMap["short_id"].(string)
-				fp := "chrome"
-				if utls, okU := tlsMap["utls"].(map[string]any); okU {
-					if f, _ := utls["fingerprint"].(string); f != "" {
-						fp = f
-					}
+				if fp == "" {
+					fp = "chrome"
 				}
 				stream["realitySettings"] = map[string]any{
 					"serverName":  sni,
 					"fingerprint": fp,
 					"publicKey":   pub,
-					"shortId":     sid,
+					"shortId":     normalizeRealityShortIdGo(sid),
 					"spiderX":     "/",
 				}
 			} else {
@@ -14881,15 +14819,42 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 				if alpn, okA := tlsMap["alpn"].([]any); okA && len(alpn) > 0 {
 					tlsSet["alpn"] = alpn
 				}
-				if utls, okU := tlsMap["utls"].(map[string]any); okU {
-					if f, _ := utls["fingerprint"].(string); f != "" {
-						tlsSet["fingerprint"] = f
-					}
+				if fp != "" {
+					tlsSet["fingerprint"] = fp
+				}
+				if echCfg != "" {
+					tlsSet["echConfigList"] = echCfg
 				}
 				stream["tlsSettings"] = tlsSet
 			}
 		}
+	} else if ssPluginSec == "tls" {
+		stream["security"] = "tls"
+		sni := ssPluginSni
+		if sni == "" {
+			sni = server
+		}
+		tlsSet := map[string]any{"serverName": sni}
+		if ssPluginFp != "" {
+			tlsSet["fingerprint"] = ssPluginFp
+		}
+		if ssPluginAlpn != "" {
+			var arr []any
+			for _, part := range strings.Split(ssPluginAlpn, ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					arr = append(arr, t)
+				}
+			}
+			if len(arr) > 0 {
+				tlsSet["alpn"] = arr
+			}
+		}
+		stream["tlsSettings"] = tlsSet
+	} else if sbType == "trojan" {
+		stream["security"] = "tls"
+		stream["tlsSettings"] = map[string]any{"serverName": server}
 	}
+
 	if trMap, ok := ob["transport"].(map[string]any); ok && trMap != nil {
 		trType, _ := trMap["type"].(string)
 		trType = strings.ToLower(strings.TrimSpace(trType))
@@ -14900,24 +14865,52 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 		switch trType {
 		case "ws":
 			stream["network"] = "ws"
+			if maxEd := jsonToInt(trMap["max_early_data"], 0); maxEd > 0 && !strings.Contains(path, "ed=") {
+				sep := "?"
+				if strings.Contains(path, "?") {
+					sep = "&"
+				}
+				path = fmt.Sprintf("%s%sed=%d", path, sep, maxEd)
+			}
 			wsSet := map[string]any{"path": path}
-			if hdrs, okH := trMap["headers"].(map[string]any); okH {
-				wsSet["headers"] = hdrs
+			if hdrs, okH := trMap["headers"].(map[string]any); okH && len(hdrs) > 0 {
+				normHdrs := map[string]any{}
+				for k, v := range hdrs {
+					if strings.EqualFold(k, "host") {
+						if arr, okA := v.([]any); okA && len(arr) > 0 {
+							normHdrs["Host"] = arr[0]
+						} else {
+							normHdrs["Host"] = v
+						}
+					} else {
+						normHdrs[k] = v
+					}
+				}
+				wsSet["headers"] = normHdrs
 			}
 			stream["wsSettings"] = wsSet
 		case "grpc":
 			stream["network"] = "grpc"
 			sn, _ := trMap["service_name"].(string)
-			stream["grpcSettings"] = map[string]any{"serviceName": sn}
-		case "http":
-			stream["network"] = "http"
-			httpSet := map[string]any{"path": path}
-			if h, okH := trMap["host"].([]any); okH {
-				httpSet["host"] = h
-			} else if hs, okS := trMap["host"].(string); okS && hs != "" {
-				httpSet["host"] = []any{hs}
+			grpcSet := map[string]any{"serviceName": sn}
+			if auth, _ := trMap["authority"].(string); strings.TrimSpace(auth) != "" {
+				grpcSet["authority"] = strings.TrimSpace(auth)
 			}
-			stream["httpSettings"] = httpSet
+			if pws, _ := trMap["permit_without_stream"].(bool); pws {
+				grpcSet["multiMode"] = true
+			}
+			stream["grpcSettings"] = grpcSet
+		case "http", "h2":
+			stream["network"] = "xhttp"
+			xhSet := map[string]any{"path": path, "mode": "stream-one"}
+			if h, okH := trMap["host"].([]any); okH && len(h) > 0 {
+				if hs, _ := h[0].(string); hs != "" {
+					xhSet["host"] = hs
+				}
+			} else if hs, okS := trMap["host"].(string); okS && hs != "" {
+				xhSet["host"] = hs
+			}
+			stream["xhttpSettings"] = xhSet
 		case "httpupgrade":
 			stream["network"] = "httpupgrade"
 			huSet := map[string]any{"path": path}
@@ -14925,7 +14918,7 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 				huSet["host"] = hs
 			}
 			stream["httpupgradeSettings"] = huSet
-		case "xhttp":
+		case "xhttp", "splithttp":
 			stream["network"] = "xhttp"
 			xhSet := map[string]any{"path": path}
 			if hs, okS := trMap["host"].(string); okS && hs != "" {
@@ -14936,6 +14929,24 @@ func convertSingBoxOutboundToXray(ob map[string]any) (map[string]any, bool) {
 			}
 			stream["xhttpSettings"] = xhSet
 		}
+	} else if ssPluginNet == "ws" {
+		stream["network"] = "ws"
+		p := ssPluginPath
+		if p == "" {
+			p = "/"
+		}
+		wsSet := map[string]any{"path": p}
+		if ssPluginHost != "" {
+			wsSet["headers"] = map[string]any{"Host": ssPluginHost}
+		}
+		stream["wsSettings"] = wsSet
+	} else if ssPluginNet == "grpc" {
+		stream["network"] = "grpc"
+		sn := ssPluginService
+		if sn == "" {
+			sn = strings.TrimPrefix(ssPluginPath, "/")
+		}
+		stream["grpcSettings"] = map[string]any{"serviceName": sn}
 	}
 	xrayOut["streamSettings"] = stream
 	return xrayOut, true
@@ -15081,6 +15092,26 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 			}
 		}
 
+		// Normalize Reality shortId and WS Host header capitalization for Xray v26
+		if rSet, okR := stream["realitySettings"].(map[string]any); okR && rSet != nil {
+			if sid, hasSid := rSet["shortId"].(string); hasSid {
+				rSet["shortId"] = normalizeRealityShortIdGo(sid)
+			}
+		}
+		if wsSet, okW := stream["wsSettings"].(map[string]any); okW && wsSet != nil {
+			if hdrs, okH := wsSet["headers"].(map[string]any); okH && hdrs != nil {
+				for k, v := range hdrs {
+					if strings.EqualFold(k, "host") && k != "Host" {
+						delete(hdrs, k)
+						if _, hasCanon := hdrs["Host"]; !hasCanon {
+							hdrs["Host"] = v
+						}
+						break
+					}
+				}
+			}
+		}
+
 		// Xray v26 removed allowInsecure (error after 2026-06-01) and verifyPeerCertInNames
 		if tlsSet, okT := stream["tlsSettings"].(map[string]any); okT && tlsSet != nil {
 			delete(tlsSet, "allowInsecure")
@@ -15192,6 +15223,11 @@ func normalizeXrayOutboundForEngine(ob map[string]any) map[string]any {
 		for _, item := range servers {
 			if sMap, okM := item.(map[string]any); okM && sMap != nil {
 				sMap["port"] = jsonToInt(sMap["port"], 443)
+				if normProto == "shadowsocks" {
+					if mRaw, _ := sMap["method"].(string); strings.TrimSpace(mRaw) != "" {
+						sMap["method"] = normalizeShadowsocksMethodGo(mRaw)
+					}
+				}
 				if normProto == "socks" || normProto == "http" {
 					if usersRaw, hasU := sMap["users"].([]any); hasU {
 						filtered := make([]any, 0, len(usersRaw))
@@ -19853,19 +19889,53 @@ func FetchExitIPInfoJSON() string {
 		return encodeErr("tunnel not ready")
 	}
 
-	socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
-	if strings.TrimSpace(socksAddr) == "" {
-		if activeTarget, ok := activeSocksTarget.Load().(string); ok {
-			socksAddr = strings.TrimSpace(activeTarget)
-			sUser, sPass = "", ""
+	var tunnelDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	if eng.profile.ProxyViaWarpInWarp {
+		if wgN := eng.getActiveMciWgNet(); wgN != nil {
+			tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return wgN.DialContext(ctx, network, addr)
+			}
+		}
+	} else {
+		switch eng.profile.Mode {
+		case "aether", "warp":
+			if wgN := eng.getActiveMciWgNet(); wgN != nil {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return wgN.DialContext(ctx, network, addr)
+				}
+			}
+		case "ikev2", "relay", "ikev2-eap":
+			if ikSess := eng.getIkev2Sess(); ikSess != nil && ikSess.tnet != nil {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return ikSess.tnet.DialContext(ctx, network, addr)
+				}
+			}
+		case "wireguard", "wg", "amneziawg", "awg":
+			if awgSess := eng.getAmneziaSess(); awgSess != nil {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return awgSess.Dial(ctx, network, addr)
+				}
+			}
+		default:
+			if isDnsTunnelMode(eng.profile.Mode) {
+				tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return eng.dialDnsTunnelTarget(ctx, addr)
+				}
+			}
 		}
 	}
-	if strings.TrimSpace(socksAddr) == "" {
-		return encodeErr("active proxy address unavailable")
-	}
-
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if tunnelDial == nil {
+		socksAddr, sUser, sPass := eng.activeInternalSocksAddr()
+		if strings.TrimSpace(socksAddr) == "" {
+			if activeTarget, ok := activeSocksTarget.Load().(string); ok {
+				socksAddr = strings.TrimSpace(activeTarget)
+				sUser, sPass = "", ""
+			}
+		}
+		if strings.TrimSpace(socksAddr) == "" {
+			return encodeErr("active proxy address unavailable")
+		}
+		tunnelDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			d := 9 * time.Second
 			if dl, ok := ctx.Deadline(); ok {
 				if rem := time.Until(dl); rem > 0 && rem < d {
@@ -19873,7 +19943,11 @@ func FetchExitIPInfoJSON() string {
 				}
 			}
 			return dialViaSocks5WithAuth(socksAddr, addr, sUser, sPass, d)
-		},
+		}
+	}
+
+	transport := &http.Transport{
+		DialContext: tunnelDial,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			RootCAs:    getRamerVerifiedRootCAs(),
@@ -19891,7 +19965,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.7")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.8")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -20144,6 +20218,54 @@ func FetchExitIPInfoJSON() string {
 		}
 	}
 
+	// 5) freeipapi.com/api/json — reliable HTTPS fallback (also handles WARP/Aether exits well)
+	if merged.IP == "" || merged.CountryCode == "" || merged.ISP == "" || merged.Org == "" {
+		if obj := fetchMap("https://freeipapi.com/api/json"); obj != nil {
+			ip := strField(obj, "ipAddress")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "freeipapi.com")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "countryCode")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "countryName"))
+				mergeIfEmpty(&merged.City, strField(obj, "cityName"))
+				mergeIfEmpty(&merged.Region, strField(obj, "regionName"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				if boolField(obj, "isProxy") {
+					addUniqueFlag(&flags, "Proxy")
+				}
+			}
+		}
+	}
+
+	// 6) api.ip.sb/geoip — strong Cloudflare/WARP-friendly ISP/ASN/country fallback
+	if merged.IP == "" || merged.ISP == "" || merged.Org == "" || merged.CountryCode == "" {
+		if obj := fetchMap("https://api.ip.sb/geoip"); obj != nil {
+			ip := strField(obj, "ip")
+			if ip != "" && (merged.IP == "" || merged.IP == ip) {
+				sources = append(sources, "ip.sb")
+				mergeIfEmpty(&merged.IP, ip)
+				mergeIfEmpty(&merged.CountryCode, strings.ToUpper(strField(obj, "country_code")))
+				mergeIfEmpty(&merged.CountryName, strField(obj, "country"))
+				mergeIfEmpty(&merged.City, strField(obj, "city"))
+				mergeIfEmpty(&merged.Region, strField(obj, "region"))
+				if merged.Lat == nil {
+					merged.Lat = floatField(obj, "latitude")
+				}
+				if merged.Lon == nil {
+					merged.Lon = floatField(obj, "longitude")
+				}
+				mergeIfEmpty(&merged.ISP, strField(obj, "isp"))
+				mergeIfEmpty(&merged.Org, strField(obj, "organization"))
+				mergeIfEmpty(&merged.ASN, asnField(obj["asn"]))
+			}
+		}
+	}
+
 	if merged.IP == "" {
 		return encodeErr("exit ip lookup failed via active tunnel")
 	}
@@ -20153,7 +20275,16 @@ func FetchExitIPInfoJSON() string {
 	if merged.ISP == "" && merged.Org != "" {
 		merged.ISP = merged.Org
 	}
-	if len(flags) == 0 {
+	// Classify IP type accurately across hosting/ISP/residential/mobile/business signals (never any quality score).
+	hasPrimaryType := false
+	for _, f := range flags {
+		if f == "Data Center / Hosting" || f == "Residential / ISP" || f == "Mobile" ||
+			f == "Business" || f == "Business / Education" || f == "Business / Government" {
+			hasPrimaryType = true
+			break
+		}
+	}
+	if !hasPrimaryType {
 		combined := strings.ToLower(merged.Org + " " + merged.ISP)
 		dcHints := []string{
 			"hetzner", "ovh", "digitalocean", "cloudflare", "amazon", "aws", "google cloud",
@@ -20162,12 +20293,23 @@ func FetchExitIPInfoJSON() string {
 			"dedicated", "colocation", "colo", "leaseweb", "frantech", "buyvm", "kamatera",
 			"ionos", "gcore", "upcloud", "fastly", "packethub", "datacamp", "tzulo", "zenlayer",
 			"datapacket", "melbicom", "aeza", "stark industries", "worldstream", "nforce",
+			"hostinger", "namecheap", "godaddy", "softlayer", "ibm cloud", "alibaba", "tencent",
+			"psychz", "quadranet", "colocrossing", "multacom", "cogent", "serverius", "vult",
+			"cdn77", "bunnyway", "cherry servers", "netcup", "timeweb", "pq hosting", "hostkey",
+			"xtom", "misaka", "greencloud", "racknerd", "dedipath", "virtua", "hosthatch",
+		}
+		mobHints := []string{
+			"mobile", "cellular", "wireless", "lte", "5g", "t-mobile", "vodafone", "verizon wireless",
+			"at&t mobility", "sprint", "o2 ", "ee limited", "three ", "docomo", "softbank",
 		}
 		resHints := []string{
-			"telecom", "telekom", "vodafone", "comcast", "verizon", "at&t", "orange",
-			"broadband", "cable", "fiber", "dsl", "residential", "mobile", "cellular",
-			"wireless", "lte", "5g", "t-mobile", "telefonica", "deutsche glasfaser",
-			"british telecom", "bt group", "virgin media", "rogers", "bell canada",
+			"telecom", "telekom", "comcast", "verizon", "at&t", "orange", "broadband", "cable",
+			"fiber", "fibre", "dsl", "residential", "telefonica", "deutsche glasfaser",
+			"british telecom", "bt group", "virgin media", "rogers", "bell canada", "charter",
+			"spectrum", "cox communications", "centurylink", "frontier", "telstra", "optus",
+			"sky broadband", "talktalk", "swisscom", "kpn", "ziggo", "free sas", "bouygues",
+			"sfr", "fastweb", "tim s.p.a", "movistar", "jio", "airtel", "bsnl", "singtel",
+			"starhub", "m1 limited", "turkcell", "turk telekom", "etisalat", "du telecom",
 		}
 		matchedHint := false
 		for _, kw := range dcHints {
@@ -20175,6 +20317,15 @@ func FetchExitIPInfoJSON() string {
 				addUniqueFlag(&flags, "Data Center / Hosting")
 				matchedHint = true
 				break
+			}
+		}
+		if !matchedHint {
+			for _, kw := range mobHints {
+				if strings.Contains(combined, kw) {
+					addUniqueFlag(&flags, "Mobile")
+					matchedHint = true
+					break
+				}
 			}
 		}
 		if !matchedHint {
@@ -20186,12 +20337,15 @@ func FetchExitIPInfoJSON() string {
 				}
 			}
 		}
-		if !matchedHint && combined != " " && strings.TrimSpace(combined) != "" {
+		if !matchedHint && strings.TrimSpace(combined) != "" {
 			addUniqueFlag(&flags, "Business")
 		}
 	}
 	if isTorMode(eng.profile.Mode) {
 		addUniqueFlag(&flags, "Tor")
+	}
+	if isValidIsoCountry(merged.CountryCode) {
+		eng.activeCountry.Store(merged.CountryCode)
 	}
 	merged.IPTypeLabel = strings.Join(flags, " · ")
 	merged.Source = strings.Join(sources, "+")
@@ -39051,30 +39205,6 @@ dependencies {
 </vector>
 `;
 
-  const icQrCodeXml = `<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="18dp"
-    android:height="18dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M3,3h8v8H3V3zM5,5v4h4V5H5zM13,3h8v8h-8V3zM15,5v4h4V5H15zM3,13h8v8H3v-8zM5,15v4h4v-4H5zM13,13h2v2h-2v-2zM17,13h2v2h-2v-2zM19,15h2v2h-2v-2zM15,15h2v2h-2v-2zM13,17h2v2h-2v-2zM17,17h2v2h-2v-2zM15,19h2v2h-2v-2zM19,19h2v2h-2v-2z" />
-</vector>
-`;
-
-  const icFileImportXml = `<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="18dp"
-    android:height="18dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M14,2H6C4.9,2 4,2.9 4,4v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V8L14,2zM16,18H8v-2h8V18zM16,14H8v-2h8V14zM13,9V3.5L18.5,9H13z" />
-</vector>
-`;
-
   const mainLayoutXml = `<?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/windowRoot"
@@ -43434,7 +43564,7 @@ dependencies {
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="پل‌های استاندارد (vanilla)، Snowflake، obfs4 و WebTunnel به‌صورت داخلی در نسخه نصبی پشتیبانی می‌شوند."
+                                android:text="پل‌های استاندارد (vanilla)، obfs4 و WebTunnel به‌صورت داخلی در نسخه نصبی پشتیبانی می‌شوند."
                                 android:textColor="#A78BFA"
                                 android:textSize="10.2sp" />
 
@@ -43839,7 +43969,7 @@ dependencies {
                                 android:paddingStart="10dp"
                                 android:paddingEnd="10dp"
                                 android:stateListAnimator="@null"
-                                android:text="تست پینگ همه (Real Delay)"
+                                android:text="تست پینگ"
                                 android:textAllCaps="false"
                                 android:textColor="#38BDF8"
                                 android:textSize="11sp"
@@ -48349,7 +48479,6 @@ object RamerConfigEngine {
     val TOR_TUNNEL_TYPES = listOf(
         "auto" to "خودکار (پیش‌فرض هوشمند)",
         "direct" to "مستقیم / پل استاندارد (Vanilla)",
-        "snowflake" to "Snowflake (WebRTC · داخلی)",
         "webtunnel" to "WebTunnel (HTTPS · داخلی)",
         "obfs4" to "obfs4 Bridges (داخلی)"
     )
@@ -49355,6 +49484,22 @@ object RamerConfigEngine {
         }
     }
 
+    private fun normalizeRealityShortId(raw: String): String {
+        return raw.trim().lowercase(Locale.US).filter { it in '0'..'9' || it in 'a'..'f' }.take(16)
+    }
+
+    private fun extractSingBoxEchConfig(tlsObj: JSONObject): String {
+        val echObj = tlsObj.optJSONObject("ech") ?: return ""
+        if (!echObj.optBoolean("enabled", false)) return ""
+        val cfgArr = echObj.optJSONArray("config")
+        if (cfgArr != null && cfgArr.length() > 0) {
+            return (0 until cfgArr.length())
+                .mapNotNull { idx -> cfgArr.optString(idx, "").trim().ifEmpty { null } }
+                .joinToString("\\n")
+        }
+        return echObj.optString("config", "").trim()
+    }
+
     private fun convertSingBoxOutboundToXrayKt(ob: JSONObject): JSONObject {
         if (ob.optString("protocol", "").trim().isNotEmpty()) return ob
         val sbType = ob.optString("type", "").trim().lowercase(Locale.US)
@@ -49370,12 +49515,21 @@ object RamerConfigEngine {
         if (server.isEmpty()) return ob
 
         val xrayOut = JSONObject().put("tag", tag)
+        var ssPluginNetwork = ""
+        var ssPluginSecurity = ""
+        var ssPluginHost = ""
+        var ssPluginSni = ""
+        var ssPluginPath = ""
+        var ssPluginService = ""
+        var ssPluginAlpn = ""
+        var ssPluginFp = ""
+
         when (sbType) {
             "vless" -> {
                 xrayOut.put("protocol", "vless")
                 val user = JSONObject().apply {
                     put("id", ob.optString("uuid", "").trim())
-                    put("encryption", "none")
+                    put("encryption", normalizeVlessEncryption(ob.optString("encryption", "")))
                     val fl = ob.optString("flow", "").trim()
                     if (fl.isNotEmpty() && !fl.equals("none", ignoreCase = true)) {
                         put("flow", fl)
@@ -49420,6 +49574,42 @@ object RamerConfigEngine {
                         put("uot", true)
                     }
                 })))
+                val pName = ob.optString("plugin", "").trim().lowercase(Locale.US)
+                val pOptsRaw = ob.optString("plugin_opts", "").trim()
+                if (pName.isNotEmpty() && pOptsRaw.isNotEmpty()) {
+                    val pOpts = mutableMapOf<String, String>()
+                    pOptsRaw.split(";").forEach { seg ->
+                        val eq = seg.indexOf('=')
+                        if (eq > 0) {
+                            pOpts[seg.substring(0, eq).trim().lowercase(Locale.US)] = urlDecodePreservePlus(seg.substring(eq + 1).trim())
+                        } else if (seg.trim().isNotEmpty()) {
+                            pOpts[seg.trim().lowercase(Locale.US)] = "true"
+                        }
+                    }
+                    when {
+                        pName.contains("v2ray-plugin") -> {
+                            val pMode = pOpts["mode"]?.lowercase(Locale.US) ?: "websocket"
+                            ssPluginNetwork = when (pMode) {
+                                "grpc" -> "grpc"
+                                "quic" -> "quic"
+                                else -> "ws"
+                            }
+                            if (pOpts.containsKey("tls") && pOpts["tls"]?.lowercase(Locale.US) !in setOf("false", "0", "no")) {
+                                ssPluginSecurity = "tls"
+                            }
+                            ssPluginHost = pOpts["host"].orEmpty()
+                            ssPluginSni = pOpts["sni"] ?: ssPluginHost
+                            ssPluginAlpn = pOpts["alpn"].orEmpty()
+                            ssPluginFp = pOpts["fp"].orEmpty()
+                            ssPluginService = pOpts["servicename"] ?: pOpts["service-name"].orEmpty()
+                            val pPath = pOpts["path"].orEmpty()
+                            if (pPath.isNotEmpty()) ssPluginPath = if (pPath.startsWith("/")) pPath else "/$pPath"
+                        }
+                        pName.contains("obfs") && pOpts["obfs"]?.lowercase(Locale.US) == "tls" -> {
+                            ssPluginSni = pOpts["obfs-host"].orEmpty()
+                        }
+                    }
+                }
             }
             "socks", "http" -> {
                 xrayOut.put("protocol", sbType)
@@ -49440,7 +49630,10 @@ object RamerConfigEngine {
         val tlsObj = ob.optJSONObject("tls")
         if (tlsObj != null && tlsObj.optBoolean("enabled", false)) {
             val sni = tlsObj.optString("server_name", "").trim()
-            val utlsFp = tlsObj.optJSONObject("utls")?.optString("fingerprint", "")?.trim().orEmpty()
+            val utlsObj = tlsObj.optJSONObject("utls")
+            val utlsEnabled = utlsObj == null || utlsObj.optBoolean("enabled", true)
+            val utlsFp = if (utlsEnabled) utlsObj?.optString("fingerprint", "")?.trim().orEmpty() else ""
+            val echCfg = extractSingBoxEchConfig(tlsObj)
             val realityObj = tlsObj.optJSONObject("reality")
             if (realityObj != null && realityObj.optBoolean("enabled", false)) {
                 stream.put("security", "reality")
@@ -49448,7 +49641,7 @@ object RamerConfigEngine {
                     put("serverName", sni)
                     put("fingerprint", utlsFp.ifEmpty { "chrome" })
                     put("publicKey", normalizeRealityPublicKey(realityObj.optString("public_key", "")))
-                    put("shortId", realityObj.optString("short_id", "").trim())
+                    put("shortId", normalizeRealityShortId(realityObj.optString("short_id", "")))
                     put("spiderX", "/")
                 })
             } else {
@@ -49458,32 +49651,76 @@ object RamerConfigEngine {
                     put("allowInsecure", tlsObj.optBoolean("insecure", false))
                     tlsObj.optJSONArray("alpn")?.let { if (it.length() > 0) put("alpn", it) }
                     if (utlsFp.isNotEmpty()) put("fingerprint", utlsFp)
+                    if (echCfg.isNotEmpty()) put("echConfigList", echCfg)
                 })
             }
+        } else if (ssPluginSecurity == "tls") {
+            stream.put("security", "tls")
+            stream.put("tlsSettings", JSONObject().apply {
+                put("serverName", ssPluginSni.ifEmpty { server })
+                if (ssPluginFp.isNotEmpty()) put("fingerprint", ssPluginFp)
+                if (ssPluginAlpn.isNotEmpty()) {
+                    val arr = JSONArray()
+                    ssPluginAlpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+                    if (arr.length() > 0) put("alpn", arr)
+                }
+            })
+        } else if (sbType == "trojan" && tlsObj == null) {
+            stream.put("security", "tls")
+            stream.put("tlsSettings", JSONObject().put("serverName", server))
         }
+
         val trObj = ob.optJSONObject("transport")
         if (trObj != null) {
             val trType = trObj.optString("type", "").trim().lowercase(Locale.US)
-            val path = trObj.optString("path", "/").ifEmpty { "/" }
+            var path = trObj.optString("path", "/").ifEmpty { "/" }
             when (trType) {
                 "ws" -> {
                     stream.put("network", "ws")
+                    val maxEd = trObj.optInt("max_early_data", 0)
+                    if (maxEd > 0 && !path.contains("ed=")) {
+                        path = if (path.contains("?")) "$path&ed=$maxEd" else "$path?ed=$maxEd"
+                    }
                     val wsSet = JSONObject().put("path", path)
-                    trObj.optJSONObject("headers")?.let { wsSet.put("headers", it) }
+                    val hdrs = trObj.optJSONObject("headers")
+                    if (hdrs != null && hdrs.length() > 0) {
+                        val normHdrs = JSONObject()
+                        hdrs.keys().forEach { k ->
+                            val v = hdrs.opt(k)
+                            if (k.equals("host", ignoreCase = true)) {
+                                val hVal = if (v is JSONArray) v.optString(0, "") else v?.toString().orEmpty()
+                                if (hVal.isNotEmpty()) normHdrs.put("Host", hVal)
+                            } else if (v != null) {
+                                normHdrs.put(k, v)
+                            }
+                        }
+                        if (normHdrs.length() > 0) wsSet.put("headers", normHdrs)
+                    }
                     stream.put("wsSettings", wsSet)
                 }
                 "grpc" -> {
                     stream.put("network", "grpc")
-                    stream.put("grpcSettings", JSONObject().put("serviceName", trObj.optString("service_name", "")))
+                    stream.put("grpcSettings", JSONObject().apply {
+                        put("serviceName", trObj.optString("service_name", ""))
+                        val auth = trObj.optString("authority", "").trim()
+                        if (auth.isNotEmpty()) put("authority", auth)
+                        if (trObj.optBoolean("permit_without_stream", false)) {
+                            put("multiMode", true)
+                        }
+                    })
                 }
-                "http" -> {
-                    stream.put("network", "http")
-                    val hSet = JSONObject().put("path", path)
+                "http", "h2" -> {
+                    stream.put("network", "xhttp")
+                    val xhSet = JSONObject().put("path", path).put("mode", "stream-one")
                     val hArr = trObj.optJSONArray("host")
                     val hStr = trObj.optString("host", "").trim()
-                    if (hArr != null && hArr.length() > 0) hSet.put("host", hArr)
-                    else if (hStr.isNotEmpty()) hSet.put("host", JSONArray().put(hStr))
-                    stream.put("httpSettings", hSet)
+                    if (hArr != null && hArr.length() > 0) {
+                        val h0 = hArr.optString(0, "").trim()
+                        if (h0.isNotEmpty()) xhSet.put("host", h0)
+                    } else if (hStr.isNotEmpty()) {
+                        xhSet.put("host", hStr)
+                    }
+                    stream.put("xhttpSettings", xhSet)
                 }
                 "httpupgrade" -> {
                     stream.put("network", "httpupgrade")
@@ -49502,9 +49739,115 @@ object RamerConfigEngine {
                     stream.put("xhttpSettings", xhSet)
                 }
             }
+        } else if (ssPluginNetwork == "ws") {
+            stream.put("network", "ws")
+            val wsSet = JSONObject().put("path", ssPluginPath.ifEmpty { "/" })
+            if (ssPluginHost.isNotEmpty()) wsSet.put("headers", JSONObject().put("Host", ssPluginHost))
+            stream.put("wsSettings", wsSet)
+        } else if (ssPluginNetwork == "grpc") {
+            stream.put("network", "grpc")
+            stream.put("grpcSettings", JSONObject().put("serviceName", ssPluginService.ifEmpty { ssPluginPath.trimStart('/') }))
         }
         xrayOut.put("streamSettings", stream)
         return xrayOut
+    }
+
+    private fun convertSingBoxOutboundToEntry(ob: JSONObject): String? {
+        val rawProto = ob.optString("protocol", "").trim().lowercase(Locale.US)
+        if (rawProto.isNotEmpty()) {
+            if (rawProto in setOf("freedom", "blackhole", "dns")) return null
+            val tag = ob.optString("tag", "").trim().ifEmpty { rawProto.uppercase(Locale.US) }
+            val wrapped = JSONObject()
+                .put("remarks", tag)
+                .put("outbounds", JSONArray().put(ob))
+            return wrapped.toString()
+        }
+        val sbType = ob.optString("type", "").trim().lowercase(Locale.US)
+        if (sbType.isEmpty() || sbType in setOf("direct", "block", "dns", "selector", "urltest", "freedom", "blackhole")) {
+            return null
+        }
+        val tag = ob.optString("tag", "").trim()
+        when (sbType) {
+            "anytls" -> {
+                val server = ob.optString("server", "").trim()
+                val port = jsonOptIntFlexible(ob, "server_port", 443)
+                val pass = ob.optString("password", "").trim()
+                if (server.isEmpty() || pass.isEmpty() || port !in 1..65535) return null
+                val tlsObj = ob.optJSONObject("tls")
+                val sni = tlsObj?.optString("server_name", "")?.trim().orEmpty().ifEmpty { server }
+                val insecure = tlsObj?.optBoolean("insecure", false) == true
+                val alpnArr = tlsObj?.optJSONArray("alpn")
+                val alpn = if (alpnArr != null && alpnArr.length() > 0) {
+                    (0 until alpnArr.length()).mapNotNull { alpnArr.optString(it, "").trim().ifEmpty { null } }.joinToString(",")
+                } else ""
+                val qp = mutableListOf("sni=\${urlEncodeComponent(sni)}")
+                if (alpn.isNotEmpty()) qp.add("alpn=\${urlEncodeComponent(alpn)}")
+                if (insecure) qp.add("insecure=1")
+                val label = tag.ifEmpty { "AnyTLS-$server" }
+                return "anytls://\${urlEncodeComponent(pass)}@\${formatEndpoint(server, port)}?\${qp.joinToString("&")}#\${urlEncodeComponent(label)}"
+            }
+            "snell" -> {
+                val server = ob.optString("server", "").trim()
+                val port = jsonOptIntFlexible(ob, "server_port", 443)
+                val psk = ob.optString("psk", ob.optString("password", "")).trim()
+                if (server.isEmpty() || psk.isEmpty() || port !in 1..65535) return null
+                val ver = jsonOptIntFlexible(ob, "version", 3).coerceIn(1, 3)
+                val obfsObj = ob.optJSONObject("obfs_mode")
+                val obfs = obfsObj?.optString("mode", "")?.trim().orEmpty().ifEmpty { ob.optString("obfs", "").trim() }
+                val obfsHost = obfsObj?.optString("host", "")?.trim().orEmpty().ifEmpty { ob.optString("obfs_host", "").trim() }
+                val qp = mutableListOf("version=$ver")
+                if (obfs.isNotEmpty() && !obfs.equals("none", ignoreCase = true)) qp.add("obfs=\${urlEncodeComponent(obfs)}")
+                if (obfsHost.isNotEmpty()) qp.add("obfs-host=\${urlEncodeComponent(obfsHost)}")
+                val label = tag.ifEmpty { "Snell-v$ver-$server" }
+                return "snell://\${urlEncodeComponent(psk)}@\${formatEndpoint(server, port)}?\${qp.joinToString("&")}#\${urlEncodeComponent(label)}"
+            }
+            "wireguard" -> {
+                // Supports both legacy outbound wireguard and Sing-Box 1.11+ endpoint wireguard format
+                val peer0 = ob.optJSONArray("peers")?.optJSONObject(0)
+                val server = (peer0?.optString("address", "")?.trim().orEmpty()
+                    .ifEmpty { ob.optString("server", "").trim() })
+                val port = if (peer0 != null && peer0.has("port")) jsonOptIntFlexible(peer0, "port", 51820)
+                else jsonOptIntFlexible(ob, "server_port", 51820)
+                val priv = ob.optString("private_key", "").trim()
+                val peerPub = (peer0?.optString("public_key", "")?.trim().orEmpty()
+                    .ifEmpty { ob.optString("peer_public_key", "").trim() })
+                if (server.isEmpty() || priv.isEmpty() || peerPub.isEmpty() || port !in 1..65535) return null
+                val localArr = ob.optJSONArray("local_address") ?: ob.optJSONArray("address")
+                val localIp = if (localArr != null && localArr.length() > 0) {
+                    (0 until localArr.length()).mapNotNull { localArr.optString(it, "").trim().ifEmpty { null } }.joinToString(",")
+                } else {
+                    ob.optString("local_address", "").trim().ifEmpty { "172.16.0.2/32" }
+                }
+                val psk = peer0?.optString("pre_shared_key", "")?.trim().orEmpty()
+                    .ifEmpty { ob.optString("pre_shared_key", "").trim() }
+                val resArr = peer0?.optJSONArray("reserved") ?: ob.optJSONArray("reserved")
+                val reserved = if (resArr != null && resArr.length() == 3) {
+                    "\${resArr.optInt(0)},\${resArr.optInt(1)},\${resArr.optInt(2)}"
+                } else {
+                    ob.optString("reserved", "").trim()
+                }
+                val mtu = jsonOptIntFlexible(ob, "mtu", 1280).coerceIn(576, 1500)
+                val qp = mutableListOf(
+                    "publickey=\${urlEncodeComponent(peerPub)}",
+                    "address=\${urlEncodeComponent(localIp)}",
+                    "mtu=$mtu"
+                )
+                if (psk.isNotEmpty()) qp.add("presharedkey=\${urlEncodeComponent(psk)}")
+                if (reserved.isNotEmpty()) qp.add("reserved=\${urlEncodeComponent(reserved)}")
+                val label = tag.ifEmpty { "WireGuard-$server" }
+                return "wireguard://\${urlEncodeComponent(priv)}@\${formatEndpoint(server, port)}?\${qp.joinToString("&")}#\${urlEncodeComponent(label)}"
+            }
+            "vless", "vmess", "trojan", "shadowsocks", "ss", "socks", "http" -> {
+                val converted = convertSingBoxOutboundToXrayKt(ob)
+                if (converted.optString("protocol", "").isEmpty()) return null
+                val wrapped = JSONObject()
+                    .put("remarks", tag.ifEmpty { sbType.uppercase(Locale.US) })
+                    .put("outbounds", JSONArray().put(converted))
+                normalizeXrayRootJsonForXrayCore(wrapped)
+                return wrapped.toString()
+            }
+            else -> return null
+        }
     }
 
     private val ADBLOCKER_DOMAINS = listOf(
@@ -49634,6 +49977,17 @@ object RamerConfigEngine {
                 stream.optJSONObject("realitySettings")?.let { rSet ->
                     val pk = rSet.optString("publicKey", "")
                     if (pk.isNotEmpty()) rSet.put("publicKey", normalizeRealityPublicKey(pk))
+                    if (rSet.has("shortId")) {
+                        rSet.put("shortId", normalizeRealityShortId(rSet.optString("shortId", "")))
+                    }
+                }
+                stream.optJSONObject("wsSettings")?.optJSONObject("headers")?.let { hdrs ->
+                    val lowerKey = hdrs.keys().asSequence().firstOrNull { it.equals("host", ignoreCase = true) && it != "Host" }
+                    if (lowerKey != null) {
+                        val hv = hdrs.optString(lowerKey, "").trim()
+                        hdrs.remove(lowerKey)
+                        if (hv.isNotEmpty() && !hdrs.has("Host")) hdrs.put("Host", hv)
+                    }
                 }
                 stream.optJSONObject("tlsSettings")?.let { tSet ->
                     tSet.remove("allowInsecure")
@@ -49759,6 +50113,12 @@ object RamerConfigEngine {
                 for (si in 0 until servers.length()) {
                     val sObj = servers.optJSONObject(si) ?: continue
                     sObj.put("port", jsonOptIntFlexible(sObj, "port", 443))
+                    if (proto == "shadowsocks") {
+                        val rawM = sObj.optString("method", "").trim()
+                        if (rawM.isNotEmpty()) {
+                            sObj.put("method", normalizeShadowsocksMethod(rawM))
+                        }
+                    }
                 }
             }
         }
@@ -50300,7 +50660,15 @@ object RamerConfigEngine {
                 val allowInsec = obj.optString("allowInsecure", "") == "1" ||
                     obj.optBoolean("allowInsecure", false) ||
                     obj.optInt("allowInsecure", 0) == 1
-                val encScy = obj.optString("scy", "auto").ifEmpty { "auto" }
+                val encScy = obj.optString("scy", "")
+                    .ifEmpty { obj.optString("security", "") }
+                    .ifEmpty { obj.optString("encryption", "") }
+                    .ifEmpty { "auto" }
+                val vmessService = obj.optString("serviceName", obj.optString("service_name", "")).trim()
+                val vmessAuth = obj.optString("authority", "").trim()
+                val vmessMode = obj.optString("mode", "").trim()
+                val vmessExtra = obj.optString("extra", "").trim()
+                val vmessEch = obj.optString("ech", obj.optString("echConfigList", "")).trim()
                 Pair(
                     ParsedProxy(
                         scheme = "vmess",
@@ -50315,6 +50683,11 @@ object RamerConfigEngine {
                         wsHost = wsHost,
                         fp = obj.optString("fp", "").trim(),
                         alpn = obj.optString("alpn", "").trim(),
+                        serviceName = vmessService,
+                        authority = vmessAuth,
+                        extra = vmessExtra,
+                        ech = vmessEch,
+                        mode = vmessMode,
                         headerType = obj.optString("type", "").trim(),
                         allowInsecure = allowInsec,
                         aid = obj.optString("aid", "0").toIntOrNull() ?: obj.optInt("aid", 0),
@@ -50609,15 +50982,20 @@ object RamerConfigEngine {
             }
 
             val wsHost = qp["host"] ?: ""
-            val sni = (qp["sni"] ?: "").ifEmpty { wsHost }.ifEmpty { host }
-            val pbk = normalizeRealityPublicKey(qp["pbk"] ?: qp["publicKey"] ?: "")
+            val sni = (qp["sni"] ?: qp["server_name"] ?: "").ifEmpty { wsHost }.ifEmpty { host }
+            val pbk = normalizeRealityPublicKey(qp["pbk"] ?: qp["publicKey"] ?: qp["public_key"] ?: "")
             var sec = (qp["security"] ?: "").lowercase(Locale.US)
             if (sec.isEmpty()) {
-                sec = if (pbk.isNotEmpty()) "reality" else "none"
+                // Standard V2RayNG/Trojan URIs omit security=tls because TLS is implicit in Trojan
+                sec = when {
+                    pbk.isNotEmpty() -> "reality"
+                    scheme == "trojan" -> "tls"
+                    else -> "none"
+                }
             }
-            val net = (qp["type"] ?: "tcp").lowercase(Locale.US)
+            val net = (qp["type"] ?: qp["net"] ?: "tcp").lowercase(Locale.US)
             val path = (qp["path"] ?: "").ifEmpty { "/" }
-            val serviceName = qp["serviceName"] ?: ""
+            val serviceName = qp["serviceName"] ?: qp["service_name"] ?: ""
             val authority = qp["authority"] ?: ""
             val extra = qp["extra"] ?: ""
             val seed = qp["seed"] ?: ""
@@ -50628,7 +51006,7 @@ object RamerConfigEngine {
             val flow = if (flowRaw.equals("none", ignoreCase = true)) "" else flowRaw
             val fp = qp["fp"] ?: ""
             val alpn = qp["alpn"] ?: ""
-            val sid = qp["sid"] ?: ""
+            val sid = normalizeRealityShortId(qp["sid"] ?: qp["short_id"] ?: "")
             val spx = qp["spx"] ?: ""
             val pcs = (qp["pcs"] ?: qp["pinnedPeerCertSha256"] ?: "").trim()
             val vcn = (qp["vcn"] ?: qp["verifyPeerCertByName"] ?: "").trim()
@@ -51292,7 +51670,7 @@ object RamerConfigEngine {
                             put("serverName", effSni)
                             put("fingerprint", parsed.fp.ifEmpty { "chrome" })
                             put("publicKey", normalizeRealityPublicKey(parsed.pbk))
-                            put("shortId", parsed.sid)
+                            put("shortId", normalizeRealityShortId(parsed.sid))
                             put("spiderX", parsed.spx.ifEmpty { "/" })
                             if (parsed.pqv.isNotEmpty()) {
                                 put("mldsa65Verify", parsed.pqv)
@@ -51362,12 +51740,19 @@ object RamerConfigEngine {
                         })
                         "tcp" -> {
                             if (parsed.headerType == "http") {
+                                val pathArr = JSONArray()
+                                parsed.path.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                                    pathArr.put(if (it.startsWith("/")) it else "/$it")
+                                }
+                                if (pathArr.length() == 0) pathArr.put("/")
                                 put("tcpSettings", JSONObject().put("header", JSONObject().apply {
                                     put("type", "http")
                                     put("request", JSONObject().apply {
-                                        put("path", JSONArray().put(parsed.path.ifEmpty { "/" }))
+                                        put("path", pathArr)
                                         if (effWsHost.isNotEmpty()) {
-                                            put("headers", JSONObject().put("Host", JSONArray().put(effWsHost)))
+                                            val hArr = JSONArray()
+                                            parsed.wsHost.ifEmpty { effWsHost }.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { hArr.put(it) }
+                                            if (hArr.length() > 0) put("headers", JSONObject().put("Host", hArr))
                                         }
                                     })
                                 }))
@@ -52409,12 +52794,37 @@ object RamerConfigEngine {
                 val arr = JSONArray(cleanedFull)
                 for (i in 0 until arr.length()) {
                     val elem = arr.optJSONObject(i) ?: continue
-                    addCandidate(elem.toString())
+                    val extracted = convertSingBoxOutboundToEntry(elem)
+                    if (extracted != null) addCandidate(extracted) else addCandidate(elem.toString())
                 }
             } catch (_: Throwable) {
             }
         } else if (validUris.isEmpty() && cleanedFull.startsWith("{")) {
-            addCandidate(cleanedFull)
+            try {
+                val rootObj = JSONObject(cleanedFull)
+                val outboundsArr = rootObj.optJSONArray("outbounds")
+                val endpointsArr = rootObj.optJSONArray("endpoints")
+                if (outboundsArr != null || endpointsArr != null) {
+                    if (outboundsArr != null) {
+                        for (i in 0 until outboundsArr.length()) {
+                            val ob = outboundsArr.optJSONObject(i) ?: continue
+                            val entry = convertSingBoxOutboundToEntry(ob) ?: continue
+                            addCandidate(entry)
+                        }
+                    }
+                    if (endpointsArr != null) {
+                        for (i in 0 until endpointsArr.length()) {
+                            val ep = endpointsArr.optJSONObject(i) ?: continue
+                            val entry = convertSingBoxOutboundToEntry(ep) ?: continue
+                            addCandidate(entry)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            if (validUris.isEmpty()) {
+                addCandidate(cleanedFull)
+            }
         }
 
         if (validUris.isEmpty()) {
@@ -52588,12 +52998,36 @@ object RamerConfigEngine {
         }
     }
 
-    fun fetchV2raySubscription(rawUrl: String, customTitle: String? = null): Pair<V2raySubscriptionData?, String?> {
-        val cleanUrl = rawUrl.trim()
-        validatePublicSubscriptionUrl(cleanUrl)?.let { errMsg ->
-            return Pair(null, errMsg)
-        }
+    private data class RawSubResponse(
+        val body: String,
+        val userinfo: String?,
+        val profileTitle: String?,
+        val disposition: String?,
+        val updateInterval: String?
+    )
 
+    private val singBoxWarningRegex = Regex(
+        "(sing-?box|سینگ\\\\s*باکس|سینک\\\\s*باکس|سینگ‌باکس|سینک‌باکس|سینگ\\\\s*باکس|use\\\\s+sing|update\\\\s+your\\\\s+(client|app)|unsupported\\\\s+client|در\\\\s+سینگ|در\\\\s+سینک|با\\\\s+سینگ|با\\\\s+سینک)",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun subLooksLikeSingBoxPlaceholder(sub: V2raySubscriptionData?, rawBody: String): Boolean {
+        if (sub == null || sub.uris.isEmpty()) return true
+        val tags = sub.uris.mapNotNull { u ->
+            val p = parseProxyUri(u).first
+            (p?.tag.orEmpty() + " " + p?.host.orEmpty()).trim().ifEmpty { null }
+        }
+        val warningHits = tags.count { singBoxWarningRegex.containsMatchIn(it) }
+        if (warningHits > 0) {
+            return true
+        }
+        if (sub.uris.size <= 2 && singBoxWarningRegex.containsMatchIn(rawBody.take(4096))) {
+            return true
+        }
+        return false
+    }
+
+    private fun fetchRawSubscriptionWithUa(cleanUrl: String, userAgent: String): Pair<RawSubResponse?, String?> {
         var currentUrl = cleanUrl
         var redirects = 0
         while (redirects <= 3) {
@@ -52608,8 +53042,8 @@ object RamerConfigEngine {
                     instanceFollowRedirects = false
                     connectTimeout = 14000
                     readTimeout = 18000
-                    setRequestProperty("User-Agent", "v2rayNG/1.9.16")
-                    setRequestProperty("Accept", "text/plain, application/json, */*")
+                    setRequestProperty("User-Agent", userAgent)
+                    setRequestProperty("Accept", "application/json, text/plain, */*")
                 }
                 val status = conn.responseCode
                 if (status in listOf(301, 302, 303, 307, 308)) {
@@ -52655,14 +53089,15 @@ object RamerConfigEngine {
                     return conn.getHeaderField(name)
                 }
 
-                return parseV2raySubscriptionBody(
-                    url = cleanUrl,
-                    body = bodyStr,
-                    userinfoHeader = headerIgnoreCase("Subscription-Userinfo"),
-                    profileTitleHeader = headerIgnoreCase("Profile-Title"),
-                    dispositionHeader = headerIgnoreCase("Content-Disposition"),
-                    updateIntervalHeader = headerIgnoreCase("Profile-Update-Interval"),
-                    customTitle = customTitle
+                return Pair(
+                    RawSubResponse(
+                        body = bodyStr,
+                        userinfo = headerIgnoreCase("Subscription-Userinfo"),
+                        profileTitle = headerIgnoreCase("Profile-Title"),
+                        disposition = headerIgnoreCase("Content-Disposition"),
+                        updateInterval = headerIgnoreCase("Profile-Update-Interval")
+                    ),
+                    null
                 )
             } catch (t: Throwable) {
                 return Pair(null, "دریافت لینک اشتراک ناموفق بود: \${t.message ?: "خطای شبکه"}")
@@ -52674,6 +53109,74 @@ object RamerConfigEngine {
             }
         }
         return Pair(null, "تعداد ریدایرکت‌های لینک اشتراک بیش از حد مجاز است.")
+    }
+
+    fun fetchV2raySubscription(rawUrl: String, customTitle: String? = null): Pair<V2raySubscriptionData?, String?> {
+        val cleanUrl = rawUrl.trim()
+        validatePublicSubscriptionUrl(cleanUrl)?.let { errMsg ->
+            return Pair(null, errMsg)
+        }
+
+        // Try v2rayNG first, then automatically fall back to Sing-Box User-Agents
+        // whenever the subscription fails, is empty, or returns a "use sing-box" notice.
+        val userAgents = listOf(
+            "v2rayNG/1.9.16",
+            "SFA/1.11.0 (sing-box 1.11.0)",
+            "sing-box 1.11.0"
+        )
+        var bestSub: V2raySubscriptionData? = null
+        var bestIsPlaceholder = true
+        var lastErr: String? = null
+        var savedUserinfo: String? = null
+        var savedTitle: String? = null
+        var savedDisp: String? = null
+        var savedInterval: String? = null
+
+        for (ua in userAgents) {
+            val (resp, netErr) = fetchRawSubscriptionWithUa(cleanUrl, ua)
+            if (resp == null) {
+                lastErr = netErr ?: lastErr
+                continue
+            }
+            if (savedUserinfo.isNullOrBlank()) savedUserinfo = resp.userinfo
+            if (savedTitle.isNullOrBlank()) savedTitle = resp.profileTitle
+            if (savedDisp.isNullOrBlank()) savedDisp = resp.disposition
+            if (savedInterval.isNullOrBlank()) savedInterval = resp.updateInterval
+
+            val (parsedSub, parseErr) = parseV2raySubscriptionBody(
+                url = cleanUrl,
+                body = resp.body,
+                userinfoHeader = resp.userinfo ?: savedUserinfo,
+                profileTitleHeader = resp.profileTitle ?: savedTitle,
+                dispositionHeader = resp.disposition ?: savedDisp,
+                updateIntervalHeader = resp.updateInterval ?: savedInterval,
+                customTitle = customTitle
+            )
+            if (parsedSub == null) {
+                lastErr = parseErr ?: lastErr
+                continue
+            }
+            val isPlaceholder = subLooksLikeSingBoxPlaceholder(parsedSub, resp.body)
+            val prev = bestSub
+            if (prev == null || (bestIsPlaceholder && !isPlaceholder) ||
+                (isPlaceholder == bestIsPlaceholder && parsedSub.uris.size > prev.uris.size)
+            ) {
+                bestSub = parsedSub
+                bestIsPlaceholder = isPlaceholder
+            }
+            if (!isPlaceholder && ua == userAgents.first() && parsedSub.uris.isNotEmpty()) {
+                // Fast path: clean v2rayNG subscription with real nodes — no extra HTTP request needed
+                return Pair(bestSub, null)
+            }
+            if (!isPlaceholder && parsedSub.uris.isNotEmpty()) {
+                return Pair(bestSub, null)
+            }
+        }
+
+        if (bestSub != null) {
+            return Pair(bestSub, null)
+        }
+        return Pair(null, lastErr ?: "دریافت لینک اشتراک ناموفق بود.")
     }
 
     fun subscriptionToJson(sub: V2raySubscriptionData): JSONObject = JSONObject().apply {
@@ -56605,9 +57108,7 @@ class MainActivity : AppCompatActivity() {
                     animateCollapsibleSection(torAdvancedSection, true)
                     btnToggleTorAdvanced.text = "تنظیمات پیشرفته ▴"
                 }
-                if (key == "snowflake" && !TorProcessManager.hasSnowflakePlugin(this)) {
-                    showInAppBanner("توجه: افزونه libsnowflake.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
-                } else if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
+                if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
                     showInAppBanner("توجه: افزونه liblyrebird.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
                 }
             }
@@ -60441,7 +60942,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun styleV2rayPingButton(pingBtn: Button, delayStr: String?) {
-        pingBtn.text = delayStr ?: "تست پینگ"
+        pingBtn.text = delayStr ?: "پینگ"
         val pingColor = when {
             delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
             delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
@@ -61623,18 +62124,20 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(7), 0, dp(7), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
                 }
             }
             val moreBtn = Button(this).apply {
                 text = "⋮"
-                textSize = 15f
+                textSize = 14f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
@@ -61642,21 +62145,32 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(
-                    (34 * d).toInt(),
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    dp(30),
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     showV2rayServerMenuDialog(uriStr, parsed, isManual = false)
                 }
             }
             val pingBtn = Button(this).apply {
-                textSize = 10.5f
+                textSize = 10f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(7), 0, dp(7), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
@@ -61816,10 +62330,10 @@ class MainActivity : AppCompatActivity() {
                 minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
-                setPadding(dp(8), 0, dp(8), 0)
+                setPadding(dp(7), 0, dp(7), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(32)
+                    dp(30)
                 ).apply { marginEnd = dp(4) }
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
@@ -62119,21 +62633,37 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                textSize = 10.5f
+                textSize = 10f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(7), 0, dp(7), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 styleIkev2PingButton(this, delayStr)
                 setOnClickListener { testSingleIkev2Delay(item) }
             }
             val del = Button(this).apply {
                 text = "✕"
                 textSize = 11f
+                setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor("#EF4444"))
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
                 setOnClickListener {
                     savedIkev2Servers.removeAll { it.optString("id") == id }
                     ikev2DelayCache.remove(id)
@@ -63632,7 +64162,6 @@ class MainActivity : AppCompatActivity() {
         val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
         val tunnelShort = when (torTunnelType) {
             "direct" -> "مستقیم"
-            "snowflake" -> "Snowflake"
             "webtunnel" -> "WebTunnel"
             "obfs4" -> "obfs4"
             else -> "خودکار"
@@ -64299,7 +64828,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleTv = TextView(this).apply {
-            text = "مسیر اتصال و اطلاعات IP"
+            text = "اطلاعات کشور و IP"
             textSize = 15.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(titleColor)
@@ -64332,7 +64861,7 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(globe)
 
-        // Origin -> Destination flag pill strip
+        // Connected destination country flag strip (no origin label)
         val routeStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -64342,36 +64871,17 @@ class MainActivity : AppCompatActivity() {
                 topMargin = dp(8)
             }
         }
-        val irFlag = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        val irText = TextView(this).apply {
-            text = "ایران"
-            textSize = 12f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor("#F59E0B"))
-        }
-        bindFlagToViews("IR", irFlag, null)
-        val arrowTv = TextView(this).apply {
-            text = "  ←  "
-            textSize = 13f
-            setTextColor(labelColor)
-        }
         val destFlag = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         val destText = TextView(this).apply {
             text = activeCountryName
-            textSize = 12f
+            textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor("#10B981"))
         }
         bindFlagToViews(activeCc, destFlag, null)
-        routeStrip.addView(irFlag)
-        routeStrip.addView(irText)
-        routeStrip.addView(arrowTv)
         routeStrip.addView(destFlag)
         routeStrip.addView(destText)
         card.addView(routeStrip)
@@ -64573,7 +65083,16 @@ class MainActivity : AppCompatActivity() {
                 cachedLiveIpCountryKey = result?.countryCode?.ifEmpty { expectedCc } ?: expectedCc
                 cachedLiveIpFetchedAtMs = System.currentTimeMillis()
             }
-            runOnUiThread { onDone(result) }
+            runOnUiThread {
+                val verifiedCc = result?.countryCode?.trim()?.uppercase(Locale.US).orEmpty()
+                if (!isFinishing && !isDestroyed && connectionState == "connected" && verifiedCc.length == 2) {
+                    if (selectedProtocol == "tor") {
+                        torLiveExitCountry = verifiedCc
+                    }
+                    updateHeroCountryBadge(verifiedCc)
+                }
+                onDone(result)
+            }
         }, "ramer-ip-info").apply {
             isDaemon = true
             start()
@@ -68704,6 +69223,18 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var lastModeLabel: String = "Aether رایگان"
 
+    @Volatile
+    private var lastStartIntent: Intent? = null
+
+    private val DNS_TUNNEL_MODES = setOf(
+        "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh",
+        "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh"
+    )
+
+    private val EXTRA_AUTO_RESTART = "org.ramer.client.EXTRA_AUTO_RESTART"
+    private val EXTRA_STALL_RESTART_COUNT = "org.ramer.client.EXTRA_STALL_RESTART_COUNT"
+    private val MAX_CONSECUTIVE_STALL_RESTARTS = 5
+
     private val pendingPfdLock = Any()
 
     @Volatile
@@ -68879,6 +69410,7 @@ class RamerVpnService : VpnService() {
         pendingStartRequest = false
         if (intent?.action == ACTION_DISCONNECT) {
             cancelledBeforeStart = false
+            lastStartIntent = null
             if (!foregroundPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 promoteToForegroundSafely("RAM VPN", "در حال قطع اتصال...")
             }
@@ -68886,8 +69418,20 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        val isAutoRestart = intent?.getBooleanExtra(EXTRA_AUTO_RESTART, false) == true
+        val initialStallRestarts = if (isAutoRestart) {
+            intent?.getIntExtra(EXTRA_STALL_RESTART_COUNT, 0)?.coerceAtLeast(0) ?: 0
+        } else {
+            0
+        }
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
             ?: """{"mode":"aether","regime":"auto","endpoint":"","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+        if (intent != null && intent.hasExtra(EXTRA_PROFILE_JSON)) {
+            lastStartIntent = Intent(intent).apply {
+                removeExtra(EXTRA_AUTO_RESTART)
+                removeExtra(EXTRA_STALL_RESTART_COUNT)
+            }
+        }
 
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
@@ -68998,7 +69542,7 @@ class RamerVpnService : VpnService() {
                 tunnelMode in listOf("tor", "onion", "tor-aether") -> if (torViaAether) 1180 else 1280
                 (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
                 tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
-                tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
+                tunnelMode in DNS_TUNNEL_MODES -> 1320
                 else -> 1280
             }
 
@@ -69224,7 +69768,12 @@ class RamerVpnService : VpnService() {
             var hasSeenNonIdleState = false
             var torSpawned = false
             var torSpawnedAtMs = 0L
+            var lastTotalBytes = -1L
+            var lastTrafficChangeMs = 0L
+            var consecutiveStallRestarts = initialStallRestarts
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
+            val isDnsSession = tunnelMode in DNS_TUNNEL_MODES
+            val noDataRestartMs = if (isDnsSession) 30_000L else 45_000L
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -69320,6 +69869,8 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
+                            lastTotalBytes = bytesDown + bytesUp
+                            lastTrafficChangeMs = nowMs
                             if (connectedSinceEpochMs <= 0L) {
                                 persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
                             }
@@ -69343,6 +69894,48 @@ class RamerVpnService : VpnService() {
                             break
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+                        val totalBytes = bytesDown + bytesUp
+                        if (totalBytes > lastTotalBytes) {
+                            lastTotalBytes = totalBytes
+                            lastTrafficChangeMs = nowMs
+                            consecutiveStallRestarts = 0
+                        } else if (lastTrafficChangeMs > 0L &&
+                            (nowMs - lastTrafficChangeMs) >= noDataRestartMs &&
+                            consecutiveStallRestarts < MAX_CONSECUTIVE_STALL_RESTARTS
+                        ) {
+                            val savedIntent = lastStartIntent
+                            if (savedIntent != null && !cancelledBeforeStart) {
+                                val nextAttempt = consecutiveStallRestarts + 1
+                                lastTrafficChangeMs = nowMs
+                                updateLiveNotification(
+                                    expectedToken = myToken,
+                                    title = "راه‌اندازی مجدد خودکار · $modeLabel",
+                                    subtitle = if (isDnsSession) {
+                                        "۳۰ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد کانفیگ DNS..."
+                                    } else {
+                                        "۴۵ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد اتصال..."
+                                    },
+                                    isConnected = false,
+                                    countryText = countryLabel,
+                                    bytesDown = bytesDown,
+                                    bytesUp = bytesUp,
+                                    force = true
+                                )
+                                val restartIntent = Intent(savedIntent).apply {
+                                    putExtra(EXTRA_AUTO_RESTART, true)
+                                    putExtra(EXTRA_STALL_RESTART_COUNT, nextAttempt)
+                                }
+                                mainHandler.post {
+                                    if (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !cancelledBeforeStart) {
+                                        try {
+                                            onStartCommand(restartIntent, 0, latestStartId)
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                        }
                         updateLiveNotification(
                             expectedToken = myToken,
                             title = "وصل شد ✅ · $modeLabel",
@@ -69481,6 +70074,7 @@ class RamerVpnService : VpnService() {
             val wasRunning = isServiceRunning
             sessionToken = 0L
             lastCompletedSessionToken = prevToken
+            lastStartIntent = null
             isServiceRunning = false
             currentConnectionState = finalState
             persistConnectedSinceMs(this@RamerVpnService, 0L)
@@ -69845,7 +70439,7 @@ class RamerVpnService : VpnService() {
 
 ### ۲. موتور رایگان Tor
 - قرارگیری دکمه **رایگان Tor** در کنار V2Ray در صفحه اصلی با قابلیت اتصال مستقیم یا زنجیره‌ای **Aether ← Tor** (به‌صورت پیش‌فرض روشن و بهینه‌سازی‌شده بر اساس هسته Aether برای اتصال سریع‌تر).
-- **انتخابگر «نوع تونل» (جدید در 1.3.5)**: انتخاب بین **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **Snowflake**، **WebTunnel** و **obfs4** با بررسی امن وجود باینری افزونه بومی (\`libsnowflake.so\` / \`liblyrebird.so\`) و راهنمای شفاف فارسی.
+- **انتخابگر «نوع تونل»**: انتخاب بین **خودکار**، **مستقیم / پل استاندارد (Vanilla)**، **WebTunnel** و **obfs4** با باندل اجباری افزونه بومی \`liblyrebird.so\` (تونل Snowflake در نسخه 1.3.8 برای کاهش حجم برنامه حذف شد).
 - **انتخاب ۵۰ کشور واقعی و فعال خروجی Tor** (تاییدشده از داده رسمی Onionoo، از جمله دانمارک \`DK\` و استرالیا \`AU\`، بدون ایران و کشورهای فاقد رله خروجی)، با جستجوی سریع فارسی/انگلیسی و **پرچم‌های رسمی TossFace** هم در دکمه انتخاب، هم در لیست و هم در صفحه اصلی.
 - **تشخیص مطمئن و سه‌لایه کشور متصل‌شده در صفحه اصلی**: استعلام فوری از \`ControlPort\` محلی Tor (\`circuit-status → ns/id → ip-to-country\`)، بررسی جایگزین با سرورهای سازگار با Tor (\`ifconfig.co\` و \`ipinfo.io\`) و به‌روزرسانی خودکار هنگام زدن دکمه **هویت جدید (\`NEWNYM\`)**.
 - پشتیبانی از \`CookieAuthentication\`، پیکربندی استاندارد \`GeoIPv6File\` بدون گزینه‌های تداخلی، اعتبارسنجی پروکسی بالادستی و نمایش دقیق هشدارهای \`[warn]\`.
@@ -69895,6 +70489,15 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.8 (Pre-release)
+- **رفع باگ نمایش اشتباه پرچم کشور (مثلاً سنگاپور به‌جای هند)**: تغییر اولویت تشخیص کشور در هسته Go تا سرویس‌های واقعی GeoIP (\`api.country.is\`، \`ipinfo.io\`، \`ifconfig.co\`) پیش از \`1.1.1.1/cdn-cgi/trace\` بررسی شوند و همگام‌سازی خودکار پرچم و نام کشور صفحه اصلی با نتیجه واقعی پنجره \`?\`.
+- **دریافت کامل اطلاعات IP در Aether و نمایش فقط کشور متصل‌شده در پنجره \`?\`**: پشتیبانی مستقیم از استعلام IP درون تونل‌های **Aether/WARP**، **IKEv2** و **WireGuard/AmneziaWG** به‌همراه منابع کمکی \`freeipapi.com\` و \`api.ip.sb\`؛ حذف برچسب «از ایران به...»، مسیر مبدأ و پین \`IR\` از کره زمین تا در تمام پروتکل‌ها **فقط کشور متصل‌شده** نمایش داده شود.
+- **بهبود تشخیص نوع آی‌پی**: تفکیک دقیق‌تر **Data Center / Hosting**، **Residential / ISP**، **Business** و **Mobile** از چندین منبع HTTPS بدون نمایش امتیاز کیفیت IP.
+- **حذف Snowflake از Tor و سبک‌سازی بسته نصبی**: حذف \`libsnowflake.so\` (با حفظ کامل \`خودکار\`، \`مستقیم / Vanilla\`، \`obfs4\` و \`WebTunnel\` با \`liblyrebird.so\`) و حذف ۲ فایل آیکون بدون استفاده اندروید (\`ic_qr_code.xml\` و \`ic_file_import.xml\`).
+- **دریافت هوشمند لینک اشتراک با سازگاری Sing-Box**: fallback خودکار با User-Agentهای \`SFA/1.11.0 (sing-box 1.11.0)\` و \`sing-box 1.11.0\` (هنگام خطا، پاسخ خالی یا پیام‌های «لطفاً در سینگ باکس بزنید») و استخراج تکی تمام نودهای \`outbounds\` و \`endpoints\` شامل VLESS، VMess، Trojan، Shadowsocks، AnyTLS، Snell و WireGuard.
+- **راه‌اندازی مجدد خودکار هنگام توقف ترافیک**: اگر در تونل **DNS** تا **۳۰ ثانیه** یا در سایر پروتکل‌ها تا **۴۵ ثانیه** دیتایی رد و بدل نشود، اتصال به‌صورت خودکار و بی‌وقفه راه‌اندازی مجدد می‌شود.
+- **دکمه‌های کوچک و تمیز پینگ و تکمیل هسته Xray/V2RayNG**: کوچک‌سازی دکمه‌های «پینگ» در ردیف‌های اشتراک V2Ray، دستی و IKEv2؛ رفع باگ TLS پیش‌فرض در \`trojan://\`، پشتیبانی از پارامترهای کامل \`vmess://\` و نام‌های مستعار V2RayNG، نرمال‌سازی \`shortId\` و \`Host\`، \`max_early_data\`، \`ECH\`، \`gRPC authority\`، متد Shadowsocks در JSON و پلاگین‌ها در هسته Go و کاتلین.
 
 ## خلاصه تغییرات نسخه 1.3.7 (Pre-release)
 - **تضمین باندل شدن واقعی افزونه‌های بومی Tor (\`libsnowflake.so\` و \`liblyrebird.so\`) در بسته نصبی**: به‌روزرسانی بیلد CI با فلگ‌های استاندارد Android PIE (\`-buildmode=pie -checklinkname=0\`)، دریافت جایگزین از پروکسی رسمی Go برای **Snowflake** و **Lyrebird** (\`obfs4\`، \`webtunnel\`، \`meek_lite\`)، اتصال خودکار خطوط پل چندخطی در \`TorProcessManager\` و بررسی اجباری وجود هر دو باینری درون APK و AAB نهایی.
@@ -70536,18 +71139,6 @@ class RamerVpnService : VpnService() {
             language: "xml",
             description: "آیکون برداری دکمه حمایت مالی در نوار بالا",
             content: icHeartDonateXml,
-          },
-          {
-            path: "android/app/src/main/res/drawable/ic_qr_code.xml",
-            language: "xml",
-            description: "آیکون برداری دکمه نمایش و اسکن QR کد",
-            content: icQrCodeXml,
-          },
-          {
-            path: "android/app/src/main/res/drawable/ic_file_import.xml",
-            language: "xml",
-            description: "آیکون برداری دکمه وارد کردن فایل کانفیگ",
-            content: icFileImportXml,
           },
           ...Object.entries(TOSSFACE_FLAG_VECTORS).map(([code, xmlContent]) => ({
             path: `android/app/src/main/res/drawable/ic_flag_${code}.xml`,

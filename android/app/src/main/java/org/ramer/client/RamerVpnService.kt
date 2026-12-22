@@ -193,6 +193,18 @@ class RamerVpnService : VpnService() {
     @Volatile
     private var lastModeLabel: String = "Aether رایگان"
 
+    @Volatile
+    private var lastStartIntent: Intent? = null
+
+    private val DNS_TUNNEL_MODES = setOf(
+        "blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh",
+        "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh"
+    )
+
+    private val EXTRA_AUTO_RESTART = "org.ramer.client.EXTRA_AUTO_RESTART"
+    private val EXTRA_STALL_RESTART_COUNT = "org.ramer.client.EXTRA_STALL_RESTART_COUNT"
+    private val MAX_CONSECUTIVE_STALL_RESTARTS = 5
+
     private val pendingPfdLock = Any()
 
     @Volatile
@@ -368,6 +380,7 @@ class RamerVpnService : VpnService() {
         pendingStartRequest = false
         if (intent?.action == ACTION_DISCONNECT) {
             cancelledBeforeStart = false
+            lastStartIntent = null
             if (!foregroundPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 promoteToForegroundSafely("RAM VPN", "در حال قطع اتصال...")
             }
@@ -375,8 +388,20 @@ class RamerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        val isAutoRestart = intent?.getBooleanExtra(EXTRA_AUTO_RESTART, false) == true
+        val initialStallRestarts = if (isAutoRestart) {
+            intent?.getIntExtra(EXTRA_STALL_RESTART_COUNT, 0)?.coerceAtLeast(0) ?: 0
+        } else {
+            0
+        }
         val profileJson = intent?.getStringExtra(EXTRA_PROFILE_JSON)
             ?: """{"mode":"aether","regime":"auto","endpoint":"","connect_timeout_sec":300,"fragment_size":5,"max_qps_per_resolver":8,"domestic_suffixes":[".ir"],"enforce_e2e_encryption":true}"""
+        if (intent != null && intent.hasExtra(EXTRA_PROFILE_JSON)) {
+            lastStartIntent = Intent(intent).apply {
+                removeExtra(EXTRA_AUTO_RESTART)
+                removeExtra(EXTRA_STALL_RESTART_COUNT)
+            }
+        }
 
         var tunnelMode = "aether"
         var tunnelRegime = "auto"
@@ -487,7 +512,7 @@ class RamerVpnService : VpnService() {
                 tunnelMode in listOf("tor", "onion", "tor-aether") -> if (torViaAether) 1180 else 1280
                 (tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap") && ikev2ViaAether -> 1140
                 tunnelMode == "ikev2" || tunnelMode == "relay" || tunnelMode == "ikev2-eap" -> 1260
-                tunnelMode in listOf("blackout-dns", "dns", "soar", "soar_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "doh") -> 1320
+                tunnelMode in DNS_TUNNEL_MODES -> 1320
                 else -> 1280
             }
 
@@ -713,7 +738,12 @@ class RamerVpnService : VpnService() {
             var hasSeenNonIdleState = false
             var torSpawned = false
             var torSpawnedAtMs = 0L
+            var lastTotalBytes = -1L
+            var lastTrafficChangeMs = 0L
+            var consecutiveStallRestarts = initialStallRestarts
             val isTorSession = tunnelMode in listOf("tor", "onion", "tor-aether")
+            val isDnsSession = tunnelMode in DNS_TUNNEL_MODES
+            val noDataRestartMs = if (isDnsSession) 30_000L else 45_000L
 
             while (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !Thread.currentThread().isInterrupted) {
                 try {
@@ -809,6 +839,8 @@ class RamerVpnService : VpnService() {
                     if (!hasConnected) {
                         if (state == "connected" && sessionToken == myToken) {
                             hasConnected = true
+                            lastTotalBytes = bytesDown + bytesUp
+                            lastTrafficChangeMs = nowMs
                             if (connectedSinceEpochMs <= 0L) {
                                 persistConnectedSinceMs(this@RamerVpnService, System.currentTimeMillis())
                             }
@@ -832,6 +864,48 @@ class RamerVpnService : VpnService() {
                             break
                         }
                     } else if (sessionToken == myToken && isServiceRunning && !serviceDestroyed) {
+                        val totalBytes = bytesDown + bytesUp
+                        if (totalBytes > lastTotalBytes) {
+                            lastTotalBytes = totalBytes
+                            lastTrafficChangeMs = nowMs
+                            consecutiveStallRestarts = 0
+                        } else if (lastTrafficChangeMs > 0L &&
+                            (nowMs - lastTrafficChangeMs) >= noDataRestartMs &&
+                            consecutiveStallRestarts < MAX_CONSECUTIVE_STALL_RESTARTS
+                        ) {
+                            val savedIntent = lastStartIntent
+                            if (savedIntent != null && !cancelledBeforeStart) {
+                                val nextAttempt = consecutiveStallRestarts + 1
+                                lastTrafficChangeMs = nowMs
+                                updateLiveNotification(
+                                    expectedToken = myToken,
+                                    title = "راه‌اندازی مجدد خودکار · $modeLabel",
+                                    subtitle = if (isDnsSession) {
+                                        "۳۰ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد کانفیگ DNS..."
+                                    } else {
+                                        "۴۵ ثانیه بدون تبادل داده؛ در حال راه‌اندازی مجدد اتصال..."
+                                    },
+                                    isConnected = false,
+                                    countryText = countryLabel,
+                                    bytesDown = bytesDown,
+                                    bytesUp = bytesUp,
+                                    force = true
+                                )
+                                val restartIntent = Intent(savedIntent).apply {
+                                    putExtra(EXTRA_AUTO_RESTART, true)
+                                    putExtra(EXTRA_STALL_RESTART_COUNT, nextAttempt)
+                                }
+                                mainHandler.post {
+                                    if (sessionToken == myToken && isServiceRunning && !serviceDestroyed && !cancelledBeforeStart) {
+                                        try {
+                                            onStartCommand(restartIntent, 0, latestStartId)
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                        }
                         updateLiveNotification(
                             expectedToken = myToken,
                             title = "وصل شد ✅ · $modeLabel",
@@ -970,6 +1044,7 @@ class RamerVpnService : VpnService() {
             val wasRunning = isServiceRunning
             sessionToken = 0L
             lastCompletedSessionToken = prevToken
+            lastStartIntent = null
             isServiceRunning = false
             currentConnectionState = finalState
             persistConnectedSinceMs(this@RamerVpnService, 0L)

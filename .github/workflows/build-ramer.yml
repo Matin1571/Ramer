@@ -113,7 +113,7 @@ jobs:
           fi
           echo "RAMER_SUPPORTED_ABIS=$SUPPORTED_ABIS" >> "$GITHUB_ENV"
 
-      - name: Build Tor Pluggable Transports Multi-ABI (libsnowflake.so & liblyrebird.so)
+      - name: Build Tor Pluggable Transport Multi-ABI (liblyrebird.so)
         env:
           GOTOOLCHAIN: auto
           GOPROXY: https://proxy.golang.org,direct
@@ -124,7 +124,7 @@ jobs:
             NDK_DIR=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
           fi
           if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
-            echo "ERROR: Android NDK directory not found for building Tor pluggable transports."
+            echo "ERROR: Android NDK directory not found for building Tor pluggable transport."
             exit 1
           fi
           TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -137,8 +137,6 @@ jobs:
             local GIT_URL="$2"
             local GO_MOD="$3"
             local DEST="$4"
-            local ALT_GIT_URL="${5:-}"
-            # 1) Try official Tor GitLab with retries
             for attempt in 1 2 3; do
               if git clone --depth 1 "$GIT_URL" "$DEST"; then
                 echo "Fetched $LABEL from $GIT_URL"
@@ -147,7 +145,6 @@ jobs:
               rm -rf "$DEST"
               sleep 2
             done
-            # 2) Fallback: fetch exact Go module tarball via proxy.golang.org CDN
             if [ -n "$GO_MOD" ]; then
               echo "Trying Go module proxy for $LABEL ($GO_MOD)..."
               local MOD_DIR
@@ -159,36 +156,14 @@ jobs:
                 return 0
               fi
             fi
-            # 3) Final fallback mirror if supplied
-            if [ -n "$ALT_GIT_URL" ]; then
-              for attempt in 1 2; do
-                if git clone --depth 1 "$ALT_GIT_URL" "$DEST"; then
-                  echo "Fetched $LABEL from mirror $ALT_GIT_URL"
-                  return 0
-                fi
-                rm -rf "$DEST"
-                sleep 2
-              done
-            fi
             return 1
           }
-
-          if ! fetch_pt_source \
-            "snowflake" \
-            "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake.git" \
-            "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake/v2" \
-            "$PT_WORK/snowflake" \
-            "https://github.com/torproject/snowflake.git"; then
-            echo "ERROR: Could not fetch snowflake source from GitLab, Go proxy, or GitHub mirror."
-            exit 1
-          fi
 
           if ! fetch_pt_source \
             "lyrebird" \
             "https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git" \
             "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird" \
-            "$PT_WORK/lyrebird" \
-            ""; then
+            "$PT_WORK/lyrebird"; then
             echo "ERROR: Could not fetch lyrebird source (required for obfs4 + WebTunnel + meek_lite)."
             exit 1
           fi
@@ -235,7 +210,6 @@ jobs:
           }
 
           IFS=',' read -ra ABI_LIST <<< "${RAMER_SUPPORTED_ABIS}"
-          SNOWFLAKE_COUNT=0
           LYREBIRD_COUNT=0
           LB_PKG="./cmd/lyrebird"
           if [ ! -d "$PT_WORK/lyrebird/cmd/lyrebird" ] && [ -d "$PT_WORK/lyrebird/obfs4proxy" ]; then
@@ -249,13 +223,6 @@ jobs:
               x86)         GOA="386";   GOARM_V=""; CC_N="i686-linux-android24-clang" ;;
               *) continue ;;
             esac
-            if build_pt_abi "$PT_WORK/snowflake" "./client" "libsnowflake.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
-              SNOWFLAKE_COUNT=$((SNOWFLAKE_COUNT + 1))
-            else
-              echo "ERROR: libsnowflake.so failed for $ABI"
-              if [ "$ABI" != "x86" ]; then exit 1; fi
-              rm -f "android/app/src/main/jniLibs/$ABI/libsnowflake.so"
-            fi
             if build_pt_abi "$PT_WORK/lyrebird" "$LB_PKG" "liblyrebird.so" "$ABI" "$GOA" "$GOARM_V" "$CC_N"; then
               LYREBIRD_COUNT=$((LYREBIRD_COUNT + 1))
             else
@@ -264,11 +231,10 @@ jobs:
               rm -f "android/app/src/main/jniLibs/$ABI/liblyrebird.so"
             fi
           done
-          if [ "$SNOWFLAKE_COUNT" -eq 0 ] || [ "$LYREBIRD_COUNT" -eq 0 ]; then
-            echo "ERROR: Tor pluggable transport plugins were not built (snowflake=$SNOWFLAKE_COUNT, lyrebird=$LYREBIRD_COUNT)."
+          if [ "$LYREBIRD_COUNT" -eq 0 ]; then
+            echo "ERROR: Tor pluggable transport plugin liblyrebird.so was not built."
             exit 1
           fi
-          echo "RAMER_HAS_SNOWFLAKE=1" >> "$GITHUB_ENV"
           echo "RAMER_HAS_LYREBIRD=1" >> "$GITHUB_ENV"
           rm -rf "$PT_WORK"
 
@@ -479,12 +445,10 @@ jobs:
               for abi in expected_abis:
                   so_path = f"lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in {apk_path}"
-                  for pt_name in ("libsnowflake.so", "liblyrebird.so"):
-                      pt_path = f"lib/{abi}/{pt_name}"
-                      if abi != "x86":
-                          assert pt_path in names, f"Missing {pt_path} in {apk_path}"
-                  pt_present = [p for p in ("libsnowflake.so", "liblyrebird.so") if f"lib/{abi}/{p}" in names]
-                  print(f"ABI {abi} Tor PT plugins bundled: {pt_present}")
+                  pt_path = f"lib/{abi}/liblyrebird.so"
+                  if abi != "x86":
+                      assert pt_path in names, f"Missing {pt_path} in {apk_path}"
+                  print(f"ABI {abi} Tor PT plugin liblyrebird.so bundled: {pt_path in names}")
               arsc = next((i for i in zf.infolist() if i.filename == "resources.arsc"), None)
               assert arsc is not None and arsc.compress_type == zipfile.ZIP_STORED, "resources.arsc must be STORED"
               sig, fn_len, ex_len = struct.unpack("<4s22xHH", apk_bytes[arsc.header_offset:arsc.header_offset+30])
@@ -532,10 +496,9 @@ jobs:
               for abi in expected_abis:
                   so_path = f"base/lib/{abi}/libramercore.so"
                   assert so_path in names, f"Missing {so_path} in AAB"
-                  for pt_name in ("libsnowflake.so", "liblyrebird.so"):
-                      pt_path = f"base/lib/{abi}/{pt_name}"
-                      if abi != "x86":
-                          assert pt_path in names, f"Missing {pt_path} in AAB"
+                  pt_path = f"base/lib/{abi}/liblyrebird.so"
+                  if abi != "x86":
+                      assert pt_path in names, f"Missing {pt_path} in AAB"
               print(f"Verified AAB native libs OK: {expected_abis}")
           PYEOF
 
@@ -560,7 +523,7 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION=$(grep -E "versionName[[:space:]]+" android/app/build.gradle | head -n 1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/" || true)
-          APP_VERSION="${APP_VERSION:-1.3.7}"
+          APP_VERSION="${APP_VERSION:-1.3.8}"
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
           else
@@ -574,10 +537,14 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \`${RAMER_SUPPORTED_ABIS}\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه ${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **تضمین قرارگیری واقعی افزونه‌های Tor (\`libsnowflake.so\` و \`liblyrebird.so\`) درون بسته نصبی:** به‌روزرسانی بیلد با فلگ‌های استاندارد Android PIE (\`-buildmode=pie -checklinkname=0\`)، افزودن دریافت جایگزین از پروکسی رسمی Go برای **Snowflake** و **Lyrebird** (\`obfs4\`، \`webtunnel\`، \`meek_lite\`)، اتصال خودکار خطوط پل چندخطی در \`TorProcessManager\` و **بررسی اجباری وجود هر دو فایل داخل APK/AAB نهایی**."
-            echo "- **بهبود حریم خصوصی و اطلاعات در پنجره کره زمین \`?\`:** نمایش مخفی‌شده بخش دوم و سوم آی‌پی خروجی (مثل \`185.*.*.45\`) و **کپی کامل آی‌پی واقعی هنگام لمس**، حذف کامل ردیف «مختصات» و جایگزینی آن با نمایش دقیق **نوع آی‌پی** (**Data Center / Hosting**، **Residential / ISP**، **Business** یا **Mobile**) به‌همراه دکمه تازه‌سازی (\`↻\`) و بدون نمایش امتیاز کیفیت IP."
-            echo "- **اصلاح اندازه دکمه‌های ردیف کانفیگ‌های تکی V2Ray:** کوچک و هماهنگ کردن دکمه حذف (\`✕\`) و دکمه تست پینگ در لیست کانفیگ‌های دستی V2Ray."
-            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.6 و 1.3.5:** رفع کامل باگ **Shadowsocks (SS-2022 / plugin / uot)** و فایل‌های \`geoip.dat\` / \`geosite.dat\`، استعلام ضدنشت آی‌پی خروجی از درون تونل هسته Go، کره زمین تعاملی با مرزهای واقعی ۱۷۷ کشور، جریان **«+ اضافه کردن دستی»** و منوی \`⋮\` در V2Ray و پشتیبانی از **AnyTLS** و **Snell v1–v3**."
+            echo "- **رفع باگ نمایش اشتباه پرچم کشور (مثلاً سنگاپور به‌جای هند):** تغییر اولویت تشخیص کشور در هسته Go تا سرویس‌های واقعی GeoIP (\`api.country.is\`، \`ipinfo.io\`، \`ifconfig.co\`) پیش از \`1.1.1.1/cdn-cgi/trace\` بررسی شوند و همگام‌سازی فوری پرچم و نام کشور صفحه اصلی با نتیجه واقعی پنجره \`?\`."
+            echo "- **پشتیبانی کامل اطلاعات IP و کره زمین در Aether + نمایش فقط کشور مقصد:** فعال‌سازی استعلام مستقیم اطلاعات IP از طریق تونل داخلی **Aether/WARP**، **IKEv2** و **WireGuard/AmneziaWG** به‌همراه منابع کمکی (\`freeipapi.com\` و \`api.ip.sb\`)؛ حذف نمایش «از ایران به...» و نمایش **فقط کشور متصل‌شده** در پنجره \`?\` برای تمام پروتکل‌ها."
+            echo "- **بهبود تشخیص نوع آی‌پی:** طبقه‌بندی دقیق‌تر **Data Center / Hosting**، **Residential / ISP**، **Business** و **Mobile** از چندین منبع HTTPS بدون نمایش امتیاز کیفیت IP."
+            echo "- **حذف Snowflake از Tor و سبک‌سازی برنامه:** حذف باینری حجیم \`libsnowflake.so\` (با حفظ کامل \`خودکار\`، \`مستقیم / Vanilla\`، \`obfs4\` و \`WebTunnel\` با \`liblyrebird.so\`) و پاک‌سازی فایل‌های اضافی و بی‌استفاده."
+            echo "- **دریافت هوشمند لینک اشتراک با سازگاری Sing-Box:** افزودن fallback خودکار با User-Agentهای \`SFA/1.11.0 (sing-box 1.11.0)\` و \`sing-box 1.11.0\` (هنگام خطا، پاسخ خالی یا پیام‌های «لطفاً در سینگ باکس بزنید») و استخراج تکی تمام نودهای \`outbounds\` و \`endpoints\` شامل VLESS/VMess/Trojan/Shadowsocks/AnyTLS/Snell/WireGuard."
+            echo "- **راه‌اندازی مجدد خودکار هنگام توقف ترافیک:** اگر اتصال **DNS** تا **۳۰ ثانیه** یا سایر پروتکل‌ها تا **۴۵ ثانیه** هیچ دیتایی رد و بدل نکنند، سرویس به‌صورت خودکار و بدون قطع نوتیفیکیشن کانفیگ را مجدداً راه‌اندازی می‌کند."
+            echo "- **دکمه‌های کوچک و تمیز پینگ و تکمیل هسته Xray/V2RayNG:** کوچک‌سازی و یکدست‌سازی دکمه «پینگ» در ردیف‌های اشتراک V2Ray، دستی و IKEv2؛ رفع باگ TLS پیش‌فرض در \`trojan://\`، پشتیبانی از پارامترهای کامل \`vmess://\` و نام‌های مستعار V2RayNG، نرمال‌سازی \`shortId\` و \`Host\`، \`max_early_data\`، \`ECH\`، \`gRPC authority\`، متد Shadowsocks در JSON و پلاگین‌ها در هسته Go و کاتلین."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.7 و 1.3.6:** مخفی‌سازی بخش دوم و سوم IP با کپی کامل آی‌پی واقعی، دکمه‌های کوچک ردیف کانفیگ‌های تکی V2Ray، رفع باگ **Shadowsocks (SS-2022 / plugin / uot)** و فایل‌های \`geoip.dat\` / \`geosite.dat\`."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\`\`\`"

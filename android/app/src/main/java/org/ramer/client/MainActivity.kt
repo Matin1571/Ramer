@@ -3135,9 +3135,7 @@ class MainActivity : AppCompatActivity() {
                     animateCollapsibleSection(torAdvancedSection, true)
                     btnToggleTorAdvanced.text = "تنظیمات پیشرفته ▴"
                 }
-                if (key == "snowflake" && !TorProcessManager.hasSnowflakePlugin(this)) {
-                    showInAppBanner("توجه: افزونه libsnowflake.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
-                } else if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
+                if ((key == "webtunnel" || key == "obfs4") && !TorProcessManager.hasLyrebirdPlugin(this)) {
                     showInAppBanner("توجه: افزونه liblyrebird.so در این بسته نصبی قرار ندارد؛ برای اتصال مطمئن حالت خودکار را انتخاب کنید.", isError = false)
                 }
             }
@@ -6971,7 +6969,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun styleV2rayPingButton(pingBtn: Button, delayStr: String?) {
-        pingBtn.text = delayStr ?: "تست پینگ"
+        pingBtn.text = delayStr ?: "پینگ"
         val pingColor = when {
             delayStr == null || delayStr == "..." -> if (isDayTheme) "#0284C7" else "#38BDF8"
             delayStr.endsWith("ms") -> if (isDayTheme) "#059669" else "#34D399"
@@ -8153,18 +8151,20 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDayTheme) "#4F46E5" else "#A5B4FC"))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((8 * d).toInt(), 0, (8 * d).toInt(), 0)
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(7), 0, dp(7), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     showConfigShareDialog(parsed?.tag ?: "کانفیگ V2Ray", uriStr)
                 }
             }
             val moreBtn = Button(this).apply {
                 text = "⋮"
-                textSize = 15f
+                textSize = 14f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
@@ -8172,21 +8172,32 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDayTheme) "#334155" else "#CBD5E1"))
                 minWidth = 0
                 minimumWidth = 0
-                setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(
-                    (34 * d).toInt(),
-                    (32 * d).toInt()
-                ).apply { marginEnd = (4 * d).toInt() }
+                    dp(30),
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     showV2rayServerMenuDialog(uriStr, parsed, isManual = false)
                 }
             }
             val pingBtn = Button(this).apply {
-                textSize = 10.5f
+                textSize = 10f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(7), 0, dp(7), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
             }
@@ -8346,10 +8357,10 @@ class MainActivity : AppCompatActivity() {
                 minimumWidth = 0
                 minHeight = 0
                 minimumHeight = 0
-                setPadding(dp(8), 0, dp(8), 0)
+                setPadding(dp(7), 0, dp(7), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(32)
+                    dp(30)
                 ).apply { marginEnd = dp(4) }
                 styleV2rayPingButton(this, delayStr)
                 setOnClickListener { testSingleV2rayDelay(uriStr) }
@@ -8649,21 +8660,37 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val pingBtn = Button(this).apply {
-                textSize = 10.5f
+                textSize = 10f
                 setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(7), 0, dp(7), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(30)
+                ).apply { marginEnd = dp(4) }
                 styleIkev2PingButton(this, delayStr)
                 setOnClickListener { testSingleIkev2Delay(item) }
             }
             val del = Button(this).apply {
                 text = "✕"
                 textSize = 11f
+                setAllCaps(false)
                 stateListAnimator = null
                 backgroundTintList = null
                 setBackgroundResource(idleTileBgRes())
                 setTextColor(Color.parseColor("#EF4444"))
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
                 setOnClickListener {
                     savedIkev2Servers.removeAll { it.optString("id") == id }
                     ikev2DelayCache.remove(id)
@@ -10162,7 +10189,6 @@ class MainActivity : AppCompatActivity() {
         val chainText = if (switchTorViaAether.isChecked) "Aether ← Tor (پیشنهادی)" else "Tor مستقیم"
         val tunnelShort = when (torTunnelType) {
             "direct" -> "مستقیم"
-            "snowflake" -> "Snowflake"
             "webtunnel" -> "WebTunnel"
             "obfs4" -> "obfs4"
             else -> "خودکار"
@@ -10829,7 +10855,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleTv = TextView(this).apply {
-            text = "مسیر اتصال و اطلاعات IP"
+            text = "اطلاعات کشور و IP"
             textSize = 15.5f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(titleColor)
@@ -10862,7 +10888,7 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(globe)
 
-        // Origin -> Destination flag pill strip
+        // Connected destination country flag strip (no origin label)
         val routeStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -10872,36 +10898,17 @@ class MainActivity : AppCompatActivity() {
                 topMargin = dp(8)
             }
         }
-        val irFlag = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        val irText = TextView(this).apply {
-            text = "ایران"
-            textSize = 12f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(Color.parseColor("#F59E0B"))
-        }
-        bindFlagToViews("IR", irFlag, null)
-        val arrowTv = TextView(this).apply {
-            text = "  ←  "
-            textSize = 13f
-            setTextColor(labelColor)
-        }
         val destFlag = ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(6) }
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         val destText = TextView(this).apply {
             text = activeCountryName
-            textSize = 12f
+            textSize = 13f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor("#10B981"))
         }
         bindFlagToViews(activeCc, destFlag, null)
-        routeStrip.addView(irFlag)
-        routeStrip.addView(irText)
-        routeStrip.addView(arrowTv)
         routeStrip.addView(destFlag)
         routeStrip.addView(destText)
         card.addView(routeStrip)
@@ -11103,7 +11110,16 @@ class MainActivity : AppCompatActivity() {
                 cachedLiveIpCountryKey = result?.countryCode?.ifEmpty { expectedCc } ?: expectedCc
                 cachedLiveIpFetchedAtMs = System.currentTimeMillis()
             }
-            runOnUiThread { onDone(result) }
+            runOnUiThread {
+                val verifiedCc = result?.countryCode?.trim()?.uppercase(Locale.US).orEmpty()
+                if (!isFinishing && !isDestroyed && connectionState == "connected" && verifiedCc.length == 2) {
+                    if (selectedProtocol == "tor") {
+                        torLiveExitCountry = verifiedCc
+                    }
+                    updateHeroCountryBadge(verifiedCc)
+                }
+                onDone(result)
+            }
         }, "ramer-ip-info").apply {
             isDaemon = true
             start()

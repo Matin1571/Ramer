@@ -105,11 +105,6 @@ object TorProcessManager {
         }
     }
 
-    fun hasSnowflakePlugin(context: Context): Boolean {
-        val bin = File(context.applicationInfo.nativeLibraryDir, "libsnowflake.so")
-        return bin.exists() && bin.length() > 50_000L
-    }
-
     fun hasLyrebirdPlugin(context: Context): Boolean {
         val bin = File(context.applicationInfo.nativeLibraryDir, "liblyrebird.so")
         return bin.exists() && bin.length() > 50_000L
@@ -138,16 +133,11 @@ object TorProcessManager {
                 return false
             }
 
-            val normTunnel = tunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" }
-            val snowflakeBin = File(nativeLibDir, "libsnowflake.so")
+            val rawNorm = tunnelType.trim().lowercase(Locale.US).ifEmpty { "auto" }
+            val normTunnel = if (rawNorm == "snowflake") "auto" else rawNorm
             val lyrebirdBin = File(nativeLibDir, "liblyrebird.so")
-            val hasSnowflake = snowflakeBin.exists() && snowflakeBin.length() > 50_000L
             val hasLyrebird = lyrebirdBin.exists() && lyrebirdBin.length() > 50_000L
 
-            if (normTunnel == "snowflake" && !hasSnowflake) {
-                lastError = "افزونه Snowflake \u200E(libsnowflake.so)\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا «Aether ← Tor» را انتخاب کنید."
-                return false
-            }
             if ((normTunnel == "webtunnel" || normTunnel == "obfs4") && !hasLyrebird) {
                 lastError = "افزونه ${if (normTunnel == "webtunnel") "WebTunnel" else "obfs4"} \u200E(liblyrebird.so)\u200E در این بسته نصبی وجود ندارد. حالت «خودکار» یا پل مستقیم را انتخاب کنید."
                 return false
@@ -217,7 +207,7 @@ object TorProcessManager {
             }
 
             val bridgeLines = mutableListOf<String>()
-            val bridgeStartPrefixes = listOf("snowflake ", "obfs4 ", "obfs3 ", "obfs2 ", "webtunnel ", "meek_lite ", "scramblesuit ")
+            val bridgeStartPrefixes = listOf("obfs4 ", "obfs3 ", "obfs2 ", "webtunnel ", "meek_lite ", "scramblesuit ")
             val ipv4StartRegex = Regex("""^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b""")
             for (rawLine in rawBridges.lineSequence()) {
                 val trimmed = rawLine.trim()
@@ -242,19 +232,6 @@ object TorProcessManager {
 
             val effectiveBridges = mutableListOf<String>()
             when (normTunnel) {
-                "snowflake" -> {
-                    val sfBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("snowflake ") }
-                    if (sfBridges.isNotEmpty()) {
-                        effectiveBridges.addAll(sfBridges)
-                    } else {
-                        effectiveBridges.add(
-                            "snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn.office.net,cdn.sstatic.net,ajax.aspnetcdn.com ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.voip.blackberry.com:3478 utls-imitate=hellorandomizedalpn"
-                        )
-                        effectiveBridges.add(
-                            "snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn.office.net,cdn.sstatic.net,ajax.aspnetcdn.com ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.voip.blackberry.com:3478 utls-imitate=hellorandomizedalpn"
-                        )
-                    }
-                }
                 "webtunnel" -> {
                     val wtBridges = bridgeLines.filter { it.lowercase(Locale.US).startsWith("webtunnel ") }
                     if (wtBridges.isEmpty()) {
@@ -288,7 +265,7 @@ object TorProcessManager {
                     for (bl in bridgeLines) {
                         val low = bl.lowercase(Locale.US)
                         when {
-                            low.startsWith("snowflake ") -> if (hasSnowflake) effectiveBridges.add(bl)
+                            low.startsWith("snowflake ") -> continue
                             low.startsWith("obfs4 ") || low.startsWith("webtunnel ") || low.startsWith("meek_lite ") ||
                                 low.startsWith("obfs3 ") || low.startsWith("scramblesuit ") -> {
                                 if (hasLyrebird) effectiveBridges.add(bl)
@@ -300,7 +277,6 @@ object TorProcessManager {
             }
 
             if (effectiveBridges.isNotEmpty()) {
-                val activeUsesSnowflake = effectiveBridges.any { it.lowercase(Locale.US).startsWith("snowflake ") }
                 val activeUsesLyrebird = effectiveBridges.any {
                     val low = it.lowercase(Locale.US)
                     low.startsWith("obfs4 ") ||
@@ -308,9 +284,6 @@ object TorProcessManager {
                         low.startsWith("meek_lite ") ||
                         low.startsWith("obfs3 ") ||
                         low.startsWith("scramblesuit ")
-                }
-                if (activeUsesSnowflake && hasSnowflake) {
-                    sb.appendLine("ClientTransportPlugin snowflake exec ${formatTorPath(snowflakeBin.absolutePath)}")
                 }
                 if (activeUsesLyrebird && hasLyrebird) {
                     sb.appendLine("ClientTransportPlugin meek_lite,obfs2,obfs3,obfs4,scramblesuit,webtunnel exec ${formatTorPath(lyrebirdBin.absolutePath)}")
