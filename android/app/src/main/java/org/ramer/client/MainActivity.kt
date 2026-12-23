@@ -8027,9 +8027,10 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                        val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
+                            android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
                         val backfillWorkers = when {
-                            is32BitAbi -> 6
+                            isArmV7Only -> 6
                             isDeviceWarmOrSaver() -> 8
                             else -> 16
                         }
@@ -13692,9 +13693,10 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
+                    android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
                 val probePoolWorkers = when {
-                    is32BitAbi -> 8
+                    isArmV7Only -> 8
                     isDeviceWarmOrSaver() -> 10
                     else -> 20
                 }

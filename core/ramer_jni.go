@@ -42,11 +42,7 @@ func returnCStringToJava(env *C.JNIEnv, val string) C.jstring {
 	if len(u16) == 0 {
 		return C.ramerCToJstrUTF16(env, nil, 0)
 	}
-	const maxJniUtf16Len = 4 * 1024 * 1024
-	if len(u16) > maxJniUtf16Len {
-		u16 = u16[:maxJniUtf16Len]
-	}
-	buf := C.malloc(C.size_t(len(u16)) * 2)
+	buf := C.malloc(C.size_t(len(u16) * 2))
 	if buf == nil {
 		return C.ramerCToJstrUTF16(env, nil, 0)
 	}

@@ -101,21 +101,23 @@ jobs:
             echo "=== Building libramercore.so for $ABI (GOARCH=$GOARCH) ==="
             ls -l "$CC_BIN"
             mkdir -p "../android/app/src/main/jniLibs/$ABI"
-            local PAGE_SZ="16384"
-            if [ "$ABI" = "armeabi-v7a" ] || [ "$ABI" = "x86" ]; then
-              PAGE_SZ="4096"
-            fi
-            if [ -n "$GOARM_VAL" ]; then
+            if [ "$ABI" = "armeabi-v7a" ]; then
               CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
-                CGO_LDFLAGS="-Wl,-z,max-page-size=$PAGE_SZ -Wl,-z,common-page-size=$PAGE_SZ" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096" \\
                 go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
-                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=$PAGE_SZ,-z,common-page-size=$PAGE_SZ" \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=4096,-z,common-page-size=4096" \\
+                -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
+            elif [ -n "$GOARM_VAL" ]; then
+              CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
                 -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
             else
               CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
-                CGO_LDFLAGS="-Wl,-z,max-page-size=$PAGE_SZ -Wl,-z,common-page-size=$PAGE_SZ" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
                 go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
-                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=$PAGE_SZ,-z,common-page-size=$PAGE_SZ" \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
                 -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
             fi
             "$TOOLCHAIN/llvm-objdump" -p "../android/app/src/main/jniLibs/$ABI/libramercore.so" | grep LOAD
@@ -204,21 +206,24 @@ jobs:
             (
               cd "$SRC_DIR"
               go mod download
-              local PT_PAGE_SZ="16384"
-              if [ "$ABI" = "armeabi-v7a" ] || [ "$ABI" = "x86" ]; then
-                PT_PAGE_SZ="4096"
-              fi
-              if [ -n "$GOARM_VAL" ]; then
+              if [ "$ABI" = "armeabi-v7a" ]; then
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
                   CGO_CFLAGS="-O2" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=$PT_PAGE_SZ" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=4096" \\
+                  go build -trimpath -buildvcs=false -buildmode=pie \\
+                  -ldflags="-s -w -checklinkname=0" \\
+                  -o "$OUT_FILE" "$PKG"
+              elif [ -n "$GOARM_VAL" ]; then
+                CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
+                  CGO_CFLAGS="-O2" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
                   go build -trimpath -buildvcs=false -buildmode=pie \\
                   -ldflags="-s -w -checklinkname=0" \\
                   -o "$OUT_FILE" "$PKG"
               else
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
                   CGO_CFLAGS="-O2" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=$PT_PAGE_SZ" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
                   go build -trimpath -buildvcs=false -buildmode=pie \\
                   -ldflags="-s -w -checklinkname=0" \\
                   -o "$OUT_FILE" "$PKG"
@@ -564,7 +569,7 @@ jobs:
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
             echo "- **رفع ریشه‌ای خطای \\\`Incorrect redirect_uri\\\` و ورود اکانت Firefox:** حذف \\\`redirect_uri\\\` نامعتبر \\\`oauth/success/5882386c6d801776\\\` که متعلق به کلاینت وب‌کانال دسکتاپ بود، پیاده‌سازی **پل واقعی Mozilla WebChannel (\\\`context=oauth_webchannel_v1\\\`)** داخل WebView (\\\`fxaccounts:fxa_status\\\`، \\\`fxaccounts:can_link_account\\\`، \\\`fxaccounts:oauth_login\\\`) با پشتیبانی کامل از **CAPTCHA رسمی، OTP و 2FA**، اصلاح \\\`redirect_uri\\\` اختیاری در تبدیل توکن و افزودن هدرهای مرورگر به تمدید خودکار توکن."
-            echo "- **رفع کرش و توقف اجباری در نسخه \\\`armeabi-v7a\\\` (ARM 32-bit):** تراز صفحه‌بندی **4KB** برای باینری‌های 32 بیتی (\\\`libramercore.so\\\` و \\\`liblyrebird.so\\\`) و حفظ **16KB** برای 64 بیتی، کاهش سقف حافظه Go روی معماری 32 بیتی (\\\`48 MiB\\\` / \\\`GC=40\\\`)، فعال‌سازی \\\`largeHeap\\\`، محدودسازی تعداد ورکرها روی دستگاه‌های 32 بیتی، ایمن‌سازی \\\`Bitmap.createBitmap\\\` در برابر \\\`OutOfMemoryError\\\` و بررسی سقف بافر JNI."
+            echo "- **رفع کرش و توقف اجباری فقط در نسخه \\\`armeabi-v7a\\\` (بدون هیچ تغییری در \\\`arm64-v8a\\\` و سایر معماری‌ها):** بازگرداندن کامل تنظیمات \\\`AndroidManifest.xml\\\`، \\\`ramer_jni.go\\\` و بیلد **16KB** برای \\\`arm64-v8a\\\`، \\\`x86_64\\\` و \\\`x86\\\` دقیقاً مثل قبل، و اعمال بهینه‌سازی‌ها (تراز صفحه‌بندی **4KB**، سقف حافظه Go روی **48 MiB** / \\\`GC=40\\\` و محدودسازی تعداد ورکرها) **فقط** روی \\\`armeabi-v7a\\\`."
             echo "- **حفظ تمام قابلیت‌های نسخه 1.3.11 و قبل‌تر:** مخفی‌سازی رمز عبور با دکمه نمایش/مخفی، انتقال دکمه «تست پینگ» به سمت راست در پنجره‌های انتخاب سریع صفحه اصلی، ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن، **Shadowsocks (SS-2022)** و حذف Snowflake از Tor."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
@@ -723,11 +728,7 @@ func returnCStringToJava(env *C.JNIEnv, val string) C.jstring {
 	if len(u16) == 0 {
 		return C.ramerCToJstrUTF16(env, nil, 0)
 	}
-	const maxJniUtf16Len = 4 * 1024 * 1024
-	if len(u16) > maxJniUtf16Len {
-		u16 = u16[:maxJniUtf16Len]
-	}
-	buf := C.malloc(C.size_t(len(u16)) * 2)
+	buf := C.malloc(C.size_t(len(u16) * 2))
 	if buf == nil {
 		return C.ramerCToJstrUTF16(env, nil, 0)
 	}
@@ -14024,7 +14025,7 @@ import (
 )
 
 func init() {
-	if runtime.GOARCH == "arm" || runtime.GOARCH == "386" {
+	if runtime.GOARCH == "arm" {
 		debug.SetMemoryLimit(48 << 20)
 		debug.SetGCPercent(40)
 	} else {
@@ -39183,7 +39184,6 @@ dependencies {
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${manifestLabel}"
-        android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
@@ -63896,9 +63896,10 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                        val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
+                            android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
                         val backfillWorkers = when {
-                            is32BitAbi -> 6
+                            isArmV7Only -> 6
                             isDeviceWarmOrSaver() -> 8
                             else -> 16
                         }
@@ -69561,9 +69562,10 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                val isArmV7Only = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty() &&
+                    android.os.Build.SUPPORTED_ABIS.any { it.startsWith("armeabi") }
                 val probePoolWorkers = when {
-                    is32BitAbi -> 8
+                    isArmV7Only -> 8
                     isDeviceWarmOrSaver() -> 10
                     else -> 20
                 }
@@ -74242,7 +74244,7 @@ class RamerVpnService : VpnService() {
 
 ## خلاصه تغییرات نسخه 1.3.12 (Pre-release)
 - **رفع ریشه‌ای خطای \`Incorrect redirect_uri\` و ورود اکانت Firefox**: حذف \`redirect_uri\` نامعتبر \`oauth/success/5882386c6d801776\`، پیاده‌سازی **پل واقعی Mozilla WebChannel (\`context=oauth_webchannel_v1\`)** داخل WebView با مدیریت رویدادهای \`fxaccounts:fxa_status\`، \`fxaccounts:can_link_account\` و \`fxaccounts:oauth_login\` (همراه CAPTCHA رسمی و تایید ایمیل)، تبدیل توکن با \`redirect_uri\` اختیاری و افزودن هدرهای مرورگر به تمدید خودکار توکن.
-- **رفع کرش و توقف اجباری در نسخه \`armeabi-v7a\` (ARM 32-bit)**: تراز صفحه‌بندی **4KB** برای باینری‌های 32 بیتی (و حفظ **16KB** برای 64 بیتی)، سقف حافظه سبک‌تر Go روی معماری 32 بیتی (\`48 MiB\` / \`GC=40\`)، فعال‌سازی \`android:largeHeap="true"\`، محدودسازی تعداد ورکرها روی دستگاه‌های 32 بیتی، ایمن‌سازی \`Bitmap.createBitmap\` در برابر \`OutOfMemoryError\` و کنترل سقف بافر JNI.
+- **رفع کرش و توقف اجباری فقط در نسخه \`armeabi-v7a\` (بدون هیچ تغییری در \`arm64-v8a\` و سایر معماری‌ها)**: بازگرداندن کامل تنظیمات \`AndroidManifest.xml\`، \`ramer_jni.go\` و بیلد **16KB** برای \`arm64-v8a\`، \`x86_64\` و \`x86\` دقیقاً مثل قبل، و اعمال بهینه‌سازی‌ها (تراز صفحه‌بندی **4KB**، سقف حافظه Go روی \`48 MiB\` / \`GC=40\` و محدودسازی تعداد ورکرها) **فقط** روی \`armeabi-v7a\`.
 
 ## خلاصه تغییرات نسخه 1.3.11 (Pre-release)
 - **رفع کامل خطای ورود اکانت Firefox (\`HTTP 406\`)**: افزودن هدرهای کامل مرورگر/CORS در موتور Go (\`Origin\`، \`Referer\`، \`Accept-Language\`، \`Sec-Fetch-*\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \`state\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\`firefoxExchangeOAuthCode\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \`profile.accounts.firefox.com\`.

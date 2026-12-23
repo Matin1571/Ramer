@@ -469,9 +469,8 @@ test('generateGithubRepoFiles and buildZipArchive create valid 70-file Android r
   assert.match(workflow.content, /go-version: '1\.26\.x'/);
   assert.match(workflow.content, /go test -v -tags=PSIPHON_DISABLE_QUIC -ldflags="-checklinkname=0" \.\/transport/);
   assert.match(workflow.content, /go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath/);
-  assert.match(workflow.content, /PAGE_SZ="16384"/);
-  assert.match(workflow.content, /max-page-size=\$PAGE_SZ/);
-  assert.match(workflow.content, /common-page-size=\$PAGE_SZ/);
+  assert.match(workflow.content, /max-page-size=16384/);
+  assert.match(workflow.content, /common-page-size=16384/);
   assert.match(workflow.content, /libramercore\.so/);
   assert.match(workflow.content, /gradle testReleaseUnitTest assembleRelease --no-daemon/);
   assert.match(workflow.content, /gradle bundleRelease --no-daemon/);
@@ -1929,7 +1928,7 @@ test('templates & disk enforce fast 20-worker multi-CDN Homayoun selection, dire
   // 2. 20-worker ExecutorCompletionService scanning + parallel 8-finalist high-throughput scoring
   assert.match(mainActivityKt, /ExecutorCompletionService/);
   assert.match(mainActivityKt, /Executors\.newFixedThreadPool\((?:20|probePoolWorkers)\)/);
-  assert.match(mainActivityKt, /is32BitAbi -> 8/);
+  assert.match(mainActivityKt, /isArmV7Only -> 8/);
   assert.match(mainActivityKt, /isDeviceWarmOrSaver\(\) -> 10/);
   assert.match(mainActivityKt, /else -> 20/);
   assert.match(mainActivityKt, /Executors\.newFixedThreadPool\(4\)/);
@@ -4742,15 +4741,19 @@ test('v1.3.12 pre-release: Firefox WebChannel OAuth (fixes Incorrect redirect_ur
   const btnBrowserBody = mainKt.slice(btnBrowserStart, mainKt.indexOf('btnFirefoxCopyOAuth.setOnClickListener', btnBrowserStart));
   assert.match(btnBrowserBody, /showFirefoxWebViewOAuthDialog\(prefillEmail = firefoxAccountEmail, fromHttp406 = false\)/);
 
-  // 4. 32-bit armeabi-v7a crash & stability fixes
-  assert.match(engineGo, /runtime\.GOARCH == "arm" \|\| runtime\.GOARCH == "386"/);
+  // 4. Strictly armeabi-v7a-only crash & stability fixes (arm64-v8a/x86_64/x86 untouched)
+  assert.match(engineGo, /if runtime\.GOARCH == "arm" \{/);
+  assert.doesNotMatch(engineGo, /runtime\.GOARCH == "386"/);
   assert.match(engineGo, /debug\.SetMemoryLimit\(48 << 20\)/);
   assert.match(engineGo, /debug\.SetGCPercent\(40\)/);
-  assert.match(jniGo, /maxJniUtf16Len = 4 \* 1024 \* 1024/);
-  assert.match(manifest, /android:largeHeap="true"/);
-  assert.match(wf, /PAGE_SZ="4096"/);
-  assert.match(wf, /PT_PAGE_SZ="4096"/);
-  assert.match(mainKt, /SUPPORTED_64_BIT_ABIS\.isEmpty\(\)/);
+  assert.doesNotMatch(jniGo, /maxJniUtf16Len/);
+  assert.doesNotMatch(manifest, /android:largeHeap/);
+  assert.match(wf, /if \[ "\$ABI" = "armeabi-v7a" \]; then/);
+  assert.match(wf, /max-page-size=4096/);
+  assert.match(wf, /max-page-size=16384/);
+  assert.match(wf, /common-page-size=16384/);
+  assert.match(mainKt, /val isArmV7Only = android\.os\.Build\.SUPPORTED_64_BIT_ABIS\.isEmpty\(\) &&/);
+  assert.match(mainKt, /SUPPORTED_ABIS\.any \{ it\.startsWith\("armeabi"\) \}/);
   assert.match(mainKt, /catch \(_: OutOfMemoryError\)/);
 
   // 5. STRICT: zero forbidden mentions

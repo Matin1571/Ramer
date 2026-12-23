@@ -43,7 +43,7 @@ import (
 )
 
 func init() {
-	if runtime.GOARCH == "arm" || runtime.GOARCH == "386" {
+	if runtime.GOARCH == "arm" {
 		debug.SetMemoryLimit(48 << 20)
 		debug.SetGCPercent(40)
 	} else {
