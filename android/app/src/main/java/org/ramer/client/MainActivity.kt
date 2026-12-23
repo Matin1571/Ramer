@@ -10606,21 +10606,54 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(emailInput)
 
-        val passInput = EditText(this).apply {
-            hint = "رمز عبور حساب فایرفاکس"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine(true)
+        val passRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundResource(inputBg)
-            setTextColor(titleColor)
-            setHintTextColor(hintColor)
-            textSize = 12.8f
-            setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(46)
             ).apply { topMargin = dp(9) }
         }
-        root.addView(passInput)
+        val passInput = EditText(this).apply {
+            hint = "رمز عبور حساب فایرفاکس"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            background = null
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setPadding(dp(12), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+        var passwordVisible = false
+        val passToggleBtn = TextView(this).apply {
+            text = "نمایش"
+            textSize = 10.6f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(linkColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(12), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                passwordVisible = !passwordVisible
+                val sel = passInput.selectionEnd.coerceAtLeast(0)
+                if (passwordVisible) {
+                    passInput.transformationMethod = android.text.method.HideReturnsTransformationMethod.getInstance()
+                    text = "مخفی"
+                } else {
+                    passInput.transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+                    text = "نمایش"
+                }
+                val safeSel = sel.coerceAtMost(passInput.text?.length ?: 0)
+                passInput.setSelection(safeSel)
+            }
+        }
+        passRow.addView(passInput)
+        passRow.addView(passToggleBtn)
+        root.addView(passRow)
 
         val challengeInput = EditText(this).apply {
             hint = "کد تایید ایمیل / Unblock Code"
@@ -10665,13 +10698,34 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(submitBtn)
 
+        val webViewFallbackBtn = TextView(this).apply {
+            text = "ورود امن با صفحه داخلی فایرفاکس (CAPTCHA)"
+            textSize = 11.6f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(linkColor)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor(if (isLight) "#EEF2FF" else "#0F1E3A"))
+                setStroke(dp(1), Color.parseColor(if (isLight) "#C7D2FE" else "#1E3A8A"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(9) }
+        }
+        root.addView(webViewFallbackBtn)
+
         val signupLink = TextView(this).apply {
             text = "اکانت فایرفاکس ندارید؟ کلیک کنید"
             textSize = 12f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(linkColor)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(12), dp(8), dp(4))
+            setPadding(dp(8), dp(10), dp(8), dp(4))
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -10691,6 +10745,12 @@ class MainActivity : AppCompatActivity() {
             .create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         closeBtn.setOnClickListener { dialog.dismiss() }
+
+        webViewFallbackBtn.setOnClickListener {
+            val typedEmail = emailInput.text.toString().trim()
+            dialog.dismiss()
+            showFirefoxWebViewOAuthDialog(prefillEmail = typedEmail, fromHttp406 = false)
+        }
 
         var pendingMode = "" // "" | "unblock" | "otp"
         var pendingSessionToken = ""
@@ -10761,6 +10821,9 @@ class MainActivity : AppCompatActivity() {
                         updateProtocolUI()
                         dialog.dismiss()
                         showInAppBanner("✓ اکانت $savedEmail با موفقیت ثبت شد (نامحدود).")
+                    } else if (obj.optBoolean("needs_webview_oauth", false)) {
+                        dialog.dismiss()
+                        showFirefoxWebViewOAuthDialog(prefillEmail = email, fromHttp406 = true)
                     } else if (obj.optBoolean("needs_unblock", false)) {
                         pendingMode = "unblock"
                         challengeInput.hint = "کد ۸ حرفی Unblock Code ایمیل"
@@ -10793,6 +10856,323 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun exchangeFirefoxOAuthViaAndroidHttp(code: String, codeVerifier: String, fallbackEmail: String): JSONObject {
+        val tokenUrl = java.net.URL("https://api.accounts.firefox.com/v1/oauth/token")
+        val formBody = "grant_type=authorization_code" +
+            "&client_id=${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_CLIENT_ID, "UTF-8")}" +
+            "&code=${java.net.URLEncoder.encode(code, "UTF-8")}" +
+            "&code_verifier=${java.net.URLEncoder.encode(codeVerifier, "UTF-8")}" +
+            "&redirect_uri=${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI, "UTF-8")}"
+        val conn = (tokenUrl.openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 18000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            setRequestProperty("Origin", "https://accounts.firefox.com")
+            setRequestProperty("Referer", "https://accounts.firefox.com/")
+            setRequestProperty("Sec-Fetch-Dest", "empty")
+            setRequestProperty("Sec-Fetch-Mode", "cors")
+            setRequestProperty("Sec-Fetch-Site", "same-site")
+        }
+        try {
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val bodyStr = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (status !in 200..299) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("http_status", status)
+                    .put("error", "تبدیل کد OAuth به توکن ناموفق بود (HTTP $status).")
+            }
+            val tokJson = JSONObject(bodyStr)
+            val accTok = tokJson.optString("access_token", "").trim()
+            val refTok = tokJson.optString("refresh_token", "").trim()
+            if (accTok.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "پاسخ توکن فایرفاکس نامعتبر بود.")
+            }
+            var finalEmail = fallbackEmail.trim().lowercase(Locale.US)
+            if (finalEmail.isEmpty()) {
+                finalEmail = try {
+                    val profConn = (java.net.URL("https://profile.accounts.firefox.com/v1/profile").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                        setRequestProperty("Authorization", "Bearer $accTok")
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("Origin", "https://accounts.firefox.com")
+                        setRequestProperty("Referer", "https://accounts.firefox.com/")
+                    }
+                    try {
+                        if (profConn.responseCode in 200..299) {
+                            val pStr = profConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            JSONObject(pStr).optString("email", "").trim().lowercase(Locale.US)
+                        } else ""
+                    } finally {
+                        profConn.disconnect()
+                    }
+                } catch (_: Throwable) {
+                    ""
+                }
+            }
+            return JSONObject()
+                .put("ok", true)
+                .put("email", finalEmail)
+                .put("access_token", accTok)
+                .put("refresh_token", refTok)
+        } catch (e: Throwable) {
+            return JSONObject().put("ok", false).put("error", "خطا در دریافت توکن فایرفاکس: ${e.message}")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun showFirefoxWebViewOAuthDialog(prefillEmail: String = "", fromHttp406: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#475569" else "#CBD5E1")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val amberText = Color.parseColor(if (isLight) "#B45309" else "#FBBF24")
+        val errColor = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+
+        val (baseAuthUrl, codeVerifier) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
+        val expectedState = Uri.parse(baseAuthUrl).getQueryParameter("state").orEmpty()
+        val cleanPrefill = prefillEmail.trim().lowercase(Locale.US)
+        val launchUrl = if (cleanPrefill.isNotEmpty() && cleanPrefill.contains("@")) {
+            "$baseAuthUrl&email=${java.net.URLEncoder.encode(cleanPrefill, "UTF-8")}"
+        } else {
+            baseAuthUrl
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "ورود امن به اکانت Firefox"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(hintColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        if (fromHttp406) {
+            root.addView(TextView(this).apply {
+                text = "فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). اینجا به‌صورت مستقیم و امن (با پشتیبانی از CAPTCHA و تایید ایمیل) وارد شوید."
+                textSize = 10.8f
+                setTextColor(amberText)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.parseColor(if (isLight) "#FEF3C7" else "#291F09"))
+                    setStroke(dp(1), Color.parseColor(if (isLight) "#FDE68A" else "#92400E"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            })
+        } else {
+            root.addView(TextView(this).apply {
+                text = "صفحه رسمی Mozilla Accounts داخل اپلیکیشن باز شده است؛ پس از ورود، اکانت به‌صورت خودکار و دائمی ثبت می‌شود."
+                textSize = 10.8f
+                setTextColor(subColor)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            })
+        }
+
+        val statusTv = TextView(this).apply {
+            textSize = 11f
+            setTextColor(subColor)
+            text = "در حال بارگذاری صفحه ورود فایرفاکس..."
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        root.addView(statusTv)
+
+        val progressBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(3)
+            ).apply { topMargin = dp(5) }
+        }
+        root.addView(progressBar)
+
+        val webViewHeight = (resources.displayMetrics.heightPixels * 0.62f).toInt().coerceIn(dp(340), dp(540))
+        val webView = android.webkit.WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                webViewHeight
+            ).apply { topMargin = dp(8) }
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.setSupportMultipleWindows(false)
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+        }
+        try {
+            val cm = android.webkit.CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        } catch (_: Throwable) {
+        }
+        root.addView(webView)
+
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        val handledRedirect = AtomicBoolean(false)
+        dialog.setOnDismissListener {
+            try {
+                webView.stopLoading()
+                webView.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun maybeHandleRedirect(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank()) return false
+            val parsed = try { Uri.parse(rawUrl) } catch (_: Throwable) { return false }
+            val isSuccessUrl = rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI) ||
+                (parsed.host == "accounts.firefox.com" && parsed.path?.startsWith("/oauth/success/") == true)
+            if (!isSuccessUrl) return false
+            val code = parsed.getQueryParameter("code").orEmpty().trim()
+            val state = parsed.getQueryParameter("state").orEmpty().trim()
+            if (code.isEmpty()) return false
+            if (expectedState.isNotEmpty() && state != expectedState) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "خطای امنیتی OAuth (عدم تطابق state). لطفاً دوباره تلاش کنید."
+                return true
+            }
+            if (!handledRedirect.compareAndSet(false, true)) return true
+            webView.stopLoading()
+            statusTv.setTextColor(subColor)
+            statusTv.text = "در حال دریافت توکن و ثبت دائمی اکانت..."
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+
+            val exReq = JSONObject().apply {
+                put("code", code)
+                put("code_verifier", codeVerifier)
+                if (cleanPrefill.isNotEmpty() && cleanPrefill.contains("@")) {
+                    put("email", cleanPrefill)
+                }
+            }.toString()
+
+            Thread({
+                var obj = try {
+                    JSONObject(RamerNative.firefoxExchangeOAuthCode(exReq))
+                } catch (_: Throwable) {
+                    JSONObject().put("ok", false).put("http_status", 406)
+                }
+                if (!obj.optBoolean("ok", false) && obj.optInt("http_status", 0) == 406) {
+                    obj = exchangeFirefoxOAuthViaAndroidHttp(code, codeVerifier, cleanPrefill)
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    if (obj.optBoolean("ok", false)) {
+                        val savedEmail = obj.optString("email", cleanPrefill).trim().lowercase(Locale.US)
+                        val accTok = obj.optString("access_token", "").trim()
+                        val refTok = obj.optString("refresh_token", "").trim()
+                        firefoxAccountEmail = savedEmail
+                        suppressSettingChangePrompt = true
+                        firefoxAccessTokenInput.setText(accTok)
+                        if (refTok.isNotEmpty()) firefoxRefreshTokenInput.setText(refTok)
+                        suppressSettingChangePrompt = false
+                        saveFirefoxPrefs()
+                        updateFirefoxUI()
+                        updateProtocolUI()
+                        dialog.dismiss()
+                        val label = if (savedEmail.isNotEmpty()) savedEmail else "Firefox"
+                        showInAppBanner("✓ اکانت $label با موفقیت ثبت شد (نامحدود).")
+                    } else {
+                        handledRedirect.set(false)
+                        progressBar.isIndeterminate = false
+                        progressBar.visibility = View.GONE
+                        statusTv.setTextColor(errColor)
+                        statusTv.text = obj.optString("error", "ثبت توکن فایرفاکس ناموفق بود.")
+                    }
+                }
+            }, "ramer-fxa-oauth-exchange").start()
+            return true
+        }
+
+        webView.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                if (newProgress >= 100 && !handledRedirect.get()) {
+                    statusTv.setTextColor(subColor)
+                    statusTv.text = "ایمیل، رمز و در صورت نیاز تاییدیه فایرفاکس را تکمیل کنید."
+                }
+            }
+        }
+        webView.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: android.webkit.WebView?,
+                request: android.webkit.WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                if (maybeHandleRedirect(url)) return true
+                val scheme = request.url?.scheme?.lowercase(Locale.US).orEmpty()
+                if (scheme != "https") return true
+                return false
+            }
+
+            override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                if (maybeHandleRedirect(url)) return
+                super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                if (maybeHandleRedirect(url)) return
+                super.onPageFinished(view, url)
+            }
+        }
+
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.95f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT
+        )
+        webView.loadUrl(launchUrl)
     }
 
     private fun startIsolatedFirefoxConnection() {
@@ -10877,13 +11257,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(TextView(this).apply {
-            text = "انتخاب سریع سرور IKEv2 (${savedIkev2Servers.size})"
-            textSize = 15f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(titleColor)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
         val headerPingBtn = TextView(this).apply {
             text = "تست پینگ"
             textSize = 11f
@@ -10898,9 +11271,19 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
+            ).apply { marginEnd = dp(8) }
             isClickable = true
             isFocusable = true
+        }
+        val headerTitle = TextView(this).apply {
+            text = "انتخاب سریع سرور IKEv2 (${savedIkev2Servers.size})"
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = TextView(this).apply {
             text = "✕"
@@ -10908,7 +11291,9 @@ class MainActivity : AppCompatActivity() {
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        // RTL header order: ping button on physical RIGHT, title in middle, close on physical LEFT
         if (savedIkev2Servers.isNotEmpty()) header.addView(headerPingBtn)
+        header.addView(headerTitle)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -11155,13 +11540,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(TextView(this).apply {
-            text = "انتخاب سریع سرور V2Ray / Xray"
-            textSize = 15f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(titleColor)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
         val headerPingBtn = TextView(this).apply {
             text = "تست پینگ"
             textSize = 11f
@@ -11176,9 +11554,19 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
+            ).apply { marginEnd = dp(8) }
             isClickable = true
             isFocusable = true
+        }
+        val headerTitle = TextView(this).apply {
+            text = "انتخاب سریع سرور V2Ray / Xray"
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = TextView(this).apply {
             text = "✕"
@@ -11186,7 +11574,9 @@ class MainActivity : AppCompatActivity() {
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        // RTL header order: ping button on physical RIGHT, title in middle, close on physical LEFT
         header.addView(headerPingBtn)
+        header.addView(headerTitle)
         header.addView(closeBtn)
         root.addView(header)
 

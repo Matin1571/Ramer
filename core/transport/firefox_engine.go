@@ -926,6 +926,8 @@ type fxaLoginResponse struct {
 	SessionToken       string `json:"session_token,omitempty"`
 	NeedsUnblock       bool   `json:"needs_unblock,omitempty"`
 	NeedsOTP           bool   `json:"needs_otp,omitempty"`
+	NeedsWebViewOAuth  bool   `json:"needs_webview_oauth,omitempty"`
+	HTTPStatus         int    `json:"http_status,omitempty"`
 	VerificationMethod string `json:"verification_method,omitempty"`
 	Error              string `json:"error,omitempty"`
 }
@@ -933,6 +935,21 @@ type fxaLoginResponse struct {
 func marshalFxaResp(r fxaLoginResponse) string {
 	b, _ := json.Marshal(r)
 	return string(b)
+}
+
+func applyFxABrowserHeaders(req *http.Request, accept string) {
+	if strings.TrimSpace(accept) == "" {
+		accept = "application/json, text/plain, */*"
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Origin", "https://accounts.firefox.com")
+	req.Header.Set("Referer", "https://accounts.firefox.com/")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Site", "same-site")
+	req.Header.Set("DNT", "1")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 }
 
 func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}) (int, []byte, error) {
@@ -953,8 +970,7 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
 	if strings.TrimSpace(hawkSessionHex) != "" {
 		hdr, hErr := buildFxAHawkHeader(hawkSessionHex, method, fullURL, ct, body)
 		if hErr != nil {
@@ -969,6 +985,110 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	return resp.StatusCode, respBody, nil
+}
+
+func fxaFetchProfileEmail(ctx context.Context, cli *http.Client, accessToken string) string {
+	tok := strings.TrimSpace(accessToken)
+	if tok == "" {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://profile.accounts.firefox.com/v1/profile", nil)
+	if err != nil {
+		return ""
+	}
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	var prof struct {
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(body, &prof); err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(prof.Email))
+}
+
+func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, verifier, knownEmail string) fxaLoginResponse {
+	cleanCode := strings.TrimSpace(code)
+	cleanVerifier := strings.TrimSpace(verifier)
+	if cleanCode == "" || cleanVerifier == "" {
+		return fxaLoginResponse{OK: false, Error: "کد OAuth یا کلید PKCE نامعتبر است."}
+	}
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", firefoxOAuthClientID)
+	form.Set("code", cleanCode)
+	form.Set("code_verifier", cleanVerifier)
+	form.Set("redirect_uri", firefoxOAuthRedirectURI)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fxaLoginResponse{
+			OK:         false,
+			HTTPStatus: resp.StatusCode,
+			Error:      fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode),
+		}
+	}
+	var tokOut struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
+		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+	}
+	accTok := strings.TrimSpace(tokOut.AccessToken)
+	refTok := strings.TrimSpace(tokOut.RefreshToken)
+	finalEmail := strings.ToLower(strings.TrimSpace(knownEmail))
+	if finalEmail == "" {
+		finalEmail = fxaFetchProfileEmail(ctx, cli, accTok)
+	}
+	return fxaLoginResponse{
+		OK:           true,
+		Email:        finalEmail,
+		AccessToken:  accTok,
+		RefreshToken: refTok,
+	}
+}
+
+// FirefoxExchangeOAuthCodeJSON exchanges a Mozilla Accounts OAuth PKCE authorization code
+// for access_token/refresh_token and fetches the account email from the profile endpoint.
+func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
+	var req struct {
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier"`
+		Email        string `json:"email"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست تبدیل کد OAuth نامعتبر است."})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+	defer cancel()
+	cli := &http.Client{
+		Timeout: 18 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email))
 }
 
 func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, sessionToken string) fxaLoginResponse {
@@ -991,6 +1111,14 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if err != nil {
 		return fxaLoginResponse{OK: false, Error: "خطا در ارتباط با سرور OAuth فایرفاکس: " + err.Error()}
 	}
+	if st == http.StatusNotAcceptable {
+		return fxaLoginResponse{
+			OK:                false,
+			NeedsWebViewOAuth: true,
+			HTTPStatus:        st,
+			Error:             "فایرفاکس ورود مستقیم API را محدود کرده است (HTTP 406). در حال انتقال به صفحه ورود امن داخلی...",
+		}
+	}
 	if st < 200 || st >= 300 {
 		var fxaErr struct {
 			Errno   int    `json:"errno"`
@@ -1010,7 +1138,7 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", st)
 		}
-		return fxaLoginResponse{OK: false, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
+		return fxaLoginResponse{OK: false, HTTPStatus: st, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
 	}
 	var authOut struct {
 		Code string `json:"code"`
@@ -1018,47 +1146,13 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
 	}
-
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", firefoxOAuthClientID)
-	form.Set("code", strings.TrimSpace(authOut.Code))
-	form.Set("code_verifier", verifier)
-	form.Set("redirect_uri", firefoxOAuthRedirectURI)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return fxaLoginResponse{OK: false, Error: err.Error()}
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
-	resp, err := cli.Do(req)
-	if err != nil {
-		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
-	}
-	defer resp.Body.Close()
-	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fxaLoginResponse{OK: false, Error: fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode)}
-	}
-	var tokOut struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-	}
-	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
-		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
-	}
-	return fxaLoginResponse{
-		OK:           true,
-		Email:        strings.ToLower(strings.TrimSpace(email)),
-		AccessToken:  strings.TrimSpace(tokOut.AccessToken),
-		RefreshToken: strings.TrimSpace(tokOut.RefreshToken),
-	}
+	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email)
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
-// handles email OTP / TOTP / Unblock Code challenges honestly, and exchanges the verified sessionToken
-// for OAuth access_token and refresh_token. Passwords are never stored or echoed.
+// handles email OTP / TOTP / Unblock Code challenges honestly, signals HTTP 406 WAF blocks for
+// in-app WebView OAuth fallback, and exchanges the verified sessionToken for OAuth tokens.
+// Passwords are never stored or echoed.
 func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	var req fxaLoginRequest
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
@@ -1092,6 +1186,14 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		if err != nil {
 			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: "خطا در تایید کد: " + err.Error()})
 		}
+		if st == http.StatusNotAcceptable {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:                false,
+				NeedsWebViewOAuth: true,
+				HTTPStatus:        st,
+				Error:             "فایرفاکس درخواست API را محدود کرده است (HTTP 406). در حال انتقال به صفحه ورود امن داخلی...",
+			})
+		}
 		if st < 200 || st >= 300 {
 			var fxaErr struct {
 				Message string `json:"message"`
@@ -1101,7 +1203,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			if msg == "" {
 				msg = "کد تایید نادرست یا منقضی شده است."
 			}
-			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
 		}
 		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, sessTok))
 	}
@@ -1124,6 +1226,14 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	if err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
 	}
+	if st == http.StatusNotAcceptable {
+		return marshalFxaResp(fxaLoginResponse{
+			OK:                false,
+			NeedsWebViewOAuth: true,
+			HTTPStatus:        st,
+			Error:             "سرور فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). صفحه ورود امن داخلی در حال باز شدن است...",
+		})
+	}
 	if st < 200 || st >= 300 {
 		var fxaErr struct {
 			Errno   int    `json:"errno"`
@@ -1132,27 +1242,28 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		_ = json.Unmarshal(body, &fxaErr)
 		switch fxaErr.Errno {
 		case 102:
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "حسابی با این ایمیل در فایرفاکس یافت نشد. ابتدا ثبت‌نام کنید."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "حسابی با این ایمیل در فایرفاکس یافت نشد. ابتدا ثبت‌نام کنید."})
 		case 103:
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "رمز عبور نادرست است."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "رمز عبور نادرست است."})
 		case 114:
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
 		case 125:
 			// Mozilla anti-bot/unblock challenge: request unblock code to the user's email
 			_, _, _ = fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": email})
 			return marshalFxaResp(fxaLoginResponse{
 				OK:           false,
+				HTTPStatus:   st,
 				NeedsUnblock: true,
 				Error:        "فایرفاکس درخواست تایید امنیتی (Unblock Code) داد و کد را به ایمیل شما ارسال کرد. کد ۸ حرفی ایمیل را وارد کنید و دوباره بزنید.",
 			})
 		case 127:
-			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsUnblock: true, Error: "کد امنیتی (Unblock Code) نامعتبر است؛ کد جدید را از ایمیل وارد کنید."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, NeedsUnblock: true, Error: "کد امنیتی (Unblock Code) نامعتبر است؛ کد جدید را از ایمیل وارد کنید."})
 		default:
 			msg := strings.TrimSpace(fxaErr.Message)
 			if msg == "" {
 				msg = fmt.Sprintf("HTTP %d", st)
 			}
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "ورود ناموفق بود: " + msg})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "ورود ناموفق بود: " + msg})
 		}
 	}
 

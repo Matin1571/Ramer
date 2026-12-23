@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.10';
+  const safeVersion = cfg.version.trim() || '1.3.11';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -555,11 +555,10 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **ورود درون‌برنامه‌ای به اکانت Firefox و ثبت دائمی («نامحدود»):** فرم مستقیم ایمیل و رمز عبور حساب Mozilla Accounts با کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**، پشتیبانی از **کد تایید ایمیل (OTP) / 2FA / Unblock Code**، لینک «اکانت فایرفاکس ندارید؟ کلیک کنید» برای ساخت حساب در مرورگر، و نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و دکمه خروج."
-            echo "- **مرتب‌سازی بخش Firefox و حذف مسیر کمکی Aether ← Firefox:** انتقال تنظیمات فنی (پروتکل انتقال، ورود از مرورگر، توکن‌های Access/Refresh/JWT و هاست سفارشی) به بخش کشویی **«تنظیمات پیشرفته»** و حذف کامل زنجیره \\\`Aether ← Firefox\\\`."
-            echo "- **افزودن ۹ لوکیشن اروپایی جدید به Firefox رایگان (مجموعاً ۴۶ کشور + خودکار):** افزودن \\\`مجارستان (HU)\\\`، \\\`اسلواکی (SK)\\\`، \\\`اسلوونی (SI)\\\`، \\\`کرواسی (HR)\\\`، \\\`استونی (EE)\\\`، \\\`لتونی (LV)\\\`، \\\`لیتوانی (LT)\\\`، \\\`لوکزامبورگ (LU)\\\` و \\\`ایسلند (IS)\\\` همراه با پرچم‌های رسمی TossFace."
-            echo "- **تست پینگ زنده داخل پنجره‌های تعویض سریع صفحه اصلی (V2Ray و IKEv2):** افزودن دکمه **«تست پینگ»** در هدر و چیپ پینگ قابل‌لمس روی هر ردیف داخل پنجره سریع **IKEv2** و پنجره تب‌بندی‌شده **V2Ray** با نمایش رنگی \\\`ms\\\`."
-            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.9 و قبل‌تر:** مسیر متحرک ایران تا مقصد روی کره زمین (با متن فقط مقصد در پنجره \\\`?\\\`)، آیکون چرخ‌دنده نوار سریع، تم روشن مدرن، **Shadowsocks (SS-2022)**، حذف Snowflake از Tor (حفظ \\\`liblyrebird.so\\\`) و سازگاری دریافت اشتراک Sing-Box."
+            echo "- **رفع کامل خطای ورود اکانت Firefox (\\\`HTTP 406\\\`):** افزودن هدرهای کامل مرورگر/CORS در موتور Go (\\\`Origin\\\`, \\\`Referer\\\`, \\\`Accept-Language\\\`, \\\`Sec-Fetch-*\\\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \\\`state\\\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\\\`firefoxExchangeOAuthCode\\\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \\\`profile.accounts.firefox.com\\\`."
+            echo "- **اصلاح مخفی‌سازی رمز عبور در پنجره ورود Firefox:** اعمال صریح \\\`PasswordTransformationMethod\\\` و افزودن دکمه جمع‌وجور **نمایش/مخفی**."
+            echo "- **انتقال دکمه «تست پینگ» به سمت راست در پنجره انتخاب سریع سرور صفحه اصلی (V2Ray و IKEv2):** خلوت‌تر شدن سمت چپ کنار دکمه بستن (\\\`✕\\\`) و چیدمان تمیز در حالت RTL."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.10 و قبل‌تر:** ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، منوی کشویی تنظیمات پیشرفته Firefox، حذف \\\`Aether ← Firefox\\\`، مسیر متحرک ایران تا مقصد روی کره زمین، آیکون چرخ‌دنده نوار سریع، تم روشن مدرن، **Shadowsocks (SS-2022)**، حذف Snowflake از Tor و سازگاری دریافت اشتراک Sing-Box."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -946,6 +945,22 @@ func Java_${jniPkg}_RamerNative_firefoxLoginWithEmail(env *C.JNIEnv, cls C.jclas
 		C.ramerReleaseJstr(env, reqJ, cStr)
 	}
 	return returnCStringToJava(env, transport.FirefoxLoginWithEmailJSON(reqJSON))
+}
+
+//export Java_${jniPkg}_RamerNative_firefoxExchangeOAuthCode
+func Java_${jniPkg}_RamerNative_firefoxExchangeOAuthCode(env *C.JNIEnv, cls C.jclass, reqJ C.jstring) (out C.jstring) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = returnCStringToJava(env, \`{"ok":false,"error":"panic recovered"}\`)
+		}
+	}()
+	cStr := C.ramerJstrToC(env, reqJ)
+	reqJSON := ""
+	if cStr != nil {
+		reqJSON = C.GoString(cStr)
+		C.ramerReleaseJstr(env, reqJ, cStr)
+	}
+	return returnCStringToJava(env, transport.FirefoxExchangeOAuthCodeJSON(reqJSON))
 }
 
 //export Java_${jniPkg}_RamerNative_version
@@ -1889,6 +1904,8 @@ type fxaLoginResponse struct {
 	SessionToken       string \`json:"session_token,omitempty"\`
 	NeedsUnblock       bool   \`json:"needs_unblock,omitempty"\`
 	NeedsOTP           bool   \`json:"needs_otp,omitempty"\`
+	NeedsWebViewOAuth  bool   \`json:"needs_webview_oauth,omitempty"\`
+	HTTPStatus         int    \`json:"http_status,omitempty"\`
 	VerificationMethod string \`json:"verification_method,omitempty"\`
 	Error              string \`json:"error,omitempty"\`
 }
@@ -1896,6 +1913,21 @@ type fxaLoginResponse struct {
 func marshalFxaResp(r fxaLoginResponse) string {
 	b, _ := json.Marshal(r)
 	return string(b)
+}
+
+func applyFxABrowserHeaders(req *http.Request, accept string) {
+	if strings.TrimSpace(accept) == "" {
+		accept = "application/json, text/plain, */*"
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Origin", "https://accounts.firefox.com")
+	req.Header.Set("Referer", "https://accounts.firefox.com/")
+	req.Header.Set("Sec-Fetch-Dest", "empty")
+	req.Header.Set("Sec-Fetch-Mode", "cors")
+	req.Header.Set("Sec-Fetch-Site", "same-site")
+	req.Header.Set("DNT", "1")
+	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
 }
 
 func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessionHex string, payload interface{}) (int, []byte, error) {
@@ -1916,8 +1948,7 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
 	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
 	if strings.TrimSpace(hawkSessionHex) != "" {
 		hdr, hErr := buildFxAHawkHeader(hawkSessionHex, method, fullURL, ct, body)
 		if hErr != nil {
@@ -1932,6 +1963,110 @@ func fxaDoJSON(ctx context.Context, cli *http.Client, method, fullURL, hawkSessi
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	return resp.StatusCode, respBody, nil
+}
+
+func fxaFetchProfileEmail(ctx context.Context, cli *http.Client, accessToken string) string {
+	tok := strings.TrimSpace(accessToken)
+	if tok == "" {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://profile.accounts.firefox.com/v1/profile", nil)
+	if err != nil {
+		return ""
+	}
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	var prof struct {
+		Email string \`json:"email"\`
+	}
+	if err := json.Unmarshal(body, &prof); err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(prof.Email))
+}
+
+func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, verifier, knownEmail string) fxaLoginResponse {
+	cleanCode := strings.TrimSpace(code)
+	cleanVerifier := strings.TrimSpace(verifier)
+	if cleanCode == "" || cleanVerifier == "" {
+		return fxaLoginResponse{OK: false, Error: "کد OAuth یا کلید PKCE نامعتبر است."}
+	}
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("client_id", firefoxOAuthClientID)
+	form.Set("code", cleanCode)
+	form.Set("code_verifier", cleanVerifier)
+	form.Set("redirect_uri", firefoxOAuthRedirectURI)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: err.Error()}
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fxaLoginResponse{
+			OK:         false,
+			HTTPStatus: resp.StatusCode,
+			Error:      fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode),
+		}
+	}
+	var tokOut struct {
+		AccessToken  string \`json:"access_token"\`
+		RefreshToken string \`json:"refresh_token"\`
+	}
+	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
+		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
+	}
+	accTok := strings.TrimSpace(tokOut.AccessToken)
+	refTok := strings.TrimSpace(tokOut.RefreshToken)
+	finalEmail := strings.ToLower(strings.TrimSpace(knownEmail))
+	if finalEmail == "" {
+		finalEmail = fxaFetchProfileEmail(ctx, cli, accTok)
+	}
+	return fxaLoginResponse{
+		OK:           true,
+		Email:        finalEmail,
+		AccessToken:  accTok,
+		RefreshToken: refTok,
+	}
+}
+
+// FirefoxExchangeOAuthCodeJSON exchanges a Mozilla Accounts OAuth PKCE authorization code
+// for access_token/refresh_token and fetches the account email from the profile endpoint.
+func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
+	var req struct {
+		Code         string \`json:"code"\`
+		CodeVerifier string \`json:"code_verifier"\`
+		Email        string \`json:"email"\`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
+		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست تبدیل کد OAuth نامعتبر است."})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
+	defer cancel()
+	cli := &http.Client{
+		Timeout: 18 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+	}
+	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email))
 }
 
 func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, sessionToken string) fxaLoginResponse {
@@ -1954,6 +2089,14 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if err != nil {
 		return fxaLoginResponse{OK: false, Error: "خطا در ارتباط با سرور OAuth فایرفاکس: " + err.Error()}
 	}
+	if st == http.StatusNotAcceptable {
+		return fxaLoginResponse{
+			OK:                false,
+			NeedsWebViewOAuth: true,
+			HTTPStatus:        st,
+			Error:             "فایرفاکس ورود مستقیم API را محدود کرده است (HTTP 406). در حال انتقال به صفحه ورود امن داخلی...",
+		}
+	}
 	if st < 200 || st >= 300 {
 		var fxaErr struct {
 			Errno   int    \`json:"errno"\`
@@ -1973,7 +2116,7 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 		if msg == "" {
 			msg = fmt.Sprintf("HTTP %d", st)
 		}
-		return fxaLoginResponse{OK: false, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
+		return fxaLoginResponse{OK: false, HTTPStatus: st, Error: "صدور مجوز OAuth ناموفق بود: " + msg}
 	}
 	var authOut struct {
 		Code string \`json:"code"\`
@@ -1981,47 +2124,13 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
 	}
-
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("client_id", firefoxOAuthClientID)
-	form.Set("code", strings.TrimSpace(authOut.Code))
-	form.Set("code_verifier", verifier)
-	form.Set("redirect_uri", firefoxOAuthRedirectURI)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return fxaLoginResponse{OK: false, Error: err.Error()}
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
-	resp, err := cli.Do(req)
-	if err != nil {
-		return fxaLoginResponse{OK: false, Error: "دریافت توکن از فایرفاکس ناموفق بود: " + err.Error()}
-	}
-	defer resp.Body.Close()
-	tBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fxaLoginResponse{OK: false, Error: fmt.Sprintf("تبدیل کد OAuth به توکن ناموفق بود (HTTP %d).", resp.StatusCode)}
-	}
-	var tokOut struct {
-		AccessToken  string \`json:"access_token"\`
-		RefreshToken string \`json:"refresh_token"\`
-	}
-	if err := json.Unmarshal(tBody, &tokOut); err != nil || strings.TrimSpace(tokOut.AccessToken) == "" {
-		return fxaLoginResponse{OK: false, Error: "پاسخ توکن فایرفاکس نامعتبر بود."}
-	}
-	return fxaLoginResponse{
-		OK:           true,
-		Email:        strings.ToLower(strings.TrimSpace(email)),
-		AccessToken:  strings.TrimSpace(tokOut.AccessToken),
-		RefreshToken: strings.TrimSpace(tokOut.RefreshToken),
-	}
+	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email)
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
-// handles email OTP / TOTP / Unblock Code challenges honestly, and exchanges the verified sessionToken
-// for OAuth access_token and refresh_token. Passwords are never stored or echoed.
+// handles email OTP / TOTP / Unblock Code challenges honestly, signals HTTP 406 WAF blocks for
+// in-app WebView OAuth fallback, and exchanges the verified sessionToken for OAuth tokens.
+// Passwords are never stored or echoed.
 func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	var req fxaLoginRequest
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
@@ -2055,6 +2164,14 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		if err != nil {
 			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: "خطا در تایید کد: " + err.Error()})
 		}
+		if st == http.StatusNotAcceptable {
+			return marshalFxaResp(fxaLoginResponse{
+				OK:                false,
+				NeedsWebViewOAuth: true,
+				HTTPStatus:        st,
+				Error:             "فایرفاکس درخواست API را محدود کرده است (HTTP 406). در حال انتقال به صفحه ورود امن داخلی...",
+			})
+		}
 		if st < 200 || st >= 300 {
 			var fxaErr struct {
 				Message string \`json:"message"\`
@@ -2064,7 +2181,7 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 			if msg == "" {
 				msg = "کد تایید نادرست یا منقضی شده است."
 			}
-			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, NeedsOTP: true, SessionToken: sessTok, VerificationMethod: vMethod, Error: msg})
 		}
 		return marshalFxaResp(fxaExchangeSessionForOAuth(ctx, cli, email, sessTok))
 	}
@@ -2087,6 +2204,14 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 	if err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "اتصال به سرور Mozilla Accounts برقرار نشد: " + err.Error()})
 	}
+	if st == http.StatusNotAcceptable {
+		return marshalFxaResp(fxaLoginResponse{
+			OK:                false,
+			NeedsWebViewOAuth: true,
+			HTTPStatus:        st,
+			Error:             "سرور فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). صفحه ورود امن داخلی در حال باز شدن است...",
+		})
+	}
 	if st < 200 || st >= 300 {
 		var fxaErr struct {
 			Errno   int    \`json:"errno"\`
@@ -2095,27 +2220,28 @@ func FirefoxLoginWithEmailJSON(reqJSON string) string {
 		_ = json.Unmarshal(body, &fxaErr)
 		switch fxaErr.Errno {
 		case 102:
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "حسابی با این ایمیل در فایرفاکس یافت نشد. ابتدا ثبت‌نام کنید."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "حسابی با این ایمیل در فایرفاکس یافت نشد. ابتدا ثبت‌نام کنید."})
 		case 103:
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "رمز عبور نادرست است."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "رمز عبور نادرست است."})
 		case 114:
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "تعداد تلاش‌ها زیاد بوده است؛ چند دقیقه دیگر امتحان کنید."})
 		case 125:
 			// Mozilla anti-bot/unblock challenge: request unblock code to the user's email
 			_, _, _ = fxaDoJSON(ctx, cli, http.MethodPost, firefoxFxAAccountBaseURL+"/v1/account/login/send_unblock_code", "", map[string]interface{}{"email": email})
 			return marshalFxaResp(fxaLoginResponse{
 				OK:           false,
+				HTTPStatus:   st,
 				NeedsUnblock: true,
 				Error:        "فایرفاکس درخواست تایید امنیتی (Unblock Code) داد و کد را به ایمیل شما ارسال کرد. کد ۸ حرفی ایمیل را وارد کنید و دوباره بزنید.",
 			})
 		case 127:
-			return marshalFxaResp(fxaLoginResponse{OK: false, NeedsUnblock: true, Error: "کد امنیتی (Unblock Code) نامعتبر است؛ کد جدید را از ایمیل وارد کنید."})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, NeedsUnblock: true, Error: "کد امنیتی (Unblock Code) نامعتبر است؛ کد جدید را از ایمیل وارد کنید."})
 		default:
 			msg := strings.TrimSpace(fxaErr.Message)
 			if msg == "" {
 				msg = fmt.Sprintf("HTTP %d", st)
 			}
-			return marshalFxaResp(fxaLoginResponse{OK: false, Error: "ورود ناموفق بود: " + msg})
+			return marshalFxaResp(fxaLoginResponse{OK: false, HTTPStatus: st, Error: "ورود ناموفق بود: " + msg})
 		}
 	}
 
@@ -21340,7 +21466,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.10")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.11")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -49136,6 +49262,9 @@ object RamerNative {
     external fun firefoxLoginWithEmail(reqJson: String): String
 
     @JvmStatic
+    external fun firefoxExchangeOAuthCode(reqJson: String): String
+
+    @JvmStatic
     external fun version(): String
 }
 `;
@@ -66324,21 +66453,54 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(emailInput)
 
-        val passInput = EditText(this).apply {
-            hint = "رمز عبور حساب فایرفاکس"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine(true)
+        val passRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setBackgroundResource(inputBg)
-            setTextColor(titleColor)
-            setHintTextColor(hintColor)
-            textSize = 12.8f
-            setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(46)
             ).apply { topMargin = dp(9) }
         }
-        root.addView(passInput)
+        val passInput = EditText(this).apply {
+            hint = "رمز عبور حساب فایرفاکس"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            background = null
+            setTextColor(titleColor)
+            setHintTextColor(hintColor)
+            textSize = 12.8f
+            setPadding(dp(12), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+        var passwordVisible = false
+        val passToggleBtn = TextView(this).apply {
+            text = "نمایش"
+            textSize = 10.6f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(linkColor)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(12), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                passwordVisible = !passwordVisible
+                val sel = passInput.selectionEnd.coerceAtLeast(0)
+                if (passwordVisible) {
+                    passInput.transformationMethod = android.text.method.HideReturnsTransformationMethod.getInstance()
+                    text = "مخفی"
+                } else {
+                    passInput.transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+                    text = "نمایش"
+                }
+                val safeSel = sel.coerceAtMost(passInput.text?.length ?: 0)
+                passInput.setSelection(safeSel)
+            }
+        }
+        passRow.addView(passInput)
+        passRow.addView(passToggleBtn)
+        root.addView(passRow)
 
         val challengeInput = EditText(this).apply {
             hint = "کد تایید ایمیل / Unblock Code"
@@ -66383,13 +66545,34 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(submitBtn)
 
+        val webViewFallbackBtn = TextView(this).apply {
+            text = "ورود امن با صفحه داخلی فایرفاکس (CAPTCHA)"
+            textSize = 11.6f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(linkColor)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor(if (isLight) "#EEF2FF" else "#0F1E3A"))
+                setStroke(dp(1), Color.parseColor(if (isLight) "#C7D2FE" else "#1E3A8A"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(9) }
+        }
+        root.addView(webViewFallbackBtn)
+
         val signupLink = TextView(this).apply {
             text = "اکانت فایرفاکس ندارید؟ کلیک کنید"
             textSize = 12f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setTextColor(linkColor)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(12), dp(8), dp(4))
+            setPadding(dp(8), dp(10), dp(8), dp(4))
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -66409,6 +66592,12 @@ class MainActivity : AppCompatActivity() {
             .create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         closeBtn.setOnClickListener { dialog.dismiss() }
+
+        webViewFallbackBtn.setOnClickListener {
+            val typedEmail = emailInput.text.toString().trim()
+            dialog.dismiss()
+            showFirefoxWebViewOAuthDialog(prefillEmail = typedEmail, fromHttp406 = false)
+        }
 
         var pendingMode = "" // "" | "unblock" | "otp"
         var pendingSessionToken = ""
@@ -66479,6 +66668,9 @@ class MainActivity : AppCompatActivity() {
                         updateProtocolUI()
                         dialog.dismiss()
                         showInAppBanner("✓ اکانت $savedEmail با موفقیت ثبت شد (نامحدود).")
+                    } else if (obj.optBoolean("needs_webview_oauth", false)) {
+                        dialog.dismiss()
+                        showFirefoxWebViewOAuthDialog(prefillEmail = email, fromHttp406 = true)
                     } else if (obj.optBoolean("needs_unblock", false)) {
                         pendingMode = "unblock"
                         challengeInput.hint = "کد ۸ حرفی Unblock Code ایمیل"
@@ -66511,6 +66703,323 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun exchangeFirefoxOAuthViaAndroidHttp(code: String, codeVerifier: String, fallbackEmail: String): JSONObject {
+        val tokenUrl = java.net.URL("https://api.accounts.firefox.com/v1/oauth/token")
+        val formBody = "grant_type=authorization_code" +
+            "&client_id=\${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_CLIENT_ID, "UTF-8")}" +
+            "&code=\${java.net.URLEncoder.encode(code, "UTF-8")}" +
+            "&code_verifier=\${java.net.URLEncoder.encode(codeVerifier, "UTF-8")}" +
+            "&redirect_uri=\${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI, "UTF-8")}"
+        val conn = (tokenUrl.openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 18000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            setRequestProperty("Accept", "application/json, text/plain, */*")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            setRequestProperty("Origin", "https://accounts.firefox.com")
+            setRequestProperty("Referer", "https://accounts.firefox.com/")
+            setRequestProperty("Sec-Fetch-Dest", "empty")
+            setRequestProperty("Sec-Fetch-Mode", "cors")
+            setRequestProperty("Sec-Fetch-Site", "same-site")
+        }
+        try {
+            conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val bodyStr = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (status !in 200..299) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("http_status", status)
+                    .put("error", "تبدیل کد OAuth به توکن ناموفق بود (HTTP $status).")
+            }
+            val tokJson = JSONObject(bodyStr)
+            val accTok = tokJson.optString("access_token", "").trim()
+            val refTok = tokJson.optString("refresh_token", "").trim()
+            if (accTok.isEmpty()) {
+                return JSONObject().put("ok", false).put("error", "پاسخ توکن فایرفاکس نامعتبر بود.")
+            }
+            var finalEmail = fallbackEmail.trim().lowercase(Locale.US)
+            if (finalEmail.isEmpty()) {
+                finalEmail = try {
+                    val profConn = (java.net.URL("https://profile.accounts.firefox.com/v1/profile").openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10000
+                        readTimeout = 10000
+                        setRequestProperty("Authorization", "Bearer $accTok")
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("Origin", "https://accounts.firefox.com")
+                        setRequestProperty("Referer", "https://accounts.firefox.com/")
+                    }
+                    try {
+                        if (profConn.responseCode in 200..299) {
+                            val pStr = profConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            JSONObject(pStr).optString("email", "").trim().lowercase(Locale.US)
+                        } else ""
+                    } finally {
+                        profConn.disconnect()
+                    }
+                } catch (_: Throwable) {
+                    ""
+                }
+            }
+            return JSONObject()
+                .put("ok", true)
+                .put("email", finalEmail)
+                .put("access_token", accTok)
+                .put("refresh_token", refTok)
+        } catch (e: Throwable) {
+            return JSONObject().put("ok", false).put("error", "خطا در دریافت توکن فایرفاکس: \${e.message}")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun showFirefoxWebViewOAuthDialog(prefillEmail: String = "", fromHttp406: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#475569" else "#CBD5E1")
+        val hintColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val amberText = Color.parseColor(if (isLight) "#B45309" else "#FBBF24")
+        val errColor = Color.parseColor(if (isLight) "#DC2626" else "#F87171")
+
+        val (baseAuthUrl, codeVerifier) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
+        val expectedState = Uri.parse(baseAuthUrl).getQueryParameter("state").orEmpty()
+        val cleanPrefill = prefillEmail.trim().lowercase(Locale.US)
+        val launchUrl = if (cleanPrefill.isNotEmpty() && cleanPrefill.contains("@")) {
+            "$baseAuthUrl&email=\${java.net.URLEncoder.encode(cleanPrefill, "UTF-8")}"
+        } else {
+            baseAuthUrl
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "ورود امن به اکانت Firefox"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(hintColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        if (fromHttp406) {
+            root.addView(TextView(this).apply {
+                text = "فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). اینجا به‌صورت مستقیم و امن (با پشتیبانی از CAPTCHA و تایید ایمیل) وارد شوید."
+                textSize = 10.8f
+                setTextColor(amberText)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.parseColor(if (isLight) "#FEF3C7" else "#291F09"))
+                    setStroke(dp(1), Color.parseColor(if (isLight) "#FDE68A" else "#92400E"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            })
+        } else {
+            root.addView(TextView(this).apply {
+                text = "صفحه رسمی Mozilla Accounts داخل اپلیکیشن باز شده است؛ پس از ورود، اکانت به‌صورت خودکار و دائمی ثبت می‌شود."
+                textSize = 10.8f
+                setTextColor(subColor)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            })
+        }
+
+        val statusTv = TextView(this).apply {
+            textSize = 11f
+            setTextColor(subColor)
+            text = "در حال بارگذاری صفحه ورود فایرفاکس..."
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        root.addView(statusTv)
+
+        val progressBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(3)
+            ).apply { topMargin = dp(5) }
+        }
+        root.addView(progressBar)
+
+        val webViewHeight = (resources.displayMetrics.heightPixels * 0.62f).toInt().coerceIn(dp(340), dp(540))
+        val webView = android.webkit.WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                webViewHeight
+            ).apply { topMargin = dp(8) }
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.setSupportMultipleWindows(false)
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+        }
+        try {
+            val cm = android.webkit.CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        } catch (_: Throwable) {
+        }
+        root.addView(webView)
+
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        val handledRedirect = AtomicBoolean(false)
+        dialog.setOnDismissListener {
+            try {
+                webView.stopLoading()
+                webView.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun maybeHandleRedirect(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank()) return false
+            val parsed = try { Uri.parse(rawUrl) } catch (_: Throwable) { return false }
+            val isSuccessUrl = rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI) ||
+                (parsed.host == "accounts.firefox.com" && parsed.path?.startsWith("/oauth/success/") == true)
+            if (!isSuccessUrl) return false
+            val code = parsed.getQueryParameter("code").orEmpty().trim()
+            val state = parsed.getQueryParameter("state").orEmpty().trim()
+            if (code.isEmpty()) return false
+            if (expectedState.isNotEmpty() && state != expectedState) {
+                statusTv.setTextColor(errColor)
+                statusTv.text = "خطای امنیتی OAuth (عدم تطابق state). لطفاً دوباره تلاش کنید."
+                return true
+            }
+            if (!handledRedirect.compareAndSet(false, true)) return true
+            webView.stopLoading()
+            statusTv.setTextColor(subColor)
+            statusTv.text = "در حال دریافت توکن و ثبت دائمی اکانت..."
+            progressBar.visibility = View.VISIBLE
+            progressBar.isIndeterminate = true
+
+            val exReq = JSONObject().apply {
+                put("code", code)
+                put("code_verifier", codeVerifier)
+                if (cleanPrefill.isNotEmpty() && cleanPrefill.contains("@")) {
+                    put("email", cleanPrefill)
+                }
+            }.toString()
+
+            Thread({
+                var obj = try {
+                    JSONObject(RamerNative.firefoxExchangeOAuthCode(exReq))
+                } catch (_: Throwable) {
+                    JSONObject().put("ok", false).put("http_status", 406)
+                }
+                if (!obj.optBoolean("ok", false) && obj.optInt("http_status", 0) == 406) {
+                    obj = exchangeFirefoxOAuthViaAndroidHttp(code, codeVerifier, cleanPrefill)
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    if (obj.optBoolean("ok", false)) {
+                        val savedEmail = obj.optString("email", cleanPrefill).trim().lowercase(Locale.US)
+                        val accTok = obj.optString("access_token", "").trim()
+                        val refTok = obj.optString("refresh_token", "").trim()
+                        firefoxAccountEmail = savedEmail
+                        suppressSettingChangePrompt = true
+                        firefoxAccessTokenInput.setText(accTok)
+                        if (refTok.isNotEmpty()) firefoxRefreshTokenInput.setText(refTok)
+                        suppressSettingChangePrompt = false
+                        saveFirefoxPrefs()
+                        updateFirefoxUI()
+                        updateProtocolUI()
+                        dialog.dismiss()
+                        val label = if (savedEmail.isNotEmpty()) savedEmail else "Firefox"
+                        showInAppBanner("✓ اکانت $label با موفقیت ثبت شد (نامحدود).")
+                    } else {
+                        handledRedirect.set(false)
+                        progressBar.isIndeterminate = false
+                        progressBar.visibility = View.GONE
+                        statusTv.setTextColor(errColor)
+                        statusTv.text = obj.optString("error", "ثبت توکن فایرفاکس ناموفق بود.")
+                    }
+                }
+            }, "ramer-fxa-oauth-exchange").start()
+            return true
+        }
+
+        webView.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                if (newProgress >= 100 && !handledRedirect.get()) {
+                    statusTv.setTextColor(subColor)
+                    statusTv.text = "ایمیل، رمز و در صورت نیاز تاییدیه فایرفاکس را تکمیل کنید."
+                }
+            }
+        }
+        webView.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: android.webkit.WebView?,
+                request: android.webkit.WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                if (maybeHandleRedirect(url)) return true
+                val scheme = request.url?.scheme?.lowercase(Locale.US).orEmpty()
+                if (scheme != "https") return true
+                return false
+            }
+
+            override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                if (maybeHandleRedirect(url)) return
+                super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                if (maybeHandleRedirect(url)) return
+                super.onPageFinished(view, url)
+            }
+        }
+
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.95f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT
+        )
+        webView.loadUrl(launchUrl)
     }
 
     private fun startIsolatedFirefoxConnection() {
@@ -66595,13 +67104,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(TextView(this).apply {
-            text = "انتخاب سریع سرور IKEv2 (\${savedIkev2Servers.size})"
-            textSize = 15f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(titleColor)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
         val headerPingBtn = TextView(this).apply {
             text = "تست پینگ"
             textSize = 11f
@@ -66616,9 +67118,19 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
+            ).apply { marginEnd = dp(8) }
             isClickable = true
             isFocusable = true
+        }
+        val headerTitle = TextView(this).apply {
+            text = "انتخاب سریع سرور IKEv2 (\${savedIkev2Servers.size})"
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = TextView(this).apply {
             text = "✕"
@@ -66626,7 +67138,9 @@ class MainActivity : AppCompatActivity() {
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        // RTL header order: ping button on physical RIGHT, title in middle, close on physical LEFT
         if (savedIkev2Servers.isNotEmpty()) header.addView(headerPingBtn)
+        header.addView(headerTitle)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -66873,13 +67387,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(TextView(this).apply {
-            text = "انتخاب سریع سرور V2Ray / Xray"
-            textSize = 15f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setTextColor(titleColor)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
         val headerPingBtn = TextView(this).apply {
             text = "تست پینگ"
             textSize = 11f
@@ -66894,9 +67401,19 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(6) }
+            ).apply { marginEnd = dp(8) }
             isClickable = true
             isFocusable = true
+        }
+        val headerTitle = TextView(this).apply {
+            text = "انتخاب سریع سرور V2Ray / Xray"
+            textSize = 14.5f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = TextView(this).apply {
             text = "✕"
@@ -66904,7 +67421,9 @@ class MainActivity : AppCompatActivity() {
             setTextColor(subColor)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         }
+        // RTL header order: ping button on physical RIGHT, title in middle, close on physical LEFT
         header.addView(headerPingBtn)
+        header.addView(headerTitle)
         header.addView(closeBtn)
         root.addView(header)
 
@@ -73551,8 +74070,8 @@ class RamerVpnService : VpnService() {
 - پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\` (کلید ۶۴ کاراکتری Hex)، \`slipnet-bundle-enc://\` (رمزدار)، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.10)
-- ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
+### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.11)
+- ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، پشتیبان خودکار **صفحه ورود امن داخلی (WebView OAuth + PKCE با CAPTCHA)** برای عبور از خطای \`HTTP 406\`، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
 - اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای ورود مرورگر، چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)
@@ -73576,6 +74095,11 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.11 (Pre-release)
+- **رفع کامل خطای ورود اکانت Firefox (\`HTTP 406\`)**: افزودن هدرهای کامل مرورگر/CORS در موتور Go (\`Origin\`، \`Referer\`، \`Accept-Language\`، \`Sec-Fetch-*\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \`state\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\`firefoxExchangeOAuthCode\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \`profile.accounts.firefox.com\`.
+- **اصلاح مخفی‌سازی رمز عبور در فرم ورود Firefox**: اعمال صریح \`PasswordTransformationMethod\` و افزودن دکمه **نمایش/مخفی** کنار فیلد رمز عبور.
+- **انتقال دکمه «تست پینگ» به سمت راست در پنجره انتخاب سریع صفحه اصلی (\`V2Ray\` و \`IKEv2\`)**: چیدمان مرتب‌تر هدر RTL تا دکمه تست پینگ در سمت راست، عنوان در وسط و دکمه بستن (\`✕\`) در سمت چپ قرار گیرد.
 
 ## خلاصه تغییرات نسخه 1.3.10 (Pre-release)
 - **ورود درون‌برنامه‌ای به اکانت Firefox و ثبت دائمی («نامحدود»)**: فرم مستقیم ایمیل و رمز عبور حساب Mozilla Accounts (\`PBKDF2 + HKDF + Hawk\`)، مدیریت خودکار کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، لینک «اکانت فایرفاکس ندارید؟ کلیک کنید» و نمایش ایمیل ثبت‌شده با برچسب **«نامحدود · دائمی»**.
