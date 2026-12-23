@@ -7,7 +7,7 @@ import { SLIPNET_RESOLVERS_GZ_BASE64 } from './slipnetResolversData';
 export function generateGithubRepoFiles(cfg: GithubBuildConfig): RepoFileEntry[] {
   const safeName = cfg.appName.trim() || 'Ramer';
   const safePkg = cfg.packageId.trim() || 'org.ramer.client';
-  const safeVersion = cfg.version.trim() || '1.3.11';
+  const safeVersion = cfg.version.trim() || '1.3.12';
   const safeOwner = cfg.githubOwner.trim() || 'Matin1571';
   const safeRepo = cfg.githubRepo.trim() || 'Ramer';
   const pkgPath = safePkg.replace(/\./g, '/');
@@ -101,17 +101,21 @@ jobs:
             echo "=== Building libramercore.so for $ABI (GOARCH=$GOARCH) ==="
             ls -l "$CC_BIN"
             mkdir -p "../android/app/src/main/jniLibs/$ABI"
+            local PAGE_SZ="16384"
+            if [ "$ABI" = "armeabi-v7a" ] || [ "$ABI" = "x86" ]; then
+              PAGE_SZ="4096"
+            fi
             if [ -n "$GOARM_VAL" ]; then
               CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
-                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=$PAGE_SZ -Wl,-z,common-page-size=$PAGE_SZ" \\
                 go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
-                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=$PAGE_SZ,-z,common-page-size=$PAGE_SZ" \\
                 -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
             else
               CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
-                CGO_LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \\
+                CGO_LDFLAGS="-Wl,-z,max-page-size=$PAGE_SZ -Wl,-z,common-page-size=$PAGE_SZ" \\
                 go build -v -tags=PSIPHON_DISABLE_QUIC -buildmode=c-shared -trimpath \\
-                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=16384,-z,common-page-size=16384" \\
+                -ldflags="-s -w -checklinkname=0 -extldflags=-Wl,-soname,libramercore.so,-z,max-page-size=$PAGE_SZ,-z,common-page-size=$PAGE_SZ" \\
                 -o "../android/app/src/main/jniLibs/$ABI/libramercore.so" .
             fi
             "$TOOLCHAIN/llvm-objdump" -p "../android/app/src/main/jniLibs/$ABI/libramercore.so" | grep LOAD
@@ -200,17 +204,21 @@ jobs:
             (
               cd "$SRC_DIR"
               go mod download
+              local PT_PAGE_SZ="16384"
+              if [ "$ABI" = "armeabi-v7a" ] || [ "$ABI" = "x86" ]; then
+                PT_PAGE_SZ="4096"
+              fi
               if [ -n "$GOARM_VAL" ]; then
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" GOARM="$GOARM_VAL" CC="$CC_BIN" \\
                   CGO_CFLAGS="-O2" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=$PT_PAGE_SZ" \\
                   go build -trimpath -buildvcs=false -buildmode=pie \\
                   -ldflags="-s -w -checklinkname=0" \\
                   -o "$OUT_FILE" "$PKG"
               else
                 CGO_ENABLED=1 GOOS=android GOARCH="$GOARCH" CC="$CC_BIN" \\
                   CGO_CFLAGS="-O2" \\
-                  CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \\
+                  CGO_LDFLAGS="-Wl,-z,max-page-size=$PT_PAGE_SZ" \\
                   go build -trimpath -buildvcs=false -buildmode=pie \\
                   -ldflags="-s -w -checklinkname=0" \\
                   -o "$OUT_FILE" "$PKG"
@@ -555,10 +563,9 @@ jobs:
             echo "- **معماری‌های پشتیبانی‌شده:** \\\`\${RAMER_SUPPORTED_ABIS}\\\`"
             echo ""
             echo "### تغییرات اپلیکیشن در نسخه \${APP_VERSION} (پیش‌انتشار / Pre-release)"
-            echo "- **رفع کامل خطای ورود اکانت Firefox (\\\`HTTP 406\\\`):** افزودن هدرهای کامل مرورگر/CORS در موتور Go (\\\`Origin\\\`, \\\`Referer\\\`, \\\`Accept-Language\\\`, \\\`Sec-Fetch-*\\\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \\\`state\\\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\\\`firefoxExchangeOAuthCode\\\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \\\`profile.accounts.firefox.com\\\`."
-            echo "- **اصلاح مخفی‌سازی رمز عبور در پنجره ورود Firefox:** اعمال صریح \\\`PasswordTransformationMethod\\\` و افزودن دکمه جمع‌وجور **نمایش/مخفی**."
-            echo "- **انتقال دکمه «تست پینگ» به سمت راست در پنجره انتخاب سریع سرور صفحه اصلی (V2Ray و IKEv2):** خلوت‌تر شدن سمت چپ کنار دکمه بستن (\\\`✕\\\`) و چیدمان تمیز در حالت RTL."
-            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.10 و قبل‌تر:** ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، منوی کشویی تنظیمات پیشرفته Firefox، حذف \\\`Aether ← Firefox\\\`، مسیر متحرک ایران تا مقصد روی کره زمین، آیکون چرخ‌دنده نوار سریع، تم روشن مدرن، **Shadowsocks (SS-2022)**، حذف Snowflake از Tor و سازگاری دریافت اشتراک Sing-Box."
+            echo "- **رفع ریشه‌ای خطای \\\`Incorrect redirect_uri\\\` و ورود اکانت Firefox:** حذف \\\`redirect_uri\\\` نامعتبر \\\`oauth/success/5882386c6d801776\\\` که متعلق به کلاینت وب‌کانال دسکتاپ بود، پیاده‌سازی **پل واقعی Mozilla WebChannel (\\\`context=oauth_webchannel_v1\\\`)** داخل WebView (\\\`fxaccounts:fxa_status\\\`، \\\`fxaccounts:can_link_account\\\`، \\\`fxaccounts:oauth_login\\\`) با پشتیبانی کامل از **CAPTCHA رسمی، OTP و 2FA**، اصلاح \\\`redirect_uri\\\` اختیاری در تبدیل توکن و افزودن هدرهای مرورگر به تمدید خودکار توکن."
+            echo "- **رفع کرش و توقف اجباری در نسخه \\\`armeabi-v7a\\\` (ARM 32-bit):** تراز صفحه‌بندی **4KB** برای باینری‌های 32 بیتی (\\\`libramercore.so\\\` و \\\`liblyrebird.so\\\`) و حفظ **16KB** برای 64 بیتی، کاهش سقف حافظه Go روی معماری 32 بیتی (\\\`48 MiB\\\` / \\\`GC=40\\\`)، فعال‌سازی \\\`largeHeap\\\`، محدودسازی تعداد ورکرها روی دستگاه‌های 32 بیتی، ایمن‌سازی \\\`Bitmap.createBitmap\\\` در برابر \\\`OutOfMemoryError\\\` و بررسی سقف بافر JNI."
+            echo "- **حفظ تمام قابلیت‌های نسخه 1.3.11 و قبل‌تر:** مخفی‌سازی رمز عبور با دکمه نمایش/مخفی، انتقال دکمه «تست پینگ» به سمت راست در پنجره‌های انتخاب سریع صفحه اصلی، ۴۶ لوکیشن جهانی Firefox، برچسب **«نامحدود · دائمی»**، مسیر متحرک ایران تا مقصد روی کره زمین، تم روشن مدرن، **Shadowsocks (SS-2022)** و حذف Snowflake از Tor."
             echo ""
             echo "### فایل‌ها و چک‌سام‌های SHA-256"
             echo "\\\`\\\`\\\`"
@@ -716,7 +723,11 @@ func returnCStringToJava(env *C.JNIEnv, val string) C.jstring {
 	if len(u16) == 0 {
 		return C.ramerCToJstrUTF16(env, nil, 0)
 	}
-	buf := C.malloc(C.size_t(len(u16) * 2))
+	const maxJniUtf16Len = 4 * 1024 * 1024
+	if len(u16) > maxJniUtf16Len {
+		u16 = u16[:maxJniUtf16Len]
+	}
+	buf := C.malloc(C.size_t(len(u16)) * 2)
 	if buf == nil {
 		return C.ramerCToJstrUTF16(env, nil, 0)
 	}
@@ -1011,7 +1022,7 @@ const (
 	firefoxOAuthAuthURL       = "https://accounts.firefox.com/authorization"
 	firefoxOAuthTokenURL      = "https://api.accounts.firefox.com/v1/oauth/token"
 	firefoxOAuthScope         = "profile https://identity.mozilla.com/apps/vpn"
-	firefoxOAuthRedirectURI   = "https://accounts.firefox.com/oauth/success/5882386c6d801776"
+	firefoxOAuthRedirectURI   = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 	firefoxGuardianBaseURL    = "https://vpn.mozilla.org"
 	firefoxDefaultProxyPort   = "2499"
 	firefoxDefaultEdgeSuffix  = ".m1.fastly-masque.net"
@@ -1137,7 +1148,8 @@ func buildFirefoxOAuthPKCEURL(codeChallenge, state string) string {
 	q.Set("scope", firefoxOAuthScope)
 	q.Set("response_type", "code")
 	q.Set("access_type", "offline")
-	q.Set("redirect_uri", firefoxOAuthRedirectURI)
+	q.Set("action", "email")
+	q.Set("context", "oauth_webchannel_v1")
 	q.Set("code_challenge_method", "S256")
 	q.Set("code_challenge", strings.TrimSpace(codeChallenge))
 	q.Set("state", strings.TrimSpace(state))
@@ -1300,7 +1312,7 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
 
 	resp, err := s.buildHTTPClient(15 * time.Second).Do(req)
 	if err != nil {
@@ -1994,7 +2006,7 @@ func fxaFetchProfileEmail(ctx context.Context, cli *http.Client, accessToken str
 	return strings.ToLower(strings.TrimSpace(prof.Email))
 }
 
-func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, verifier, knownEmail string) fxaLoginResponse {
+func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, verifier, knownEmail, redirectURI string) fxaLoginResponse {
 	cleanCode := strings.TrimSpace(code)
 	cleanVerifier := strings.TrimSpace(verifier)
 	if cleanCode == "" || cleanVerifier == "" {
@@ -2005,7 +2017,9 @@ func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, ve
 	form.Set("client_id", firefoxOAuthClientID)
 	form.Set("code", cleanCode)
 	form.Set("code_verifier", cleanVerifier)
-	form.Set("redirect_uri", firefoxOAuthRedirectURI)
+	if rURI := strings.TrimSpace(redirectURI); rURI != "" {
+		form.Set("redirect_uri", rURI)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -2054,6 +2068,7 @@ func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
 		Code         string \`json:"code"\`
 		CodeVerifier string \`json:"code_verifier"\`
 		Email        string \`json:"email"\`
+		RedirectURI  string \`json:"redirect_uri"\`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست تبدیل کد OAuth نامعتبر است."})
@@ -2066,7 +2081,7 @@ func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 	}
-	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email))
+	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email, req.RedirectURI))
 }
 
 func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, sessionToken string) fxaLoginResponse {
@@ -2124,7 +2139,7 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
 	}
-	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email)
+	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email, "")
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,
@@ -14009,8 +14024,13 @@ import (
 )
 
 func init() {
-	debug.SetMemoryLimit(96 << 20)
-	debug.SetGCPercent(65)
+	if runtime.GOARCH == "arm" || runtime.GOARCH == "386" {
+		debug.SetMemoryLimit(48 << 20)
+		debug.SetGCPercent(40)
+	} else {
+		debug.SetMemoryLimit(96 << 20)
+		debug.SetGCPercent(65)
+	}
 }
 
 // ClientProfile represents a parsed RAM VPN JSON configuration exported from Android.
@@ -21466,7 +21486,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.11")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.12")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -39163,6 +39183,7 @@ dependencies {
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="${manifestLabel}"
+        android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
@@ -50262,7 +50283,7 @@ object RamerConfigEngine {
 
     const val FIREFOX_OAUTH_CLIENT_ID = "5882386c6d801776"
     const val FIREFOX_OAUTH_SCOPE = "profile https://identity.mozilla.com/apps/vpn"
-    const val FIREFOX_OAUTH_REDIRECT_URI = "https://accounts.firefox.com/oauth/success/5882386c6d801776"
+    const val FIREFOX_OAUTH_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 
     val FIREFOX_TRANSPORTS = listOf(
         "h2" to "HTTP/2 CONNECT (پیشنهادی · سریع و پایدار)",
@@ -50333,7 +50354,8 @@ object RamerConfigEngine {
             "&scope=\${enc(FIREFOX_OAUTH_SCOPE)}" +
             "&response_type=code" +
             "&access_type=offline" +
-            "&redirect_uri=\${enc(FIREFOX_OAUTH_REDIRECT_URI)}" +
+            "&action=email" +
+            "&context=oauth_webchannel_v1" +
             "&code_challenge_method=S256" +
             "&code_challenge=\${enc(challenge)}" +
             "&state=\${enc(state)}"
@@ -59196,19 +59218,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btnFirefoxBrowserOAuth.setOnClickListener {
-            val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                showInAppBanner("صفحه ورود حساب Firefox باز شد؛ پس از ورود، توکن را اینجا جای‌گذاری کنید.")
-            } catch (_: Throwable) {
-                copyToClipboard("Firefox OAuth", authUrl)
-                showInAppBanner("مرورگر باز نشد؛ لینک ورود Firefox کپی شد.")
-            }
+            showFirefoxWebViewOAuthDialog(prefillEmail = firefoxAccountEmail, fromHttp406 = false)
         }
         btnFirefoxCopyOAuth.setOnClickListener {
-            val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
-            copyToClipboard("Firefox OAuth", authUrl)
-            showInAppBanner("✓ لینک ورود حساب Firefox کپی شد.")
+            val signupUrl = "https://accounts.firefox.com/signup"
+            copyToClipboard("Firefox Accounts", signupUrl)
+            showInAppBanner("✓ لینک حساب Firefox کپی شد (برای ورود از دکمه ورود امن داخل اپ استفاده کنید).")
         }
         firefoxLocationPickerBtn.setOnClickListener {
             showOptionPickerDialog(
@@ -63881,7 +63896,12 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val backfillWorkers = if (isDeviceWarmOrSaver()) 8 else 16
+                        val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                        val backfillWorkers = when {
+                            is32BitAbi -> 6
+                            isDeviceWarmOrSaver() -> 8
+                            else -> 16
+                        }
                         val pool = Executors.newFixedThreadPool(backfillWorkers)
                         val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
@@ -66706,13 +66726,23 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun exchangeFirefoxOAuthViaAndroidHttp(code: String, codeVerifier: String, fallbackEmail: String): JSONObject {
+    private fun exchangeFirefoxOAuthViaAndroidHttp(
+        code: String,
+        codeVerifier: String,
+        fallbackEmail: String,
+        redirectUri: String = ""
+    ): JSONObject {
         val tokenUrl = java.net.URL("https://api.accounts.firefox.com/v1/oauth/token")
+        val redirPart = if (redirectUri.trim().isNotEmpty()) {
+            "&redirect_uri=\${java.net.URLEncoder.encode(redirectUri.trim(), "UTF-8")}"
+        } else {
+            ""
+        }
         val formBody = "grant_type=authorization_code" +
             "&client_id=\${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_CLIENT_ID, "UTF-8")}" +
             "&code=\${java.net.URLEncoder.encode(code, "UTF-8")}" +
             "&code_verifier=\${java.net.URLEncoder.encode(codeVerifier, "UTF-8")}" +
-            "&redirect_uri=\${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI, "UTF-8")}"
+            redirPart
         val conn = (tokenUrl.openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
@@ -66780,7 +66810,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    @android.annotation.SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private fun showFirefoxWebViewOAuthDialog(prefillEmail: String = "", fromHttp406: Boolean = false) {
         if (isFinishing || isDestroyed) return
         val d = resources.displayMetrics.density
@@ -66830,7 +66860,7 @@ class MainActivity : AppCompatActivity() {
 
         if (fromHttp406) {
             root.addView(TextView(this).apply {
-                text = "فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). اینجا به‌صورت مستقیم و امن (با پشتیبانی از CAPTCHA و تایید ایمیل) وارد شوید."
+                text = "فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). اینجا از طریق WebChannel رسمی (با پشتیبانی کامل از CAPTCHA و تایید ایمیل) بدون خطای redirect_uri وارد شوید."
                 textSize = 10.8f
                 setTextColor(amberText)
                 setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -66846,7 +66876,7 @@ class MainActivity : AppCompatActivity() {
             })
         } else {
             root.addView(TextView(this).apply {
-                text = "صفحه رسمی Mozilla Accounts داخل اپلیکیشن باز شده است؛ پس از ورود، اکانت به‌صورت خودکار و دائمی ثبت می‌شود."
+                text = "صفحه رسمی Mozilla Accounts با کانال امن WebChannel باز شده است؛ پس از ورود و حل CAPTCHA احتمالی، اکانت به‌صورت خودکار ثبت می‌شود."
                 textSize = 10.8f
                 setTextColor(subColor)
                 layoutParams = LinearLayout.LayoutParams(
@@ -66877,7 +66907,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(progressBar)
 
-        val webViewHeight = (resources.displayMetrics.heightPixels * 0.62f).toInt().coerceIn(dp(340), dp(540))
+        val webViewHeight = (resources.displayMetrics.heightPixels * 0.62f).toInt().coerceIn(dp(320), dp(540))
         val webView = android.webkit.WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -66906,30 +66936,27 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         closeBtn.setOnClickListener { dialog.dismiss() }
 
-        val handledRedirect = AtomicBoolean(false)
+        val handledOAuthCode = AtomicBoolean(false)
+        var capturedWebEmail = cleanPrefill
         dialog.setOnDismissListener {
             try {
+                webView.removeJavascriptInterface("RamerFxAChannel")
                 webView.stopLoading()
                 webView.destroy()
             } catch (_: Throwable) {
             }
         }
 
-        fun maybeHandleRedirect(rawUrl: String?): Boolean {
-            if (rawUrl.isNullOrBlank()) return false
-            val parsed = try { Uri.parse(rawUrl) } catch (_: Throwable) { return false }
-            val isSuccessUrl = rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI) ||
-                (parsed.host == "accounts.firefox.com" && parsed.path?.startsWith("/oauth/success/") == true)
-            if (!isSuccessUrl) return false
-            val code = parsed.getQueryParameter("code").orEmpty().trim()
-            val state = parsed.getQueryParameter("state").orEmpty().trim()
-            if (code.isEmpty()) return false
-            if (expectedState.isNotEmpty() && state != expectedState) {
+        fun exchangeAndSaveCode(code: String, state: String, redirectUri: String): Boolean {
+            val cleanCode = code.trim()
+            val cleanState = state.trim()
+            if (cleanCode.isEmpty()) return false
+            if (expectedState.isNotEmpty() && cleanState.isNotEmpty() && cleanState != expectedState) {
                 statusTv.setTextColor(errColor)
                 statusTv.text = "خطای امنیتی OAuth (عدم تطابق state). لطفاً دوباره تلاش کنید."
                 return true
             }
-            if (!handledRedirect.compareAndSet(false, true)) return true
+            if (!handledOAuthCode.compareAndSet(false, true)) return true
             webView.stopLoading()
             statusTv.setTextColor(subColor)
             statusTv.text = "در حال دریافت توکن و ثبت دائمی اکانت..."
@@ -66937,10 +66964,13 @@ class MainActivity : AppCompatActivity() {
             progressBar.isIndeterminate = true
 
             val exReq = JSONObject().apply {
-                put("code", code)
+                put("code", cleanCode)
                 put("code_verifier", codeVerifier)
-                if (cleanPrefill.isNotEmpty() && cleanPrefill.contains("@")) {
-                    put("email", cleanPrefill)
+                if (redirectUri.trim().isNotEmpty()) {
+                    put("redirect_uri", redirectUri.trim())
+                }
+                if (capturedWebEmail.isNotEmpty() && capturedWebEmail.contains("@")) {
+                    put("email", capturedWebEmail)
                 }
             }.toString()
 
@@ -66951,12 +66981,12 @@ class MainActivity : AppCompatActivity() {
                     JSONObject().put("ok", false).put("http_status", 406)
                 }
                 if (!obj.optBoolean("ok", false) && obj.optInt("http_status", 0) == 406) {
-                    obj = exchangeFirefoxOAuthViaAndroidHttp(code, codeVerifier, cleanPrefill)
+                    obj = exchangeFirefoxOAuthViaAndroidHttp(cleanCode, codeVerifier, capturedWebEmail, redirectUri)
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
                     if (obj.optBoolean("ok", false)) {
-                        val savedEmail = obj.optString("email", cleanPrefill).trim().lowercase(Locale.US)
+                        val savedEmail = obj.optString("email", capturedWebEmail).trim().lowercase(Locale.US)
                         val accTok = obj.optString("access_token", "").trim()
                         val refTok = obj.optString("refresh_token", "").trim()
                         firefoxAccountEmail = savedEmail
@@ -66971,7 +67001,7 @@ class MainActivity : AppCompatActivity() {
                         val label = if (savedEmail.isNotEmpty()) savedEmail else "Firefox"
                         showInAppBanner("✓ اکانت $label با موفقیت ثبت شد (نامحدود).")
                     } else {
-                        handledRedirect.set(false)
+                        handledOAuthCode.set(false)
                         progressBar.isIndeterminate = false
                         progressBar.visibility = View.GONE
                         statusTv.setTextColor(errColor)
@@ -66982,13 +67012,112 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
+        fun sendWebChannelReply(channelId: String, command: String, messageId: String, dataObj: JSONObject) {
+            val detail = JSONObject().apply {
+                put("id", channelId)
+                put("message", JSONObject().apply {
+                    put("command", command)
+                    if (messageId.isNotEmpty()) put("messageId", messageId)
+                    put("data", dataObj)
+                })
+            }.toString()
+            val js = "window.dispatchEvent(new CustomEvent('WebChannelMessageToContent',{detail:$detail}));"
+            try {
+                webView.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val webChannelInjectJs = """
+            (function() {
+              if (window.__ramerFxAWebChannelReady) return;
+              window.__ramerFxAWebChannelReady = true;
+              window.addEventListener('WebChannelMessageToChrome', function(ev) {
+                try {
+                  var d = ev && ev.detail;
+                  if (!d) return;
+                  var payload = (typeof d === 'string') ? d : JSON.stringify(d);
+                  if (window.RamerFxAChannel && window.RamerFxAChannel.postMessage) {
+                    window.RamerFxAChannel.postMessage(payload);
+                  }
+                } catch (e) {}
+              }, true);
+            })();
+        """.trimIndent()
+
+        webView.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun postMessage(raw: String?) {
+                if (raw.isNullOrBlank()) return
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    val currentUrl = webView.url.orEmpty()
+                    if (!currentUrl.startsWith("https://accounts.firefox.com/")) return@runOnUiThread
+                    val outer = try { JSONObject(raw) } catch (_: Throwable) { return@runOnUiThread }
+                    val channelId = outer.optString("id", "account_updates")
+                    val msg = outer.optJSONObject("message") ?: return@runOnUiThread
+                    val command = msg.optString("command", "")
+                    val messageId = msg.optString("messageId", "")
+                    val data = msg.optJSONObject("data") ?: JSONObject()
+
+                    when (command) {
+                        "fxaccounts:fxa_status" -> {
+                            val replyData = JSONObject().apply {
+                                put("signedInUser", JSONObject.NULL)
+                                put("capabilities", JSONObject().apply {
+                                    put("multiService", true)
+                                    put("choose_what_to_sync", false)
+                                })
+                            }
+                            sendWebChannelReply(channelId, command, messageId, replyData)
+                        }
+                        "fxaccounts:can_link_account" -> {
+                            val emailFromData = data.optString("email", "").trim().lowercase(Locale.US)
+                            if (emailFromData.contains("@")) capturedWebEmail = emailFromData
+                            sendWebChannelReply(channelId, command, messageId, JSONObject().put("ok", true))
+                        }
+                        "fxaccounts:login" -> {
+                            val emailFromData = data.optString("email", "").trim().lowercase(Locale.US)
+                            if (emailFromData.contains("@")) capturedWebEmail = emailFromData
+                        }
+                        "fxaccounts:oauth_login" -> {
+                            val code = data.optString("code", "").trim()
+                            val state = data.optString("state", "").trim()
+                            val redir = data.optString("redirect", "").trim()
+                            sendWebChannelReply(channelId, command, messageId, JSONObject().put("ok", true))
+                            if (code.isNotEmpty()) {
+                                exchangeAndSaveCode(code, state, redir)
+                            }
+                        }
+                    }
+                }
+            }
+        }, "RamerFxAChannel")
+
+        fun maybeHandleRedirect(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank()) return false
+            val parsed = try { Uri.parse(rawUrl) } catch (_: Throwable) { return false }
+            val isSuccessUrl = rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI) ||
+                (parsed.host == "accounts.firefox.com" && parsed.path?.startsWith("/oauth/success/") == true)
+            if (!isSuccessUrl) return false
+            val code = parsed.getQueryParameter("code").orEmpty().trim()
+            val state = parsed.getQueryParameter("state").orEmpty().trim()
+            if (code.isEmpty()) return false
+            val redir = if (rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI)) {
+                RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI
+            } else {
+                ""
+            }
+            return exchangeAndSaveCode(code, state, redir)
+        }
+
         webView.webChromeClient = object : android.webkit.WebChromeClient() {
             override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
                 progressBar.progress = newProgress
                 progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
-                if (newProgress >= 100 && !handledRedirect.get()) {
+                if (newProgress >= 100 && !handledOAuthCode.get()) {
                     statusTv.setTextColor(subColor)
-                    statusTv.text = "ایمیل، رمز و در صورت نیاز تاییدیه فایرفاکس را تکمیل کنید."
+                    statusTv.text = "ایمیل، رمز و در صورت نیاز CAPTCHA یا تاییدیه فایرفاکس را تکمیل کنید."
                 }
             }
         }
@@ -67006,11 +67135,13 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 if (maybeHandleRedirect(url)) return
+                try { view?.evaluateJavascript(webChannelInjectJs, null) } catch (_: Throwable) {}
                 super.onPageStarted(view, url, favicon)
             }
 
             override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                 if (maybeHandleRedirect(url)) return
+                try { view?.evaluateJavascript(webChannelInjectJs, null) } catch (_: Throwable) {}
                 super.onPageFinished(view, url)
             }
         }
@@ -69430,7 +69561,12 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val probePoolWorkers = if (isDeviceWarmOrSaver()) 10 else 20
+                val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                val probePoolWorkers = when {
+                    is32BitAbi -> 8
+                    isDeviceWarmOrSaver() -> 10
+                    else -> 20
+                }
                 val probePool = Executors.newFixedThreadPool(probePoolWorkers)
                 val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
                 val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
@@ -71812,7 +71948,14 @@ class MainActivity : AppCompatActivity() {
                 bmp?.recycle()
             } catch (_: Throwable) {
             }
-            bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val created = try {
+                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            } catch (_: OutOfMemoryError) {
+                return
+            } catch (_: Throwable) {
+                return
+            }
+            bmp = created
             dockBlurBitmap = bmp
             dockBlurAttachedBitmap = null
             dockBlurCanvas = Canvas(bmp)
@@ -74071,9 +74214,9 @@ class RamerVpnService : VpnService() {
 - پشتیبانی از ایمپورت و رمزگشایی کانفیگ‌های استاندارد و محافظت‌شده: \`unbar://\`، \`slipnet://\`، \`slipnet-enc://\` (کلید ۶۴ کاراکتری Hex)، \`slipnet-bundle-enc://\` (رمزدار)، \`dnstt://\`، \`vaydns://\` و \`JSON\`.
 - اسکنر زنده ریزالورها با نوار پیشرفت، تشخیص خودکار اپراتور، پشتیبانی از ۹ نوع رکورد DNS و پینگ مستقیم کانفیگ DNS.
 
-### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.11)
-- ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، پشتیبان خودکار **صفحه ورود امن داخلی (WebView OAuth + PKCE با CAPTCHA)** برای عبور از خطای \`HTTP 406\`، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
-- اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای ورود مرورگر، چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
+### ۷. پروتکل جدید Firefox رایگان (به‌روزرسانی‌شده در 1.3.12)
+- ورود مستقیم درون‌برنامه‌ای به حساب **Mozilla Firefox Accounts (FxA)** با ایمیل و رمز عبور (کلیدگذاری استاندارد **PBKDF2 + HKDF + Hawk**)، پشتیبانی از کد تایید ایمیل (\`OTP\` / \`2FA\` / \`Unblock Code\`)، و **پل رسمی Mozilla WebChannel (\`context=oauth_webchannel_v1\`)** داخل WebView بدون خطای \`Incorrect redirect_uri\` با پشتیبانی کامل از CAPTCHA، نمایش ایمیل ثبت‌شده همراه برچسب **«نامحدود · دائمی»** و لینک ساخت حساب جدید.
+- اتصال مستقیم به پراکسی **Fastly** بر بستر **HTTP/2** و **HTTP/1.1 TLS CONNECT** با انتخاب **۴۶ لوکیشن جهانی + خودکار** و پرچم‌های رسمی TossFace (بخش کشویی **«تنظیمات پیشرفته»** برای ورود امن WebChannel، چرخش چند توکن، Refresh Token، ProxyPass JWT و هاست سفارشی).
 
 ### ۸. مخزن سرورهای رایگان آماده (Free Repositories)
 - دسترسی سریع به مجموعه‌های سرور رایگان پیشنهادی (از جمله \`Homayoun\` و مخازن متعدد عمومی با استخر ۲۵ سرور در هر مخزن).
@@ -74096,6 +74239,10 @@ class RamerVpnService : VpnService() {
 - **محافظ حرارتی (Thermal Guard)** برای جلوگیری از داغ شدن و مصرف بیش از حد باتری هنگام اسکن‌های سنگین.
 
 ---
+
+## خلاصه تغییرات نسخه 1.3.12 (Pre-release)
+- **رفع ریشه‌ای خطای \`Incorrect redirect_uri\` و ورود اکانت Firefox**: حذف \`redirect_uri\` نامعتبر \`oauth/success/5882386c6d801776\`، پیاده‌سازی **پل واقعی Mozilla WebChannel (\`context=oauth_webchannel_v1\`)** داخل WebView با مدیریت رویدادهای \`fxaccounts:fxa_status\`، \`fxaccounts:can_link_account\` و \`fxaccounts:oauth_login\` (همراه CAPTCHA رسمی و تایید ایمیل)، تبدیل توکن با \`redirect_uri\` اختیاری و افزودن هدرهای مرورگر به تمدید خودکار توکن.
+- **رفع کرش و توقف اجباری در نسخه \`armeabi-v7a\` (ARM 32-bit)**: تراز صفحه‌بندی **4KB** برای باینری‌های 32 بیتی (و حفظ **16KB** برای 64 بیتی)، سقف حافظه سبک‌تر Go روی معماری 32 بیتی (\`48 MiB\` / \`GC=40\`)، فعال‌سازی \`android:largeHeap="true"\`، محدودسازی تعداد ورکرها روی دستگاه‌های 32 بیتی، ایمن‌سازی \`Bitmap.createBitmap\` در برابر \`OutOfMemoryError\` و کنترل سقف بافر JNI.
 
 ## خلاصه تغییرات نسخه 1.3.11 (Pre-release)
 - **رفع کامل خطای ورود اکانت Firefox (\`HTTP 406\`)**: افزودن هدرهای کامل مرورگر/CORS در موتور Go (\`Origin\`، \`Referer\`، \`Accept-Language\`، \`Sec-Fetch-*\`) به همراه **پشتیبان خودکار ورود امن داخلی (WebView OAuth + PKCE با تایید \`state\` و پشتیبانی از CAPTCHA)**، تبدیل خودکار کد به توکن (\`firefoxExchangeOAuthCode\` + جایگزین BoringSSL اندروید) و دریافت ایمیل حساب از \`profile.accounts.firefox.com\`.

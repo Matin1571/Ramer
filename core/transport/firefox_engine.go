@@ -33,7 +33,7 @@ const (
 	firefoxOAuthAuthURL       = "https://accounts.firefox.com/authorization"
 	firefoxOAuthTokenURL      = "https://api.accounts.firefox.com/v1/oauth/token"
 	firefoxOAuthScope         = "profile https://identity.mozilla.com/apps/vpn"
-	firefoxOAuthRedirectURI   = "https://accounts.firefox.com/oauth/success/5882386c6d801776"
+	firefoxOAuthRedirectURI   = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 	firefoxGuardianBaseURL    = "https://vpn.mozilla.org"
 	firefoxDefaultProxyPort   = "2499"
 	firefoxDefaultEdgeSuffix  = ".m1.fastly-masque.net"
@@ -159,7 +159,8 @@ func buildFirefoxOAuthPKCEURL(codeChallenge, state string) string {
 	q.Set("scope", firefoxOAuthScope)
 	q.Set("response_type", "code")
 	q.Set("access_type", "offline")
-	q.Set("redirect_uri", firefoxOAuthRedirectURI)
+	q.Set("action", "email")
+	q.Set("context", "oauth_webchannel_v1")
 	q.Set("code_challenge_method", "S256")
 	q.Set("code_challenge", strings.TrimSpace(codeChallenge))
 	q.Set("state", strings.TrimSpace(state))
@@ -322,7 +323,7 @@ func (s *firefoxSession) refreshOAuthAccessToken(ctx context.Context) (string, e
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", firefoxDefaultUserAgent)
+	applyFxABrowserHeaders(req, "application/json, text/plain, */*")
 
 	resp, err := s.buildHTTPClient(15 * time.Second).Do(req)
 	if err != nil {
@@ -1016,7 +1017,7 @@ func fxaFetchProfileEmail(ctx context.Context, cli *http.Client, accessToken str
 	return strings.ToLower(strings.TrimSpace(prof.Email))
 }
 
-func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, verifier, knownEmail string) fxaLoginResponse {
+func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, verifier, knownEmail, redirectURI string) fxaLoginResponse {
 	cleanCode := strings.TrimSpace(code)
 	cleanVerifier := strings.TrimSpace(verifier)
 	if cleanCode == "" || cleanVerifier == "" {
@@ -1027,7 +1028,9 @@ func fxaExchangeAuthCodeWithPKCE(ctx context.Context, cli *http.Client, code, ve
 	form.Set("client_id", firefoxOAuthClientID)
 	form.Set("code", cleanCode)
 	form.Set("code_verifier", cleanVerifier)
-	form.Set("redirect_uri", firefoxOAuthRedirectURI)
+	if rURI := strings.TrimSpace(redirectURI); rURI != "" {
+		form.Set("redirect_uri", rURI)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, firefoxOAuthTokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -1076,6 +1079,7 @@ func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
 		Code         string `json:"code"`
 		CodeVerifier string `json:"code_verifier"`
 		Email        string `json:"email"`
+		RedirectURI  string `json:"redirect_uri"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(reqJSON)), &req); err != nil {
 		return marshalFxaResp(fxaLoginResponse{OK: false, Error: "درخواست تبدیل کد OAuth نامعتبر است."})
@@ -1088,7 +1092,7 @@ func FirefoxExchangeOAuthCodeJSON(reqJSON string) string {
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 	}
-	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email))
+	return marshalFxaResp(fxaExchangeAuthCodeWithPKCE(ctx, cli, req.Code, req.CodeVerifier, req.Email, req.RedirectURI))
 }
 
 func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, sessionToken string) fxaLoginResponse {
@@ -1146,7 +1150,7 @@ func fxaExchangeSessionForOAuth(ctx context.Context, cli *http.Client, email, se
 	if err := json.Unmarshal(body, &authOut); err != nil || strings.TrimSpace(authOut.Code) == "" {
 		return fxaLoginResponse{OK: false, Error: "کد OAuth از سرور فایرفاکس دریافت نشد."}
 	}
-	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email)
+	return fxaExchangeAuthCodeWithPKCE(ctx, cli, authOut.Code, verifier, email, "")
 }
 
 // FirefoxLoginWithEmailJSON performs a real Mozilla Accounts (FxA) sign-in using PBKDF2+HKDF authPW,

@@ -992,7 +992,7 @@ object RamerConfigEngine {
 
     const val FIREFOX_OAUTH_CLIENT_ID = "5882386c6d801776"
     const val FIREFOX_OAUTH_SCOPE = "profile https://identity.mozilla.com/apps/vpn"
-    const val FIREFOX_OAUTH_REDIRECT_URI = "https://accounts.firefox.com/oauth/success/5882386c6d801776"
+    const val FIREFOX_OAUTH_REDIRECT_URI = "urn:ietf:wg:oauth:2.0:oob:oauth-redirect-webchannel"
 
     val FIREFOX_TRANSPORTS = listOf(
         "h2" to "HTTP/2 CONNECT (پیشنهادی · سریع و پایدار)",
@@ -1063,7 +1063,8 @@ object RamerConfigEngine {
             "&scope=${enc(FIREFOX_OAUTH_SCOPE)}" +
             "&response_type=code" +
             "&access_type=offline" +
-            "&redirect_uri=${enc(FIREFOX_OAUTH_REDIRECT_URI)}" +
+            "&action=email" +
+            "&context=oauth_webchannel_v1" +
             "&code_challenge_method=S256" +
             "&code_challenge=${enc(challenge)}" +
             "&state=${enc(state)}"

@@ -43,8 +43,13 @@ import (
 )
 
 func init() {
-	debug.SetMemoryLimit(96 << 20)
-	debug.SetGCPercent(65)
+	if runtime.GOARCH == "arm" || runtime.GOARCH == "386" {
+		debug.SetMemoryLimit(48 << 20)
+		debug.SetGCPercent(40)
+	} else {
+		debug.SetMemoryLimit(96 << 20)
+		debug.SetGCPercent(65)
+	}
 }
 
 // ClientProfile represents a parsed RAM VPN JSON configuration exported from Android.
@@ -7500,7 +7505,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.11")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.12")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil

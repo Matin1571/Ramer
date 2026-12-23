@@ -3349,19 +3349,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btnFirefoxBrowserOAuth.setOnClickListener {
-            val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                showInAppBanner("صفحه ورود حساب Firefox باز شد؛ پس از ورود، توکن را اینجا جای‌گذاری کنید.")
-            } catch (_: Throwable) {
-                copyToClipboard("Firefox OAuth", authUrl)
-                showInAppBanner("مرورگر باز نشد؛ لینک ورود Firefox کپی شد.")
-            }
+            showFirefoxWebViewOAuthDialog(prefillEmail = firefoxAccountEmail, fromHttp406 = false)
         }
         btnFirefoxCopyOAuth.setOnClickListener {
-            val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
-            copyToClipboard("Firefox OAuth", authUrl)
-            showInAppBanner("✓ لینک ورود حساب Firefox کپی شد.")
+            val signupUrl = "https://accounts.firefox.com/signup"
+            copyToClipboard("Firefox Accounts", signupUrl)
+            showInAppBanner("✓ لینک حساب Firefox کپی شد (برای ورود از دکمه ورود امن داخل اپ استفاده کنید).")
         }
         firefoxLocationPickerBtn.setOnClickListener {
             showOptionPickerDialog(
@@ -8034,7 +8027,12 @@ class MainActivity : AppCompatActivity() {
                             .filter { it !in existingSet }
                             .shuffled()
                             .take(scanLimit)
-                        val backfillWorkers = if (isDeviceWarmOrSaver()) 8 else 16
+                        val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                        val backfillWorkers = when {
+                            is32BitAbi -> 6
+                            isDeviceWarmOrSaver() -> 8
+                            else -> 16
+                        }
                         val pool = Executors.newFixedThreadPool(backfillWorkers)
                         val ecs = ExecutorCompletionService<Pair<String, FreeDelayProbe>?>(pool)
                         val futures = mutableListOf<Future<Pair<String, FreeDelayProbe>?>>()
@@ -10859,13 +10857,23 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun exchangeFirefoxOAuthViaAndroidHttp(code: String, codeVerifier: String, fallbackEmail: String): JSONObject {
+    private fun exchangeFirefoxOAuthViaAndroidHttp(
+        code: String,
+        codeVerifier: String,
+        fallbackEmail: String,
+        redirectUri: String = ""
+    ): JSONObject {
         val tokenUrl = java.net.URL("https://api.accounts.firefox.com/v1/oauth/token")
+        val redirPart = if (redirectUri.trim().isNotEmpty()) {
+            "&redirect_uri=${java.net.URLEncoder.encode(redirectUri.trim(), "UTF-8")}"
+        } else {
+            ""
+        }
         val formBody = "grant_type=authorization_code" +
             "&client_id=${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_CLIENT_ID, "UTF-8")}" +
             "&code=${java.net.URLEncoder.encode(code, "UTF-8")}" +
             "&code_verifier=${java.net.URLEncoder.encode(codeVerifier, "UTF-8")}" +
-            "&redirect_uri=${java.net.URLEncoder.encode(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI, "UTF-8")}"
+            redirPart
         val conn = (tokenUrl.openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15000
@@ -10933,7 +10941,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    @android.annotation.SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private fun showFirefoxWebViewOAuthDialog(prefillEmail: String = "", fromHttp406: Boolean = false) {
         if (isFinishing || isDestroyed) return
         val d = resources.displayMetrics.density
@@ -10983,7 +10991,7 @@ class MainActivity : AppCompatActivity() {
 
         if (fromHttp406) {
             root.addView(TextView(this).apply {
-                text = "فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). اینجا به‌صورت مستقیم و امن (با پشتیبانی از CAPTCHA و تایید ایمیل) وارد شوید."
+                text = "فایرفاکس ورود مستقیم API را محدود کرد (HTTP 406). اینجا از طریق WebChannel رسمی (با پشتیبانی کامل از CAPTCHA و تایید ایمیل) بدون خطای redirect_uri وارد شوید."
                 textSize = 10.8f
                 setTextColor(amberText)
                 setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -10999,7 +11007,7 @@ class MainActivity : AppCompatActivity() {
             })
         } else {
             root.addView(TextView(this).apply {
-                text = "صفحه رسمی Mozilla Accounts داخل اپلیکیشن باز شده است؛ پس از ورود، اکانت به‌صورت خودکار و دائمی ثبت می‌شود."
+                text = "صفحه رسمی Mozilla Accounts با کانال امن WebChannel باز شده است؛ پس از ورود و حل CAPTCHA احتمالی، اکانت به‌صورت خودکار ثبت می‌شود."
                 textSize = 10.8f
                 setTextColor(subColor)
                 layoutParams = LinearLayout.LayoutParams(
@@ -11030,7 +11038,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(progressBar)
 
-        val webViewHeight = (resources.displayMetrics.heightPixels * 0.62f).toInt().coerceIn(dp(340), dp(540))
+        val webViewHeight = (resources.displayMetrics.heightPixels * 0.62f).toInt().coerceIn(dp(320), dp(540))
         val webView = android.webkit.WebView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -11059,30 +11067,27 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         closeBtn.setOnClickListener { dialog.dismiss() }
 
-        val handledRedirect = AtomicBoolean(false)
+        val handledOAuthCode = AtomicBoolean(false)
+        var capturedWebEmail = cleanPrefill
         dialog.setOnDismissListener {
             try {
+                webView.removeJavascriptInterface("RamerFxAChannel")
                 webView.stopLoading()
                 webView.destroy()
             } catch (_: Throwable) {
             }
         }
 
-        fun maybeHandleRedirect(rawUrl: String?): Boolean {
-            if (rawUrl.isNullOrBlank()) return false
-            val parsed = try { Uri.parse(rawUrl) } catch (_: Throwable) { return false }
-            val isSuccessUrl = rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI) ||
-                (parsed.host == "accounts.firefox.com" && parsed.path?.startsWith("/oauth/success/") == true)
-            if (!isSuccessUrl) return false
-            val code = parsed.getQueryParameter("code").orEmpty().trim()
-            val state = parsed.getQueryParameter("state").orEmpty().trim()
-            if (code.isEmpty()) return false
-            if (expectedState.isNotEmpty() && state != expectedState) {
+        fun exchangeAndSaveCode(code: String, state: String, redirectUri: String): Boolean {
+            val cleanCode = code.trim()
+            val cleanState = state.trim()
+            if (cleanCode.isEmpty()) return false
+            if (expectedState.isNotEmpty() && cleanState.isNotEmpty() && cleanState != expectedState) {
                 statusTv.setTextColor(errColor)
                 statusTv.text = "خطای امنیتی OAuth (عدم تطابق state). لطفاً دوباره تلاش کنید."
                 return true
             }
-            if (!handledRedirect.compareAndSet(false, true)) return true
+            if (!handledOAuthCode.compareAndSet(false, true)) return true
             webView.stopLoading()
             statusTv.setTextColor(subColor)
             statusTv.text = "در حال دریافت توکن و ثبت دائمی اکانت..."
@@ -11090,10 +11095,13 @@ class MainActivity : AppCompatActivity() {
             progressBar.isIndeterminate = true
 
             val exReq = JSONObject().apply {
-                put("code", code)
+                put("code", cleanCode)
                 put("code_verifier", codeVerifier)
-                if (cleanPrefill.isNotEmpty() && cleanPrefill.contains("@")) {
-                    put("email", cleanPrefill)
+                if (redirectUri.trim().isNotEmpty()) {
+                    put("redirect_uri", redirectUri.trim())
+                }
+                if (capturedWebEmail.isNotEmpty() && capturedWebEmail.contains("@")) {
+                    put("email", capturedWebEmail)
                 }
             }.toString()
 
@@ -11104,12 +11112,12 @@ class MainActivity : AppCompatActivity() {
                     JSONObject().put("ok", false).put("http_status", 406)
                 }
                 if (!obj.optBoolean("ok", false) && obj.optInt("http_status", 0) == 406) {
-                    obj = exchangeFirefoxOAuthViaAndroidHttp(code, codeVerifier, cleanPrefill)
+                    obj = exchangeFirefoxOAuthViaAndroidHttp(cleanCode, codeVerifier, capturedWebEmail, redirectUri)
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
                     if (obj.optBoolean("ok", false)) {
-                        val savedEmail = obj.optString("email", cleanPrefill).trim().lowercase(Locale.US)
+                        val savedEmail = obj.optString("email", capturedWebEmail).trim().lowercase(Locale.US)
                         val accTok = obj.optString("access_token", "").trim()
                         val refTok = obj.optString("refresh_token", "").trim()
                         firefoxAccountEmail = savedEmail
@@ -11124,7 +11132,7 @@ class MainActivity : AppCompatActivity() {
                         val label = if (savedEmail.isNotEmpty()) savedEmail else "Firefox"
                         showInAppBanner("✓ اکانت $label با موفقیت ثبت شد (نامحدود).")
                     } else {
-                        handledRedirect.set(false)
+                        handledOAuthCode.set(false)
                         progressBar.isIndeterminate = false
                         progressBar.visibility = View.GONE
                         statusTv.setTextColor(errColor)
@@ -11135,13 +11143,112 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
+        fun sendWebChannelReply(channelId: String, command: String, messageId: String, dataObj: JSONObject) {
+            val detail = JSONObject().apply {
+                put("id", channelId)
+                put("message", JSONObject().apply {
+                    put("command", command)
+                    if (messageId.isNotEmpty()) put("messageId", messageId)
+                    put("data", dataObj)
+                })
+            }.toString()
+            val js = "window.dispatchEvent(new CustomEvent('WebChannelMessageToContent',{detail:$detail}));"
+            try {
+                webView.evaluateJavascript(js, null)
+            } catch (_: Throwable) {
+            }
+        }
+
+        val webChannelInjectJs = """
+            (function() {
+              if (window.__ramerFxAWebChannelReady) return;
+              window.__ramerFxAWebChannelReady = true;
+              window.addEventListener('WebChannelMessageToChrome', function(ev) {
+                try {
+                  var d = ev && ev.detail;
+                  if (!d) return;
+                  var payload = (typeof d === 'string') ? d : JSON.stringify(d);
+                  if (window.RamerFxAChannel && window.RamerFxAChannel.postMessage) {
+                    window.RamerFxAChannel.postMessage(payload);
+                  }
+                } catch (e) {}
+              }, true);
+            })();
+        """.trimIndent()
+
+        webView.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun postMessage(raw: String?) {
+                if (raw.isNullOrBlank()) return
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                    val currentUrl = webView.url.orEmpty()
+                    if (!currentUrl.startsWith("https://accounts.firefox.com/")) return@runOnUiThread
+                    val outer = try { JSONObject(raw) } catch (_: Throwable) { return@runOnUiThread }
+                    val channelId = outer.optString("id", "account_updates")
+                    val msg = outer.optJSONObject("message") ?: return@runOnUiThread
+                    val command = msg.optString("command", "")
+                    val messageId = msg.optString("messageId", "")
+                    val data = msg.optJSONObject("data") ?: JSONObject()
+
+                    when (command) {
+                        "fxaccounts:fxa_status" -> {
+                            val replyData = JSONObject().apply {
+                                put("signedInUser", JSONObject.NULL)
+                                put("capabilities", JSONObject().apply {
+                                    put("multiService", true)
+                                    put("choose_what_to_sync", false)
+                                })
+                            }
+                            sendWebChannelReply(channelId, command, messageId, replyData)
+                        }
+                        "fxaccounts:can_link_account" -> {
+                            val emailFromData = data.optString("email", "").trim().lowercase(Locale.US)
+                            if (emailFromData.contains("@")) capturedWebEmail = emailFromData
+                            sendWebChannelReply(channelId, command, messageId, JSONObject().put("ok", true))
+                        }
+                        "fxaccounts:login" -> {
+                            val emailFromData = data.optString("email", "").trim().lowercase(Locale.US)
+                            if (emailFromData.contains("@")) capturedWebEmail = emailFromData
+                        }
+                        "fxaccounts:oauth_login" -> {
+                            val code = data.optString("code", "").trim()
+                            val state = data.optString("state", "").trim()
+                            val redir = data.optString("redirect", "").trim()
+                            sendWebChannelReply(channelId, command, messageId, JSONObject().put("ok", true))
+                            if (code.isNotEmpty()) {
+                                exchangeAndSaveCode(code, state, redir)
+                            }
+                        }
+                    }
+                }
+            }
+        }, "RamerFxAChannel")
+
+        fun maybeHandleRedirect(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank()) return false
+            val parsed = try { Uri.parse(rawUrl) } catch (_: Throwable) { return false }
+            val isSuccessUrl = rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI) ||
+                (parsed.host == "accounts.firefox.com" && parsed.path?.startsWith("/oauth/success/") == true)
+            if (!isSuccessUrl) return false
+            val code = parsed.getQueryParameter("code").orEmpty().trim()
+            val state = parsed.getQueryParameter("state").orEmpty().trim()
+            if (code.isEmpty()) return false
+            val redir = if (rawUrl.startsWith(RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI)) {
+                RamerConfigEngine.FIREFOX_OAUTH_REDIRECT_URI
+            } else {
+                ""
+            }
+            return exchangeAndSaveCode(code, state, redir)
+        }
+
         webView.webChromeClient = object : android.webkit.WebChromeClient() {
             override fun onProgressChanged(view: android.webkit.WebView?, newProgress: Int) {
                 progressBar.progress = newProgress
                 progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
-                if (newProgress >= 100 && !handledRedirect.get()) {
+                if (newProgress >= 100 && !handledOAuthCode.get()) {
                     statusTv.setTextColor(subColor)
-                    statusTv.text = "ایمیل، رمز و در صورت نیاز تاییدیه فایرفاکس را تکمیل کنید."
+                    statusTv.text = "ایمیل، رمز و در صورت نیاز CAPTCHA یا تاییدیه فایرفاکس را تکمیل کنید."
                 }
             }
         }
@@ -11159,11 +11266,13 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: android.webkit.WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 if (maybeHandleRedirect(url)) return
+                try { view?.evaluateJavascript(webChannelInjectJs, null) } catch (_: Throwable) {}
                 super.onPageStarted(view, url, favicon)
             }
 
             override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                 if (maybeHandleRedirect(url)) return
+                try { view?.evaluateJavascript(webChannelInjectJs, null) } catch (_: Throwable) {}
                 super.onPageFinished(view, url)
             }
         }
@@ -13583,7 +13692,12 @@ class MainActivity : AppCompatActivity() {
                     .take(candidateLimit)
 
                 val stage1Working = mutableListOf<FreeRepoProbeResult>()
-                val probePoolWorkers = if (isDeviceWarmOrSaver()) 10 else 20
+                val is32BitAbi = android.os.Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+                val probePoolWorkers = when {
+                    is32BitAbi -> 8
+                    isDeviceWarmOrSaver() -> 10
+                    else -> 20
+                }
                 val probePool = Executors.newFixedThreadPool(probePoolWorkers)
                 val probeCompletion = ExecutorCompletionService<FreeRepoProbeResult?>(probePool)
                 val probeFutures = mutableListOf<Future<FreeRepoProbeResult?>>()
@@ -15965,7 +16079,14 @@ class MainActivity : AppCompatActivity() {
                 bmp?.recycle()
             } catch (_: Throwable) {
             }
-            bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val created = try {
+                Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            } catch (_: OutOfMemoryError) {
+                return
+            } catch (_: Throwable) {
+                return
+            }
+            bmp = created
             dockBlurBitmap = bmp
             dockBlurAttachedBitmap = null
             dockBlurCanvas = Canvas(bmp)
