@@ -1,47 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Outer soft sky aura -->
+    <!-- Outer airy lavender aura -->
     <item>
         <shape android:shape="oval">
             <gradient
-                android:centerColor="#300284C7"
-                android:endColor="#000284C7"
+                android:centerColor="#266366F1"
+                android:endColor="#006366F1"
                 android:gradientRadius="84dp"
-                android:startColor="#480284C7"
+                android:startColor="#3B6366F1"
                 android:type="radial" />
         </shape>
     </item>
-    <!-- Middle frosted bevel ring -->
+    <!-- Soft outer concentric ring -->
     <item
         android:bottom="10dp"
         android:left="10dp"
         android:right="10dp"
         android:top="10dp">
         <shape android:shape="oval">
-            <gradient
-                android:angle="315"
-                android:centerColor="#E0F2FE"
-                android:endColor="#BAE6FD"
-                android:startColor="#FFFFFF" />
+            <solid android:color="#EEF2FF" />
             <stroke
-                android:width="3dp"
-                android:color="#0284C7" />
+                android:width="1.5dp"
+                android:color="#C7D2FE" />
         </shape>
     </item>
-    <!-- Inner subtle glass core sheen -->
+    <!-- Crisp pure white elevated core -->
     <item
-        android:bottom="20dp"
-        android:left="20dp"
-        android:right="20dp"
-        android:top="20dp">
+        android:bottom="19dp"
+        android:left="19dp"
+        android:right="19dp"
+        android:top="19dp">
         <shape android:shape="oval">
             <gradient
                 android:angle="270"
-                android:endColor="#E2E8F0"
+                android:endColor="#F4F6FD"
                 android:startColor="#FFFFFF" />
             <stroke
-                android:width="1dp"
-                android:color="#7DD3FC" />
+                android:width="2dp"
+                android:color="#6366F1" />
         </shape>
     </item>
 </layer-list>

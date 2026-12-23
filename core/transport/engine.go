@@ -130,6 +130,13 @@ type ClientProfile struct {
 	Ikev2ViaAether      *bool    `json:"ikev2_via_aether"`
 	Ikev2AutoCA         *bool    `json:"ikev2_auto_ca"`
 	Ikev2CaHashesHex    string   `json:"ikev2_ca_hashes_hex"`
+	FirefoxAccessToken  string   `json:"firefox_access_token"`
+	FirefoxRefreshToken string   `json:"firefox_refresh_token"`
+	FirefoxProxyPassJWT string   `json:"firefox_proxypass_jwt"`
+	FirefoxRegion       string   `json:"firefox_region"`
+	FirefoxProxyHost    string   `json:"firefox_proxy_host"`
+	FirefoxTransport    string   `json:"firefox_transport"`
+	FirefoxViaAether    *bool    `json:"firefox_via_aether"`
 	ProxyViaWarpInWarp  bool     `json:"proxy_via_warp_in_warp"`
 	WarpLocationHint    string   `json:"warp_location_hint"`
 	KillSwitch          bool     `json:"kill_switch"`
@@ -255,6 +262,13 @@ func (p ClientProfile) isIkev2AutoCA() bool {
 		return true
 	}
 	return *p.Ikev2AutoCA
+}
+
+func (p ClientProfile) isFirefoxViaAether() bool {
+	if p.FirefoxViaAether == nil {
+		return false
+	}
+	return *p.FirefoxViaAether
 }
 
 var defaultCdnFrontingIps = []string{
@@ -670,6 +684,7 @@ type Engine struct {
 	ikev2Sess           *ikev2Session
 	dnsSession          *dnsTunnelSession
 	awgSess             *amneziaWireguardSession
+	firefoxSess         *firefoxSession
 	clientConnsMu      sync.Mutex
 	clientConns        map[net.Conn]struct{}
 	warpReady          atomic.Bool
@@ -932,7 +947,7 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 	// Route WireGuard and AmneziaWG (including wireguard JSON profiles) to native netstack/AWG engine.
 	isWireguardMode := isWireguardEngineMode(prof.Mode)
 	isAnyTlsOrSnell := isAnyTlsEngineMode(prof.Mode) || isSnellEngineMode(prof.Mode)
-	isXrayMode := !isWireguardMode && !isAnyTlsOrSnell && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode)))
+	isXrayMode := !isWireguardMode && !isAnyTlsOrSnell && (prof.Mode == "xray" || prof.Mode == "vless" || prof.Mode == "vmess" || prof.Mode == "trojan" || prof.Mode == "ss" || prof.Mode == "shadowsocks" || prof.Mode == "socks" || prof.Mode == "http" || prof.Mode == "custom" || prof.Mode == "json" || (strings.TrimSpace(prof.XrayConfigJSON) != "" && !isAetherMode(prof.Mode) && prof.Mode != "psiphon" && !isTorMode(prof.Mode) && !isIkev2Mode(prof.Mode) && !isDnsTunnelMode(prof.Mode) && !isFirefoxMode(prof.Mode)))
 	bindPublicListeners := func() error {
 		ln, lErr := net.Listen("tcp", prof.LocalSocksAddr)
 		if lErr != nil {
@@ -1105,6 +1120,8 @@ func StartTunnel(tunFd int64, profileJSON string) error {
 			go eng.startAnyTlsSession()
 		case isSnellEngineMode(prof.Mode):
 			go eng.startSnellSession()
+		case isFirefoxMode(prof.Mode):
+			go eng.startFirefoxSession()
 		default:
 			eng.markFailed("پروتکل انتخابی ناشناخته است: "+prof.Mode, "پروتکل نامعتبر")
 		}
@@ -1432,7 +1449,19 @@ func (e *Engine) triggerCountryProbeAsync() {
 							})
 						}
 				default:
-						if isDnsTunnelMode(e.profile.Mode) {
+						if isFirefoxMode(e.profile.Mode) {
+							if ffSess := e.getFirefoxSess(); ffSess != nil {
+								code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
+									ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
+									defer cancel()
+									rw, err := ffSess.dialConnectStream(ctx, addr)
+									if err != nil {
+										return nil, err
+									}
+									return &firefoxNetConnAdapter{rwc: rw}, nil
+								})
+							}
+						} else if isDnsTunnelMode(e.profile.Mode) {
 							code = probeTunnelExitCountry(func(addr string) (net.Conn, error) {
 								ctx, cancel := e.contextWithStopTimeout(5 * time.Second)
 								defer cancel()
@@ -3816,6 +3845,8 @@ func (e *Engine) startAetherUpstreamForPsiphon(deadline time.Time) (netip.AddrPo
 	stageLabel := "Aether ← Psiphon"
 	if isTorMode(e.profile.Mode) {
 		stageLabel = "Aether ← Tor"
+	} else if isFirefoxMode(e.profile.Mode) {
+		stageLabel = "Aether ← Firefox"
 	}
 	e.activeTransport.Store("مرحله ۱/۲ (" + stageLabel + "): در حال اتصال اولیه به هسته Aether...")
 	go child.serveSocksLoopOn(ln, false)
@@ -7479,7 +7510,7 @@ func FetchExitIPInfoJSON() string {
 			return nil
 		}
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "RAM-VPN/1.3.8")
+		req.Header.Set("User-Agent", "RAM-VPN/1.3.9")
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil
@@ -7949,6 +7980,8 @@ func (e *Engine) Stop() {
 		e.dnsSession = nil
 		awgSess := e.awgSess
 		e.awgSess = nil
+		ffSess := e.firefoxSess
+		e.firefoxSess = nil
 		xsrv := e.xrayServer
 		e.xrayServer = nil
 		sshCli := e.sshClient
@@ -8019,6 +8052,14 @@ func (e *Engine) Stop() {
 				defer stopWg.Done()
 				defer func() { _ = recover() }()
 				ikSess.Close()
+			}()
+		}
+		if ffSess != nil {
+			stopWg.Add(1)
+			go func() {
+				defer stopWg.Done()
+				defer func() { _ = recover() }()
+				ffSess.close()
 			}()
 		}
 		if xsrv != nil {
@@ -8445,6 +8486,10 @@ func (e *Engine) handleClientConnWithAuth(conn net.Conn, requireAuth bool) {
 		e.handleSnellStream(clientConn, targetAddr)
 		return
 
+	case isFirefoxMode(e.profile.Mode):
+		e.handleFirefoxStream(clientConn, targetAddr)
+		return
+
 	default:
 		replySocks5Outcome(clientConn, 0x05)
 	}
@@ -8722,6 +8767,17 @@ func (e *Engine) processUDPPacket(udpConn *net.UDPConn, clientAddr *net.UDPAddr,
 	if isDnsTunnelMode(e.profile.Mode) {
 		if port == 53 {
 			if resp, err := e.resolveDnsViaActiveTunnel(payload); err == nil && len(resp) > 0 {
+				e.bytesDown.Add(int64(len(resp)))
+				out := append(append([]byte(nil), hdr...), resp...)
+				_, _ = udpConn.WriteToUDP(out, clientAddr)
+			}
+		}
+		return
+	}
+
+	if isFirefoxMode(e.profile.Mode) {
+		if port == 53 {
+			if resp, err := e.resolveFirefoxTunneledDNS(payload); err == nil && len(resp) > 0 {
 				e.bytesDown.Add(int64(len(resp)))
 				out := append(append([]byte(nil), hdr...), resp...)
 				_, _ = udpConn.WriteToUDP(out, clientAddr)

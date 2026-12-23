@@ -64,6 +64,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -178,6 +180,13 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TOR_TUNNEL_TYPE = "tor_tunnel_type"
         private const val KEY_TOR_EXIT_COUNTRY = "tor_exit_country"
         private const val KEY_TOR_BRIDGES = "tor_bridges"
+        private const val KEY_FIREFOX_ACCESS_TOKEN = "firefox_access_token"
+        private const val KEY_FIREFOX_REFRESH_TOKEN = "firefox_refresh_token"
+        private const val KEY_FIREFOX_PROXYPASS_JWT = "firefox_proxypass_jwt"
+        private const val KEY_FIREFOX_REGION = "firefox_region"
+        private const val KEY_FIREFOX_PROXY_HOST = "firefox_proxy_host"
+        private const val KEY_FIREFOX_TRANSPORT = "firefox_transport"
+        private const val KEY_FIREFOX_VIA_AETHER = "firefox_via_aether"
         private const val KEY_DNS_ENGINE = "dns_engine"
         private const val KEY_DNS_DOMAIN = "dns_domain"
         private const val KEY_DNS_PUBKEY = "dns_pubkey"
@@ -273,6 +282,8 @@ class MainActivity : AppCompatActivity() {
     private var torAdvancedSectionOpen = false
     private var torTunnelType = "auto"
     private var torExitCountry = "auto"
+    private var firefoxRegion = "auto"
+    private var firefoxTransport = "h2"
     @Volatile
     private var torLiveExitCountry = ""
     @Volatile
@@ -515,6 +526,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var protoTorBtn: Button
     private lateinit var protoLegacyBtn: Button
     private lateinit var protoDnsBtn: Button
+    private lateinit var protoFirefoxBtn: Button
+    private lateinit var btnHomeQuickSettings: ImageButton
+    private lateinit var homeQuickFlagImage: ImageView
     private lateinit var homeProtocolSummaryText: TextView
     private lateinit var btnHomeQuickAction: Button
 
@@ -536,12 +550,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var subTabWarp: Button
     private lateinit var subTabPsiphon: Button
     private lateinit var subTabTor: Button
+    private lateinit var subTabFirefox: Button
     private lateinit var subTabLegacy: Button
     private lateinit var subTabDns: Button
     private lateinit var panelConfigV2ray: LinearLayout
     private lateinit var panelConfigWarp: LinearLayout
     private lateinit var panelConfigPsiphon: LinearLayout
     private lateinit var panelConfigTor: LinearLayout
+    private lateinit var panelConfigFirefox: LinearLayout
     private lateinit var panelConfigLegacy: LinearLayout
     private lateinit var panelConfigDns: LinearLayout
     private lateinit var switchTorViaAether: SwitchCompat
@@ -556,6 +572,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTorNewIdentity: Button
     private lateinit var torStatusHint: TextView
     private lateinit var btnApplyTor: Button
+    private lateinit var btnFirefoxOpenOAuth: Button
+    private lateinit var btnFirefoxCopyOAuth: Button
+    private lateinit var firefoxLocationPickerBtn: LinearLayout
+    private lateinit var firefoxLocationFlagImage: ImageView
+    private lateinit var firefoxLocationPickerText: TextView
+    private lateinit var firefoxTransportPickerBtn: LinearLayout
+    private lateinit var firefoxTransportPickerText: TextView
+    private lateinit var firefoxAccessTokenInput: EditText
+    private lateinit var firefoxRefreshTokenInput: EditText
+    private lateinit var firefoxProxyPassJwtInput: EditText
+    private lateinit var firefoxProxyHostInput: EditText
+    private lateinit var switchFirefoxViaAether: SwitchCompat
+    private lateinit var firefoxStatusHint: TextView
+    private lateinit var btnApplyFirefox: Button
 
     // Tab 0: V2Ray Subscription Card (Home)
     private lateinit var homeV2raySubCard: LinearLayout
@@ -1448,8 +1478,8 @@ class MainActivity : AppCompatActivity() {
         }
         val launchPrefs = appPrefs()
         isDayTheme = (launchPrefs.getString(KEY_APP_THEME, "dark") ?: "dark") == "light"
-        window.statusBarColor = Color.parseColor(if (isDayTheme) "#E8F0FA" else "#050B18")
-        window.navigationBarColor = Color.parseColor(if (isDayTheme) "#CFDCEF" else "#040812")
+        window.statusBarColor = Color.parseColor(if (isDayTheme) "#EEF1FB" else "#050B18")
+        window.navigationBarColor = Color.parseColor(if (isDayTheme) "#E6EBF9" else "#040812")
         setContentView(R.layout.activity_main)
 
         launchAdOverlay = findViewById(R.id.launchAdOverlay)
@@ -1716,6 +1746,9 @@ class MainActivity : AppCompatActivity() {
         protoTorBtn = findViewById(R.id.protoTorBtn)
         protoLegacyBtn = findViewById(R.id.protoLegacyBtn)
         protoDnsBtn = findViewById(R.id.protoDnsBtn)
+        protoFirefoxBtn = findViewById(R.id.protoFirefoxBtn)
+        btnHomeQuickSettings = findViewById(R.id.btnHomeQuickSettings)
+        homeQuickFlagImage = findViewById(R.id.homeQuickFlagImage)
         homeProtocolSummaryText = findViewById(R.id.homeProtocolSummaryText)
         btnHomeQuickAction = findViewById(R.id.btnHomeQuickAction)
 
@@ -1736,12 +1769,14 @@ class MainActivity : AppCompatActivity() {
         subTabWarp = findViewById(R.id.subTabWarp)
         subTabPsiphon = findViewById(R.id.subTabPsiphon)
         subTabTor = findViewById(R.id.subTabTor)
+        subTabFirefox = findViewById(R.id.subTabFirefox)
         subTabLegacy = findViewById(R.id.subTabLegacy)
         subTabDns = findViewById(R.id.subTabDns)
         panelConfigV2ray = findViewById(R.id.panelConfigV2ray)
         panelConfigWarp = findViewById(R.id.panelConfigWarp)
         panelConfigPsiphon = findViewById(R.id.panelConfigPsiphon)
         panelConfigTor = findViewById(R.id.panelConfigTor)
+        panelConfigFirefox = findViewById(R.id.panelConfigFirefox)
         panelConfigLegacy = findViewById(R.id.panelConfigLegacy)
         panelConfigDns = findViewById(R.id.panelConfigDns)
         switchTorViaAether = findViewById(R.id.switchTorViaAether)
@@ -1756,6 +1791,20 @@ class MainActivity : AppCompatActivity() {
         btnTorNewIdentity = findViewById(R.id.btnTorNewIdentity)
         torStatusHint = findViewById(R.id.torStatusHint)
         btnApplyTor = findViewById(R.id.btnApplyTor)
+        btnFirefoxOpenOAuth = findViewById(R.id.btnFirefoxOpenOAuth)
+        btnFirefoxCopyOAuth = findViewById(R.id.btnFirefoxCopyOAuth)
+        firefoxLocationPickerBtn = findViewById(R.id.firefoxLocationPickerBtn)
+        firefoxLocationFlagImage = findViewById(R.id.firefoxLocationFlagImage)
+        firefoxLocationPickerText = findViewById(R.id.firefoxLocationPickerText)
+        firefoxTransportPickerBtn = findViewById(R.id.firefoxTransportPickerBtn)
+        firefoxTransportPickerText = findViewById(R.id.firefoxTransportPickerText)
+        firefoxAccessTokenInput = findViewById(R.id.firefoxAccessTokenInput)
+        firefoxRefreshTokenInput = findViewById(R.id.firefoxRefreshTokenInput)
+        firefoxProxyPassJwtInput = findViewById(R.id.firefoxProxyPassJwtInput)
+        firefoxProxyHostInput = findViewById(R.id.firefoxProxyHostInput)
+        switchFirefoxViaAether = findViewById(R.id.switchFirefoxViaAether)
+        firefoxStatusHint = findViewById(R.id.firefoxStatusHint)
+        btnApplyFirefox = findViewById(R.id.btnApplyFirefox)
 
         homeV2raySubCard = findViewById(R.id.homeV2raySubCard)
         homeV2raySubTitleText = findViewById(R.id.homeV2raySubTitleText)
@@ -2266,6 +2315,16 @@ class MainActivity : AppCompatActivity() {
         if (RamerConfigEngine.TOR_EXIT_COUNTRIES.none { it.first == torExitCountry }) torExitCountry = "auto"
         torBridgesInput.setText(prefs.getString(KEY_TOR_BRIDGES, "") ?: "")
         updateTorUI()
+        firefoxRegion = prefs.getString(KEY_FIREFOX_REGION, "auto") ?: "auto"
+        if (RamerConfigEngine.FIREFOX_LOCATIONS.none { it.first == firefoxRegion }) firefoxRegion = "auto"
+        firefoxTransport = prefs.getString(KEY_FIREFOX_TRANSPORT, "h2") ?: "h2"
+        if (firefoxTransport != "h1" && firefoxTransport != "h2") firefoxTransport = "h2"
+        firefoxAccessTokenInput.setText(prefs.getString(KEY_FIREFOX_ACCESS_TOKEN, "") ?: "")
+        firefoxRefreshTokenInput.setText(prefs.getString(KEY_FIREFOX_REFRESH_TOKEN, "") ?: "")
+        firefoxProxyPassJwtInput.setText(prefs.getString(KEY_FIREFOX_PROXYPASS_JWT, "") ?: "")
+        firefoxProxyHostInput.setText(prefs.getString(KEY_FIREFOX_PROXY_HOST, "") ?: "")
+        switchFirefoxViaAether.isChecked = prefs.getBoolean(KEY_FIREFOX_VIA_AETHER, false)
+        updateFirefoxUI()
 
         chkPsiphonProxyEnabled.isChecked = prefs.getBoolean(KEY_PSIPHON_PROXY_ENABLED, false)
         val restoredProxyMode = prefs.getString(KEY_PSIPHON_PROXY_MODE, "custom") ?: "custom"
@@ -2849,7 +2908,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchConfigSubTab(proto: String) {
         val norm = when (proto) {
-            "v2ray", "aether", "psiphon", "tor", "relay", "dns" -> proto
+            "v2ray", "aether", "psiphon", "tor", "firefox", "relay", "dns" -> proto
             "warp" -> "aether"
             else -> "v2ray"
         }
@@ -2858,6 +2917,7 @@ class MainActivity : AppCompatActivity() {
             "aether" -> panelConfigWarp
             "psiphon" -> panelConfigPsiphon
             "tor" -> panelConfigTor
+            "firefox" -> panelConfigFirefox
             "relay" -> panelConfigLegacy
             else -> panelConfigDns
         }
@@ -2866,6 +2926,7 @@ class MainActivity : AppCompatActivity() {
         panelConfigWarp.visibility = if (norm == "aether") View.VISIBLE else View.GONE
         panelConfigPsiphon.visibility = if (norm == "psiphon") View.VISIBLE else View.GONE
         panelConfigTor.visibility = if (norm == "tor") View.VISIBLE else View.GONE
+        panelConfigFirefox.visibility = if (norm == "firefox") View.VISIBLE else View.GONE
         panelConfigLegacy.visibility = if (norm == "relay") View.VISIBLE else View.GONE
         panelConfigDns.visibility = if (norm == "dns") View.VISIBLE else View.GONE
         if (!wasVisible) {
@@ -2877,13 +2938,14 @@ class MainActivity : AppCompatActivity() {
             "aether" to subTabWarp,
             "psiphon" to subTabPsiphon,
             "tor" to subTabTor,
+            "firefox" to subTabFirefox,
             "relay" to subTabLegacy,
             "dns" to subTabDns
         )
         map.forEach { (key, btn) ->
             val active = norm == key
             val activeRes = when (key) {
-                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "psiphon", "firefox" -> R.drawable.bg_btn_tile_active_indigo
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 else -> R.drawable.bg_btn_tile_active_teal
             }
@@ -2998,17 +3060,64 @@ class MainActivity : AppCompatActivity() {
         protoTorBtn.setOnClickListener { pickProto("tor") }
         protoLegacyBtn.setOnClickListener { pickProto("relay") }
         protoDnsBtn.setOnClickListener { pickProto("dns") }
+        protoFirefoxBtn.setOnClickListener { pickProto("firefox") }
         listOf(
-            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoTorBtn, protoLegacyBtn, protoDnsBtn,
-            btnHomeQuickAction, btnHomeV2raySubRefresh, btnHomeV2raySubManage
+            protoWarpBtn, protoPsiphonBtn, protoV2rayBtn, protoTorBtn, protoLegacyBtn, protoDnsBtn, protoFirefoxBtn,
+            btnHomeQuickAction, btnHomeQuickSettings, btnHomeV2raySubRefresh, btnHomeV2raySubManage
         ).forEach { attachSubtleButtonSpring(it) }
 
+        btnHomeQuickSettings.setOnClickListener {
+            switchMainTab(1)
+            switchConfigSubTab(selectedProtocol)
+        }
+
         btnHomeQuickAction.setOnClickListener {
-            if (selectedProtocol == "v2ray" && activeFreeRepoId.isEmpty() && proxyUriInput.text.toString().trim().isEmpty()) {
-                pasteV2rayFromClipboard(autoSelect = false)
-            } else {
-                switchMainTab(1)
-                switchConfigSubTab(selectedProtocol)
+            when (selectedProtocol) {
+                "relay" -> showQuickIkev2ServerPickerDialog()
+                "psiphon" -> showOptionPickerDialog(
+                    title = "انتخاب کشور Psiphon",
+                    options = RamerConfigEngine.PSIPHON_REGIONS,
+                    selectedKey = psiphonRegion,
+                    searchable = true,
+                    withCountryFlags = true
+                ) { _, key ->
+                    if (key == psiphonRegion) return@showOptionPickerDialog
+                    psiphonRegion = key
+                    savePsiphonPrefs()
+                    updatePsiphonUI()
+                    updateProtocolUI()
+                }
+                "tor" -> showOptionPickerDialog(
+                    title = "انتخاب کشور خروجی Tor",
+                    options = RamerConfigEngine.TOR_EXIT_COUNTRIES,
+                    selectedKey = torExitCountry,
+                    searchable = true,
+                    withCountryFlags = true
+                ) { _, key ->
+                    if (key == torExitCountry) return@showOptionPickerDialog
+                    torExitCountry = key
+                    saveTorPrefs()
+                    updateTorUI()
+                    updateProtocolUI()
+                }
+                "firefox" -> showOptionPickerDialog(
+                    title = "انتخاب لوکیشن Firefox VPN",
+                    options = RamerConfigEngine.FIREFOX_LOCATIONS,
+                    selectedKey = firefoxRegion,
+                    searchable = true,
+                    withCountryFlags = true
+                ) { _, key ->
+                    if (key == firefoxRegion) return@showOptionPickerDialog
+                    firefoxRegion = key
+                    saveFirefoxPrefs()
+                    updateFirefoxUI()
+                    updateProtocolUI()
+                }
+                "v2ray" -> showQuickV2rayTabbedPickerDialog()
+                else -> {
+                    switchMainTab(1)
+                    switchConfigSubTab(selectedProtocol)
+                }
             }
         }
 
@@ -3078,6 +3187,7 @@ class MainActivity : AppCompatActivity() {
             ensureWarpPsiphonPrivacyAccepted { switchConfigSubTab("psiphon") }
         }
         subTabTor.setOnClickListener { switchConfigSubTab("tor") }
+        subTabFirefox.setOnClickListener { switchConfigSubTab("firefox") }
         subTabLegacy.setOnClickListener { switchConfigSubTab("relay") }
         subTabDns.setOnClickListener { switchConfigSubTab("dns") }
 
@@ -3195,6 +3305,96 @@ class MainActivity : AppCompatActivity() {
             showInAppBanner("✓ Tor برای اتصال انتخاب شد (رایگان و بدون نیاز به کلید).")
         }
         listOf(btnToggleTorAdvanced, btnTorNewIdentity, btnApplyTor).forEach { attachSubtleButtonSpring(it) }
+
+        // Firefox VPN (Mozilla IP Protection / Fastly Proxy) Manager
+        btnFirefoxOpenOAuth.setOnClickListener {
+            val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                showInAppBanner("صفحه ورود حساب Firefox باز شد؛ پس از ورود، توکن را اینجا جای‌گذاری کنید.")
+            } catch (_: Throwable) {
+                copyToClipboard("Firefox OAuth", authUrl)
+                showInAppBanner("مرورگر باز نشد؛ لینک ورود Firefox کپی شد.")
+            }
+        }
+        btnFirefoxCopyOAuth.setOnClickListener {
+            val (authUrl, _) = RamerConfigEngine.buildFirefoxOAuthPkceUrl()
+            copyToClipboard("Firefox OAuth", authUrl)
+            showInAppBanner("✓ لینک ورود حساب Firefox کپی شد.")
+        }
+        firefoxLocationPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب لوکیشن Firefox VPN",
+                options = RamerConfigEngine.FIREFOX_LOCATIONS,
+                selectedKey = firefoxRegion,
+                searchable = true,
+                withCountryFlags = true
+            ) { _, key ->
+                if (key == firefoxRegion) return@showOptionPickerDialog
+                firefoxRegion = key
+                saveFirefoxPrefs()
+                updateFirefoxUI()
+                updateProtocolUI()
+            }
+        }
+        firefoxTransportPickerBtn.setOnClickListener {
+            showOptionPickerDialog(
+                title = "انتخاب پروتکل انتقال Firefox",
+                options = RamerConfigEngine.FIREFOX_TRANSPORTS,
+                selectedKey = firefoxTransport,
+                searchable = false
+            ) { _, key ->
+                if (key == firefoxTransport) return@showOptionPickerDialog
+                firefoxTransport = key
+                saveFirefoxPrefs()
+                updateFirefoxUI()
+            }
+        }
+        switchFirefoxViaAether.setOnCheckedChangeListener { _, isChecked ->
+            if (suppressSettingChangePrompt) return@setOnCheckedChangeListener
+            if (isChecked && !isWarpPsiphonPrivacyAccepted()) {
+                ensureWarpPsiphonPrivacyAccepted {
+                    saveFirefoxPrefs()
+                    updateFirefoxUI()
+                    updateProtocolUI()
+                }
+                if (!isWarpPsiphonPrivacyAccepted()) {
+                    suppressSettingChangePrompt = true
+                    switchFirefoxViaAether.isChecked = false
+                    suppressSettingChangePrompt = false
+                }
+                return@setOnCheckedChangeListener
+            }
+            saveFirefoxPrefs()
+            updateFirefoxUI()
+            updateProtocolUI()
+        }
+        firefoxAccessTokenInput.addTextChangedListener(simpleWatcher {
+            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
+            updateFirefoxUI()
+        })
+        firefoxRefreshTokenInput.addTextChangedListener(simpleWatcher {
+            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
+            updateFirefoxUI()
+        })
+        firefoxProxyPassJwtInput.addTextChangedListener(simpleWatcher {
+            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
+            updateFirefoxUI()
+        })
+        firefoxProxyHostInput.addTextChangedListener(simpleWatcher {
+            if (!suppressSettingChangePrompt) saveFirefoxPrefs()
+        })
+        btnApplyFirefox.setOnClickListener {
+            saveFirefoxPrefs()
+            selectedProtocol = "firefox"
+            currentRegime = RamerConfigEngine.normalizeRegimeForProtocol("firefox", currentRegime)
+            saveSelectionPrefs()
+            updateProtocolUI()
+            updateRegimeUI()
+            switchMainTab(0)
+            showInAppBanner("✓ Firefox رایگان برای اتصال انتخاب شد.")
+        }
+        listOf(btnFirefoxOpenOAuth, btnFirefoxCopyOAuth, btnApplyFirefox).forEach { attachSubtleButtonSpring(it) }
 
         // V2Ray Config Manager
         proxyUriInput.addTextChangedListener(simpleWatcher {
@@ -9934,6 +10134,7 @@ class MainActivity : AppCompatActivity() {
         when (selectedProtocol) {
             "v2ray" -> startIsolatedV2rayConnection(attemptId)
             "tor" -> startIsolatedTorConnection()
+            "firefox" -> startIsolatedFirefoxConnection()
             "relay" -> startIsolatedRelayConnection()
             "dns" -> startIsolatedDnsConnection()
             else -> startIsolatedWarpConnection(attemptId)
@@ -10262,6 +10463,597 @@ class MainActivity : AppCompatActivity() {
             torCookiePath = torCookiePath
         )
         startVpnWithProfile(nativeJson)
+    }
+
+    private fun saveFirefoxPrefs() {
+        if (!::firefoxAccessTokenInput.isInitialized) return
+        appPrefs().edit()
+            .putString(KEY_FIREFOX_ACCESS_TOKEN, firefoxAccessTokenInput.text.toString().trim())
+            .putString(KEY_FIREFOX_REFRESH_TOKEN, firefoxRefreshTokenInput.text.toString().trim())
+            .putString(KEY_FIREFOX_PROXYPASS_JWT, firefoxProxyPassJwtInput.text.toString().trim())
+            .putString(KEY_FIREFOX_REGION, firefoxRegion)
+            .putString(KEY_FIREFOX_PROXY_HOST, firefoxProxyHostInput.text.toString().trim())
+            .putString(KEY_FIREFOX_TRANSPORT, firefoxTransport)
+            .putBoolean(KEY_FIREFOX_VIA_AETHER, switchFirefoxViaAether.isChecked)
+            .apply()
+    }
+
+    private fun updateFirefoxUI() {
+        if (!::firefoxLocationPickerText.isInitialized) return
+        val locLabel = RamerConfigEngine.FIREFOX_LOCATIONS.firstOrNull { it.first == firefoxRegion }?.second
+            ?: "خودکار (نزدیک‌ترین لبه Fastly)"
+        firefoxLocationPickerText.text = "لوکیشن Firefox: $locLabel"
+        if (::firefoxLocationFlagImage.isInitialized) {
+            bindFlagToViews(firefoxRegion, firefoxLocationFlagImage, null)
+        }
+        val tLabel = RamerConfigEngine.FIREFOX_TRANSPORTS.firstOrNull { it.first == firefoxTransport }?.second
+            ?: "HTTP/2 CONNECT (پیشنهادی)"
+        firefoxTransportPickerText.text = "پروتکل انتقال: $tLabel"
+        val hasCred = firefoxAccessTokenInput.text.toString().trim().isNotEmpty() ||
+            firefoxRefreshTokenInput.text.toString().trim().isNotEmpty() ||
+            firefoxProxyPassJwtInput.text.toString().trim().isNotEmpty()
+        val chainTxt = if (switchFirefoxViaAether.isChecked) "Aether ← Firefox" else "مستقیم Fastly"
+        firefoxStatusHint.text = if (hasCred) {
+            "وضعیت: آماده اتصال ($chainTxt · ${firefoxTransport.uppercase(Locale.US)})"
+        } else {
+            "وضعیت: لطفاً ابتدا توکن حساب Firefox (Access / Refresh / JWT) را وارد کنید."
+        }
+    }
+
+    private fun startIsolatedFirefoxConnection() {
+        val accessTok = firefoxAccessTokenInput.text.toString().trim()
+        val refreshTok = firefoxRefreshTokenInput.text.toString().trim()
+        val jwtTok = firefoxProxyPassJwtInput.text.toString().trim()
+        if (accessTok.isEmpty() && refreshTok.isEmpty() && jwtTok.isEmpty()) {
+            connectionState = "disconnected"
+            showHomeError("برای اتصال به Firefox VPN، وارد کردن توکن حساب Firefox در تنظیمات Firefox لازم است.")
+            switchMainTab(1)
+            switchConfigSubTab("firefox")
+            renderHeroState()
+            return
+        }
+        val viaAether = switchFirefoxViaAether.isChecked
+        if (viaAether && !isWarpPsiphonPrivacyAccepted()) {
+            ensureWarpPsiphonPrivacyAccepted { startIsolatedFirefoxConnection() }
+            return
+        }
+        val customAetherOn = ::switchWarpCustomOverride.isInitialized && switchWarpCustomOverride.isChecked
+        val manualIp = if (customAetherOn) warpIpInput.text.toString().trim() else ""
+        val manualPort = if (customAetherOn) warpPortInput.text.toString().trim().toIntOrNull()?.takeIf { it in 1..65535 } else null
+        val manualEp = if (customAetherOn) RamerConfigEngine.formatAetherCustomEndpoint(manualIp, manualPort) else ""
+        val junkCount = if (chkWarpJunk.isChecked) 6 else 0
+
+        val nativeJson = RamerConfigEngine.buildNativeTunnelProfile(
+            mode = "firefox",
+            regime = "auto",
+            endpoint = "",
+            sni = "",
+            sharedSecret = "ramer-firefox-session",
+            fragmentSize = 0,
+            maxQps = qpsPerResolver,
+            resolvers = effectiveActiveResolvers(),
+            domesticSplit = chkDomesticSplit.isChecked,
+            enforceE2E = true,
+            antiAmp = true,
+            connectTimeoutSec = maxOf(connectTimeoutSec, 90),
+            warpCreds = if (viaAether) warpCreds else null,
+            savedWarpEndpoint = if (viaAether) manualEp else "",
+            warpJunkCount = junkCount,
+            warpDeepScan = switchWarpDeepScan.isChecked,
+            aetherCustomEnabled = customAetherOn,
+            aetherProto = aetherProto,
+            aetherTransport = aetherTransport,
+            killSwitch = chkKillSwitch.isChecked,
+            adBlocker = chkAdBlocker.isChecked,
+            splitTunnelMode = splitTunnelMode,
+            splitTunnelPackages = splitTunnelPackages.toList(),
+            connectionMode = connectionMode,
+            localListenIp = proxyListenIpValue(),
+            localSocksPort = proxySocksPortValue(),
+            localHttpPort = proxyHttpPortValue(),
+            proxyAuthUser = proxyAuthUserValue(),
+            proxyAuthPass = proxyAuthPassValue(),
+            customDnsEnabled = chkCustomDns.isChecked,
+            customDns = customDnsInput.text.toString().trim(),
+            aiUnlockEnabled = chkAiUnlock.isChecked,
+            aiUnlockDns = aiUnlockDnsInput.text.toString().trim(),
+            firefoxAccessToken = accessTok,
+            firefoxRefreshToken = refreshTok,
+            firefoxProxyPassJwt = jwtTok,
+            firefoxRegion = firefoxRegion,
+            firefoxProxyHost = firefoxProxyHostInput.text.toString().trim(),
+            firefoxTransport = firefoxTransport,
+            firefoxViaAether = viaAether
+        )
+        startVpnWithProfile(nativeJson)
+    }
+
+    private fun maskPickerHost(host: String): String {
+        val h = host.trim()
+        val parts = h.split('.')
+        if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
+            return "${parts[0]}.${parts[1]}.***.***"
+        }
+        if (h.length > 26) {
+            return h.take(18) + "***." + h.substringAfterLast('.', "")
+        }
+        return h
+    }
+
+    private fun showQuickIkev2ServerPickerDialog() {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val accentOk = Color.parseColor(if (isLight) "#059669" else "#34D399")
+        val rowBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSel = if (isLight) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "انتخاب سریع سرور IKEv2 (${savedIkev2Servers.size})"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(subColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(360)
+            ).apply { topMargin = dp(10) }
+        }
+        val listWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        if (savedIkev2Servers.isEmpty()) {
+            listWrap.addView(TextView(this).apply {
+                text = "هنوز سرور IKEv2 ذخیره نشده است. روی آیکون چرخ‌دنده بزنید و سرور جدید اضافه کنید."
+                textSize = 12f
+                setTextColor(subColor)
+                setPadding(dp(6), dp(18), dp(6), dp(18))
+            })
+        } else {
+            savedIkev2Servers.forEach { item ->
+                val id = item.optString("id", item.optString("host"))
+                val name = item.optString("name", "").ifEmpty { item.optString("host") }
+                val host = item.optString("host", "")
+                val port = item.optInt("port", 4500)
+                val srvId = item.optString("server_identity", "")
+                val user = item.optString("user", "")
+                val pass = item.optString("pass", "")
+                val autoCa = item.optBoolean("auto_ca", true)
+                val isSelected = selectedIkev2Id == id && selectedIkev2Id.isNotEmpty()
+                val delayStr = ikev2DelayCache[id]
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundResource(if (isSelected) rowBgSel else rowBg)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(7) }
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        dialog.dismiss()
+                        confirmApplyWhileConnected(
+                            detail = "برای تغییر سرور IKEv2 به «$name» باید اتصال فعلی دوباره برقرار شود.",
+                            onConfirmApply = {
+                                selectedIkev2Id = id
+                                ikev2ServerNameInput.setText(name)
+                                legacyHostInput.setText(host)
+                                legacyPortInput.setText(port.toString())
+                                ikev2ServerIdentityInput.setText(srvId)
+                                legacyUserInput.setText(user)
+                                legacyPskInput.setText(pass)
+                                suppressSettingChangePrompt = true
+                                switchIkev2AutoCa.isChecked = autoCa
+                                suppressSettingChangePrompt = false
+                                legacyErrorText.visibility = View.GONE
+                                saveLegacyInputs()
+                                renderSavedIkev2List()
+                                updateProtocolUI()
+                                showInAppBanner("✓ سرور IKEv2 «$name» انتخاب شد.")
+                            }
+                        )
+                    }
+                }
+                val top = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                top.addView(TextView(this).apply {
+                    text = (if (isSelected) "● " else "") + name
+                    textSize = 13f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(if (isSelected) accentOk else titleColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (!delayStr.isNullOrEmpty()) {
+                    top.addView(TextView(this).apply {
+                        text = delayStr
+                        textSize = 11f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(if (delayStr.endsWith("ms")) accentOk else subColor)
+                    })
+                }
+                row.addView(top)
+                row.addView(TextView(this).apply {
+                    text = "${maskPickerHost(host)}:$port · $user"
+                    textSize = 11f
+                    setTextColor(subColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(3) }
+                })
+                listWrap.addView(row)
+            }
+        }
+        scroll.addView(listWrap)
+        root.addView(scroll)
+        dialog.show()
+    }
+
+    private fun showQuickV2rayTabbedPickerDialog() {
+        if (isFinishing || isDestroyed) return
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val isLight = isDayTheme
+        val titleColor = Color.parseColor(if (isLight) "#0F172A" else "#F8FAFC")
+        val subColor = Color.parseColor(if (isLight) "#64748B" else "#94A3B8")
+        val greenMs = Color.parseColor(if (isLight) "#059669" else "#34D399")
+        val protoTagColor = Color.parseColor(if (isLight) "#D97706" else "#FBBF24")
+        val rowBg = if (isLight) R.drawable.bg_input_day else R.drawable.bg_input
+        val rowBgSel = if (isLight) R.drawable.bg_picker_item_active_day else R.drawable.bg_picker_item_active
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundResource(if (isLight) R.drawable.bg_picker_dialog_day else R.drawable.bg_picker_dialog)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this).apply {
+            text = "انتخاب سریع سرور V2Ray / Xray"
+            textSize = 15f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(titleColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val closeBtn = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(subColor)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        header.addView(closeBtn)
+        root.addView(header)
+
+        // Horizontal scrollable pill bar with ALL groups + node counts (manual, free, and every subscription)
+        data class PickerTab(val id: String, val label: String, val count: Int)
+        val tabs = mutableListOf<PickerTab>()
+        tabs.add(PickerTab("manual", "دستی", savedV2rayUris.size))
+        tabs.add(PickerTab("free", "رایگان", RamerConfigEngine.FREE_V2RAY_REPOS.size))
+        savedV2raySubscriptions.forEach { sub ->
+            val shortName = sub.title.trim().ifEmpty { "اشتراک" }.take(18)
+            tabs.add(PickerTab("sub:${sub.id}", shortName, sub.uris.size))
+        }
+
+        var currentTabId = when {
+            activeFreeRepoId.isNotEmpty() -> "free"
+            activeV2raySubId.isNotEmpty() && savedV2raySubscriptions.any { it.id == activeV2raySubId } -> "sub:$activeV2raySubId"
+            savedV2rayUris.isNotEmpty() -> "manual"
+            savedV2raySubscriptions.isNotEmpty() -> "sub:${savedV2raySubscriptions.first().id}"
+            else -> "manual"
+        }
+
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        val tabStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+        }
+        tabScroll.addView(tabStrip)
+        root.addView(tabScroll)
+
+        val listScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(380)
+            ).apply { topMargin = dp(8) }
+        }
+        val listWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listScroll.addView(listWrap)
+        root.addView(listScroll)
+
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setView(root)
+            .create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        closeBtn.setOnClickListener { dialog.dismiss() }
+
+        val activeUriNow = proxyUriInput.text.toString().trim()
+
+        lateinit var renderPickerContent: () -> Unit
+
+        fun renderTabs() {
+            tabStrip.removeAllViews()
+            tabs.forEach { tab ->
+                val active = tab.id == currentTabId
+                val pill = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(18).toFloat()
+                        setColor(
+                            when {
+                                active && isLight -> Color.parseColor("#E0E7FF")
+                                active -> Color.parseColor("#1E3A5F")
+                                isLight -> Color.parseColor("#F1F5F9")
+                                else -> Color.parseColor("#0F172A")
+                            }
+                        )
+                        setStroke(
+                            dp(1),
+                            when {
+                                active && isLight -> Color.parseColor("#6366F1")
+                                active -> Color.parseColor("#38BDF8")
+                                isLight -> Color.parseColor("#E2E8F0")
+                                else -> Color.parseColor("#1E293B")
+                            }
+                        )
+                    }
+                    setPadding(dp(10), dp(6), dp(8), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        currentTabId = tab.id
+                        renderTabs()
+                        renderPickerContent()
+                    }
+                }
+                pill.addView(TextView(this).apply {
+                    text = tab.label
+                    textSize = 11.5f
+                    setTypeface(typeface, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    setTextColor(
+                        when {
+                            active && isLight -> Color.parseColor("#3730A3")
+                            active -> Color.parseColor("#E0F2FE")
+                            else -> subColor
+                        }
+                    )
+                })
+                pill.addView(TextView(this).apply {
+                    text = tab.count.toString()
+                    textSize = 10f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(
+                            when {
+                                active && isLight -> Color.parseColor("#4F46E5")
+                                active -> Color.parseColor("#0284C7")
+                                isLight -> Color.parseColor("#94A3B8")
+                                else -> Color.parseColor("#334155")
+                            }
+                        )
+                    }
+                    setPadding(dp(6), dp(1), dp(6), dp(1))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(5) }
+                })
+                tabStrip.addView(pill)
+            }
+        }
+
+        renderPickerContent = {
+            listWrap.removeAllViews()
+            if (currentTabId == "free") {
+                RamerConfigEngine.FREE_V2RAY_REPOS.forEach { repo ->
+                    val isSel = activeFreeRepoId == repo.id
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setBackgroundResource(if (isSel) rowBgSel else rowBg)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(6) }
+                        isClickable = true
+                        isFocusable = true
+                        setOnClickListener {
+                            dialog.dismiss()
+                            confirmApplyWhileConnected(
+                                detail = "برای تغییر به مخزن رایگان «${repo.title}» باید اتصال فعلی دوباره برقرار شود.",
+                                onConfirmApply = {
+                                    activeFreeRepoId = repo.id
+                                    saveSelectionPrefs()
+                                    updateProtocolUI()
+                                    refreshFreeRepoSelectionHoldersOnly()
+                                    showInAppBanner("✓ مخزن رایگان «${repo.title}» انتخاب شد.")
+                                }
+                            )
+                        }
+                    }
+                    card.addView(TextView(this).apply {
+                        text = (if (isSel) "● " else "") + repo.title
+                        textSize = 13f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(if (isSel) greenMs else titleColor)
+                    })
+                    card.addView(TextView(this).apply {
+                        text = repo.subtitle
+                        textSize = 11f
+                        setTextColor(subColor)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2) }
+                    })
+                    listWrap.addView(card)
+                }
+            } else {
+                val targetSub = if (currentTabId.startsWith("sub:")) {
+                    val sid = currentTabId.removePrefix("sub:")
+                    savedV2raySubscriptions.firstOrNull { it.id == sid }
+                } else {
+                    null
+                }
+                val uris = if (targetSub != null) targetSub.uris else savedV2rayUris
+                if (uris.isEmpty()) {
+                    listWrap.addView(TextView(this).apply {
+                        text = "در این بخش هنوز سروری موجود نیست."
+                        textSize = 12f
+                        setTextColor(subColor)
+                        setPadding(dp(8), dp(20), dp(8), dp(20))
+                    })
+                } else {
+                    uris.forEachIndexed { idx, uriStr ->
+                        val parsed = cachedParseProxyUri(uriStr)
+                        val isSel = activeFreeRepoId.isEmpty() && activeUriNow == uriStr.trim()
+                        val delayStr = v2rayDelayCache[uriStr]
+                        val titleTxt = parsed?.tag?.ifEmpty { parsed.host } ?: "سرور #${idx + 1}"
+                        val subTxt = if (parsed != null) "${maskPickerHost(parsed.host)} : ${parsed.port}" else uriStr.take(40)
+                        val protoTag = if (parsed != null) {
+                            listOf(
+                                parsed.scheme.uppercase(Locale.US),
+                                parsed.network.ifEmpty { "tcp" },
+                                parsed.security.ifEmpty { "none" }
+                            ).joinToString(" / ")
+                        } else "UNKNOWN"
+
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setBackgroundResource(if (isSel) rowBgSel else rowBg)
+                            setPadding(dp(12), dp(9), dp(12), dp(9))
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(6) }
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                dialog.dismiss()
+                                confirmApplyWhileConnected(
+                                    detail = "برای تغییر سرور V2Ray به «$titleTxt» باید اتصال فعلی دوباره برقرار شود.",
+                                    onConfirmApply = {
+                                        activeFreeRepoId = ""
+                                        if (targetSub != null) {
+                                            activeV2raySubId = targetSub.id
+                                        }
+                                        isSyncingV2rayFields = true
+                                        proxyUriInput.setText(uriStr)
+                                        isSyncingV2rayFields = false
+                                        updateV2rayParsedBanner(uriStr)
+                                        saveSelectionPrefs()
+                                        saveV2raySubscriptionsToPrefs()
+                                        updateProtocolUI()
+                                        showInAppBanner("✓ سرور «$titleTxt» انتخاب شد.")
+                                    }
+                                )
+                            }
+                        }
+                        row.addView(TextView(this).apply {
+                            text = "${idx + 1}. $titleTxt"
+                            textSize = 12.8f
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            setTextColor(if (isSel) greenMs else titleColor)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        row.addView(TextView(this).apply {
+                            text = subTxt
+                            textSize = 11f
+                            setTextColor(subColor)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(2) }
+                        })
+                        val bottomLine = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(3) }
+                        }
+                        bottomLine.addView(TextView(this).apply {
+                            text = protoTag
+                            textSize = 10.5f
+                            setTextColor(protoTagColor)
+                            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        if (!delayStr.isNullOrEmpty()) {
+                            bottomLine.addView(TextView(this).apply {
+                                text = delayStr
+                                textSize = 10.8f
+                                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                                setTextColor(if (delayStr.endsWith("ms")) greenMs else subColor)
+                            })
+                        }
+                        row.addView(bottomLine)
+                        listWrap.addView(row)
+                    }
+                }
+            }
+        }
+
+        renderTabs()
+        renderPickerContent()
+        dialog.show()
     }
 
     private fun showV2rayProtocolPickerDialog() {
@@ -13348,12 +14140,13 @@ class MainActivity : AppCompatActivity() {
             "v2ray" to protoV2rayBtn,
             "tor" to protoTorBtn,
             "relay" to protoLegacyBtn,
-            "dns" to protoDnsBtn
+            "dns" to protoDnsBtn,
+            "firefox" to protoFirefoxBtn
         )
         list.forEach { (key, btn) ->
             val active = normalizedProto == key
             val activeBg = when (key) {
-                "psiphon" -> R.drawable.bg_btn_tile_active_indigo
+                "psiphon", "firefox" -> R.drawable.bg_btn_tile_active_indigo
                 "tor" -> R.drawable.bg_btn_tile_active_purple
                 "dns" -> R.drawable.bg_btn_tile_active_sky
                 else -> R.drawable.bg_btn_tile_active_teal
@@ -13361,6 +14154,7 @@ class MainActivity : AppCompatActivity() {
             val idleIconTint = when (key) {
                 "aether" -> if (isDayTheme) "#D97706" else "#FBBF24"
                 "psiphon" -> if (isDayTheme) "#4F46E5" else "#818CF8"
+                "firefox" -> if (isDayTheme) "#4F46E5" else "#818CF8"
                 "v2ray" -> if (isDayTheme) "#059669" else "#34D399"
                 "tor" -> if (isDayTheme) "#7C3AED" else "#C084FC"
                 "relay" -> if (isDayTheme) "#B45309" else "#FCD34D"
@@ -13383,6 +14177,23 @@ class MainActivity : AppCompatActivity() {
         val warnColor = if (isDayTheme) "#D97706" else "#FBBF24"
         val indigoAccentColor = if (isDayTheme) "#4338CA" else "#A5B4FC"
         val mintAccentColor = if (isDayTheme) "#047857" else "#6EE7B7"
+        if (::homeQuickFlagImage.isInitialized) {
+            when (selectedProtocol) {
+                "psiphon" -> {
+                    homeQuickFlagImage.visibility = View.VISIBLE
+                    bindFlagToViews(psiphonRegion, homeQuickFlagImage, null)
+                }
+                "tor" -> {
+                    homeQuickFlagImage.visibility = View.VISIBLE
+                    bindFlagToViews(torExitCountry, homeQuickFlagImage, null)
+                }
+                "firefox" -> {
+                    homeQuickFlagImage.visibility = View.VISIBLE
+                    bindFlagToViews(firefoxRegion, homeQuickFlagImage, null)
+                }
+                else -> homeQuickFlagImage.visibility = View.GONE
+            }
+        }
         when (selectedProtocol) {
             "v2ray" -> {
                 val freeRepo = if (activeFreeRepoId.isNotEmpty()) {
@@ -13393,76 +14204,62 @@ class MainActivity : AppCompatActivity() {
                 if (freeRepo != null) {
                     val hasRemembered = getFreeRepoLastUri(freeRepo.id).isNotEmpty()
                     homeProtocolSummaryText.text = if (hasRemembered) {
-                        "مخزن رایگان آماده: ${freeRepo.title} (اول تست سرور ذخیره‌شده)"
+                        "مخزن رایگان: ${freeRepo.title}"
                     } else {
-                        "مخزن رایگان آماده: ${freeRepo.title} (یافتن خودکار بهترین سرور)"
+                        "مخزن رایگان: ${freeRepo.title} (انتخاب خودکار)"
                     }
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
-                    btnHomeQuickAction.text = "تغییر"
                 } else {
                     val uri = proxyUriInput.text.toString().trim()
                     val parsed = if (uri.isNotEmpty()) cachedParseProxyUri(uri) else null
                     if (parsed != null) {
-                        homeProtocolSummaryText.text = "سرور آماده: ${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
+                        homeProtocolSummaryText.text = "${parsed.tag} (${parsed.scheme.uppercase(Locale.US)} · ${parsed.security})"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
-                        btnHomeQuickAction.text = "تغییر"
                     } else {
-                        homeProtocolSummaryText.text = "هنوز کانفیگی انتخاب نشده — دکمه «چسباندن» یا مخازن Free را لمس کنید"
+                        homeProtocolSummaryText.text = "هنوز سروری انتخاب نشده است (${savedV2rayUris.size} دستی · ${savedV2raySubscriptions.size} اشتراک)"
                         homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
-                        btnHomeQuickAction.text = "چسباندن"
                     }
                 }
+                btnHomeQuickAction.text = "تغییر سرور"
             }
             "psiphon" -> {
-                val regionLabel = if (psiphonRegion == "auto") "Auto · همه کشورها" else RamerConfigEngine.countryDisplayLabel(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
-                val workersLabel = if (switchPsiphonBeastMode.isChecked) "Beast 50W" else "16W"
-                val deepLabel = if (switchPsiphonDeepScan.isChecked) " · Deep Scan" else ""
-                val proxyTag = if (chkPsiphonProxyEnabled.isChecked) {
-                    if (psiphonProxyModeValue() == "system") " · پروکسی HTTP سیستم" else " · پروکسی ${psiphonProxyHostInput.text.toString().trim()}:${psiphonProxyPortInput.text.toString().trim()}"
-                } else {
-                    ""
-                }
-                val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon رایگان"
-                val detail = when (psiphonMode) {
-                    "cdn-fronting" -> "CDN: $psiphonCdnProvider (${if (psiphonCdnProto == "auto") "Auto" else psiphonCdnProto}) · $regionLabel$proxyTag"
-                    "turbo-steady" -> "توربو ضدافت (۴ تونل · $psiphonTurboProto) · $regionLabel$proxyTag"
-                    "direct" -> "مستقیم ($psiphonDirectProto · بدون CDN) · $regionLabel$proxyTag"
-                    "conduit" -> "شبکه همتا InProxy/WebRTC · $regionLabel$proxyTag"
-                    else -> "حالت Auto ($workersLabel$deepLabel) · $regionLabel$proxyTag"
-                }
-                val modeTitle = when (psiphonMode) {
-                    "turbo-steady" -> "Turbo Steady"
-                    "direct" -> "Direct"
-                    "auto" -> "Auto"
-                    else -> psiphonMode
-                }
-                homeProtocolSummaryText.text = "$chainPrefix · $modeTitle ($detail)"
+                val regionLabel = if (psiphonRegion == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(psiphonRegion).ifEmpty { psiphonRegion.uppercase(Locale.US) }
+                val chainPrefix = if (switchPsiphonViaAether.isChecked && !chkPsiphonProxyEnabled.isChecked) "Aether ← Psiphon" else "Psiphon"
+                homeProtocolSummaryText.text = "$chainPrefix · $regionLabel"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(indigoAccentColor))
-                btnHomeQuickAction.text = "تنظیم Psiphon"
+                btnHomeQuickAction.text = "تغییر کشور"
             }
             "tor" -> {
-                val ccText = if (torExitCountry == "auto") "خودکار" else torExitCountry.uppercase(Locale.US)
+                val ccText = if (torExitCountry == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(torExitCountry).ifEmpty { torExitCountry.uppercase(Locale.US) }
                 val chainPrefix = if (switchTorViaAether.isChecked) "Aether ← Tor" else "Tor مستقیم"
-                homeProtocolSummaryText.text = "$chainPrefix · خروجی: $ccText (رایگان، بدون نیاز به کلید)"
+                homeProtocolSummaryText.text = "$chainPrefix · $ccText"
                 homeProtocolSummaryText.setTextColor(Color.parseColor(if (isDayTheme) "#6D28D9" else "#C4B5FD"))
-                btnHomeQuickAction.text = "تنظیم Tor"
+                btnHomeQuickAction.text = "تغییر کشور"
+            }
+            "firefox" -> {
+                val ccText = if (firefoxRegion == "auto") "خودکار (Auto)" else RamerConfigEngine.countryPersianName(firefoxRegion).ifEmpty { firefoxRegion.uppercase(Locale.US) }
+                val hasTok = ::firefoxAccessTokenInput.isInitialized && (
+                    firefoxAccessTokenInput.text.toString().trim().isNotEmpty() ||
+                        firefoxRefreshTokenInput.text.toString().trim().isNotEmpty() ||
+                        firefoxProxyPassJwtInput.text.toString().trim().isNotEmpty()
+                    )
+                homeProtocolSummaryText.text = if (hasTok) "Firefox VPN · $ccText" else "Firefox VPN · $ccText (نیاز به توکن)"
+                homeProtocolSummaryText.setTextColor(Color.parseColor(if (hasTok) indigoAccentColor else warnColor))
+                btnHomeQuickAction.text = "تغییر کشور"
             }
             "relay" -> {
                 val host = legacyHostInput.text.toString().trim()
                 val port = legacyPortInput.text.toString().trim().ifEmpty { "4500" }
                 val user = legacyUserInput.text.toString().trim()
-                val idStr = ikev2ServerIdentityInput.text.toString().trim()
                 val srvName = ikev2ServerNameInput.text.toString().trim().ifEmpty { host }
-                val chainPrefix = "IKEv2 EAP"
                 if (host.isNotEmpty() && user.isNotEmpty()) {
-                    val idSuffix = if (idStr.isNotEmpty()) " · ID: $idStr" else ""
-                    homeProtocolSummaryText.text = "$chainPrefix آماده: $srvName ($host:$port · $user)$idSuffix"
+                    homeProtocolSummaryText.text = "IKEv2: $srvName ($host:$port)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(okColor))
                 } else {
-                    homeProtocolSummaryText.text = "مشخصات سرور IKEv2 ($chainPrefix) هنوز تنظیم نشده است (${savedIkev2Servers.size} سرور ذخیره)"
+                    homeProtocolSummaryText.text = "سرور IKEv2 انتخاب نشده (${savedIkev2Servers.size} سرور ذخیره)"
                     homeProtocolSummaryText.setTextColor(Color.parseColor(warnColor))
                 }
-                btnHomeQuickAction.text = "پیکربندی"
+                btnHomeQuickAction.text = "تغییر سرور"
             }
             "dns" -> {
                 val dom = tunnelDomainInput.text.toString().trim()
@@ -14719,8 +15516,8 @@ class MainActivity : AppCompatActivity() {
                 .apply()
         }
 
-        window.statusBarColor = Color.parseColor(if (isDay) "#E8F0FA" else "#050B18")
-        window.navigationBarColor = Color.parseColor(if (isDay) "#CFDCEF" else "#040812")
+        window.statusBarColor = Color.parseColor(if (isDay) "#EEF1FB" else "#050B18")
+        window.navigationBarColor = Color.parseColor(if (isDay) "#E6EBF9" else "#040812")
         try {
             WindowInsetsControllerCompat(window, window.decorView).apply {
                 isAppearanceLightStatusBars = isDay
@@ -14733,14 +15530,18 @@ class MainActivity : AppCompatActivity() {
         headerGlassBar.setBackgroundResource(if (isDay) R.drawable.bg_header_glass_day else R.drawable.bg_header_glass)
         bottomNavDock.setBackgroundResource(if (isDay) R.drawable.bg_bottom_dock_day else R.drawable.bg_bottom_dock)
         headerTitleText.setTextColor(Color.parseColor(if (isDay) "#0F172A" else "#F8FAFC"))
-        headerSubtitleText.setTextColor(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+        headerSubtitleText.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
         if (::btnHeaderTelegram.isInitialized) {
             btnHeaderTelegram.setBackgroundResource(idleTileBgRes())
-            btnHeaderTelegram.setColorFilter(Color.parseColor(if (isDay) "#0284C7" else "#38BDF8"))
+            btnHeaderTelegram.setColorFilter(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
         }
         if (::btnHeaderDonate.isInitialized) {
             btnHeaderDonate.setBackgroundResource(idleTileBgRes())
             btnHeaderDonate.setColorFilter(Color.parseColor(if (isDay) "#E11D48" else "#FB7185"))
+        }
+        if (::btnHomeQuickSettings.isInitialized) {
+            btnHomeQuickSettings.setBackgroundResource(idleTileBgRes())
+            btnHomeQuickSettings.setColorFilter(Color.parseColor(if (isDay) "#475569" else "#94A3B8"))
         }
         if (::inAppBannerCard.isInitialized) {
             inAppBannerCard.setBackgroundResource(if (isDay) R.drawable.bg_pill_badge_day else R.drawable.bg_pill_badge)
@@ -14860,7 +15661,7 @@ class MainActivity : AppCompatActivity() {
                     btnRefreshActiveV2raySub, btnTestSubNodesDelay, btnSelectFastestSubV2ray, btnDeleteActiveV2raySub,
                     btnClearSavedWarpIp, btnScanIps, btnScanPsiphonCdn, btnImportIkev2Uri, btnLoadSampleLegacy, btnSaveIkev2Server,
                     btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnToggleTorAdvanced, btnTorNewIdentity,
-                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer,
+                    btnClearIkev2Inputs, btnTestAllIkev2Delay, btnHomeQuickAction, btnHomeSwitchFreeServer, btnFirefoxCopyOAuth,
                     btnPasteDnsUri, btnImportDnsUri, btnClearDnsForm, btnImportDnsFile, btnImportDnsQr, btnShareCurrentDns, btnToggleDnsSsh, btnScanDnsResolvers, btnImportDnsResolversFile,
                     btnStopDnsScan, btnExportDnsScanResults, btnDnsScanSourcePicker, btnDnsScanWorkersPicker,
                     btnCloseDnsServerSettings, btnShareDnsModalServer, btnDeleteDnsServerInModal,
@@ -14887,8 +15688,8 @@ class MainActivity : AppCompatActivity() {
                         btnSelectFastestV2ray, btnSelectFastestSubV2ray, btnTestSubNodesDelay, btnApplyAdvancedFieldsToUri, btnImportDnsUri, btnPingDnsConfig, btnExportDnsScanResults -> {
                             v.setTextColor(Color.parseColor(if (isDay) "#047857" else "#34D399"))
                         }
-                        btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps -> {
-                            v.setTextColor(Color.parseColor(if (isDay) "#0369A1" else "#38BDF8"))
+                    btnTestAllV2rayDelay, btnTestAllIkev2Delay, btnScanPsiphonCdn, btnScanDnsResolvers, btnImportIkev2Uri, btnToggleAetherAdvanced, btnToggleIkev2AddConfig, btnHomeQuickAction, btnHomeSwitchFreeServer, btnHomeV2raySubRefresh, btnRefreshActiveV2raySub, btnSelectSplitApps, btnFirefoxCopyOAuth -> {
+                            v.setTextColor(Color.parseColor(if (isDay) "#4F46E5" else "#38BDF8"))
                         }
                     }
                 }

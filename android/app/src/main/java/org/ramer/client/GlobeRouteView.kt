@@ -258,10 +258,18 @@ class GlobeRouteView @JvmOverloads constructor(
         )
         canvas.drawCircle(cx, cy, r * 1.38f, haloPaint)
 
-        // Center globe directly on the connected exit country (+ gentle drift + interactive drag)
-        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.028
-        val centerLonRad = (destLon * PI / 180.0) + idleSway + dragYawOffset
-        val baseLatRad = (destLat.coerceIn(-45.0, 58.0)) * PI / 180.0
+        // Center globe on the spherical midpoint between Iran (IR) and connected exit country (+ gentle drift + interactive drag)
+        val oVec = latLonToVec(originLat, originLon)
+        val dVec = latLonToVec(destLat, destLon)
+        val midX = oVec[0] + dVec[0]
+        val midY = oVec[1] + dVec[1]
+        val midZ = oVec[2] + dVec[2]
+        val midLen = sqrt(midX * midX + midY * midY + midZ * midZ)
+        val rawMidLon = if (midLen > 1e-4) atan2(midY, midX) else midpointLonRad(originLon, destLon)
+        val rawMidLat = if (midLen > 1e-4) atan2(midZ, sqrt(midX * midX + midY * midY)) else ((originLat + destLat) * 0.5) * PI / 180.0
+        val idleSway = if (isDragging) 0.0 else sin(animPhase * 2.0 * PI) * 0.025
+        val centerLonRad = rawMidLon + idleSway + dragYawOffset
+        val baseLatRad = rawMidLat.coerceIn(-0.65, 0.92)
         val centerLatRad = (baseLatRad + dragPitchOffset).coerceIn(-1.25, 1.25)
 
         // 4) Volumetric ocean sphere
@@ -312,16 +320,20 @@ class GlobeRouteView @JvmOverloads constructor(
         destBorderPaint.strokeWidth = 1.4f * d
         destBorderPaint.color = if (isDay) Color.parseColor("#047857") else Color.parseColor("#6EE7B7")
 
+        val highlightedOrigin = ArrayList<CountryShape>(2)
         val highlightedDest = ArrayList<CountryShape>(2)
 
         for (country in countries) {
-            if (country.code == destCode) {
-                highlightedDest.add(country)
-            } else {
-                drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
+            when (country.code) {
+                "IR" -> highlightedOrigin.add(country)
+                destCode -> highlightedDest.add(country)
+                else -> drawCountryShape(canvas, country, cx, cy, r, centerLatRad, centerLonRad, landPaint, borderPaint)
             }
         }
-        // Highlight connected destination country cleanly on top
+        // Highlight origin (Iran) and connected destination country cleanly on top
+        for (c in highlightedOrigin) {
+            drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, originFillPaint, originBorderPaint)
+        }
         for (c in highlightedDest) {
             drawCountryShape(canvas, c, cx, cy, r, centerLatRad, centerLonRad, destFillPaint, destBorderPaint)
         }
@@ -359,12 +371,109 @@ class GlobeRouteView @JvmOverloads constructor(
         canvas.drawCircle(cx, cy, r, rimPaint)
         rimPaint.shader = null
 
-        // 9) Connected destination country pulsing radar pin & sleek badge (no origin arc)
+        // 9) Animated elevated 3D great-circle SLERP route arc from Iran (IR) to destination
+        if (destCode != "IR") {
+            val dot = (oVec[0] * dVec[0] + oVec[1] * dVec[1] + oVec[2] * dVec[2]).coerceIn(-1.0, 1.0)
+            val omega = acos(dot)
+            val sinOmega = sin(omega)
+            val maxLift = (0.06 + (omega / PI) * 0.24).coerceIn(0.06, 0.30)
+
+            for (i in 0..ARC_STEPS) {
+                val t = i.toDouble() / ARC_STEPS.toDouble()
+                val vx: Double
+                val vy: Double
+                val vz: Double
+                if (sinOmega < 1e-4) {
+                    vx = oVec[0] * (1.0 - t) + dVec[0] * t
+                    vy = oVec[1] * (1.0 - t) + dVec[1] * t
+                    vz = oVec[2] * (1.0 - t) + dVec[2] * t
+                } else {
+                    val a = sin((1.0 - t) * omega) / sinOmega
+                    val b = sin(t * omega) / sinOmega
+                    vx = a * oVec[0] + b * dVec[0]
+                    vy = a * oVec[1] + b * dVec[1]
+                    vz = a * oVec[2] + b * dVec[2]
+                }
+                val lift = 1.0 + sin(t * PI) * maxLift
+                val p = projectVec3d(vx * lift, vy * lift, vz * lift, cx, cy, r, centerLatRad, centerLonRad)
+                val baseIdx = i * 3
+                slerpPts[baseIdx] = p.first
+                slerpPts[baseIdx + 1] = p.second
+                slerpPts[baseIdx + 2] = if (p.third >= -0.08) 1f else 0f
+            }
+
+            // Full subtle route baseline
+            arcPath.reset()
+            var started = false
+            for (i in 0..ARC_STEPS) {
+                val bi = i * 3
+                val px = slerpPts[bi]
+                val py = slerpPts[bi + 1]
+                val front = slerpPts[bi + 2] > 0.5f
+                if (front) {
+                    if (!started) {
+                        arcPath.moveTo(px, py)
+                        started = true
+                    } else {
+                        arcPath.lineTo(px, py)
+                    }
+                } else {
+                    started = false
+                }
+            }
+            arcBasePaint.strokeWidth = 3.2f * d
+            arcBasePaint.pathEffect = null
+            arcBasePaint.color = if (isDay) Color.argb(55, 79, 70, 229) else Color.argb(72, 56, 189, 248)
+            canvas.drawPath(arcPath, arcBasePaint)
+
+            arcBasePaint.strokeWidth = 1.5f * d
+            arcBasePaint.pathEffect = DashPathEffect(floatArrayOf(5f * d, 4f * d), -animPhase * 36f * d)
+            arcBasePaint.color = if (isDay) Color.argb(175, 245, 158, 11) else Color.argb(190, 252, 211, 77)
+            canvas.drawPath(arcPath, arcBasePaint)
+            arcBasePaint.pathEffect = null
+
+            // Animated glowing comet traveling IR -> destination
+            val cometIdx = animPhase * ARC_STEPS.toFloat()
+            val tailLen = 14f
+            arcGlowPaint.pathEffect = null
+            for (i in 0 until ARC_STEPS) {
+                val bi1 = i * 3
+                val bi2 = (i + 1) * 3
+                if (slerpPts[bi1 + 2] < 0.5f || slerpPts[bi2 + 2] < 0.5f) continue
+                var distBehind = cometIdx - i.toFloat()
+                if (distBehind < 0f) distBehind += ARC_STEPS.toFloat()
+                if (distBehind in 0f..tailLen) {
+                    val strength = (1f - distBehind / tailLen).coerceIn(0f, 1f)
+                    arcGlowPaint.strokeWidth = (1.6f + strength * 2.8f) * d
+                    arcGlowPaint.color = if (isDay) {
+                        Color.argb((strength * 235).toInt(), 16, 185, 129)
+                    } else {
+                        Color.argb((strength * 245).toInt(), 110, 231, 183)
+                    }
+                    canvas.drawLine(slerpPts[bi1], slerpPts[bi1 + 1], slerpPts[bi2], slerpPts[bi2 + 1], arcGlowPaint)
+                }
+            }
+            val headStep = cometIdx.toInt().coerceIn(0, ARC_STEPS)
+            val hIdx = headStep * 3
+            if (slerpPts[hIdx + 2] > 0.5f) {
+                pinPaint.color = Color.argb(145, 110, 231, 183)
+                canvas.drawCircle(slerpPts[hIdx], slerpPts[hIdx + 1], 5.6f * d, pinPaint)
+                pinPaint.color = Color.WHITE
+                canvas.drawCircle(slerpPts[hIdx], slerpPts[hIdx + 1], 2.5f * d, pinPaint)
+            }
+        }
+
+        // 10) Origin (IR) amber pin and connected destination emerald radar pin
+        val pOrigin = projectFront(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad)
+        val originVisible = project3d(originLat, originLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
         val pDest = projectFront(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad)
         val destVisible = project3d(destLat, destLon, cx, cy, r, centerLatRad, centerLonRad).third >= -0.05
+        if (destCode != "IR") {
+            drawPin(canvas, pOrigin.first, pOrigin.second, "IR", Color.parseColor("#F59E0B"), (animPhase + 0.35f) % 1f, d, originVisible)
+        }
         drawPin(canvas, pDest.first, pDest.second, destCode, Color.parseColor("#10B981"), animPhase, d, destVisible)
 
-        // 10) Subtle drag hint in corner
+        // 11) Subtle drag hint in corner
         metaTextPaint.textSize = 8.8f * d
         metaTextPaint.textAlign = Paint.Align.RIGHT
         metaTextPaint.color = if (isDay) Color.argb(155, 30, 64, 100) else Color.argb(135, 148, 163, 184)

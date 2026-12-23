@@ -990,6 +990,77 @@ object RamerConfigEngine {
         "obfs4" to "obfs4 Bridges (داخلی)"
     )
 
+    const val FIREFOX_OAUTH_CLIENT_ID = "5882386c6d801776"
+    const val FIREFOX_OAUTH_SCOPE = "profile https://identity.mozilla.com/apps/vpn"
+    const val FIREFOX_OAUTH_REDIRECT_URI = "https://accounts.firefox.com/oauth/success/5882386c6d801776"
+
+    val FIREFOX_TRANSPORTS = listOf(
+        "h2" to "HTTP/2 CONNECT (پیشنهادی · سریع و پایدار)",
+        "h1" to "HTTP/1.1 TLS CONNECT (سازگار با شبکه‌های محدود)"
+    )
+
+    val FIREFOX_LOCATIONS = listOf(
+        "auto" to "خودکار (نزدیک‌ترین لبه Fastly)",
+        "us" to "آمریکا (US · United States)",
+        "gb" to "انگلیس (GB · United Kingdom)",
+        "de" to "آلمان (DE · Germany)",
+        "fr" to "فرانسه (FR · France)",
+        "ca" to "کانادا (CA · Canada)",
+        "nl" to "هلند (NL · Netherlands)",
+        "ch" to "سوئیس (CH · Switzerland)",
+        "at" to "اتریش (AT · Austria)",
+        "se" to "سوئد (SE · Sweden)",
+        "no" to "نروژ (NO · Norway)",
+        "fi" to "فنلاند (FI · Finland)",
+        "dk" to "دانمارک (DK · Denmark)",
+        "es" to "اسپانیا (ES · Spain)",
+        "it" to "ایتالیا (IT · Italy)",
+        "pt" to "پرتغال (PT · Portugal)",
+        "ie" to "ایرلند (IE · Ireland)",
+        "be" to "بلژیک (BE · Belgium)",
+        "pl" to "لهستان (PL · Poland)",
+        "cz" to "جمهوری چک (CZ · Czechia)",
+        "ro" to "رومانی (RO · Romania)",
+        "bg" to "بلغارستان (BG · Bulgaria)",
+        "gr" to "یونان (GR · Greece)",
+        "tr" to "ترکیه (TR · Turkey)",
+        "ua" to "اوکراین (UA · Ukraine)",
+        "jp" to "ژاپن (JP · Japan)",
+        "sg" to "سنگاپور (SG · Singapore)",
+        "hk" to "هنگ‌کنگ (HK · Hong Kong)",
+        "tw" to "تایوان (TW · Taiwan)",
+        "kr" to "کره جنوبی (KR · South Korea)",
+        "in" to "هند (IN · India)",
+        "au" to "استرالیا (AU · Australia)",
+        "nz" to "نیوزیلند (NZ · New Zealand)",
+        "br" to "برزیل (BR · Brazil)",
+        "ar" to "آرژانتین (AR · Argentina)",
+        "cl" to "شیلی (CL · Chile)",
+        "mx" to "مکزیک (MX · Mexico)",
+        "za" to "آفریقای جنوبی (ZA · South Africa)"
+    )
+
+    fun buildFirefoxOAuthPkceUrl(): Pair<String, String> {
+        val rng = SecureRandom()
+        val vBytes = ByteArray(32).also { rng.nextBytes(it) }
+        val verifier = Base64.encodeToString(vBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
+        val challenge = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val sBytes = ByteArray(16).also { rng.nextBytes(it) }
+        val state = Base64.encodeToString(sBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val enc = { s: String -> URLEncoder.encode(s, "UTF-8") }
+        val authUrl = "https://accounts.firefox.com/authorization" +
+            "?client_id=${enc(FIREFOX_OAUTH_CLIENT_ID)}" +
+            "&scope=${enc(FIREFOX_OAUTH_SCOPE)}" +
+            "&response_type=code" +
+            "&access_type=offline" +
+            "&redirect_uri=${enc(FIREFOX_OAUTH_REDIRECT_URI)}" +
+            "&code_challenge_method=S256" +
+            "&code_challenge=${enc(challenge)}" +
+            "&state=${enc(state)}"
+        return authUrl to verifier
+    }
+
     val PSIPHON_CDN_PROVIDERS = listOf(
         "auto" to "خودکار شیر و خورشید (Fastly pypi.org + No SNI + Akamai)",
         "fastly-pypi" to "Fastly + pypi.org TLS Split (روش اصلی شیر و خورشید)",
@@ -1383,6 +1454,7 @@ object RamerConfigEngine {
         "psiphon" -> listOf("auto", "hyper", "normal", "severe", "blackout")
         "dns" -> listOf("direct")
         "tor" -> listOf("auto")
+        "firefox" -> listOf("auto")
         "relay", "ikev2", "ikev2-eap" -> listOf("auto", "flow-rotate", "standard", "normal", "severe", "blackout")
         else -> listOf("auto", "standard", "normal", "severe", "blackout")
     }
@@ -1398,7 +1470,7 @@ object RamerConfigEngine {
         return when (proto) {
             "aether", "warp" -> "auto"
             "psiphon" -> if (normalized == "standard") "hyper" else "auto"
-            "tor" -> "auto"
+            "tor", "firefox" -> "auto"
             "dns" -> "direct"
             else -> "auto"
         }
@@ -1425,6 +1497,7 @@ object RamerConfigEngine {
                 "relay", "ikev2", "ikev2-eap" -> "خودکار IKEv2 (انتخاب هوشمند مسیر شبکه)"
                 "psiphon" -> "خودکار هوشمند Psiphon (Auto)"
                 "tor" -> "خودکار هوشمند Tor (رایگان)"
+                "firefox" -> "خودکار هوشمند Firefox VPN (Fastly)"
                 else -> "خودکار هوشمند Aether (MASQUE / WireGuard)"
             }
         }
@@ -1438,6 +1511,7 @@ object RamerConfigEngine {
         "v2ray" -> "کانفیگ V2Ray / Xray"
         "psiphon" -> "Psiphon رایگان"
         "tor" -> "Tor رایگان"
+        "firefox" -> "Firefox رایگان"
         "relay" -> "IKEv2 (EAP)"
         "dns" -> "تونل کامل DNS (ضدقطعی)"
         else -> "Aether رایگان"
@@ -4782,7 +4856,14 @@ object RamerConfigEngine {
         torBridges: String = "",
         torSocksPort: Int = 19050,
         torControlPort: Int = 19051,
-        torCookiePath: String = ""
+        torCookiePath: String = "",
+        firefoxAccessToken: String = "",
+        firefoxRefreshToken: String = "",
+        firefoxProxyPassJwt: String = "",
+        firefoxRegion: String = "auto",
+        firefoxProxyHost: String = "",
+        firefoxTransport: String = "h2",
+        firefoxViaAether: Boolean = false
     ): String {
         val resolverArr = JSONArray()
         resolvers.forEach { resolverArr.put(it) }
@@ -4935,6 +5016,18 @@ object RamerConfigEngine {
                     put("tor_control_port", torControlPort.coerceIn(1024, 65535))
                     if (torCookiePath.isNotEmpty()) put("tor_cookie_path", torCookiePath)
                     if (torViaAether) {
+                        appendAetherOptions()
+                    }
+                }
+                "firefox" -> {
+                    put("firefox_access_token", firefoxAccessToken.trim())
+                    put("firefox_refresh_token", firefoxRefreshToken.trim())
+                    put("firefox_proxypass_jwt", firefoxProxyPassJwt.trim())
+                    put("firefox_region", firefoxRegion.trim().lowercase(Locale.US).ifEmpty { "auto" })
+                    put("firefox_proxy_host", firefoxProxyHost.trim())
+                    put("firefox_transport", if (firefoxTransport.equals("h1", ignoreCase = true)) "h1" else "h2")
+                    put("firefox_via_aether", firefoxViaAether)
+                    if (firefoxViaAether) {
                         appendAetherOptions()
                     }
                 }
